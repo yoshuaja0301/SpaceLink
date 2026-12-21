@@ -84,6 +84,14 @@ Linux needs webkit2gtk-4.1, libsoup-3, ayatana-appindicator and librsvg. An
 AppImage also needs `patchelf`, and Tauri downloads its AppImage tools the
 first time it builds one.
 
+On GitHub, the `rust` job in `.github/workflows/ci.yml` builds and tests this
+crate on Linux for every push and pull request. Installers for all three
+systems come from `.github/workflows/desktop.yml`, which runs only when started
+from the Actions tab (the installers are attached to the run) or when a `v*`
+tag is pushed (a draft release with the installers attached). The tag has to
+match `version` in `tauri.conf.json`, so `v0.1.0` for `0.1.0`. The builds are
+unsigned for now; that workflow's header says what signing would take.
+
 ## Choices worth knowing
 
 - **Identifier** `md.spacelink.desktop`, not the macOS wrapper's
