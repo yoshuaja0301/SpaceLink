@@ -356,10 +356,11 @@ read from `accounts.json` uses `common::js::stringify` for that value. An exampl
 
 ### 7.5 Listing order
 
-Node sorts the listing with `localeCompare` (vault.md quirk 6). The port sorts with
-`str::cmp`. This is a documented difference: the web client re-sorts the listing, every
-test sorts or searches, and an ICU collator would add a large dependency for nothing a
-client can see.
+Node sorts the listing with `localeCompare` (vault.md quirk 6). The port sorts with an
+ICU4X `Collator` for the root locale (`icu_collator`), which gives Node's order under
+English; most of ICU4X was already in the build through `url`. Names that collate as
+equal fall back to code point order. The one difference left is that Node follows the
+process locale (`LANG`) and the port does not.
 
 ### 7.6 Platform choices
 

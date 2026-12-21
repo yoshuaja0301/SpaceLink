@@ -28,9 +28,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use bytes::Bytes;
+use icu_collator::options::CollatorOptions;
+use icu_collator::{Collator, CollatorBorrowed};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -124,6 +126,20 @@ const ROOT_MISSING: &str =
     "The folder this vault lives in is not there. It may have been moved or renamed, or its drive may not be mounted.";
 const ALREADY_EXISTS: &str = "That file already exists.";
 const CHANGED: &str = "The file changed since you last read it.";
+
+/// Node sorts the listing with `localeCompare`, which is ICU collation for the
+/// process locale (vault.md §3.3). The root locale orders paths as Node does
+/// under English, and every client sees the same order whatever the machine's
+/// language. Names that collate as equal fall back to code point order, so the
+/// listing never depends on the order the folders were walked in.
+static COLLATOR: LazyLock<CollatorBorrowed<'static>> = LazyLock::new(|| {
+    Collator::try_new(Default::default(), CollatorOptions::default())
+        .expect("the root collation is compiled into the program")
+});
+
+fn locale_compare(a: &str, b: &str) -> std::cmp::Ordering {
+    COLLATOR.compare(a, b).then_with(|| a.cmp(b))
+}
 
 fn not_in_vault(rel: &str) -> VaultError {
     VaultError::NotFound(format!("\"{rel}\" is not in the vault."))
@@ -674,9 +690,7 @@ impl Disk {
                 entries.push(VaultEntry { path: child_path, size: info.len(), mtime, hash, is_markdown });
             }
         }
-        // Node sorts with `localeCompare`; code-unit order is the documented
-        // difference (ARCHITECTURE.md §7.5). Every client re-sorts.
-        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        entries.sort_by(|a, b| locale_compare(&a.path, &b.path));
         Ok(entries)
     }
 

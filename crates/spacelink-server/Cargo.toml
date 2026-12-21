@@ -56,6 +56,10 @@ base64 = "0.23.1"
 url = "2.5.9"
 percent-encoding = "2.3.2"
 
+# The listing's order: Node sorts it with localeCompare, which is ICU
+# collation. Most of ICU4X is already here through url's idna.
+icu_collator = "2.4.1"
+
 # Folder watching: inotify, FSEvents, ReadDirectoryChangesW.
 notify = "9.0.1"
 

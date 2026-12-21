@@ -80,6 +80,24 @@ fn a_vault_is_named_after_its_folder() {
     assert_eq!(vault_name(Path::new("/")), "vault");
 }
 
+#[tokio::test]
+async fn the_listing_is_in_the_order_node_s_locale_compare_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Notes");
+    fs::create_dir_all(root.join("Notes/Deep")).unwrap();
+    let names =
+        ["b.md", "B.md", "ä.md", "a+b.md", "Notes/Deep/b c.md", "Notes/a.md", "_x.md", "10.md", "9.md", "é.md", "e.md"];
+    for name in names {
+        fs::write(root.join(name), "x").unwrap();
+    }
+    let store = VaultStore::new(root, None);
+    let paths: Vec<String> = store.list().await.unwrap().into_iter().map(|e| e.path).collect();
+    // What `[...].sort((a, b) => a.localeCompare(b))` gives in Node 22 under en-US.
+    let node =
+        ["_x.md", "10.md", "9.md", "ä.md", "a+b.md", "b.md", "B.md", "e.md", "é.md", "Notes/a.md", "Notes/Deep/b c.md"];
+    assert_eq!(paths, node);
+}
+
 #[test]
 fn entries_serialise_in_node_key_order() {
     let entry = VaultEntry { path: "a.md".into(), size: 7, mtime: 1, hash: "h".into(), is_markdown: true };
@@ -423,7 +441,7 @@ async fn the_listing_holds_every_synced_file_hashed() {
     fs::create_dir_all(root.join("Empty folder/Nested")).unwrap();
     let files = store.list().await.unwrap();
     let paths: Vec<&str> = files.iter().map(|e| e.path.as_str()).collect();
-    assert_eq!(paths, ["Empty.md", "Home.md", "Ideas/Seed.md", "Shout.MD", "picture.png"]);
+    assert_eq!(paths, ["Empty.md", "Home.md", "Ideas/Seed.md", "picture.png", "Shout.MD"]);
 
     let home = &files[1];
     let info = fs::metadata(root.join("Home.md")).unwrap();
@@ -432,10 +450,10 @@ async fn the_listing_holds_every_synced_file_hashed() {
     assert_eq!(home.mtime, Mtime::of(&info).millis());
     assert!(home.is_markdown);
     assert_eq!(files[0].hash, EMPTY_SHA256);
-    assert!(files[3].is_markdown);
+    assert!(files[4].is_markdown);
 
     // An attachment is never read: its hash is of "<size>:<mtime>".
-    let picture = &files[4];
+    let picture = &files[3];
     assert!(!picture.is_markdown);
     assert_eq!(picture.size, 4);
     assert_eq!(picture.hash, hash(&format!("4:{}", picture.mtime)));
