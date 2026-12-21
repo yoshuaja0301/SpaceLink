@@ -1,0 +1,81 @@
+//! The SpaceLink sync server, ported from `server/*.mjs` to Rust so it can run
+//! inside the Tauri desktop app as well as on its own. It is a drop-in
+//! replacement for the Node server: same HTTP API, same files on disk, same
+//! command line. docs/rust-port/ holds the spec; ARCHITECTURE.md there maps the
+//! modules below to it.
+//!
+//! - [`common`]: shared types and JavaScript-compatible helpers (finished).
+//! - [`config`]: the command line (owner: cli).
+//! - [`vault`]: the vault on disk (owner: vault).
+//! - [`accounts`]: accounts, sessions, scrypt, the sign-in limiter (owner: accounts).
+//! - [`feed`]: per-folder contexts, echo suppression, watchers, listeners (owner: feed).
+//! - [`http`]: the listener, routing, every endpoint (owner: http, who also owns this file).
+//!
+//! The command line and the Tauri app both start a server with [`start`] and
+//! stop it with [`RunningServer::shutdown`].
+
+pub mod accounts;
+pub mod common;
+pub mod config;
+pub mod feed;
+pub mod http;
+pub mod vault;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub use common::{ServerConfig, ServerState, StartError, TlsFiles, WatchMode};
+
+/// Starts a server: makes the vault folder if it is missing, starts watching
+/// it, reads the TLS files if any, and binds and serves the address. That is
+/// Node's order (cli.md §6 steps 8-11). Returns once the server is listening;
+/// it then runs on the current tokio runtime until [`RunningServer::shutdown`].
+pub async fn start(config: ServerConfig) -> Result<RunningServer, StartError> {
+    let state = ServerState::new(&config);
+    let primary = Arc::clone(state.vaults.primary());
+    primary.store().ensure_root().await.map_err(|error| {
+        StartError::new(format!("could not make the vault folder {} ({error})", config.vault.display()))
+    })?;
+    state.vaults.start_watching(state.shutdown.child_token(), config.watch_mode);
+    let tls = match &config.tls {
+        Some(files) => Some(http::load_tls(files)?),
+        None => None,
+    };
+    let listener = http::bind(&config.host, config.port)
+        .await
+        .map_err(|error| StartError::new(format!("could not listen on {}:{} ({error})", config.host, config.port)))?;
+    let local_addr = listener.local_addr()?;
+    let serving = http::serve(listener, tls, Arc::clone(&state), state.shutdown.clone());
+    Ok(RunningServer { state, local_addr, serving })
+}
+
+/// A server that is listening.
+pub struct RunningServer {
+    state: Arc<ServerState>,
+    local_addr: SocketAddr,
+    serving: http::Serving,
+}
+
+impl RunningServer {
+    /// The address actually bound: with port 0, the port the system chose.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// The shared state, for a second listener over the same vaults (tauri.md §3.3).
+    pub fn state(&self) -> &Arc<ServerState> {
+        &self.state
+    }
+
+    /// Stops the server (cli.md §10.1, tauri.md §3.3): the watchers stop and the
+    /// listener stops accepting; every open change stream is ended cleanly; idle
+    /// keep-alive connections close at once and busy ones are given up to 2 s.
+    /// Safe to call more than once (cli.md quirk 7).
+    pub async fn shutdown(&self) {
+        self.state.shutdown.cancel();
+        self.state.vaults.end_streams();
+        let grace = Duration::from_millis(http::SHUTDOWN_GRACE_MS);
+        let _ = tokio::time::timeout(grace, self.serving.closed()).await;
+    }
+}

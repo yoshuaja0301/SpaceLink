@@ -1,0 +1,106 @@
+//! What a server is started with, and what every request shares while it runs.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tokio_util::sync::CancellationToken;
+
+use crate::accounts::{AccountsCache, SignInLimiter};
+use crate::feed::Vaults;
+
+/// Everything [`crate::start`] needs. The command line builds it from its flags
+/// (cli.md §2); the Tauri app builds it from its own settings.
+///
+/// Paths are already final: the command line resolves `--vault` and `--dist`
+/// lexically ([`crate::common::util::resolve_from_cwd`]) before it gets here,
+/// and the server never resolves them again.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// The vault served to the static token: absolute and lexically resolved.
+    /// Created at start-up if it is missing (`ensureRoot`).
+    pub vault: PathBuf,
+    /// The static access token. Never empty (the command line refuses `--token ""`).
+    pub token: String,
+    /// Where accounts live, used as typed (not resolved). `None` is
+    /// `--accounts ""`: no accounts, sign-in answers 404, and only the static
+    /// token authenticates (cli.md §3).
+    pub accounts_file: Option<PathBuf>,
+    /// The built web app to serve for every path outside `/api/`: absolute, no
+    /// trailing separator (http.md §7.1). It need not exist.
+    pub dist_dir: PathBuf,
+    /// The address to bind, as given (`127.0.0.1`, `0.0.0.0`, `::`, `localhost`…).
+    pub host: String,
+    /// The port to bind; 0 lets the system choose. Read the real one from
+    /// [`crate::RunningServer::local_addr`].
+    pub port: u16,
+    /// HTTPS when set; plain HTTP otherwise.
+    pub tls: Option<TlsFiles>,
+    /// How the vault folders are watched.
+    pub watch_mode: WatchMode,
+}
+
+/// The two PEM files of `--tls-cert` and `--tls-key`, each read whole at start-up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsFiles {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+/// How a vault folder is watched (feed.md §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchMode {
+    /// One plain watch per folder, with the server keeping each folder's file
+    /// set itself. Node's mode on Linux.
+    Folders,
+    /// The platform's recursive watch, relayed as it is. Node's mode on macOS
+    /// and Windows.
+    Recursive,
+}
+
+impl WatchMode {
+    /// What Node picks on this platform (index.mjs:468): `Folders` on Linux,
+    /// `Recursive` elsewhere. The feed module may treat `Recursive` with the
+    /// folders-mode bookkeeping as well (feed.md §8, fix 2).
+    pub fn platform_default() -> Self {
+        if cfg!(target_os = "linux") { WatchMode::Folders } else { WatchMode::Recursive }
+    }
+}
+
+/// What every request of one server shares. Built once by [`crate::start`] and
+/// handed to each connection behind an `Arc`.
+///
+/// It holds no listener, so a second listener (the Tauri app's "be the sync
+/// server" switch, on `0.0.0.0`) can serve the same state: the same vaults, the
+/// same change streams, the same sign-in limits.
+pub struct ServerState {
+    /// The static access token.
+    pub token: String,
+    /// `None` when accounts are off (`--accounts ""`).
+    pub accounts_file: Option<PathBuf>,
+    /// The accounts file, re-read only when its mtime changes (accounts.md §4).
+    pub accounts: AccountsCache,
+    /// The per-email and per-address sign-in limiters (accounts.md §6).
+    pub sign_in: SignInLimiter,
+    /// One context per vault folder: store, echo filter, watcher, change streams.
+    pub vaults: Vaults,
+    /// The built web app (http.md §7).
+    pub dist_dir: PathBuf,
+    /// Cancelled once, when the server shuts down. Watchers, accept loops and
+    /// change streams all watch it (or a child of it).
+    pub shutdown: CancellationToken,
+}
+
+impl ServerState {
+    /// The state for `config`, before anything is bound or watched.
+    pub fn new(config: &ServerConfig) -> Arc<Self> {
+        Arc::new(ServerState {
+            token: config.token.clone(),
+            accounts_file: config.accounts_file.clone(),
+            accounts: AccountsCache::new(config.accounts_file.clone()),
+            sign_in: SignInLimiter::new(),
+            vaults: Vaults::new(config.vault.clone()),
+            dist_dir: config.dist_dir.clone(),
+            shutdown: CancellationToken::new(),
+        })
+    }
+}

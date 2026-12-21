@@ -11,3 +11,5 @@ macos/build/
 macos/DerivedData/
 xcuserdata/
 *.xcuserstate
+# Cargo's build output for the Rust workspace (crates/, and src-tauri/ later).
+target/

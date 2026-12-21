@@ -1,0 +1,16 @@
+# The Rust workspace. Today it holds the sync server; the Tauri desktop app
+# joins it as `src-tauri` when it is added, and both then share one Cargo.lock
+# and one target/ folder.
+[workspace]
+resolver = "3"
+members = [
+    "crates/spacelink-server",
+    # "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# notify 9 needs 1.91 and Tauri 2.13 needs 1.92 (docs/rust-port/tauri.md §2).
+rust-version = "1.92"
+publish = false
