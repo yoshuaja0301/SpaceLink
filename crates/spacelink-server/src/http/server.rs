@@ -16,25 +16,29 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use http_body_util::BodyExt;
 use hyper::body::Incoming;
+use hyper::header::{CONNECTION, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Request, Response};
+use hyper::{Request, Response, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpListener;
+use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use super::{DRAIN_MS, HEADER_TIMEOUT_MS, MAX_HEADER_BYTES, ResponseBody};
+use super::{DRAIN_MS, HEADER_TIMEOUT_MS, KEEP_ALIVE_TIMEOUT_MS, MAX_HEADER_BYTES, ResponseBody};
 use crate::common::{ServerState, StartError, TlsFiles};
 
 /// Node's listen backlog.
@@ -214,12 +218,39 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let hints = ConnectionHints { abandoned: Arc::new(AtomicBool::new(false)), stop: cancel.clone() };
+    let idle = Arc::new(IdleWatch::new());
     let service = {
         let hints = hints.clone();
+        let idle = Arc::clone(&idle);
+        let cancel = cancel.clone();
         service_fn(move |mut request: Request<Incoming>| -> ServiceFuture {
             request.extensions_mut().insert(hints.clone());
             let state = Arc::clone(&state);
-            Box::pin(async move { Ok(super::handle(&state, request, Some(peer)).await) })
+            let busy = IdleWatch::busy(&idle);
+            let keep_alive = wants_keep_alive(&request);
+            let cancel = cancel.clone();
+            Box::pin(async move {
+                let mut response = super::handle(&state, request, Some(peer)).await;
+                // Node's own headers on a response that leaves the connection
+                // open, unless the response chose its connection header itself
+                // (the change stream, a 413) or the server is stopping, when
+                // hyper says close instead.
+                if keep_alive && !cancel.is_cancelled() && !response.headers().contains_key(CONNECTION) {
+                    let headers = response.headers_mut();
+                    headers.insert(CONNECTION, HeaderValue::from_static("keep-alive"));
+                    headers.insert("keep-alive", HeaderValue::from_static(KEEP_ALIVE_HEADER));
+                }
+                // The connection counts as busy until hyper has written the
+                // whole body and dropped it, which for a change stream is when
+                // the stream ends.
+                Ok(response.map(|body| {
+                    body.map_frame(move |frame| {
+                        let _held = &busy;
+                        frame
+                    })
+                    .boxed()
+                }))
+            })
         })
     };
     let mut builder = http1::Builder::new();
@@ -228,10 +259,12 @@ where
         .keep_alive(true)
         .header_read_timeout(Duration::from_millis(HEADER_TIMEOUT_MS))
         .max_header_size(MAX_HEADER_BYTES);
+    let stream = Watched { inner: stream, idle: Arc::clone(&idle) };
     let mut connection = builder.serve_connection(TokioIo::new(stream), service);
 
     let mut stopping = false;
     let finished = loop {
+        let wake = idle.next_check();
         tokio::select! {
             finished = poll_fn(|cx| connection.poll_without_shutdown(cx)) => break finished,
             _ = cancel.cancelled(), if !stopping => {
@@ -240,6 +273,12 @@ where
                 stopping = true;
                 Pin::new(&mut connection).graceful_shutdown();
             }
+            _ = tokio::time::sleep_until(wake), if !stopping => {
+                if idle.expired() {
+                    stopping = true;
+                    Pin::new(&mut connection).graceful_shutdown();
+                }
+            }
         }
     };
     if finished.is_err() {
@@ -247,9 +286,144 @@ where
         // has already answered what could be answered. Nothing to drain.
         return;
     }
-    let mut stream = connection.into_parts().io.into_inner();
+    let mut stream = connection.into_parts().io.into_inner().inner;
     let drain = hints.abandoned.load(Ordering::Relaxed);
     close_politely(&mut stream, drain).await;
+}
+
+/// `keep-alive: timeout=<seconds>`, as Node writes it.
+const KEEP_ALIVE_HEADER: &str = "timeout=5";
+const _: () = assert!(KEEP_ALIVE_TIMEOUT_MS == 5_000, "KEEP_ALIVE_HEADER names the idle limit");
+
+/// Whether hyper will keep the connection open after answering `request`:
+/// HTTP/1.1 unless the client said close, HTTP/1.0 only if it asked to keep it.
+fn wants_keep_alive<B>(request: &Request<B>) -> bool {
+    let tokens = || {
+        request
+            .headers()
+            .get_all(CONNECTION)
+            .iter()
+            .flat_map(|value| value.to_str().unwrap_or("").split(','))
+            .map(|token| token.trim().to_ascii_lowercase())
+    };
+    match request.version() {
+        Version::HTTP_11 => !tokens().any(|token| token == "close"),
+        Version::HTTP_10 => tokens().any(|token| token == "keep-alive") && !tokens().any(|token| token == "close"),
+        _ => false,
+    }
+}
+
+/// Node closes a keep-alive connection that sits idle for 5 s after a response
+/// (`keepAliveTimeout`). hyper's only timer is the 60 s one for reading a head,
+/// so the connection keeps this instead: how many responses are still being
+/// written, when the last one finished, and when the client last sent a byte.
+/// A connection is idle once nothing is being written and nothing has arrived
+/// since the last response; a fresh connection is left to the head timeout, as
+/// in Node.
+struct IdleWatch {
+    busy: AtomicUsize,
+    times: Mutex<IdleTimes>,
+}
+
+struct IdleTimes {
+    last_done: Option<Instant>,
+    last_read: Instant,
+}
+
+/// Held by a response body: while any exists, the connection is busy.
+struct Busy(Arc<IdleWatch>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut times = self.0.times.lock().unwrap_or_else(|poison| poison.into_inner());
+        times.last_done = Some(Instant::now());
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl IdleWatch {
+    fn new() -> Self {
+        IdleWatch {
+            busy: AtomicUsize::new(0),
+            times: Mutex::new(IdleTimes { last_done: None, last_read: Instant::now() }),
+        }
+    }
+
+    fn busy(this: &Arc<Self>) -> Busy {
+        this.busy.fetch_add(1, Ordering::SeqCst);
+        Busy(Arc::clone(this))
+    }
+
+    fn read(&self) {
+        self.times.lock().unwrap_or_else(|poison| poison.into_inner()).last_read = Instant::now();
+    }
+
+    /// When the connection has been idle since, or `None` while it is not idle.
+    fn idle_since(&self) -> Option<Instant> {
+        if self.busy.load(Ordering::SeqCst) > 0 {
+            return None;
+        }
+        let times = self.times.lock().unwrap_or_else(|poison| poison.into_inner());
+        times.last_done.filter(|&done| times.last_read <= done)
+    }
+
+    /// When to look again: the moment the idle limit runs out if the connection
+    /// is idle now, and otherwise one limit from now, since a response finishing
+    /// does not wake the connection's task.
+    fn next_check(&self) -> Instant {
+        let limit = Duration::from_millis(KEEP_ALIVE_TIMEOUT_MS);
+        match self.idle_since() {
+            Some(since) => since + limit,
+            None => Instant::now() + limit,
+        }
+    }
+
+    fn expired(&self) -> bool {
+        self.idle_since().is_some_and(|since| since.elapsed() >= Duration::from_millis(KEEP_ALIVE_TIMEOUT_MS))
+    }
+}
+
+/// The connection's stream, noting each read that brings bytes.
+struct Watched<S> {
+    inner: S,
+    idle: Arc<IdleWatch>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if matches!(polled, Poll::Ready(Ok(()))) && buf.filled().len() > before {
+            self.idle.read();
+        }
+        polled
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
 }
 
 /// Ends a connection hyper is done with. The write half is shut first, so the
@@ -388,6 +562,37 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), serving.closed()).await.expect("idle connections close at once");
         // Nothing is accepted any more.
         assert!(TcpStream::connect(address).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_keep_alive_connection_says_so_and_closes_after_five_idle_seconds() {
+        let (_state, address, _serving) = running(PathBuf::from("/nowhere/dist")).await;
+        let stream = TcpStream::connect(address).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        reader.get_mut().write_all(b"GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        let (head, _) = read_response(&mut reader).await;
+        assert!(head.contains("\r\nconnection: keep-alive\r\n"), "{head}");
+        assert!(head.contains("\r\nkeep-alive: timeout=5\r\n"), "{head}");
+
+        // Still open well inside the limit, and a second request restarts it.
+        tokio::time::sleep(Duration::from_millis(3_000)).await;
+        reader.get_mut().write_all(b"GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        let (head, _) = read_response(&mut reader).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let answered = Instant::now();
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(8), reader.read_to_end(&mut rest)).await.expect("closed").unwrap();
+        let idle = answered.elapsed();
+        assert!(rest.is_empty());
+        assert!(idle >= Duration::from_millis(4_900) && idle < Duration::from_millis(6_500), "{idle:?}");
+
+        // A client that asks to close gets no keep-alive headers.
+        let stream = TcpStream::connect(address).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        reader.get_mut().write_all(b"GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await.unwrap();
+        let (head, _) = read_response(&mut reader).await;
+        assert!(head.contains("\r\nconnection: close\r\n"), "{head}");
+        assert!(!head.contains("keep-alive"), "{head}");
     }
 
     #[tokio::test]

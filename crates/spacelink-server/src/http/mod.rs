@@ -45,10 +45,14 @@ pub const SSE_PING_MS: u64 = 25_000;
 pub const REVOCATION_CHECK_MS: u64 = 5_000;
 /// The longest shutdown waits for open connections before giving up (cli.md §10.1).
 pub const SHUTDOWN_GRACE_MS: u64 = 2_000;
-/// How long a client may take to send a request's head, and how long an idle
-/// keep-alive connection is kept (http.md §1: Node's `headersTimeout`). hyper
-/// has one timer for both, so this is Node's longer one.
+/// How long a client may take to send a request's head (http.md §1: Node's
+/// `headersTimeout`). hyper's timer for it also runs while a connection waits
+/// for its next request, so the shorter idle limit is kept separately.
 pub const HEADER_TIMEOUT_MS: u64 = 60_000;
+/// How long a keep-alive connection may sit idle after a response before it is
+/// closed (http.md §1: Node's `keepAliveTimeout`). Each keep-alive response says
+/// so in `keep-alive: timeout=5`, so clients stop reusing it in time.
+pub const KEEP_ALIVE_TIMEOUT_MS: u64 = 5_000;
 /// The largest request head accepted; over it hyper answers 431, as Node does (http.md §1).
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 /// After a request body was refused part-way, how long the unread rest is read
