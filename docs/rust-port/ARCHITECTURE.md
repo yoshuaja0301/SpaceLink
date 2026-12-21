@@ -367,8 +367,12 @@ client can see.
   feed owner may run the folders-mode bookkeeping on every platform (feed.md §8, fix 2).
 - **TLS.** rustls with ring. aws-lc-rs would need cmake and nasm on Windows.
 - **The `--dist` default.** The harness and the Tauri app always say where the web app
-  is. When `--dist` is left out, the cli owner chooses where the binary looks
-  (`config::default_dist_dir`) and documents the choice here.
+  is. When `--dist` is left out, `config::default_dist_dir` looks first for the
+  repository the binary was built in (the nearest folder above the binary that holds
+  `server/index.mjs`, since a cargo build lands in `<repo>/target/<profile>/`) and uses
+  its `dist`, the folder Node serves. Otherwise it uses `dist` beside the binary, where
+  a packaged copy would keep the web app. The folder need not exist: without it every
+  request outside `/api/` answers as Node does without a build.
 
 ## 8. Testing rules
 

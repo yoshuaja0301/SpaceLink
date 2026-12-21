@@ -10,7 +10,9 @@ use serde_json::Value;
 use super::Options;
 use super::blocking;
 use super::prompt::PasswordPrompt;
-use crate::accounts::{self, AccountsFile, Record};
+// plain_text strips control characters from what the listing prints, so a file
+// edited by hand cannot move the cursor or clear the screen of whoever lists it.
+use crate::accounts::{self, AccountsFile, Record, plain_text};
 use crate::common::js::{self, js_string_or_empty};
 use crate::common::util::{now_ms, path_text};
 
@@ -217,14 +219,6 @@ fn listing_with_problems(
         out.push('\n');
     }
     out
-}
-
-/// `plainText` (AC:402-405): U+0000-U+001F and U+007F-U+009F removed. The same
-/// rule as `accounts::plain_text`, kept here so the listing can be tested on
-/// its own; a file edited by hand must not be able to move the cursor or clear
-/// the screen of whoever lists it.
-fn plain_text(text: &str) -> String {
-    text.chars().filter(|c| !matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')).collect()
 }
 
 /// JavaScript's `===` between two fields of parsed records. Two missing fields
