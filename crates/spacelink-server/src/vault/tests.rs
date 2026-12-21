@@ -1288,3 +1288,29 @@ async fn a_rename_takes_both_locks_in_order() {
     let root = path_text(store.root()).to_lowercase();
     assert_eq!(keys, [format!("{root}/a.md"), format!("{root}/b.md")]);
 }
+
+#[test]
+fn a_name_is_judged_as_the_disk_stores_it() {
+    // An 8.3 alias reaches the folder it stands for, so the rules apply to the
+    // stored name: these are what Windows answers for GIT~1, OBSIDI~1 and so on.
+    let refused = [
+        ("GIT~1/hooks/pre-commit", "GIT~1", ".git", true, "is in a directory the vault does not sync."),
+        ("OBSIDI~1/plugins/x/main.js", "OBSIDI~1", ".obsidian", true, "is in a directory the vault does not sync."),
+        ("NODE_M~1/x.md", "NODE_M~1", "node_modules", false, "is in a directory the vault does not sync."),
+        ("LIBRAR~1/x.md", "LIBRAR~1", "Library", true, "is in a directory the vault does not sync."),
+        ("SPACEL~1/server.json", "SPACEL~1", ".spacelink", true, "is in a directory the vault does not sync."),
+        ("NOTES~1.MD", "NOTES~1.MD", ".notes.md", true, "is hidden, and hidden files are not part of the vault."),
+    ];
+    for (input, typed, stored, top, sentence) in refused {
+        let refusal = stored_name_refusal(input, typed, stored, top).expect(input);
+        assert_eq!(refusal.status(), 400);
+        assert_eq!(refusal.message(), format!("\"{input}\" {sentence}"));
+    }
+    // An alias of an ordinary name is refused too: one file, one name.
+    let alias = stored_name_refusal("MYNOTE~1.MD", "MYNOTE~1.MD", "My notes from today.md", false).unwrap();
+    assert_eq!(alias.message(), PATH_NOT_VALID);
+    // The same name in another letter case is that name.
+    assert!(stored_name_refusal("home.md", "home.md", "Home.md", true).is_none());
+    assert!(stored_name_refusal("Reading/library", "library", "Library", false).is_none());
+    assert!(stored_name_refusal("Home.md", "Home.md", "Home.md", true).is_none());
+}

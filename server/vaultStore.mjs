@@ -61,8 +61,33 @@ const SKIP_DIRECTORY_PATTERN =
  * @param {boolean} topLevel whether it sits directly inside the vault
  */
 export function isSkippedDirectory(name, topLevel) {
-  return SKIP_DIRECTORIES.has(name) || SKIP_DIRECTORY_PATTERN.test(name) || (topLevel && SKIP_TOP_LEVEL_DIRECTORIES.has(name))
+  const folded = foldName(name)
+  return SKIP_FOLDED.has(folded) || SKIP_DIRECTORY_PATTERN.test(folded) || (topLevel && SKIP_TOP_LEVEL_FOLDED.has(folded))
 }
+
+/**
+ * A name as a case-insensitive disk compares it, near enough for the skip
+ * rules: every letter in lower case, and a letter whose upper case is plain
+ * ASCII taken as that letter (ſ is s and ı is i, as NTFS sees them).
+ *
+ * APFS and NTFS treat `library` and `Library` as one folder, so comparing the
+ * skipped names exactly let `library/LaunchAgents` through on a Mac whose
+ * vault is the home folder, and `Node_Modules/` past the folder rule. On a
+ * case-sensitive disk this only refuses spellings nobody syncs.
+ *
+ * @param {string} name
+ */
+export function foldName(name) {
+  let folded = ''
+  for (const character of name) {
+    const upper = character.toUpperCase()
+    folded += upper.length === 1 && upper.charCodeAt(0) < 128 ? upper.toLowerCase() : character.toLowerCase()
+  }
+  return folded
+}
+
+const SKIP_FOLDED = new Set([...SKIP_DIRECTORIES].map(foldName))
+const SKIP_TOP_LEVEL_FOLDED = new Set([...SKIP_TOP_LEVEL_DIRECTORIES].map(foldName))
 
 /**
  * The error a path the disk itself refuses becomes, or null for any other.

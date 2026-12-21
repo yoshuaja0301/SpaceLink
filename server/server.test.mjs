@@ -4086,6 +4086,29 @@ describe('folders a whole-home vault skips', () => {
     }
   })
 
+  // On APFS and NTFS `library/` is the same folder as `Library/`, so a
+  // spelling in another case must not get round the rule (with the vault at
+  // the home folder, `library/LaunchAgents` runs at the next login). The same
+  // goes for every skipped name, and for the letters that fold onto ASCII
+  // there (ſ is s, ı is i).
+  it('skips those names in any letter case', async () => {
+    const refused = ['library/x.md', 'APPLICATIONS/x.md', 'Node_Modules/x.md', '.GIT/hooks/pre-commit', 'node_moduleſ/x.md', 'lıbrary/x.md', 'Applıcations/x.md']
+    for (const path of refused) {
+      const response = await call(`/api/file?path=${encodeURIComponent(path)}`, { method: 'PUT', body: 'x' })
+      expect(response.status, path).toBe(400)
+    }
+    await mkdir(join(vault, 'library'), { recursive: true })
+    await writeFile(join(vault, 'library/Plist.md'), 'x')
+    try {
+      const { files } = await (await call('/api/files')).json()
+      expect(files.map((file) => file.path)).not.toContain('library/Plist.md')
+      expect((await call(`/api/file?path=${encodeURIComponent('Reading/library/Dune.md')}`, { method: 'PUT', body: 'x' })).status).toBe(200)
+    } finally {
+      await rm(join(vault, 'library'), { recursive: true, force: true })
+      await rm(join(vault, 'Reading'), { recursive: true, force: true })
+    }
+  })
+
   it('still skips a media library package wherever it is', async () => {
     await mkdir(join(vault, 'Music/Jazz.band'), { recursive: true })
     await writeFile(join(vault, 'Music/Jazz.band/Setlist.md'), '# Setlist\n')

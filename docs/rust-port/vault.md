@@ -156,10 +156,12 @@ walk) is optional.
 
 ### 2.3 Skip rules (VS:19-65)
 
-`isSkippedDirectory(name, topLevel)` (VS:63-65) is true when any of these holds:
-- `name` is in the exact, case-sensitive set
+`isSkippedDirectory(name, topLevel)` (VS:63-65) is true when any of these holds, every
+comparison made on `foldName(name)` (§13 item 8: every letter lower-cased, and a letter whose
+upper case is one ASCII letter taken as that letter, so `ſ` is `s` and `ı` is `i`):
+- `name` is in the set
   `.git`, `.obsidian`, `.spacelink`, `.spacefore`, `node_modules`, `.trash`, `.DS_Store` (VS:23-31);
-- `name` matches, case-insensitively, `\.(photoslibrary|photolibrary|aplibrary|migratedaplibrary|musiclibrary|tvlibrary|imovielibrary|theater|fcpbundle|logicx|band)$` (VS:55-56);
+- `name` matches `\.(photoslibrary|photolibrary|aplibrary|migratedaplibrary|musiclibrary|tvlibrary|imovielibrary|theater|fcpbundle|logicx|band)$` (VS:55-56);
 - `topLevel` and `name` is `Library` or `Applications` (VS:46) **(f67b534)**. One level down
   these are ordinary note folders (`Reading/Library`).
 
@@ -574,6 +576,14 @@ strings, not the raw JSON values)**. The event carries no hash.
      extension), and segments ending in `.` or a space. Answer 400 ‹That path is not valid.›, an
      existing sentence, so no client needs to change.
    - Node fix: the same checks in `resolvePath` when `process.platform === 'win32'`.
+   - **8.3 short names.** On an NTFS volume that keeps them (the system drive, by default),
+     `GIT~1` is `.git`, `OBSIDI~1` is `.obsidian`, `NODE_M~1` is `node_modules`. Node's link check
+     compares the native realpath, which returns the stored long names, so it refuses those
+     spellings (as links). The `lstat` walk of item 2 does not see them, so the port reads each
+     existing component's stored name (`FindFirstFileW`'s `cFileName`), applies the hidden and
+     skip rules to it, and refuses with ‹That path is not valid.› any spelling that differs from
+     the stored one other than by letter case. Without this a device could plant a git hook or an
+     Obsidian plugin on the owner's machine.
 4. **Case-only renames are impossible on case-insensitive volumes** (§9.4).
    - Port: after both paths resolve, if the target exists and is the **same file** as the source
      (`(dev, ino)` on Unix; volume serial and file index on Windows, via `GetFileInformationByHandle`
@@ -600,3 +610,10 @@ strings, not the raw JSON values)**. The event carries no hash.
      unreadable in the same way, and is left out of the listing (a note) and 404s on read, as in
      Node; the port hashes for writes and the listing by streaming, so it never holds a file only
      to compare it.
+8. **The skip rules compared names exactly** (VS:63-65). On APFS and NTFS `library/` is the same
+   folder as `Library/` and `Node_Modules/` the same as `node_modules/`, so a spelling in another
+   case got round the rules: with the vault at a Mac's home folder a device could write
+   `library/LaunchAgents/x.plist`, which runs at the next login, and the PUT announced a file the
+   listing then left out.
+   - Port and Node: every rule compares `foldName(name)` (§2.3). On a case-sensitive disk this
+     only refuses spellings such as `library/` at the top, which no one syncs.

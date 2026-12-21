@@ -333,6 +333,62 @@ fn windows_refuses(segment: &str) -> bool {
         && matches!(chars[3], '1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')
 }
 
+/// The refusal for a name that is on disk as `stored` but was asked for as
+/// `typed`, or `None` when the two are one name in two letter cases.
+///
+/// Windows answers to more than one name for a file: an NTFS volume that keeps
+/// 8.3 names (the system drive, by default) finds `.git` as `GIT~1`, `.obsidian`
+/// as `OBSIDI~1` and `node_modules` as `NODE_M~1`. Checked only as typed, those
+/// spellings got round the hidden and skipped-folder rules, so a device could
+/// plant a git hook or an Obsidian plugin that runs on the owner's machine. The
+/// rules are applied to the stored name, and any other spelling than a change of
+/// case is refused, so one file is never reached by two names.
+///
+/// Compiled everywhere so its tests run on every platform; only Windows calls it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn stored_name_refusal(input: &str, typed: &str, stored: &str, top_level: bool) -> Option<VaultError> {
+    if is_skipped(stored, top_level) {
+        return Some(VaultError::Path(format!("\"{input}\" is in a directory the vault does not sync.")));
+    }
+    if is_hidden(stored) {
+        return Some(VaultError::Path(format!("\"{input}\" is hidden, and hidden files are not part of the vault.")));
+    }
+    if crate::common::rules::fold_name(stored) != crate::common::rules::fold_name(typed) {
+        return Some(VaultError::Path(PATH_NOT_VALID.to_string()));
+    }
+    None
+}
+
+/// The long name a Windows folder stores for the last component of `path`, which
+/// may have been reached by its 8.3 alias (`FindFirstFileW`'s `cFileName`).
+#[cfg(windows)]
+fn windows_stored_name(path: &Path) -> io::Result<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    // The `\\?\` form, so a path past MAX_PATH works as it does for std. The
+    // root is absolute and has no `.` or `..` in it, which that form needs.
+    let text = path.as_os_str().to_string_lossy().replace('/', "\\");
+    let verbatim = if text.starts_with("\\\\?\\") {
+        text
+    } else if let Some(share) = text.strip_prefix("\\\\") {
+        format!("\\\\?\\UNC\\{share}")
+    } else {
+        format!("\\\\?\\{text}")
+    };
+    let wide: Vec<u16> = std::ffi::OsStr::new(&verbatim).encode_wide().chain(Some(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call,
+    // and `data` is plain data the call fills in. The handle is closed at once.
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    let handle = unsafe { FindFirstFileW(wide.as_ptr(), &mut data) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    unsafe { FindClose(handle) };
+    let length = data.cFileName.iter().position(|&unit| unit == 0).unwrap_or(data.cFileName.len());
+    Ok(String::from_utf16_lossy(&data.cFileName[..length]))
+}
+
 /// `rename`, retried on Windows while another program (an antivirus scanner, an
 /// editor holding the file without delete sharing) blocks it for a moment.
 /// Node gives up at once and answers 500 (vault.md §13 item 5).
@@ -651,9 +707,14 @@ impl Disk {
     /// case-sensitive disk the two give the same answers, except that a symlink
     /// loop is refused as a link rather than failing with a 500. The root itself
     /// may be a link.
+    ///
+    /// On Windows each name that is there is also checked as the disk stores it
+    /// ([`stored_name_refusal`]), so an 8.3 alias such as `GIT~1` cannot reach
+    /// `.git`.
     fn check_links(&self, input: &str, entry: &ResolvedPath) -> Result<(), VaultError> {
         let mut probe = self.root.clone();
-        for segment in entry.relative.split('/') {
+        for (index, segment) in entry.relative.split('/').enumerate() {
+            let _ = index; // Only the Windows check below reads it.
             probe.push(segment);
             match fs::symlink_metadata(&probe) {
                 Ok(info) if info.file_type().is_symlink() => {
@@ -672,7 +733,16 @@ impl Disk {
                         }
                     }
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    #[cfg(windows)]
+                    {
+                        let stored = windows_stored_name(&probe)
+                            .map_err(|error| internal("find the stored name of", &probe, error))?;
+                        if let Some(refusal) = stored_name_refusal(input, segment, &stored, index == 0) {
+                            return Err(refusal);
+                        }
+                    }
+                }
                 Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
                     return Ok(());
                 }
