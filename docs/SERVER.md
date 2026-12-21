@@ -55,6 +55,26 @@ rewritten on the way in.
 machine can reach it. That is deliberate: exposing a folder of your writing to a
 network should be a decision, not an accident.
 
+### The same server without Node
+
+The server also exists as a single Rust program, built from `crates/spacelink-server`:
+
+```bash
+cargo build --release -p spacelink-server
+./target/release/spacelink-server --vault ~/Notes
+```
+
+It is a drop-in replacement: the same flags (its `--help` is word for word the
+same), the same files in `~/.spacelink`, the same API, and it passes the same
+black-box tests ([Testing another build of the server](#testing-another-build-of-the-server)).
+Everything on this page applies to it — put `./target/release/spacelink-server`
+wherever it says `npm run server --`. It serves the web app from the `dist/`
+of the repository it was built in (or a `dist/` beside the program), so run
+`npm run build` once, or point `--dist` at a build.
+
+It is also what the [desktop app](DESKTOP.md) runs inside itself, so a PC with the
+app installed needs neither of these commands.
+
 ### Try it on a copy first
 
 Before pointing the server at notes you care about, spend five minutes proving

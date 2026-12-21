@@ -9,6 +9,18 @@ No cloud service, no telemetry. Everything runs in the tab, against a folder you
 control — and when you want the same notes on several devices, you run the server
 yourself and sign in to it.
 
+## Desktop app
+
+SpaceLink also comes as an app for Windows, macOS and Linux, with the sync
+server built in: no Node, no terminal. Install it on every PC; one PC keeps the
+notes and turns on **Share with other PCs**, and the others connect to it with
+its address and access token — five PCs or fifty, at home or over Tailscale.
+[docs/DESKTOP.md](docs/DESKTOP.md) covers installing it on each system,
+connecting the PCs, firewalls, conflicts and troubleshooting, in English and in
+Bahasa Indonesia. The installers are built by the desktop workflow in GitHub
+Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
+[src-tauri](src-tauri/README.md).
+
 ## Features
 
 **Writing**
@@ -79,7 +91,9 @@ yourself and sign in to it.
 
 ## Installing it
 
-Two ways, depending on whether you want a Mac application or a browser one.
+For the desktop app on Windows, macOS or Linux, see
+[docs/DESKTOP.md](docs/DESKTOP.md). Otherwise, two ways, depending on whether
+you want the older Mac application or a browser one.
 
 ### As a Mac app
 

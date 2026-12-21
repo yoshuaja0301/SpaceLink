@@ -1,0 +1,571 @@
+# The SpaceLink desktop app
+
+One app to install on each PC — Windows, macOS or Linux. It has the sync server
+built in, so there is no Node, no terminal and no second program to keep
+running: open it, choose a folder, and your notes are there.
+
+When you want the same notes on several PCs, one PC keeps them and shares them,
+and every other PC connects to it. That is the whole design, and it is the same
+one [SERVER.md](SERVER.md) describes for the command-line server; the app just
+puts a window, a tray icon and a settings page around it.
+
+```
+   PC 2 ─┐
+   PC 3 ─┼──▶  PC 1 (keeps the notes, shares them)  ──▶  Documents/SpaceLink
+   PC 4 ─┤        port 4899                                (ordinary .md files)
+   PC 5 ─┘
+```
+
+The notes stay ordinary Markdown files in a folder on PC 1. Nothing is sent to
+a cloud service, and nothing leaves your network unless you add Tailscale, below.
+
+---
+
+## Installing it
+
+The installers are built by the desktop workflow in GitHub Actions, or by you
+from source ([Building it yourself](#building-it-yourself)). They are not
+signed with a paid certificate yet, so each system asks you once whether you
+trust the download. That is expected; here is what to click.
+
+### Windows
+
+There are two installers. Either one works; pick one and use it on every PC.
+
+| File | What it does | Use it when |
+| --- | --- | --- |
+| `SpaceLink_…_x64-setup.exe` (NSIS) | Installs for your Windows user | You are setting up your own PCs |
+| `SpaceLink_…_x64_en-US.msi` (MSI) | A Windows Installer package | You deploy software with Intune, Group Policy or another management tool |
+
+Both carry the WebView2 installer inside them, so they install on a PC that is
+offline at the time. Windows 10 and 11 normally have WebView2 already, and then
+it is skipped.
+
+**SmartScreen.** Windows says *Windows protected your PC*. Click **More info**,
+check that the app is SpaceLink, and click **Run anyway**. You are asked once
+per download.
+
+On Windows 11 with **Smart App Control** turned on, an unsigned app is blocked
+outright and there is no *Run anyway*. The only way past it is to turn Smart
+App Control off (Windows Security → App & browser control). If that is not a
+trade you want, wait for a signed build.
+
+### macOS
+
+Open the `.dmg` and drag SpaceLink into Applications. It needs macOS 11 or
+later. A universal build (`--target universal-apple-darwin`, see
+[Building it yourself](#building-it-yourself)) runs on both Apple silicon and
+Intel Macs; any other build is for one chip only, named in the file name
+(`aarch64` for Apple silicon, `x64` for Intel).
+
+The app is ad-hoc signed, not signed by an Apple developer account, so the first
+open is refused. Either:
+
+- **right-click** (or Control-click) SpaceLink in Applications, choose **Open**,
+  then **Open** again in the dialog; or
+- try to open it once, then go to **System Settings → Privacy & Security**,
+  scroll down to the message about SpaceLink, and click **Open Anyway**.
+
+macOS remembers the answer. Ad-hoc signing is what stops macOS calling a
+download from the internet "damaged"; it does not stop it asking.
+
+**Local Network.** On macOS 15 and later, the first time SpaceLink reaches
+another PC on your network, macOS asks whether SpaceLink may *find and connect
+to devices on your local network*. Click **Allow**. If you said no, turn it on
+in **System Settings → Privacy & Security → Local Network**. Talking to its own
+built-in server never triggers this; connecting to the PC that shares does.
+
+### Linux
+
+| File | Install with |
+| --- | --- |
+| `SpaceLink_…_amd64.deb` (Debian, Ubuntu, Mint) | `sudo apt install ./SpaceLink_*_amd64.deb` |
+| `SpaceLink-…x86_64.rpm` (Fedora, openSUSE) | `sudo dnf install ./SpaceLink-*.x86_64.rpm` |
+| `SpaceLink_…_amd64.AppImage` (any distribution) | `chmod +x SpaceLink_*.AppImage`, then run it |
+
+The `.deb` and `.rpm` pull in WebKitGTK and the other libraries they need. The
+AppImage carries most of them.
+
+**The tray needs AppIndicator support.** KDE, Xfce, Cinnamon and Ubuntu's own
+GNOME show it. Stock GNOME (Fedora Workstation, Debian's GNOME) shows **no tray
+icon at all** until you install the *AppIndicator and KStatusNotifierItem
+Support* extension. The app works without it, but read
+[No tray icon on GNOME](#no-tray-icon-on-gnome) before you turn sharing on.
+
+---
+
+## The first run
+
+The first window is the welcome window.
+
+1. **Notes folder.** It suggests `Documents/SpaceLink` in your home folder and
+   makes it if it is not there. **Choose…** picks another one — a folder of
+   Markdown notes you already have is fine: every `.md` file in it is read, and
+   nothing is converted, moved or rewritten.
+2. **This PC.** Choose what this PC does (next section).
+3. Click **Start SpaceLink**.
+
+Everything here can be changed later in settings: **File → Settings…**
+(`Ctrl+,`) on Windows and Linux, **SpaceLink → Settings…** (`Cmd+,`) on macOS,
+or **Settings…** in the tray menu.
+
+## The two roles
+
+**This PC keeps the notes.** The notes live in the folder on this PC, and the
+SpaceLink window opens them straight away. This is the right choice for a
+single PC, and for the one PC in a group that shares. Only this role can turn on
+**Share with other PCs**.
+
+**This PC uses another PC's notes.** Another PC keeps the notes and shares
+them; this one connects to it over the network. The settings window shows the
+three steps under *Connecting to the PC that keeps the notes*. SpaceLink still
+asks for a folder on this PC, but the notes you read and write in this role are
+the sharing PC's.
+
+---
+
+## Connecting five or more PCs
+
+The same steps work for two PCs or twenty. Do them in this order.
+
+### On the PC that keeps the notes
+
+1. Install SpaceLink and start it.
+2. Choose the notes folder and **This PC keeps the notes**.
+3. Open settings and turn on **Share with other PCs**. The port is 4899 unless
+   you change it.
+4. On Windows, a firewall dialog appears now —
+   [allow Private networks only](#firewall-prompts).
+5. Settings now shows **Addresses other PCs can use** — one `http://<ip>:4899`
+   for each network this PC is on — and the **Access token**, each with a
+   **Copy** button.
+
+Pick the address for the network the other PCs are on: at home that is usually
+the one starting `192.168.` or `10.`. An address marked *Tailscale, works away
+from home* is for [outside the home](#outside-the-home-tailscale).
+
+### On each of the other PCs
+
+1. Install SpaceLink and start it.
+2. Choose **This PC uses another PC's notes**, and click **Start SpaceLink**.
+3. In the SpaceLink window, click the vault name in the bottom-left corner of
+   the status bar. The vault picker opens (on a fresh PC it may already be
+   open).
+4. Choose **Connect to a server**.
+5. Under **Server address**, paste the address from the sharing PC — for
+   example `http://192.168.1.20:4899`.
+6. Choose **Access token**, paste the token, and click **Connect**.
+
+SpaceLink remembers the connection, so this is needed once per PC. From then on
+each PC opens straight into the shared notes, and a change made on one appears
+on the others within moments.
+
+Carry the address and the token from PC to PC however suits you — a password
+manager, or typed in from the sharing PC's screen. Treat the token like a
+password: anyone who has it, and can reach the sharing PC, can read and change
+every note.
+
+The desktop app shares with the access token only. Email-and-password accounts
+belong to the command-line server; if you want those, run that instead
+([SERVER.md](SERVER.md#accounts-one-login-every-device)) and connect the desktop
+apps to it with the same **Connect to a server** steps.
+
+### Firewall prompts
+
+Turning on sharing makes SpaceLink listen for other PCs, and each system asks
+about that once.
+
+- **Windows.** *Windows Defender Firewall has blocked some features of this
+  app.* Tick **Private networks** only, leave **Public networks** unticked, and
+  click **Allow access**. Private means your home or office network; Public
+  means cafés, hotels and airports, where nobody else should reach your notes.
+  Check that Windows calls your home network Private: **Settings → Network &
+  internet → Wi-Fi** (or **Ethernet**) → your network → **Network profile type
+  → Private network**. If you clicked Cancel, fix it in **Windows Security →
+  Firewall & network protection → Allow an app through firewall → Change
+  settings**, and tick **Private** for SpaceLink.
+- **macOS.** *Do you want the application "SpaceLink" to accept incoming network
+  connections?* Click **Allow**. Because the app is ad-hoc signed, macOS may ask
+  again after an update.
+- **Linux.** Most desktops let the connection through. If you run `ufw` or
+  `firewalld`, open the share port to your home network only, for example
+  `sudo ufw allow from 192.168.1.0/24 to any port 4899 proto tcp`.
+
+Only the sharing PC is asked. The PCs that connect to it make outgoing
+connections, which no firewall asks about (macOS's
+[Local Network](#macos) question is a different thing).
+
+### Outside the home: Tailscale
+
+The addresses above work on the same network. To reach the notes from anywhere
+else — a laptop at work, a PC at a relative's — use
+[Tailscale](https://tailscale.com), a private network between your own devices.
+
+1. Install Tailscale on **every** PC, the sharing one included, and sign in to
+   the same account on each.
+2. On the sharing PC, open SpaceLink settings. With Tailscale running, the list
+   of addresses gains one starting `http://100.`, marked *Tailscale, works away
+   from home*.
+3. On the other PCs, connect to that address (**Connect to a server**, as
+   above). It works at home and away, so it can be the only address they use.
+
+The address says `http://`, but traffic between devices on your tailnet is
+encrypted by Tailscale end to end, and only devices signed in to your tailnet
+can reach it — so the token is a second lock rather than the only one.
+
+**Or give it an HTTPS name.** As [SERVER.md](SERVER.md#tailscale-recommended)
+does for the command-line server, `tailscale serve` puts a
+`https://<machine>.<tailnet>.ts.net` address in front of the share port, on your
+tailnet only. On the sharing PC, with sharing on:
+
+```bash
+tailscale serve --bg 4899            # the share port from SpaceLink settings
+tailscale serve status               # prints the https://….ts.net address
+```
+
+Connect the other PCs to that address. It needs MagicDNS and HTTPS certificates
+turned on for your tailnet in the Tailscale admin console. It keeps working only
+while sharing is on, because it forwards to the share port.
+
+### Never forward the port to the internet
+
+**Do not forward port 4899, or any port, from your router to SpaceLink, and do
+not put it on the internet any other way.** The settings window says the same.
+
+- **It is plain HTTP.** Every request carries the token and the notes in the
+  clear. Anyone on the path — the Wi-Fi of the café you connect from, any network
+  in between — can read both, and with the token they can change or delete every
+  note.
+- **The token is the only lock.** On a forwarded port, there is nothing in
+  front of it: no network that only your devices are on.
+- **Open ports are found within minutes.** Machines scan the whole internet all
+  day. A forwarded port puts SpaceLink in front of all of them, so any bug
+  anywhere in it becomes everybody's to find.
+
+Tailscale gives you the same reach — every PC, from anywhere — with none of
+that, and it is no harder to set up.
+
+---
+
+## What happens when…
+
+### Two PCs edit the same note
+
+Nothing is merged and nothing is thrown away. Every save carries the version the
+PC was editing; if the note changed on another PC in the meantime, the sharing
+PC refuses the save, and the PC that was refused writes its version beside the
+note instead:
+
+```
+Ideas/Plan.md
+Ideas/Plan (conflict 2026-08-30 14-05-11 3f9a).md
+```
+
+The date and time are that PC's clock when the copy was made, and the four
+characters after them belong to the window that made it, so two PCs refused in
+the same second never pick the same name. SpaceLink says when this happens. If
+you kept typing while the save was being refused, that text goes into the copy
+too, and the tab moves to the copy, so you carry on in your own version. Open
+both, decide, and delete the copy. [SERVER.md](SERVER.md#when-two-devices-edit-the-same-note)
+has the details.
+
+Different notes edited on different PCs never conflict, and neither does the
+same note edited at different times.
+
+### A PC is offline
+
+A PC that loses the network — asleep, on a train, Wi-Fi down — catches up by
+itself when it is back: everything that changed meanwhile arrives without a
+reload. A save it tries while it cannot reach the sharing PC fails with a
+message, and the note stays marked **Unsaved changes** in the status bar with
+your text still in the editor. Once it is back on the network, press `Ctrl+S`
+(`Cmd+S`) to save it. Do not close or reload SpaceLink while a note says
+*Unsaved changes*.
+
+If another PC changed the same note while this one was offline, that save
+becomes a conflict copy, as above.
+
+### The sharing PC is off
+
+The notes are on the sharing PC, so while it is off, asleep or not sharing, the
+other PCs cannot open or save them. A PC that starts SpaceLink then says *Could
+not reach your sync server. Your pairing is kept — reload once it is back.* When
+the sharing PC is back, click the vault name in the status bar and choose
+**Reconnect to …**, or quit SpaceLink and start it again. Nothing has to be set
+up again.
+
+So keep the sharing PC awake while the others need it:
+
+- **Windows:** Settings → System → Power & battery → set the sleep time, when
+  plugged in, to **Never**.
+- **macOS:** System Settings → Energy (on a laptop: Battery → Options) → turn on
+  **Prevent automatic sleeping when the display is off** (on power adapter).
+- **Linux (GNOME):** Settings → Power → turn off **Automatic Suspend** (when
+  plugged in).
+
+The screen may still turn off; only sleep stops the sharing.
+
+Two settings help a PC that is always the one sharing:
+
+- **Start when I sign in** (settings → *Starting*). With sharing on, SpaceLink
+  then starts in the tray with no window, and the other PCs can connect as soon
+  as you have signed in.
+- **Closing the window.** While sharing is on and there is a tray, closing the
+  SpaceLink window keeps the app running in the tray, so the other PCs stay
+  connected. Quit from the tray menu (or **File → Quit**, `Ctrl+Q`; on macOS
+  **SpaceLink → Quit SpaceLink**, `Cmd+Q`). Without sharing, or without a tray,
+  closing the window quits.
+
+Quitting stops sharing first; the other PCs then see the sharing PC as off.
+
+---
+
+## How many PCs
+
+There is no fixed limit. Each connected PC holds one open connection for live
+changes, which costs the sharing PC very little; tens of PCs are fine.
+
+What does take time is *opening* the vault: every PC that opens SpaceLink
+downloads every note once, and the sharing PC does that work for each of them.
+Measured on one machine with a 2,000-note vault, all PCs opening at the same
+moment:
+
+| PCs opening at once | Time until every PC is open (warm) | (cold) |
+| --- | --- | --- |
+| 5 | about 1.9 s | about 2.8 s |
+| 50 | about 18 s | about 28 s |
+| 100 | about 36 s | about 55 s |
+
+*Warm* and *cold* are with the sharing PC's caches already full and still
+empty. The time grows in step with the number of PCs because opening is limited by
+the sharing PC's processor, not by the network. Once open, a PC only exchanges
+the notes that change.
+
+These numbers were measured on the Node server (`npm run server`). The desktop
+app runs the Rust port of that server, which passes the same test suite and is
+expected to be no slower, but it has not been measured the same way.
+
+In practice: five PCs opening together wait about two seconds, and a hundred
+all starting SpaceLink in the same minute wait up to about a minute. Spread over
+a morning, nobody waits.
+
+---
+
+## Backups
+
+The notes are plain Markdown files in the notes folder on the sharing PC.
+**Back up that folder** — with File History on Windows, Time Machine on a Mac,
+Déjà Dup or `rsync` on Linux, `git`, or any sync service you already use.
+Conflict copies and pasted images are files in the same folder, so they are
+backed up with it. The other PCs hold no notes of their own and need no backup.
+
+The app's own settings live in `settings.json` in its config folder:
+
+| System | Folder |
+| --- | --- |
+| Windows | `%APPDATA%\md.spacelink.desktop\` |
+| macOS | `~/Library/Application Support/md.spacelink.desktop/` |
+| Linux | `~/.config/md.spacelink.desktop/` |
+
+It holds the notes folder's path, the role, the ports, whether sharing and
+start-at-sign-in are on, and the access token. Losing it loses no notes: the app
+starts with the welcome window and a new token, and the other PCs need that new
+token once.
+
+---
+
+## Building it yourself
+
+You need:
+
+- **Node.js** 20 or newer, and **Rust** 1.94 or newer (through
+  [rustup](https://rustup.rs)).
+- **Windows:** the Microsoft C++ Build Tools with *Desktop development with
+  C++*, and WebView2 (already on Windows 10 and 11). The MSI needs the VBSCRIPT
+  optional feature, which most Windows installations have; if the build fails
+  with `failed to run light.exe`, turn it on under Settings → Apps → Optional
+  features → More Windows features.
+- **macOS:** Xcode, or just its command line tools (`xcode-select --install`).
+- **Debian / Ubuntu:**
+  ```bash
+  sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+    libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+  ```
+- **Fedora:**
+  ```bash
+  sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file \
+    libappindicator-gtk3-devel librsvg2-devel libxdo-devel patchelf
+  sudo dnf group install "c-development"
+  ```
+  (`patchelf` is for the AppImage; Tauri also downloads its AppImage tools the
+  first time it builds one.)
+
+Then, from the repository:
+
+```bash
+npm ci
+npm run desktop:build
+```
+
+That builds the web app (`npm run build`), then the app, then every installer
+for the system you are on, into `target/release/bundle/`:
+
+| On | You get |
+| --- | --- |
+| Windows | `nsis/…-setup.exe`, `msi/….msi` |
+| macOS | `macos/SpaceLink.app`, `dmg/….dmg` |
+| Linux | `deb/….deb`, `rpm/….rpm`, `appimage/….AppImage` |
+
+One kind only: `npx tauri build --bundles deb`. A universal Mac build:
+`rustup target add aarch64-apple-darwin x86_64-apple-darwin`, then
+`npx tauri build --target universal-apple-darwin`; it lands in
+`target/universal-apple-darwin/release/bundle/`.
+
+`npm run desktop:dev` runs a debug build without making installers, and
+`cargo test -p spacelink-desktop` runs the app's tests.
+[src-tauri/README.md](../src-tauri/README.md) explains how the app is put
+together and why its settings are what they are.
+
+---
+
+## If something is wrong
+
+### "Port 4899 is already in use by another program on this PC"
+
+Settings says this when sharing cannot start because something else listens on
+the share port — often a SpaceLink server started from the command line, or a
+second copy of the app under another user. Close that program, or type another
+port in **Port** next to *Share with other PCs* (any number from 1024 to 49151
+that nothing else uses), and give the other PCs the new address.
+
+SpaceLink also has a port of its own inside the PC (4898 at first). If that one
+is taken when it starts, it quietly picks another and keeps it. A PC that uses
+another PC's notes then asks you to **Connect to a server** once more, because
+what the window remembers belongs to the old port. Paste the address and token
+again.
+
+### "That token was not accepted"
+
+The token pasted on this PC is not the sharing PC's. Copy it again with the
+**Copy** button in the sharing PC's settings — a space or a line break picked
+up with the paste does not matter. If somebody clicked **Make a new token**, the
+old token stopped working on every PC, and each needs the new one.
+
+### A PC cannot reach the sharing PC
+
+- Is SpaceLink running on the sharing PC, with sharing on? Settings says *On.
+  Other PCs can connect to this one on port 4899.*
+- Are both PCs on the same network? Use an address from the sharing PC's list
+  that matches the other PC's network, or the Tailscale one.
+- Did the firewall dialog get a Cancel? See [Firewall prompts](#firewall-prompts).
+  On Windows, a network marked Public blocks it even when Private is allowed.
+- Is the sharing PC asleep? See [The sharing PC is off](#the-sharing-pc-is-off).
+- On a Mac that connects: is SpaceLink allowed under **Privacy & Security →
+  Local Network**?
+
+### No tray icon on GNOME
+
+Stock GNOME shows no tray icons. Install the *AppIndicator and KStatusNotifierItem
+Support* extension (on Fedora: `sudo dnf install gnome-shell-extension-appindicator`,
+then turn it on in the Extensions app, and sign out and back in). On some
+distributions the library behind it also has to be installed:
+`libayatana-appindicator3-1` on Debian and Ubuntu.
+
+Until then, mind one thing: **with sharing on, closing the window hides
+SpaceLink rather than quitting it**, even when GNOME shows no tray to bring it
+back from. It is still running and the other PCs are still connected. Start
+SpaceLink again (from the app grid, or run the AppImage again): a second launch
+brings the running window back. To quit, use **File → Quit** (`Ctrl+Q`) in that
+window.
+
+### Settings say the settings file could not be read
+
+The file was damaged or written by something else. SpaceLink renamed it to
+`settings.json.broken-1` (or `-2`, …) beside the new one, started fresh, and
+says so in the welcome window. Choose the notes folder again. The token is new,
+so the other PCs need it once.
+
+### "Make a new token"
+
+Use it when a PC with SpaceLink on it is lost, sold or given away, or the token
+was sent somewhere it should not have gone. In the sharing PC's settings, click
+**Make a new token**, then click again on *Sign out every other PC and make a
+new token* within six seconds. (The button is there only while sharing is on.)
+The sharing PC restarts its server with the new token on the same port, its own
+window reloads with the new token, and every other PC is signed out at once. Give the new token to each PC you still use (**Connect to a
+server**, paste the new token).
+
+---
+
+## Panduan singkat (Bahasa Indonesia)
+
+SpaceLink adalah aplikasi catatan Markdown untuk Windows, macOS dan Linux.
+Server sinkronisasinya sudah ada di dalam aplikasi, jadi tidak perlu Node atau
+terminal. Satu PC menyimpan catatan dan membagikannya; PC lain menyambung ke PC
+itu. Catatan tetap berupa file `.md` biasa di satu folder.
+
+### Memasang
+
+- **Windows:** jalankan `…-setup.exe` (untuk PC sendiri) atau `….msi` (untuk
+  pemasangan lewat alat manajemen). Jika muncul *Windows protected your PC*,
+  klik **More info** lalu **Run anyway**.
+- **macOS:** buka `.dmg`, seret SpaceLink ke Applications. Pertama kali,
+  klik kanan SpaceLink → **Open**, atau buka **System Settings → Privacy &
+  Security** → **Open Anyway**. Jika macOS bertanya soal *Local Network*, pilih
+  **Allow**.
+- **Linux:** `sudo apt install ./SpaceLink_*_amd64.deb`,
+  `sudo dnf install ./SpaceLink-*.x86_64.rpm`, atau jalankan `.AppImage`
+  setelah `chmod +x`. Di GNOME, ikon tray baru muncul setelah ekstensi
+  *AppIndicator* dipasang.
+
+Saat pertama dibuka, pilih folder catatan (usulannya `Documents/SpaceLink`) dan
+peran PC ini, lalu klik **Start SpaceLink**. Pengaturan bisa dibuka lagi lewat
+**File → Settings…** (`Ctrl+,`, di Mac `Cmd+,`) atau menu tray.
+
+### Satu PC berbagi
+
+1. Pilih **This PC keeps the notes**.
+2. Di pengaturan, nyalakan **Share with other PCs** (port 4899).
+3. Di Windows akan muncul dialog firewall: centang **Private networks** saja,
+   lalu **Allow access**.
+4. Pengaturan menampilkan alamat (`http://192.168.x.x:4899`) dan **Access
+   token**, masing-masing dengan tombol **Copy**.
+
+Jaga PC ini tetap menyala dan tidak tidur (*sleep*) selama PC lain memakainya.
+Selama berbagi, menutup jendela tidak menghentikan SpaceLink; ia tetap jalan di
+tray. Keluar lewat menu tray → **Quit**.
+
+### PC lain menyambung
+
+1. Pilih **This PC uses another PC's notes**, lalu **Start SpaceLink**.
+2. Di jendela SpaceLink, klik nama vault di pojok kiri bawah, lalu pilih
+   **Connect to a server**.
+3. Tempel alamat dari PC yang berbagi di **Server address**, pilih **Access
+   token**, tempel token-nya, lalu klik **Connect**.
+
+Cukup sekali per PC; SpaceLink mengingat sambungannya. Cara ini sama untuk dua
+PC atau dua puluh PC. Jika dua PC mengubah catatan yang sama pada saat yang
+sama, tidak ada yang hilang: versi kedua disimpan sebagai salinan bernama
+`<catatan> (conflict YYYY-MM-DD HH-MM-SS xxxx).md`.
+
+### Dari luar rumah: Tailscale
+
+Pasang [Tailscale](https://tailscale.com) di **semua** PC dan masuk dengan akun
+yang sama. Di pengaturan PC yang berbagi akan muncul alamat `http://100.…`
+bertanda *Tailscale, works away from home*. Pakai alamat itu di PC lain; ia
+berfungsi di rumah maupun di luar. Untuk alamat HTTPS, jalankan
+`tailscale serve --bg 4899` di PC yang berbagi, lalu `tailscale serve status`
+untuk melihat alamat `https://….ts.net`.
+
+### Jangan buka port ke internet
+
+**Jangan pernah meneruskan (*port forward*) port 4899 di router, dan jangan
+membuka SpaceLink ke internet dengan cara lain.** Sambungannya HTTP biasa tanpa
+enkripsi: token dan isi catatan bisa dibaca siapa pun di jalur itu, dan dengan
+token orang bisa mengubah atau menghapus semua catatan. Tailscale memberi akses
+dari mana saja tanpa risiko itu.
+
+### Cadangan
+
+Catatan ada di folder catatan di PC yang berbagi. Cadangkan folder itu (File
+History, Time Machine, `rsync`, `git`, atau layanan sinkronisasi apa pun).
