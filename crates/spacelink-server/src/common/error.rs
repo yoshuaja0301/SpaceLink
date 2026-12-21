@@ -107,14 +107,31 @@ impl std::error::Error for AccountsError {}
 /// Why [`crate::start`] could not bring a server up: the vault folder could not
 /// be made, a TLS file could not be read or parsed, or the address could not be
 /// bound. The command line prints the message and exits 1 (cli.md §10.3).
+///
+/// `kind` keeps the system error's kind when there was one, so a caller can
+/// tell "that port is taken" (`AddrInUse`) from every other failure: the
+/// desktop app falls back to a port the system picks only then, because the
+/// web app's origin, and with it the reader's saved settings, includes the
+/// port. The command line ignores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartError {
     pub message: String,
+    pub kind: Option<io::ErrorKind>,
 }
 
 impl StartError {
     pub fn new(message: impl Into<String>) -> Self {
-        StartError { message: message.into() }
+        StartError { message: message.into(), kind: None }
+    }
+
+    /// A failure caused by `error`, explained by `message`.
+    pub fn io(message: impl Into<String>, error: &io::Error) -> Self {
+        StartError { message: message.into(), kind: Some(error.kind()) }
+    }
+
+    /// Whether the address could not be bound because something already listens there.
+    pub fn is_addr_in_use(&self) -> bool {
+        self.kind == Some(io::ErrorKind::AddrInUse)
     }
 }
 
@@ -128,7 +145,7 @@ impl std::error::Error for StartError {}
 
 impl From<io::Error> for StartError {
     fn from(error: io::Error) -> Self {
-        StartError::new(error.to_string())
+        StartError::io(error.to_string(), &error)
     }
 }
 

@@ -50,7 +50,7 @@ pub async fn start(config: ServerConfig) -> Result<RunningServer, StartError> {
         None => None,
     };
     let listener = http::bind(&config.host, config.port).await.map_err(|error| {
-        stop_watching(StartError::new(format!("could not listen on {}:{} ({error})", config.host, config.port)))
+        stop_watching(StartError::io(format!("could not listen on {}:{} ({error})", config.host, config.port), &error))
     })?;
     let local_addr = listener.local_addr()?;
     let serving = http::serve(listener, tls, Arc::clone(&state), state.shutdown.clone());
@@ -117,5 +117,49 @@ impl RunningServer {
         self.state.vaults.end_streams();
         let grace = Duration::from_millis(http::SHUTDOWN_GRACE_MS);
         let _ = tokio::time::timeout(grace, self.serving.closed()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(vault: &std::path::Path, port: u16) -> ServerConfig {
+        ServerConfig {
+            vault: vault.to_path_buf(),
+            token: "a-token-that-is-long-enough-for-the-test".into(),
+            accounts_file: None,
+            dist_dir: vault.join("no-dist"),
+            host: "127.0.0.1".into(),
+            port,
+            tls: None,
+            watch_mode: WatchMode::platform_default(),
+        }
+    }
+
+    /// The desktop app falls back to a port the system picks only when the
+    /// saved one is taken, so a taken port must be told apart from any other
+    /// failure to start.
+    #[tokio::test]
+    async fn a_taken_port_says_so() {
+        let vault = tempfile::tempdir().unwrap();
+        let first = start(config(vault.path(), 0)).await.unwrap();
+        let port = first.local_addr().port();
+        let error = match start(config(vault.path(), port)).await {
+            Ok(_) => panic!("two servers bound 127.0.0.1:{port}"),
+            Err(error) => error,
+        };
+        assert!(error.is_addr_in_use(), "{error:?}");
+        assert!(error.message.starts_with(&format!("could not listen on 127.0.0.1:{port} (")), "{}", error.message);
+        first.shutdown().await;
+    }
+
+    #[test]
+    fn other_start_errors_are_not_a_taken_port() {
+        assert!(!StartError::new("could not read the TLS key").is_addr_in_use());
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(!StartError::from(denied).is_addr_in_use());
+        let taken = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        assert!(StartError::from(taken).is_addr_in_use());
     }
 }
