@@ -152,8 +152,12 @@ where
 {
     // 1. No accounts: the body is not read.
     let Some(file) = state.accounts_file.as_deref() else {
+        // A body left unread ends the connection after this answer; an
+        // empty one does not.
+        if !body.is_end_stream() {
+            body_abandoned();
+        }
         drop(body);
-        body_abandoned();
         return Ok(send_error(404, "This server has no accounts. It is reached with an access token."));
     };
 

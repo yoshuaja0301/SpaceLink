@@ -21,6 +21,7 @@ mod api;
 mod auth;
 mod body;
 mod events;
+mod guard;
 mod headers;
 mod response;
 mod router;
@@ -53,6 +54,9 @@ pub const HEADER_TIMEOUT_MS: u64 = 60_000;
 /// closed (http.md §1: Node's `keepAliveTimeout`). Each keep-alive response says
 /// so in `keep-alive: timeout=5`, so clients stop reusing it in time.
 pub const KEEP_ALIVE_TIMEOUT_MS: u64 = 5_000;
+/// How long a client may take to send a whole request, head and body, before
+/// the answer is 408 (http.md §1: Node's `requestTimeout`).
+pub const REQUEST_TIMEOUT_MS: u64 = 300_000;
 /// The largest request head accepted; over it hyper answers 431, as Node does (http.md §1).
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 /// After a request body was refused part-way, how long the unread rest is read

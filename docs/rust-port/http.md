@@ -21,13 +21,48 @@ are part of the contract. **(f67b534)** marks behaviour that commit introduced o
 | TLS | Only when both `--tls-cert` and `--tls-key` are given. Both PEM files are read whole. | IX:1828-1831 |
 | Bind | `--host` (default `127.0.0.1`), `--port` (default `4899`; `0` lets the OS pick) | CF:141-142, IX:1835 |
 | Keep-alive | On (Node default). Node defaults worth matching: `keepAliveTimeout` 5 s, `headersTimeout` 60 s, `requestTimeout` 300 s (the time to receive the whole request; it does not limit a streamed response), max header size 16 KiB (over it: 431). | Node 22 |
-| `Expect: 100-continue` | Node answers `100 Continue` by itself. | Node |
+| `Expect: 100-continue` | Node answers `100 Continue` by itself, as soon as it has the head. The port's hyper sends it when the route starts reading the body, so a request refused without reading its body (401, 404, a login or note whose declared length is over the limit) gets its final answer with no `100` before it. RFC 9110 allows both, and a client waiting for `100` stops waiting at the final answer. Any other `Expect` on HTTP/1.1 is answered `417` with no CORS headers and an empty chunked body, before routing, by both. | Node |
+| `Host` | Required on HTTP/1.1: a request without it is answered `400` with `connection: close` and an empty chunked body, before routing, by both. | Node |
+| `requestTimeout` | The whole request, head and body, must arrive within 300 s of its start (`REQUEST_TIMEOUT_MS`), or the answer is `408` with `connection: close` and the connection closes. Node checks every 30 s, so its 408 comes up to 30 s late; the port's comes on time. Node's 408 is its raw `HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n`; the port's has `content-length: 0` and `date` as well. | Node |
 | Headers Node adds | `Date`; `Connection: keep-alive` and `Keep-Alive: timeout=5` on keep-alive responses; `Transfer-Encoding: chunked` on a response with no length. The port should send `Date` and keep-alive. `Keep-Alive: timeout=5` is optional; no client reads it. | Node |
 | HEAD | Not special-cased. The router sees method `HEAD`. Routes that match any method (static files, `/api/health`, OPTIONS) send their full headers, including `content-length`, and Node drops the body. API routes that require GET answer HEAD with the 404 JSON error (§6.13). | — |
 | Header names | Written lowercase, as below. Case does not matter on the wire. | — |
 
 No exception may escape a request. Every request goes through `handle` (IX:704-712), which
 catches everything (§2.3).
+
+### 1.1 Request heads, read as llhttp reads them
+
+hyper parses with httparse, which accepts heads Node's llhttp refuses. A proxy in front that
+reads such a head one way while the server reads it another is how a request gets past the
+proxy, so the port puts `http/guard.rs` between the socket and hyper. It holds each head until
+its empty line, judges it, and follows the body's framing to the next head.
+
+- **Refused with Node's own bytes**, `HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n`,
+  then the connection closes: a method that is not in `http.METHODS` (so lower case too); a
+  line ending in a bare LF or a CR not followed by LF; a folded header line; a header with no
+  colon, or a name with a byte that is not a token byte (a space before the colon); a target
+  byte outside 0x21-0x7E; a version other than 1.0, 1.1, 0.9 and 2.0, or a space after it;
+  `content-length` together with `transfer-encoding`; two `content-length` headers, even equal;
+  a length that is not all digits; a `transfer-encoding` whose last coding is not `chunked`.
+- **CONNECT** gets no answer: the connection closes, as Node closes it with no `connect`
+  listener.
+- **Taken, as llhttp takes them**: runs of spaces in the request line; `"`, `<`, `>` and the
+  backtick in the target (handed to hyper percent-encoded, which the WHATWG parse every route
+  goes through does to them anyway); HTTP/1.0, 0.9 and 2.0. hyper is told 1.1 for the older
+  versions, so the answer starts `HTTP/1.1` as Node's does, and the connection follows Node's
+  rule for them: closed after the answer, with `connection: close`, unless the client sent
+  `connection: keep-alive`. A response of unknown length (the change stream, the bundle) goes
+  to such a client chunked, where Node would end it by closing; no client of this server speaks
+  1.0.
+- **A refused head after good ones** is answered once hyper has answered what came before it.
+  Node parses ahead, so when the refused head arrives in the same packet as a request still
+  being answered, Node may send its 400 instead of that answer. Nothing after the refusal is
+  answered by either.
+- **A chunked body that breaks its framing** (a bare LF after a size, a missing CRLF after the
+  data) fails the route's read, and Node's 400 is written before the connection closes.
+- **A head over 16 KiB** is left to hyper, which answers 431 with `content-length: 0` and
+  `date` where Node's answer is the bare status line and `Connection: close`.
 
 ---
 
@@ -656,12 +691,15 @@ Query parameters read: `path` (file routes) and `token` (`/api/events` only).
 ## 13. Node quirks the port reproduces
 
 1. **The rename body error swallows the 413.** An oversized `POST /api/rename` body answers
-   `400` ‹The request body is not valid JSON.›, with no `connection: close` (IX:945-949). A
-   body-stream error answers the same. Reproduce the status, body and headers. On the
-   transport, the port still must not parse the unread rest of the body as a new request:
-   close the connection after this response, without adding the header. (hyper closes a
-   connection whose request body was not read to the end; check that this holds for the
-   version pinned.)
+   `400` ‹The request body is not valid JSON.› (IX:945-949). A body-stream error answers the
+   same. Reproduce the status and body. Node then reads the rest of the body and throws it
+   away (`req._dump()` when the response finishes), so it says `connection: keep-alive` and
+   keeps the connection. The port will not read an unbounded body only to discard it: hyper
+   closes a connection whose request body was not read to the end, and the port says
+   `connection: close` on that answer, so a client does not send its next request into a
+   closing connection. The black-box test accepts either, as long as the header tells the
+   truth. The same holds for any answer that leaves a body unread (a sign-in to a server with
+   no accounts, a 408).
 2. **Three log formats** (§2.3). `handle` logs `request.url` with its query string; handleApi
    and handleAuth log the normalised pathname. A test that greps stderr must expect the right
    one.

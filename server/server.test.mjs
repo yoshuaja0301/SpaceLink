@@ -18,6 +18,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { connect } from 'node:net'
 import { chmod, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -4151,5 +4152,157 @@ describe('ordinary mistakes are answered as mistakes', () => {
       for (const answer of answers) expect([200, 400, 409], `${name}: ${answer.status}`).toContain(answer.status)
       await rm(join(vault, name), { recursive: true, force: true })
     }
+  })
+})
+
+/**
+ * Sends `bytes` on a fresh connection and collects what comes back, until the
+ * server closes the connection or `wait` milliseconds pass.
+ *
+ * @param {string | Buffer} bytes
+ * @param {number} [wait]
+ * @returns {Promise<{ text: string, closed: boolean }>}
+ */
+function exchange(bytes, wait = 1500) {
+  const { hostname, port } = new URL(base)
+  return new Promise((resolve) => {
+    const socket = connect(Number(port), hostname, () => socket.write(bytes))
+    let text = ''
+    let done = false
+    const finish = (closed) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      socket.destroy()
+      resolve({ text, closed })
+    }
+    const timer = setTimeout(() => finish(false), wait)
+    socket.on('data', (chunk) => (text += chunk.toString('latin1')))
+    socket.on('close', () => finish(true))
+    socket.on('error', () => {})
+  })
+}
+
+describe('requests as Node\'s own parser reads them', { timeout: 30_000 }, () => {
+  const refused = 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'
+
+  it('refuses a head llhttp refuses with Node\'s own 400, and closes', async () => {
+    // A server that reads such a head differently from a proxy in front of
+    // it is how requests get past the proxy, so these are refused outright.
+    for (const head of [
+      'FOO /api/health HTTP/1.1\r\nHost: a\r\n\r\n',
+      'get /api/health HTTP/1.1\r\nHost: a\r\n\r\n',
+      'GET /api/health HTTP/1.1\nHost: a\n\n',
+      'GET /api/health HTTP/1.1\r\nHost: a\rX: b\r\n\r\n',
+      'GET /api/health HTTP/1.1\r\nHost: a\r\nX: a\r\n b\r\n\r\n',
+      'GET /api/health HTTP/1.1\r\nHost : a\r\n\r\n',
+      'GET /api/health HTTP/1.1\r\nHost: a\r\nNo colon\r\n\r\n',
+      'GET /api/health HTTP/1.2\r\nHost: a\r\n\r\n',
+      'GET /api/health HTTP/1.1 \r\nHost: a\r\n\r\n',
+      'GET /api/health\u00e9 HTTP/1.1\r\nHost: a\r\n\r\n',
+      'POST /api/rename HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
+      'POST /api/rename HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}',
+      'POST /api/rename HTTP/1.1\r\nHost: a\r\nContent-Length: +2\r\n\r\n{}',
+      'POST /api/rename HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n',
+    ]) {
+      const { text, closed } = await exchange(Buffer.from(head, 'latin1'))
+      expect({ head, text, closed }).toEqual({ head, text: refused, closed: true })
+    }
+  })
+
+  it('answers what came before a refused head, then refuses it', async () => {
+    const { text, closed } = await exchange(
+      'GET /api/health HTTP/1.1\r\nHost: a\r\n\r\nPUT /x HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\nFOO / \n\r\nget /api/health HTTP/1.1\r\nHost: a\r\n\r\n',
+    )
+    expect(text.startsWith('HTTP/1.1 200 OK\r\n')).toBe(true)
+    // The body of the PUT is a body, however it looks; the head after it is
+    // not. (Node may refuse before it has answered the PUT, having parsed
+    // ahead; either way nothing after the refusal is answered.)
+    expect(text.endsWith(refused)).toBe(true)
+    expect(text.split(refused).length).toBe(2)
+    expect(closed).toBe(true)
+  })
+
+  it('closes on a CONNECT without a word', async () => {
+    expect(await exchange('CONNECT a:443 HTTP/1.1\r\nHost: a\r\n\r\n')).toEqual({ text: '', closed: true })
+  })
+
+  it('takes the spacing and target bytes llhttp takes', async () => {
+    for (const head of [
+      'GET  /api/health HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n',
+      'GET /api/health  HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n',
+      'GET /api/health?a=<b>`c"d HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n',
+    ]) {
+      const { text } = await exchange(head)
+      expect({ head, status: text.slice(0, 15) }).toEqual({ head, status: 'HTTP/1.1 200 OK' })
+    }
+  })
+
+  it('answers an HTTP/1.0 request as HTTP/1.1, and closes unless asked not to', async () => {
+    const plain = await exchange('GET /api/health HTTP/1.0\r\n\r\n')
+    expect(plain.text.startsWith('HTTP/1.1 200 OK\r\n')).toBe(true)
+    expect(plain.text.toLowerCase()).toContain('\r\nconnection: close\r\n')
+    expect(plain.closed).toBe(true)
+
+    const kept = await exchange('GET /api/health HTTP/1.0\r\nConnection: keep-alive\r\n\r\n', 800)
+    expect(kept.text.startsWith('HTTP/1.1 200 OK\r\n')).toBe(true)
+    expect(kept.text.toLowerCase()).toContain('\r\nconnection: keep-alive\r\n')
+    expect(kept.closed).toBe(false)
+  })
+
+  it('refuses an HTTP/1.1 request with no Host, and an Expect it cannot meet', async () => {
+    const hostless = await exchange('GET /api/health HTTP/1.1\r\n\r\n')
+    expect(hostless.text.startsWith('HTTP/1.1 400 Bad Request\r\n')).toBe(true)
+    expect(hostless.text.toLowerCase()).toContain('\r\nconnection: close\r\n')
+    expect(hostless.closed).toBe(true)
+
+    const expecting = await exchange('GET /api/health HTTP/1.1\r\nHost: a\r\nExpect: something\r\n\r\n', 800)
+    expect(expecting.text.startsWith('HTTP/1.1 417 Expectation Failed\r\n')).toBe(true)
+    expect(expecting.text).not.toContain('"ok"')
+    expect(expecting.closed).toBe(false)
+  })
+
+  it('says truthfully whether the connection stays open after a rename body too large to read', async () => {
+    // Node reads the rest of the body and throws it away, so it keeps the
+    // connection; a server that will not read 32 MiB of junk closes it. Either
+    // way the answer has to say which.
+    const size = 32 * 1024 * 1024 + 1
+    const { hostname, port } = new URL(base)
+    const socket = connect(Number(port), hostname)
+    let text = ''
+    let closed = false
+    socket.on('data', (chunk) => (text += chunk.toString('latin1')))
+    socket.on('close', () => (closed = true))
+    socket.on('error', () => {})
+    socket.write(
+      `POST /api/rename HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Length: ${size}\r\n\r\n`,
+    )
+    const piece = Buffer.alloc(1024 * 1024, 0x20)
+    for (let sent = 0; sent < size; sent += piece.length) {
+      if (!socket.write(sent + piece.length > size ? piece.subarray(0, size - sent) : piece)) {
+        await new Promise((resolve) => socket.once('drain', resolve).once('close', resolve))
+      }
+      if (closed) break
+    }
+    for (let waited = 0; !text.includes('\r\n\r\n') && waited < 5000; waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(text.startsWith('HTTP/1.1 400 Bad Request\r\n')).toBe(true)
+    const keepsOpen = /\r\nconnection: keep-alive\r\n/i.test(text)
+    expect(keepsOpen || /\r\nconnection: close\r\n/i.test(text)).toBe(true)
+    if (keepsOpen) {
+      text = ''
+      socket.write('GET /api/health HTTP/1.1\r\nHost: a\r\n\r\n')
+      for (let waited = 0; !text.includes('"ok"') && waited < 5000; waited += 50) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      expect(text.startsWith('HTTP/1.1 200 OK\r\n')).toBe(true)
+    } else {
+      for (let waited = 0; !closed && waited < 5000; waited += 50) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      expect(closed).toBe(true)
+    }
+    socket.destroy()
   })
 })

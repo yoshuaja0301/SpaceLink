@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
-use hyper::header::{CONNECTION, HeaderValue};
+use hyper::header::{CONNECTION, EXPECT, HOST, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, Version};
@@ -38,7 +38,9 @@ use tokio_rustls::rustls;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use super::{DRAIN_MS, HEADER_TIMEOUT_MS, KEEP_ALIVE_TIMEOUT_MS, MAX_HEADER_BYTES, ResponseBody};
+use super::body::Timed;
+use super::guard::{BAD_REQUEST, Guarded, Report, Verdict};
+use super::{DRAIN_MS, HEADER_TIMEOUT_MS, KEEP_ALIVE_TIMEOUT_MS, MAX_HEADER_BYTES, REQUEST_TIMEOUT_MS, ResponseBody};
 use crate::common::{ServerState, StartError, TlsFiles};
 
 /// Node's listen backlog.
@@ -219,26 +221,55 @@ where
 {
     let hints = ConnectionHints { abandoned: Arc::new(AtomicBool::new(false)), stop: cancel.clone() };
     let idle = Arc::new(IdleWatch::new());
+    let report = Arc::new(Report::default());
     let service = {
         let hints = hints.clone();
         let idle = Arc::clone(&idle);
         let cancel = cancel.clone();
+        let report = Arc::clone(&report);
         service_fn(move |mut request: Request<Incoming>| -> ServiceFuture {
             request.extensions_mut().insert(hints.clone());
             let state = Arc::clone(&state);
             let busy = IdleWatch::busy(&idle);
-            let keep_alive = wants_keep_alive(&request);
+            let legacy = report.next_is_legacy();
+            let keep_alive = wants_keep_alive(&request, legacy);
+            let early = refused_early(&request, legacy);
+            // Node's `requestTimeout`: the whole request must have arrived
+            // within 300 s of its start, or the answer is 408.
+            let expired = Arc::new(AtomicBool::new(false));
+            let deadline = Instant::now() + Duration::from_millis(REQUEST_TIMEOUT_MS);
+            let request = request.map(|body| Timed::new(body, deadline, Arc::clone(&expired)));
             let cancel = cancel.clone();
+            let hints = hints.clone();
             Box::pin(async move {
-                let mut response = super::handle(&state, request, Some(peer)).await;
-                // Node's own headers on a response that leaves the connection
-                // open, unless the response chose its connection header itself
-                // (the change stream, a 413) or the server is stopping, when
-                // hyper says close instead.
-                if keep_alive && !cancel.is_cancelled() && !response.headers().contains_key(CONNECTION) {
+                let mut response = match early {
+                    Some(response) => response,
+                    None => super::handle(&state, request, Some(peer)).await,
+                };
+                if expired.load(Ordering::Relaxed) {
+                    hints.body_abandoned();
+                    response = bare(408, true);
+                }
+                if hints.abandoned.load(Ordering::Relaxed) {
+                    // The unread rest of the body means this connection ends
+                    // after the response, so the response says so.
+                    let headers = response.headers_mut();
+                    headers.insert(CONNECTION, HeaderValue::from_static("close"));
+                    headers.remove("keep-alive");
+                } else if response.headers().contains_key(CONNECTION) {
+                    // The response chose its connection header itself (the
+                    // change stream, a 413).
+                } else if keep_alive && !cancel.is_cancelled() {
+                    // Node's own headers on a response that leaves the
+                    // connection open. When the server is stopping hyper says
+                    // close instead.
                     let headers = response.headers_mut();
                     headers.insert(CONNECTION, HeaderValue::from_static("keep-alive"));
                     headers.insert("keep-alive", HeaderValue::from_static(KEEP_ALIVE_HEADER));
+                } else if legacy {
+                    // hyper was told 1.1 (see guard.rs), so it would keep the
+                    // connection open; Node closes it, and says so.
+                    response.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
                 }
                 // The connection counts as busy until hyper has written the
                 // whole body and dropped it, which for a change stream is when
@@ -258,8 +289,11 @@ where
         .timer(TokioTimer::new())
         .keep_alive(true)
         .header_read_timeout(Duration::from_millis(HEADER_TIMEOUT_MS))
-        .max_header_size(MAX_HEADER_BYTES);
-    let stream = Watched { inner: stream, idle: Arc::clone(&idle) };
+        .max_header_size(MAX_HEADER_BYTES)
+        // Node has no count limit of its own within the 16 KiB; hyper's
+        // default of 100 would answer 431 to a head Node takes.
+        .max_headers(MAX_HEADER_BYTES / 4);
+    let stream = Watched { inner: Guarded::new(stream, Arc::clone(&report)), idle: Arc::clone(&idle) };
     let mut connection = builder.serve_connection(TokioIo::new(stream), service);
 
     let mut stopping = false;
@@ -267,6 +301,12 @@ where
         let wake = idle.next_check();
         tokio::select! {
             finished = poll_fn(|cx| connection.poll_without_shutdown(cx)) => break finished,
+            _ = report.refused.notified(), if !stopping => {
+                // A refused head: hyper finishes what came before it, then
+                // the connection answers for it below.
+                stopping = true;
+                Pin::new(&mut connection).graceful_shutdown();
+            }
             _ = cancel.cancelled(), if !stopping => {
                 // An idle keep-alive connection closes at once; one in the
                 // middle of a response finishes it first.
@@ -281,23 +321,80 @@ where
             }
         }
     };
+    let verdict = report.verdict();
+    let mut stream = connection.into_parts().io.into_inner().inner.inner;
+    let grace = Duration::from_millis(DRAIN_MS);
     if finished.is_err() {
         // The client reset, timed out or sent something unparseable; hyper
-        // has already answered what could be answered. Nothing to drain.
+        // has already answered what could be answered. Nothing to drain. A
+        // chunked body that broke its framing stopped hyper in the middle of
+        // the request, before any answer, and Node's 400 is still owed.
+        if verdict == Some(Verdict::BadRequest) {
+            let _ = tokio::time::timeout(grace, stream.write_all(BAD_REQUEST)).await;
+            let _ = tokio::time::timeout(grace, stream.shutdown()).await;
+        }
         return;
     }
-    let mut stream = connection.into_parts().io.into_inner().inner;
-    let drain = hints.abandoned.load(Ordering::Relaxed);
-    close_politely(&mut stream, drain).await;
+    match verdict {
+        Some(Verdict::HangUp) => {}
+        Some(Verdict::BadRequest) => {
+            if tokio::time::timeout(grace, stream.write_all(BAD_REQUEST)).await.is_ok() {
+                close_politely(&mut stream, true).await;
+            }
+        }
+        None => close_politely(&mut stream, hints.abandoned.load(Ordering::Relaxed)).await,
+    }
+}
+
+/// Node's checks on a request before any of the server's own code sees it,
+/// for HTTP/1.1 only: a `Host` header is required (400), and an `Expect`
+/// other than `100-continue` is refused (417). Neither answer carries CORS or
+/// a body; Node frames the empty body as chunked.
+fn refused_early<B>(request: &Request<B>, legacy: bool) -> Option<Response<ResponseBody>> {
+    if legacy {
+        return None;
+    }
+    if !request.headers().contains_key(HOST) {
+        return Some(bare(400, true));
+    }
+    let expect: Vec<String> =
+        request.headers().get_all(EXPECT).iter().map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()).collect();
+    if !expect.is_empty() && !asks_to_continue(&expect.join(", ")) {
+        return Some(bare(417, false));
+    }
+    None
+}
+
+/// Node's `/(?:^|\W)100-continue(?:$|\W)/i`.
+fn asks_to_continue(expect: &str) -> bool {
+    let lower = expect.to_ascii_lowercase();
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    lower.match_indices("100-continue").any(|(at, found)| {
+        let before = lower.as_bytes()[..at].last().is_none_or(|&byte| !word(byte));
+        let after = lower.as_bytes().get(at + found.len()).is_none_or(|&byte| !word(byte));
+        before && after
+    })
+}
+
+/// A response with nothing but a status (and `connection: close` when asked),
+/// its empty body of no stated length.
+fn bare(status: u16, close: bool) -> Response<ResponseBody> {
+    let mut response = Response::new(super::body::unsized_empty());
+    *response.status_mut() = hyper::StatusCode::from_u16(status).unwrap_or(hyper::StatusCode::BAD_REQUEST);
+    if close {
+        response.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
 }
 
 /// `keep-alive: timeout=<seconds>`, as Node writes it.
 const KEEP_ALIVE_HEADER: &str = "timeout=5";
 const _: () = assert!(KEEP_ALIVE_TIMEOUT_MS == 5_000, "KEEP_ALIVE_HEADER names the idle limit");
 
-/// Whether hyper will keep the connection open after answering `request`:
-/// HTTP/1.1 unless the client said close, HTTP/1.0 only if it asked to keep it.
-fn wants_keep_alive<B>(request: &Request<B>) -> bool {
+/// Whether the connection stays open after answering `request`: HTTP/1.1
+/// unless the client said close, an older version (which hyper was told is
+/// 1.1, see guard.rs) only if it asked to keep it.
+fn wants_keep_alive<B>(request: &Request<B>, legacy: bool) -> bool {
     let tokens = || {
         request
             .headers()
@@ -306,9 +403,11 @@ fn wants_keep_alive<B>(request: &Request<B>) -> bool {
             .flat_map(|value| value.to_str().unwrap_or("").split(','))
             .map(|token| token.trim().to_ascii_lowercase())
     };
+    let asked = || tokens().any(|token| token == "keep-alive") && !tokens().any(|token| token == "close");
     match request.version() {
+        Version::HTTP_11 if legacy => asked(),
         Version::HTTP_11 => !tokens().any(|token| token == "close"),
-        Version::HTTP_10 => tokens().any(|token| token == "keep-alive") && !tokens().any(|token| token == "close"),
+        Version::HTTP_10 => asked(),
         _ => false,
     }
 }
