@@ -6,6 +6,8 @@
   "description": "SpaceLink — a local-first, plain-text knowledge base in the browser. Obsidian-style vault, wiki-links, backlinks and graph view.",
   "scripts": {
     "build": "tsc -b && vite build",
+    "desktop:build": "tauri build",
+    "desktop:dev": "tauri dev",
     "dev": "vite",
     "e2e": "node e2e/run.mjs",
     "preview": "vite preview",
@@ -33,6 +35,7 @@
     "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^26.4.0",
     "@types/react": "^19.2.0",
