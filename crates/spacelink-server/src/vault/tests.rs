@@ -1,0 +1,1195 @@
+//! The vault store's own tests: the path tables, the If-Match matrix for PUT and
+//! DELETE, the hash cache, the link check, the same-content save, the bundle's
+//! fresh hashes and the lock table. Most of them are the in-process tests of
+//! `server/server.test.mjs` that the black-box suite cannot run against a
+//! program, ported to call the store directly.
+
+use super::*;
+use crate::common::util::EMPTY_SHA256;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tempfile::TempDir;
+
+/// A scratch vault with `Home.md` and `Ideas/Seed.md`, as the Node tests start.
+fn vault() -> (TempDir, VaultStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Notes");
+    fs::create_dir_all(root.join("Ideas")).unwrap();
+    fs::write(root.join("Home.md"), "# Home\n\nSee [[Ideas/Seed]].\n").unwrap();
+    fs::write(root.join("Ideas/Seed.md"), "# Seed\n").unwrap();
+    let store = VaultStore::new(root, None);
+    (dir, store)
+}
+
+/// Every `(path, hash)` a before-change hook was called with, in order.
+type Calls = Arc<Mutex<Vec<(String, String)>>>;
+
+/// A store whose before-change hook records every call.
+fn recorded(root: PathBuf) -> (VaultStore, Calls) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let hook: BeforeChange = {
+        let calls = Arc::clone(&calls);
+        Arc::new(move |path: &str, hash: &str| calls.lock().unwrap().push((path.to_string(), hash.to_string())))
+    };
+    (VaultStore::new(root, Some(hook)), calls)
+}
+
+fn on_disk(store: &VaultStore, rel: &str) -> String {
+    fs::read_to_string(store.root().join(rel)).unwrap()
+}
+
+fn hash(text: &str) -> String {
+    sha256_hex(text.as_bytes())
+}
+
+fn message(result: Result<impl std::fmt::Debug, VaultError>) -> (u16, String) {
+    let error = result.expect_err("expected a refusal");
+    (error.status(), error.message().to_string())
+}
+
+fn current_hash(result: Result<impl std::fmt::Debug, VaultError>) -> String {
+    match result {
+        Err(VaultError::Conflict { current_hash, .. }) => current_hash,
+        other => panic!("expected a conflict, got {other:?}"),
+    }
+}
+
+fn reads(store: &VaultStore) -> usize {
+    store.disk.hash_reads.load(Ordering::Relaxed)
+}
+
+fn remembered(store: &VaultStore, absolute: &Path) -> Option<Remembered> {
+    store.disk.hashes.lock().unwrap().get(absolute).cloned()
+}
+
+fn temp_files(folder: &Path) -> Vec<String> {
+    fs::read_dir(folder)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(TEMP_PREFIX))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Names and primitives
+
+#[test]
+fn a_vault_is_named_after_its_folder() {
+    assert_eq!(vault_name(Path::new("/home/me/Notes")), "Notes");
+    assert_eq!(vault_name(Path::new("/")), "vault");
+}
+
+#[test]
+fn entries_serialise_in_node_key_order() {
+    let entry = VaultEntry { path: "a.md".into(), size: 7, mtime: 1, hash: "h".into(), is_markdown: true };
+    assert_eq!(
+        serde_json::to_string(&entry).unwrap(),
+        r#"{"path":"a.md","size":7,"mtime":1,"hash":"h","isMarkdown":true}"#
+    );
+}
+
+#[test]
+fn mtimes_round_as_javascript_does() {
+    assert_eq!(Mtime { sec: 1, nsec: 499_999 }.millis(), 1000);
+    assert_eq!(Mtime { sec: 1, nsec: 500_000 }.millis(), 1001);
+    assert_eq!(Mtime { sec: 1_734_567_890, nsec: 123_456_789 }.millis(), 1_734_567_890_123);
+    // Before 1970: a negative second and a positive fraction. Math.round(-500.5) is -500.
+    assert_eq!(Mtime { sec: -1, nsec: 499_500_000 }.millis(), -500);
+    assert_eq!(Mtime { sec: -1, nsec: 0 }.millis(), -1000);
+}
+
+#[test]
+fn markdown_is_told_by_its_extension_alone() {
+    assert!(is_markdown_name("a.md"));
+    assert!(is_markdown_name("a.MD"));
+    assert!(is_markdown_name("Notes.Md"));
+    assert!(!is_markdown_name("a.markdown"));
+    assert!(!is_markdown_name("a.mdx"));
+    assert!(!is_markdown_name("a.md\n"));
+    assert!(!is_markdown_name("md"));
+    assert!(!is_markdown_name("語.txt"));
+}
+
+#[test]
+fn disk_refusals_become_sentences() {
+    let too_long = io::Error::from(io::ErrorKind::InvalidFilename);
+    assert_eq!(path_refusal(&too_long, "a.md"), Some(VaultError::Path(TOO_LONG.into())));
+    let folder = io::Error::from(io::ErrorKind::IsADirectory);
+    assert_eq!(path_refusal(&folder, "a.md"), Some(VaultError::Path("\"a.md\" is a folder, not a file.".into())));
+    let through_file = io::Error::from(io::ErrorKind::NotADirectory);
+    assert_eq!(
+        path_refusal(&through_file, "a/b.md"),
+        Some(VaultError::Path("\"a/b.md\" cannot be created: a file sits where one of its folders would be.".into()))
+    );
+    assert_eq!(path_refusal(&io::Error::from(io::ErrorKind::PermissionDenied), "a.md"), None);
+    #[cfg(unix)]
+    {
+        // ENAMETOOLONG as the system reports it, not only as a kind made up here.
+        let raw = io::Error::from_raw_os_error(if cfg!(target_os = "linux") { 36 } else { 63 });
+        assert!(is_too_long(&raw));
+    }
+}
+
+#[test]
+fn windows_names_that_mean_something_else() {
+    for refused in [
+        "Home.md:x",
+        "CON",
+        "con",
+        "nul.md",
+        "NUL.tar.gz",
+        "COM1",
+        "com9.md",
+        "LPT3",
+        "COM\u{00B9}",
+        "aux .md",
+        "Home.md.",
+        "Home.md ",
+        "a<b",
+        "a>b",
+        "a\"b",
+        "a|b",
+        "a?b",
+        "a*b",
+        "a\u{1}b",
+        "CONIN$",
+    ] {
+        assert!(windows_refuses(refused), "{refused:?} should be refused");
+    }
+    for allowed in
+        ["Home.md", "CONSOLE.md", "COM10", "COM0", "LPT", "nullable.md", "a.b.c", " leading.md", "Con tact.md"]
+    {
+        assert!(!windows_refuses(allowed), "{allowed:?} should be allowed");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// resolvePath (vault.md §2.1)
+
+#[test]
+fn paths_resolve_to_their_canonical_spelling() {
+    let store = VaultStore::new(PathBuf::from("/srv/Notes"), None);
+    let cases = [
+        ("Home.md", "Home.md"),
+        ("./Home.md", "Home.md"),
+        ("Ideas/../Home.md", "Home.md"),
+        ("notes/", "notes"),
+        ("a//b.md", "a/b.md"),
+        ("a\\b.md", "a/b.md"),
+        ("a\\\\/b.md", "a/b.md"),
+        (" a.md", " a.md"),
+        ("a.md ", "a.md "),
+        // U+0085 is not JavaScript whitespace, so it is a name.
+        ("\u{0085}", "\u{0085}"),
+        // Up and back into the vault by its own name is inside, as in Node.
+        ("../Notes/a.md", "a.md"),
+        ("Reading/Library/Dune.md", "Reading/Library/Dune.md"),
+        ("Work/Applications/Job offer.md", "Work/Applications/Job offer.md"),
+        ("Library.md", "Library.md"),
+        ("a..b.md", "a..b.md"),
+        ("café/Ünïcode 語.md", "café/Ünïcode 語.md"),
+    ];
+    for (input, relative) in cases {
+        let resolved = store.resolve_path(input).unwrap_or_else(|e| panic!("{input:?}: {e}"));
+        assert_eq!(resolved.relative, relative, "{input:?}");
+        let mut absolute = PathBuf::from("/srv/Notes");
+        for segment in relative.split('/') {
+            absolute.push(segment);
+        }
+        assert_eq!(resolved.absolute, absolute, "{input:?}");
+    }
+}
+
+#[test]
+fn paths_are_refused_with_the_sentence_for_the_first_failing_step() {
+    let store = VaultStore::new(PathBuf::from("/srv/Notes"), None);
+    let required = "A path is required.".to_string();
+    let cases: Vec<(&str, String)> = vec![
+        ("", required.clone()),
+        ("   ", required.clone()),
+        ("\t\n", required.clone()),
+        // U+FEFF and U+3000 are JavaScript whitespace.
+        ("\u{FEFF}", required.clone()),
+        ("\u{3000}", required.clone()),
+        (".", required.clone()),
+        ("a\0b.md", "That path is not valid.".into()),
+        // NUL is checked before the slash.
+        ("/a\0", "That path is not valid.".into()),
+        ("/etc/passwd", "\"/etc/passwd\" must be relative to the vault.".into()),
+        ("//etc/passwd", "\"//etc/passwd\" must be relative to the vault.".into()),
+        ("\\x", "\"\\x\" must be relative to the vault.".into()),
+        ("../outside.md", "\"../outside.md\" is outside the vault.".into()),
+        ("Ideas/../../outside.md", "\"Ideas/../../outside.md\" is outside the vault.".into()),
+        ("Ideas/./../../outside.md", "\"Ideas/./../../outside.md\" is outside the vault.".into()),
+        ("..", "\"..\" is outside the vault.".into()),
+        ("a/..", "\"a/..\" is outside the vault.".into()),
+        ("./", "\"./\" is outside the vault.".into()),
+        ("../Notes", "\"../Notes\" is outside the vault.".into()),
+        ("../Other/a.md", "\"../Other/a.md\" is outside the vault.".into()),
+        // A string test: a top-level name starting with `..` is outside, not hidden.
+        ("..foo.md", "\"..foo.md\" is outside the vault.".into()),
+        // Skipped names, at any depth, the leaf included.
+        (".obsidian/workspace.md", "\".obsidian/workspace.md\" is in a directory the vault does not sync.".into()),
+        ("node_modules/evil.md", "\"node_modules/evil.md\" is in a directory the vault does not sync.".into()),
+        ("x/node_modules", "\"x/node_modules\" is in a directory the vault does not sync.".into()),
+        ("a/.git/b.md", "\"a/.git/b.md\" is in a directory the vault does not sync.".into()),
+        ("x/.DS_Store", "\"x/.DS_Store\" is in a directory the vault does not sync.".into()),
+        (
+            "Music/Jazz.band/Setlist.md",
+            "\"Music/Jazz.band/Setlist.md\" is in a directory the vault does not sync.".into(),
+        ),
+        ("x.BAND", "\"x.BAND\" is in a directory the vault does not sync.".into()),
+        // Library and Applications only directly under the root.
+        ("Library/New.md", "\"Library/New.md\" is in a directory the vault does not sync.".into()),
+        ("Applications", "\"Applications\" is in a directory the vault does not sync.".into()),
+        ("./Library/x.md", "\"./Library/x.md\" is in a directory the vault does not sync.".into()),
+        // Hidden names, temp files included.
+        ("a/.hidden.md", "\"a/.hidden.md\" is hidden, and hidden files are not part of the vault.".into()),
+        (
+            ".spacelink-tmp-1234",
+            "\".spacelink-tmp-1234\" is hidden, and hidden files are not part of the vault.".into(),
+        ),
+        (".hidden/x.md", "\".hidden/x.md\" is hidden, and hidden files are not part of the vault.".into()),
+        // Below the top a leading `..` is only hidden.
+        ("Ideas/..foo.md", "\"Ideas/..foo.md\" is hidden, and hidden files are not part of the vault.".into()),
+        // The first failing segment decides.
+        (
+            ".hidden/node_modules/x.md",
+            "\".hidden/node_modules/x.md\" is hidden, and hidden files are not part of the vault.".into(),
+        ),
+        ("node_modules/.hidden", "\"node_modules/.hidden\" is in a directory the vault does not sync.".into()),
+    ];
+    for (input, expected) in cases {
+        let (status, text) = message(store.resolve_path(input));
+        assert_eq!(status, 400, "{input:?}");
+        assert_eq!(text, expected, "{input:?}");
+    }
+}
+
+#[test]
+fn a_vault_at_the_filesystem_root_still_has_an_inside() {
+    let store = VaultStore::new(PathBuf::from("/"), None);
+    assert_eq!(store.resolve_path("a/b.md").unwrap().absolute, PathBuf::from("/a/b.md"));
+    assert_eq!(message(store.resolve_path("..")).1, "\"..\" is outside the vault.");
+    assert_eq!(message(store.resolve_path("../..")).1, "\"../..\" is outside the vault.");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_drive_paths_are_outside() {
+    let store = VaultStore::new(PathBuf::from("C:\\Users\\me\\Notes"), None);
+    assert_eq!(message(store.resolve_path("C:/x.md")).1, "\"C:/x.md\" is outside the vault.");
+    assert_eq!(message(store.resolve_path("C:x.md")).1, "\"C:x.md\" is outside the vault.");
+    assert_eq!(message(store.resolve_path("a/Home.md:x")).1, "That path is not valid.");
+    assert_eq!(message(store.resolve_path("nul.md")).1, "That path is not valid.");
+}
+
+// ---------------------------------------------------------------------------
+// resolveOnDisk and realRootPath (vault.md §2.2, §2.4)
+
+#[tokio::test]
+async fn resolving_on_disk_accepts_paths_that_do_not_exist_yet() {
+    let (_dir, store) = vault();
+    assert_eq!(store.resolve_on_disk("Home.md").await.unwrap().relative, "Home.md");
+    assert_eq!(store.resolve_on_disk("New/Deep/Note.md").await.unwrap().relative, "New/Deep/Note.md");
+    // Through a file: judged by the file, which is canonical.
+    assert_eq!(store.resolve_on_disk("Home.md/inside.md").await.unwrap().relative, "Home.md/inside.md");
+    // Validation comes before the disk.
+    assert_eq!(message(store.resolve_on_disk("../x.md").await).0, 400);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_inside_the_vault_is_never_followed() {
+    use std::os::unix::fs::symlink;
+    let (dir, store) = vault();
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret.md"), "top secret\n").unwrap();
+    symlink(&outside, store.root().join("link")).unwrap();
+    symlink(store.root().join("Ideas"), store.root().join("Alias")).unwrap();
+    symlink(store.root().join("Home.md"), store.root().join("Leaf.md")).unwrap();
+    symlink(store.root().join("Loop"), store.root().join("Loop")).unwrap();
+
+    for input in ["link/secret.md", "link/planted.md", "link", "Alias/Seed.md", "Leaf.md", "Loop/x.md"] {
+        let (status, text) = message(store.resolve_on_disk(input).await);
+        assert_eq!(status, 400, "{input}");
+        assert_eq!(text, format!("\"{input}\" goes through a link, and the vault does not follow links."));
+        assert!(!text.contains(&path_text(&outside)));
+    }
+    // `link/../x.md` is judged as `x.md`, lexically.
+    assert_eq!(store.resolve_on_disk("link/../Home.md").await.unwrap().relative, "Home.md");
+
+    // Nothing was read, written or deleted through the link.
+    assert_eq!(message(store.read("link/secret.md").await).0, 400);
+    assert_eq!(message(store.write("link/planted.md", Bytes::from("planted"), None).await).0, 400);
+    assert!(!outside.join("planted.md").exists());
+    assert_eq!(message(store.remove("link/secret.md", None).await).0, 400);
+    assert!(outside.join("secret.md").exists());
+    assert_eq!(message(store.rename("Home.md", "link/Home.md").await).0, 400);
+    assert_eq!(message(store.rename("link/secret.md", "Stolen.md").await).0, 400);
+    assert!(outside.join("secret.md").exists());
+
+    // And none of them is in the listing.
+    let paths: Vec<String> = store.list().await.unwrap().into_iter().map(|e| e.path).collect();
+    assert!(paths.contains(&"Ideas/Seed.md".to_string()));
+    assert!(!paths.iter().any(|p| p.starts_with("Alias/") || p.starts_with("link/") || p == "Leaf.md"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_root_is_allowed() {
+    let (dir, store) = vault();
+    let alias = dir.path().join("Alias");
+    std::os::unix::fs::symlink(store.root(), &alias).unwrap();
+    let through = VaultStore::new(alias, None);
+    assert_eq!(through.read("Ideas/Seed.md").await.unwrap().body, Bytes::from("# Seed\n"));
+    assert_eq!(through.list().await.unwrap().len(), 2);
+    through.write("New.md", Bytes::from("x"), None).await.unwrap();
+    assert_eq!(on_disk(&store, "New.md"), "x");
+}
+
+#[tokio::test]
+async fn a_name_too_long_for_the_disk_is_said_so() {
+    let (_dir, store) = vault();
+    let long_names =
+        [format!("{}.md", "n".repeat(256)), format!("{}.md", "語".repeat(89)), format!("{}x.md", "deep/".repeat(1000))];
+    for name in &long_names {
+        let label: String = name.chars().take(20).collect();
+        assert_eq!(message(store.write(name, Bytes::from("x"), None).await), (400, TOO_LONG.into()), "{label}");
+        assert_eq!(message(store.read(name).await), (400, TOO_LONG.into()), "{label}");
+        // With a precondition too: the length is the problem, not the hash.
+        assert_eq!(message(store.write(name, Bytes::from("x"), Some("abc")).await), (400, TOO_LONG.into()), "{label}");
+        assert_eq!(message(store.remove(name, None).await), (400, TOO_LONG.into()), "{label}");
+    }
+    let renamed = store.rename("Home.md", &format!("{}.md", "n".repeat(300))).await;
+    assert_eq!(message(renamed), (400, TOO_LONG.into()));
+    assert!(on_disk(&store, "Home.md").contains("# Home"));
+    let into_deep = store.rename("Home.md", &format!("{}x.md", "deep/".repeat(1000))).await;
+    assert_eq!(message(into_deep), (400, TOO_LONG.into()));
+    assert!(on_disk(&store, "Home.md").contains("# Home"));
+    assert!(!store.root().join("deep").exists(), "nothing was made on the way to a refusal");
+}
+
+#[tokio::test]
+async fn a_root_that_is_missing_or_not_a_folder_is_unreachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    fs::write(&file, "a file, not a folder\n").unwrap();
+
+    // A file has a realpath, so only the listing finds out, as in Node; a note
+    // read "inside" it is simply not there.
+    let on_file = VaultStore::new(file.clone(), None);
+    assert_eq!(message(on_file.list().await), (503, ROOT_NOT_A_FOLDER.into()));
+    assert_eq!(on_file.real_root().await.unwrap(), fs::canonicalize(&file).unwrap());
+    assert_eq!(message(on_file.read("Home.md").await), (404, "\"Home.md\" is not in the vault.".into()));
+
+    let through_file = VaultStore::new(file.join("inside"), None);
+    assert_eq!(message(through_file.read("Home.md").await), (503, ROOT_NOT_A_FOLDER.into()));
+    assert_eq!(message(through_file.real_root().await), (503, ROOT_NOT_A_FOLDER.into()));
+
+    let missing = VaultStore::new(dir.path().join("Gone"), None);
+    assert_eq!(message(missing.list().await), (503, ROOT_MISSING.into()));
+    assert_eq!(message(missing.real_root().await), (503, ROOT_MISSING.into()));
+    assert_eq!(message(missing.write("a.md", Bytes::from("x"), None).await), (503, ROOT_MISSING.into()));
+    assert!(!dir.path().join("Gone").exists(), "a write must not bring a missing vault back");
+
+    // A failure is never remembered: the drive mounted again works at once.
+    missing.ensure_root().await.unwrap();
+    assert_eq!(missing.real_root().await.unwrap(), fs::canonicalize(dir.path().join("Gone")).unwrap());
+    assert_eq!(missing.list().await.unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn ensure_root_makes_every_missing_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = VaultStore::new(dir.path().join("a/b/Notes"), None);
+    store.ensure_root().await.unwrap();
+    assert!(store.root().is_dir());
+    store.ensure_root().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Listing and the hash cache (vault.md §3)
+
+#[tokio::test]
+async fn the_listing_holds_every_synced_file_hashed() {
+    let (_dir, store) = vault();
+    let root = store.root().to_path_buf();
+    fs::write(root.join("picture.png"), [1u8, 2, 3, 4]).unwrap();
+    fs::write(root.join("Shout.MD"), "loud").unwrap();
+    fs::write(root.join("Empty.md"), "").unwrap();
+    fs::create_dir_all(root.join("Empty folder/Nested")).unwrap();
+    let files = store.list().await.unwrap();
+    let paths: Vec<&str> = files.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["Empty.md", "Home.md", "Ideas/Seed.md", "Shout.MD", "picture.png"]);
+
+    let home = &files[1];
+    let info = fs::metadata(root.join("Home.md")).unwrap();
+    assert_eq!(home.hash, hash("# Home\n\nSee [[Ideas/Seed]].\n"));
+    assert_eq!(home.size, info.len());
+    assert_eq!(home.mtime, Mtime::of(&info).millis());
+    assert!(home.is_markdown);
+    assert_eq!(files[0].hash, EMPTY_SHA256);
+    assert!(files[3].is_markdown);
+
+    // An attachment is never read: its hash is of "<size>:<mtime>".
+    let picture = &files[4];
+    assert!(!picture.is_markdown);
+    assert_eq!(picture.size, 4);
+    assert_eq!(picture.hash, hash(&format!("4:{}", picture.mtime)));
+    assert_ne!(picture.hash, sha256_hex(&[1, 2, 3, 4]));
+    assert!(remembered(&store, &root.join("picture.png")).is_none(), "the listing caches only Markdown");
+}
+
+#[tokio::test]
+async fn the_listing_skips_what_the_vault_does_not_sync() {
+    let (_dir, store) = vault();
+    let root = store.root().to_path_buf();
+    for note in [
+        "Library/Caches.md",
+        "Applications/App.md",
+        "Reading/Library/Dune.md",
+        "Work/Applications/Job offer.md",
+        "Library.md",
+        "Music/Jazz.band/Setlist.md",
+        "Deep/Photos.photoslibrary/x.md",
+        "node_modules/pkg/readme.md",
+        "Deep/node_modules/x.md",
+        ".obsidian/workspace.md",
+        ".hidden.md",
+        "Ideas/.secret.md",
+        ".trash/old.md",
+        "Ideas/.spacelink-tmp-1234",
+    ] {
+        let path = root.join(note);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("# {note}\n")).unwrap();
+    }
+    let paths: Vec<String> = store.list().await.unwrap().into_iter().map(|e| e.path).collect();
+    assert_eq!(
+        paths,
+        ["Home.md", "Ideas/Seed.md", "Library.md", "Reading/Library/Dune.md", "Work/Applications/Job offer.md"]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_listing_leaves_out_what_is_not_a_regular_file() {
+    let (_dir, store) = vault();
+    let root = store.root().to_path_buf();
+    std::os::unix::fs::symlink(root.join("Home.md"), root.join("Link.md")).unwrap();
+    std::os::unix::fs::symlink(root.join("Ideas"), root.join("LinkedFolder")).unwrap();
+    std::os::unix::net::UnixListener::bind(root.join("socket.md")).unwrap();
+    let paths: Vec<String> = store.list().await.unwrap().into_iter().map(|e| e.path).collect();
+    assert_eq!(paths, ["Home.md", "Ideas/Seed.md"]);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_name_that_is_not_utf8_is_left_out() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_dir, store) = vault();
+    let name = std::ffi::OsStr::from_bytes(b"bad\xffname.md");
+    fs::write(store.root().join(name), "x").unwrap();
+    let paths: Vec<String> = store.list().await.unwrap().into_iter().map(|e| e.path).collect();
+    assert_eq!(paths, ["Home.md", "Ideas/Seed.md"]);
+    store.list().await.unwrap();
+    assert_eq!(store.disk.logged_names.lock().unwrap().len(), 1, "logged once, not once per listing");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_the_server_cannot_read_is_left_out_but_an_unreadable_root_is_unreachable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, store) = vault();
+    let private = store.root().join("Private");
+    fs::create_dir(&private).unwrap();
+    fs::write(private.join("x.md"), "x").unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root ignores permissions; there is nothing to test then.
+    let enforced = fs::read_dir(&private).is_err();
+    if enforced {
+        let paths: Vec<String> = store.list().await.unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["Home.md", "Ideas/Seed.md"]);
+    }
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+
+    if enforced {
+        let root = store.root().to_path_buf();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = store.list().await;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        // EACCES on the root is the not-there sentence too (vault.md §12 quirk 5).
+        assert_eq!(message(listed), (503, ROOT_MISSING.into()));
+    }
+}
+
+#[tokio::test]
+async fn a_second_listing_reads_nothing_when_nothing_changed() {
+    let (_dir, store) = vault();
+    let first = store.list().await.unwrap();
+    assert!(!first.is_empty());
+    let after_first = reads(&store);
+    assert_eq!(after_first, 2);
+    let second = store.list().await.unwrap();
+    assert_eq!(second, first);
+    assert_eq!(reads(&store), after_first, "a listing of unchanged files must not read a byte");
+}
+
+#[tokio::test]
+async fn the_listing_notices_a_file_that_actually_changed() {
+    let (_dir, store) = vault();
+    let before = store.list().await.unwrap();
+    std::thread::sleep(Duration::from_millis(12));
+    fs::write(store.root().join("Home.md"), "# Home\n\nrewritten by something else\n").unwrap();
+    let after = store.list().await.unwrap();
+    assert_ne!(after[0].hash, before[0].hash);
+    assert_eq!(after[0].hash, hash("# Home\n\nrewritten by something else\n"));
+}
+
+#[tokio::test]
+async fn a_hash_is_filed_under_the_stats_of_the_bytes_it_hashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Note.md");
+    fs::write(&file, "short\n").unwrap();
+    let before = fs::metadata(&file).unwrap();
+    std::thread::sleep(Duration::from_millis(12));
+    fs::write(&file, "a good deal longer than it was\n").unwrap();
+    let store = VaultStore::new(dir.path().to_path_buf(), None);
+    // A listing hands over what it stat-ed a moment ago; the file has moved on.
+    let hashed = store.disk.hash_for(&file, &before).unwrap();
+    assert_eq!(hashed, hash("a good deal longer than it was\n"));
+    let now = fs::metadata(&file).unwrap();
+    assert_eq!(
+        remembered(&store, &file),
+        Some(Remembered { size: now.len(), mtime: Mtime::of(&now), hash: hashed.clone() })
+    );
+    // And a file that cannot be read is forgotten.
+    fs::remove_file(&file).unwrap();
+    assert_eq!(store.disk.hash_for(&file, &now), Some(hashed), "size and mtime still match the stale stat");
+    let changed = Remembered { size: 1, mtime: Mtime { sec: 0, nsec: 0 }, hash: "x".into() };
+    store.disk.hashes.lock().unwrap().insert(file.clone(), changed);
+    assert_eq!(store.disk.hash_for(&file, &now), None);
+    assert!(remembered(&store, &file).is_none());
+}
+
+#[tokio::test]
+async fn the_cache_forgets_a_removed_file_and_moves_with_a_rename() {
+    let (_dir, store) = vault();
+    store.list().await.unwrap();
+    let home = store.root().join("Home.md");
+    let moved = store.root().join("Moved.md");
+    let remembered_hash = remembered(&store, &home).unwrap().hash;
+
+    store.rename("Home.md", "Moved.md").await.unwrap();
+    assert!(remembered(&store, &home).is_none());
+    assert_eq!(remembered(&store, &moved).unwrap().hash, remembered_hash);
+
+    store.remove("Moved.md", None).await.unwrap();
+    assert!(remembered(&store, &moved).is_none());
+}
+
+#[tokio::test]
+async fn reads_and_writes_fill_the_cache_for_the_next_listing() {
+    let (_dir, store) = vault();
+    store.read("Home.md").await.unwrap();
+    store.write("Written.md", Bytes::from("w"), None).await.unwrap();
+    store.list().await.unwrap();
+    assert_eq!(reads(&store), 1, "only Ideas/Seed.md is new to the cache");
+}
+
+// ---------------------------------------------------------------------------
+// Reads (vault.md §5)
+
+#[tokio::test]
+async fn a_read_returns_the_bytes_with_their_hash_and_mtime() {
+    let (_dir, store) = vault();
+    let read = store.read("./Ideas//Seed.md").await.unwrap();
+    assert_eq!(read.relative, "Ideas/Seed.md");
+    assert_eq!(read.body, Bytes::from("# Seed\n"));
+    assert_eq!(read.hash, hash("# Seed\n"));
+    let info = fs::metadata(store.root().join("Ideas/Seed.md")).unwrap();
+    assert_eq!(read.mtime, Mtime::of(&info).millis());
+    assert_eq!(remembered(&store, &store.root().join("Ideas/Seed.md")).unwrap().hash, read.hash);
+
+    fs::write(store.root().join("Empty.md"), "").unwrap();
+    assert_eq!(store.read("Empty.md").await.unwrap().hash, EMPTY_SHA256);
+    // Bytes come back as they are: no BOM handling, no line-ending change.
+    fs::write(store.root().join("Raw.md"), b"\xef\xbb\xbfa\r\nb\xff").unwrap();
+    assert_eq!(store.read("Raw.md").await.unwrap().body, Bytes::from_static(b"\xef\xbb\xbfa\r\nb\xff"));
+}
+
+#[tokio::test]
+async fn a_read_of_anything_but_a_file_is_not_found() {
+    let (_dir, store) = vault();
+    assert_eq!(message(store.read("Nope.md").await), (404, "\"Nope.md\" is not in the vault.".into()));
+    assert_eq!(message(store.read("Ideas").await), (404, "\"Ideas\" is not in the vault.".into()));
+    assert_eq!(message(store.read("Ideas/").await), (404, "\"Ideas\" is not in the vault.".into()));
+    assert_eq!(
+        message(store.read("Home.md/inside.md").await),
+        (404, "\"Home.md/inside.md\" is not in the vault.".into())
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fifo_is_never_opened() {
+    let (_dir, store) = vault();
+    let made = std::process::Command::new("mkfifo").arg(store.root().join("Pipe.md")).status();
+    if !made.is_ok_and(|status| status.success()) {
+        return;
+    }
+    let read = tokio::time::timeout(Duration::from_secs(5), store.read("Pipe.md")).await.expect("the read hung");
+    assert_eq!(message(read), (404, "\"Pipe.md\" is not in the vault.".into()));
+    let write = tokio::time::timeout(Duration::from_secs(5), store.write("Pipe.md", Bytes::from("x"), None)).await;
+    assert_eq!(message(write.expect("the write hung")), (400, "\"Pipe.md\" is a folder, not a file.".into()));
+    let listed = tokio::time::timeout(Duration::from_secs(5), store.list()).await.expect("the listing hung");
+    assert_eq!(listed.unwrap().len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Writes (vault.md §6)
+
+#[tokio::test]
+async fn a_write_replaces_the_file_and_says_what_it_holds() {
+    let (_dir, store) = vault();
+    let written = store.write("./Home.md", Bytes::from("# Home\n\nEdited.\n"), None).await.unwrap();
+    assert_eq!(on_disk(&store, "Home.md"), "# Home\n\nEdited.\n");
+    let info = fs::metadata(store.root().join("Home.md")).unwrap();
+    assert_eq!(
+        written,
+        WriteOutcome {
+            path: "Home.md".into(),
+            hash: hash("# Home\n\nEdited.\n"),
+            mtime: Mtime::of(&info).millis(),
+            changed: true
+        }
+    );
+    assert!(temp_files(store.root()).is_empty(), "no temporary file is left behind");
+    let cached = remembered(&store, &store.root().join("Home.md")).unwrap();
+    assert_eq!(cached, Remembered { size: info.len(), mtime: Mtime::of(&info), hash: written.hash });
+
+    // An empty body is a valid zero-byte file.
+    let empty = store.write("Empty.md", Bytes::new(), None).await.unwrap();
+    assert_eq!(empty.hash, EMPTY_SHA256);
+    assert_eq!(on_disk(&store, "Empty.md"), "");
+}
+
+#[tokio::test]
+async fn a_write_makes_the_folders_it_needs() {
+    let (_dir, store) = vault();
+    let written = store.write("Deep\\Down//Here.md", Bytes::from("# Here\n"), Some("*")).await.unwrap();
+    assert_eq!(written.path, "Deep/Down/Here.md");
+    assert_eq!(on_disk(&store, "Deep/Down/Here.md"), "# Here\n");
+}
+
+#[tokio::test]
+async fn a_same_content_save_touches_nothing_whatever_the_precondition() {
+    let (_dir, store) = vault();
+    let body = "# Home\n\nSee [[Ideas/Seed]].\n";
+    let path = store.root().join("Home.md");
+    let before = fs::metadata(&path).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    for expected in [None, Some("*"), Some("\"*\""), Some(""), Some("stale"), Some("W/\"x\"")] {
+        let outcome = store.write("Home.md", Bytes::from(body), expected).await.unwrap();
+        assert!(!outcome.changed, "{expected:?}");
+        assert_eq!(outcome.hash, hash(body));
+        assert_eq!(outcome.mtime, Mtime::of(&before).millis());
+    }
+    assert_eq!(Mtime::of(&fs::metadata(&path).unwrap()), Mtime::of(&before), "the mtime stays");
+}
+
+#[tokio::test]
+async fn the_if_match_matrix_for_an_existing_file() {
+    let held = "held";
+    let other = "other";
+    let h = hash(held);
+    let b = hash(other);
+    // (If-Match, Some(conflict message) or None for a write)
+    let cases: Vec<(Option<String>, Option<&str>)> = vec![
+        (None, None),
+        (Some("*".into()), Some(ALREADY_EXISTS)),
+        (Some(h.clone()), None),
+        (Some("deadbeef".into()), Some(CHANGED)),
+        (Some(String::new()), Some(CHANGED)),
+        (Some(format!("W/\"{h}")), Some(CHANGED)),
+        (Some(format!("{h}, {b}")), Some(CHANGED)),
+    ];
+    for (expected, refusal) in cases {
+        let (_dir, store) = vault();
+        fs::write(store.root().join("Note.md"), held).unwrap();
+        let result = store.write("Note.md", Bytes::from(other), expected.as_deref()).await;
+        match refusal {
+            None => {
+                let outcome = result.unwrap_or_else(|e| panic!("{expected:?}: {e}"));
+                assert!(outcome.changed);
+                assert_eq!(outcome.hash, b);
+                assert_eq!(on_disk(&store, "Note.md"), other);
+            }
+            Some(sentence) => {
+                assert_eq!(result, Err(conflict(sentence, &h)), "{expected:?}");
+                assert_eq!(on_disk(&store, "Note.md"), held, "nothing was overwritten");
+            }
+        }
+        assert!(temp_files(store.root()).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn the_if_match_matrix_for_a_missing_file() {
+    for expected in [None, Some("*"), Some("")] {
+        let (_dir, store) = vault();
+        let outcome = store.write("Fresh.md", Bytes::from("new"), expected).await.unwrap();
+        assert!(outcome.changed, "{expected:?}");
+        assert_eq!(on_disk(&store, "Fresh.md"), "new");
+    }
+    for expected in ["deadbeef", EMPTY_SHA256] {
+        let (_dir, store) = vault();
+        let result = store.write("Fresh.md", Bytes::from("new"), Some(expected)).await;
+        assert_eq!(result, Err(conflict(CHANGED, "")), "{expected}");
+        assert!(!store.root().join("Fresh.md").exists());
+    }
+}
+
+#[tokio::test]
+async fn an_existing_empty_file_hashes_as_empty_content() {
+    let (_dir, store) = vault();
+    fs::write(store.root().join("Empty.md"), "").unwrap();
+    assert_eq!(current_hash(store.write("Empty.md", Bytes::from("x"), Some("*")).await), EMPTY_SHA256);
+    assert_eq!(current_hash(store.write("Empty.md", Bytes::from("x"), Some("")).await), EMPTY_SHA256);
+    assert!(store.write("Empty.md", Bytes::from("x"), Some(EMPTY_SHA256)).await.unwrap().changed);
+}
+
+#[tokio::test]
+async fn create_only_saves_and_their_retries() {
+    let (_dir, store) = vault();
+    assert!(store.write("Fresh.md", Bytes::from("new note"), Some("*")).await.unwrap().changed);
+    // The retry of a save whose answer was lost: same body, accepted.
+    assert!(!store.write("Fresh.md", Bytes::from("new note"), Some("*")).await.unwrap().changed);
+    let different = store.write("Fresh.md", Bytes::from("another note"), Some("*")).await;
+    assert_eq!(different, Err(conflict(ALREADY_EXISTS, &hash("new note"))));
+    assert_eq!(on_disk(&store, "Fresh.md"), "new note");
+}
+
+#[tokio::test]
+async fn a_retried_conditional_save_is_accepted() {
+    let (_dir, store) = vault();
+    let first = store.write("Retry.md", Bytes::from("r0"), None).await.unwrap();
+    assert!(store.write("Retry.md", Bytes::from("r1"), Some(&first.hash)).await.unwrap().changed);
+    let retried = store.write("Retry.md", Bytes::from("r1"), Some(&first.hash)).await.unwrap();
+    assert_eq!((retried.changed, retried.hash), (false, hash("r1")));
+    let other = store.write("Retry.md", Bytes::from("r2"), Some(&first.hash)).await;
+    assert_eq!(other, Err(conflict(CHANGED, &hash("r1"))));
+    assert_eq!(on_disk(&store, "Retry.md"), "r1");
+}
+
+#[tokio::test]
+async fn a_write_onto_a_folder_or_through_a_file_is_refused_as_a_mistake() {
+    let (_dir, store) = vault();
+    let folder = "\"Ideas\" is a folder, not a file.".to_string();
+    assert_eq!(message(store.write("Ideas", Bytes::from("x"), None).await), (400, folder.clone()));
+    // Before the precondition: `*` onto a folder is a 400, not a 409.
+    assert_eq!(message(store.write("Ideas/", Bytes::from("x"), Some("*")).await), (400, folder));
+    let through = store.write("Home.md/inside.md", Bytes::from("x"), None).await;
+    let (status, text) = message(through);
+    assert_eq!(status, 400);
+    assert_eq!(text, "\"Home.md/inside.md\" cannot be created: a file sits where one of its folders would be.");
+    assert!(!text.contains(&path_text(store.root())));
+    let deeper = store.write("Home.md/a/b.md", Bytes::from("x"), None).await;
+    assert_eq!(message(deeper).0, 400);
+    assert!(on_disk(&store, "Home.md").contains("# Home"));
+}
+
+#[tokio::test]
+async fn the_echo_filter_is_told_after_the_temp_file_and_before_the_rename() {
+    let (_dir, store) = vault();
+    let root = store.root().to_path_buf();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hook: BeforeChange = {
+        let seen = Arc::clone(&seen);
+        let root = root.clone();
+        Arc::new(move |path: &str, hash: &str| {
+            let on_disk = fs::read_to_string(root.join(path)).unwrap_or_default();
+            let temps = temp_files(&root);
+            let temp_body = temps.first().map(|t| fs::read_to_string(root.join(t)).unwrap()).unwrap_or_default();
+            seen.lock().unwrap().push((path.to_string(), hash.to_string(), on_disk, temps.len(), temp_body));
+        })
+    };
+    let store = VaultStore::new(root, Some(hook));
+    store.write("./Home.md", Bytes::from("new text"), None).await.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        [(
+            "Home.md".to_string(),
+            hash("new text"),
+            "# Home\n\nSee [[Ideas/Seed]].\n".to_string(),
+            1,
+            "new text".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_same_content_or_refused_save_tells_the_echo_filter_nothing() {
+    let (_dir, plain) = vault();
+    let (store, calls) = recorded(plain.root().to_path_buf());
+    store.write("Home.md", Bytes::from("# Home\n\nSee [[Ideas/Seed]].\n"), None).await.unwrap();
+    let _ = store.write("Home.md", Bytes::from("x"), Some("stale")).await;
+    let _ = store.write("Ideas", Bytes::from("x"), None).await;
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_conditional_writes_at_once_let_exactly_one_through() {
+    for _ in 0..20 {
+        let (_dir, store) = vault();
+        let store = Arc::new(store);
+        let base = store.read("Home.md").await.unwrap().hash;
+        let a = {
+            let (store, base) = (Arc::clone(&store), base.clone());
+            tokio::spawn(async move { store.write("Home.md", Bytes::from("device A edit\n"), Some(&base)).await })
+        };
+        let b = {
+            let (store, base) = (Arc::clone(&store), base.clone());
+            tokio::spawn(async move { store.write("Home.md", Bytes::from("device B edit\n"), Some(&base)).await })
+        };
+        let results = [a.await.unwrap(), b.await.unwrap()];
+        let winners: Vec<&WriteOutcome> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert_eq!(winners.len(), 1, "{results:?}");
+        let loser = results.iter().find_map(|r| r.as_ref().err()).unwrap();
+        assert_eq!(*loser, conflict(CHANGED, &winners[0].hash));
+        assert_eq!(hash(&on_disk(&store, "Home.md")), winners[0].hash);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_saves_of_the_same_body_both_succeed() {
+    let (_dir, store) = vault();
+    let store = Arc::new(store);
+    let base = store.read("Home.md").await.unwrap().hash;
+    let save = |store: Arc<VaultStore>, base: String| async move {
+        store.write("Home.md", Bytes::from("same edit\n"), Some(&base)).await
+    };
+    let (a, b) = tokio::join!(save(Arc::clone(&store), base.clone()), save(Arc::clone(&store), base));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.hash, b.hash);
+    assert!(a.changed != b.changed, "one wrote, the other found it already there");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_listing_stays_true_when_a_note_is_read_while_it_is_being_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(VaultStore::new(dir.path().to_path_buf(), None));
+    let mut wrong = 0;
+    for round in 0..300 {
+        let body = format!("v{round} {}", "z".repeat(100 + (round % 5)));
+        let mut tasks = Vec::new();
+        {
+            let store = Arc::clone(&store);
+            tasks.push(tokio::spawn(async move {
+                let _ = store.write("Hot.md", Bytes::from(body), None).await;
+            }));
+        }
+        for reader in 0..6u64 {
+            let store = Arc::clone(&store);
+            tasks.push(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(reader % 3)).await;
+                let _ = store.read("Hot.md").await;
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let listed = store.list().await.unwrap().into_iter().find(|e| e.path == "Hot.md");
+        let actual = sha256_hex(&fs::read(dir.path().join("Hot.md")).unwrap());
+        if listed.map(|e| e.hash) != Some(actual) {
+            wrong += 1;
+        }
+    }
+    assert_eq!(wrong, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_and_a_folder_of_one_name_created_at_once_are_answered_with_a_sentence() {
+    for attempt in 0..20 {
+        let (_dir, store) = vault();
+        let store = Arc::new(store);
+        let name = format!("Clash{attempt}");
+        let file = {
+            let (store, name) = (Arc::clone(&store), name.clone());
+            tokio::spawn(async move { store.write(&name, Bytes::from("file"), None).await.map(|_| ()) })
+        };
+        let inside = {
+            let (store, name) = (Arc::clone(&store), name.clone());
+            tokio::spawn(async move {
+                store.write(&format!("{name}/inside.md"), Bytes::from("note"), None).await.map(|_| ())
+            })
+        };
+        for result in [file.await.unwrap(), inside.await.unwrap()] {
+            if let Err(error) = result {
+                assert!(matches!(error.status(), 400 | 409), "{name}: {error:?}");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Removes (vault.md §8)
+
+#[tokio::test]
+async fn a_remove_deletes_the_file_and_tells_the_echo_filter_first() {
+    let (_dir, plain) = vault();
+    let (store, calls) = recorded(plain.root().to_path_buf());
+    let removed = store.remove("Ideas/../Ideas/Seed.md", None).await.unwrap();
+    assert_eq!(removed, RemoveOutcome { path: "Ideas/Seed.md".into() });
+    assert!(!store.root().join("Ideas/Seed.md").exists());
+    assert!(store.root().join("Ideas").is_dir(), "no empty-folder cleanup");
+    assert_eq!(*calls.lock().unwrap(), [("Ideas/Seed.md".to_string(), String::new())]);
+}
+
+#[tokio::test]
+async fn a_remove_of_what_is_not_a_file() {
+    let (_dir, store) = vault();
+    assert_eq!(message(store.remove("Nope.md", None).await), (404, "\"Nope.md\" is not in the vault.".into()));
+    assert_eq!(message(store.remove("Nope.md", Some("*")).await), (404, "\"Nope.md\" is not in the vault.".into()));
+    assert_eq!(message(store.remove("Ideas", None).await), (400, "\"Ideas\" is a folder, not a file.".into()));
+    assert_eq!(message(store.remove("Home.md/x.md", None).await).0, 404);
+    assert!(store.root().join("Ideas/Seed.md").exists());
+}
+
+#[tokio::test]
+async fn the_if_match_matrix_for_a_remove() {
+    let held = "v1, written on another device";
+    let h = hash(held);
+    let cases: Vec<(Option<String>, bool)> = vec![
+        (None, true),
+        (Some("*".into()), true),
+        (Some(h.clone()), true),
+        (Some(hash("v0")), false),
+        // An empty If-Match refuses every existing file.
+        (Some(String::new()), false),
+        (Some(format!("W/\"{h}")), false),
+    ];
+    for (expected, deletes) in cases {
+        let (_dir, store) = vault();
+        fs::write(store.root().join("Plan.md"), held).unwrap();
+        let result = store.remove("Plan.md", expected.as_deref()).await;
+        if deletes {
+            assert_eq!(result.unwrap().path, "Plan.md", "{expected:?}");
+            assert!(!store.root().join("Plan.md").exists());
+        } else {
+            assert_eq!(result, Err(conflict(CHANGED, &h)), "{expected:?}");
+            assert_eq!(on_disk(&store, "Plan.md"), held);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_conditional_remove_of_an_unreadable_file_is_not_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, store) = vault();
+    let path = store.root().join("Locked.md");
+    fs::write(&path, "x").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&path).is_err() {
+        let result = store.remove("Locked.md", Some(&hash("x"))).await;
+        assert_eq!(message(result), (404, "\"Locked.md\" is not in the vault.".into()));
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Renames (vault.md §9)
+
+#[tokio::test]
+async fn a_rename_moves_the_file_and_names_both_paths_canonically() {
+    let (_dir, plain) = vault();
+    let (store, calls) = recorded(plain.root().to_path_buf());
+    let renamed = store.rename("./Ideas//Seed.md", "Ideas\\Sprout.md").await.unwrap();
+    assert_eq!(
+        renamed,
+        RenameOutcome { hash: hash("# Seed\n"), from: "Ideas/Seed.md".into(), to: "Ideas/Sprout.md".into() }
+    );
+    assert_eq!(on_disk(&store, "Ideas/Sprout.md"), "# Seed\n");
+    assert!(!store.root().join("Ideas/Seed.md").exists());
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [("Ideas/Seed.md".to_string(), String::new()), ("Ideas/Sprout.md".to_string(), hash("# Seed\n"))]
+    );
+}
+
+#[tokio::test]
+async fn a_rename_makes_the_target_folder() {
+    let (_dir, store) = vault();
+    let renamed = store.rename("Home.md", "Archive/2024/Home.md").await.unwrap();
+    assert_eq!(renamed.to, "Archive/2024/Home.md");
+    assert!(on_disk(&store, "Archive/2024/Home.md").contains("# Home"));
+}
+
+#[tokio::test]
+async fn a_rename_never_overwrites() {
+    let (_dir, store) = vault();
+    let onto_file = store.rename("Ideas/Seed.md", "Home.md").await;
+    assert_eq!(onto_file, Err(conflict("\"Home.md\" already exists.", "")));
+    let onto_folder = store.rename("Home.md", "Ideas").await;
+    assert_eq!(onto_folder, Err(conflict("\"Ideas\" already exists.", "")));
+    // The same path, however spelled: the target finds the source.
+    let same = store.rename("Home.md", "./Home.md").await;
+    assert_eq!(same, Err(conflict("\"Home.md\" already exists.", "")));
+    assert!(on_disk(&store, "Home.md").contains("# Home"));
+    assert_eq!(on_disk(&store, "Ideas/Seed.md"), "# Seed\n");
+}
+
+#[tokio::test]
+async fn a_rename_refuses_in_the_order_node_does() {
+    let (_dir, store) = vault();
+    // A bad source is reported before a bad target.
+    assert_eq!(message(store.rename("../a.md", "/b.md").await).1, "\"../a.md\" is outside the vault.");
+    assert_eq!(message(store.rename("a.md", "/b.md").await).1, "\"/b.md\" must be relative to the vault.");
+    assert_eq!(message(store.rename("", "b.md").await).1, "A path is required.");
+    assert_eq!(
+        message(store.rename("Missing.md", "Home.md").await),
+        (404, "\"Missing.md\" is not in the vault.".into())
+    );
+    assert_eq!(message(store.rename("Ideas", "Other").await), (400, "\"Ideas\" is a folder, not a file.".into()));
+    let through = store.rename("Ideas/Seed.md", "Home.md/Seed.md").await;
+    assert_eq!(
+        message(through),
+        (400, "\"Home.md/Seed.md\" cannot be created: a file sits where one of its folders would be.".into())
+    );
+    assert_eq!(on_disk(&store, "Ideas/Seed.md"), "# Seed\n");
+}
+
+#[tokio::test]
+async fn a_case_only_rename_works() {
+    let (_dir, store) = vault();
+    let renamed = store.rename("Home.md", "HOME.md").await.unwrap();
+    assert_eq!((renamed.from.as_str(), renamed.to.as_str()), ("Home.md", "HOME.md"));
+    let names: Vec<String> =
+        fs::read_dir(store.root()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.contains(&"HOME.md".to_string()), "{names:?}");
+    assert!(!names.contains(&"Home.md".to_string()), "{names:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hard_link_under_another_name_is_still_a_clash() {
+    let (_dir, store) = vault();
+    fs::hard_link(store.root().join("Home.md"), store.root().join("Twin.md")).unwrap();
+    assert_eq!(store.rename("Home.md", "Twin.md").await, Err(conflict("\"Twin.md\" already exists.", "")));
+    // One file under two names that differ only by case, which only a
+    // case-sensitive disk can hold: still a clash, not a case-only rename.
+    fs::hard_link(store.root().join("Home.md"), store.root().join("home.md")).unwrap();
+    assert!(same_file(&store.root().join("Home.md"), &store.root().join("home.md")));
+    assert_eq!(store.rename("Home.md", "home.md").await, Err(conflict("\"home.md\" already exists.", "")));
+    assert!(store.root().join("Home.md").exists());
+}
+
+#[tokio::test]
+async fn a_rename_of_an_unlisted_attachment_hashes_it_before_the_move() {
+    let (_dir, store) = vault();
+    fs::write(store.root().join("picture.png"), [9u8, 8, 7]).unwrap();
+    let renamed = store.rename("picture.png", "img/picture.png").await.unwrap();
+    assert_eq!(renamed.hash, sha256_hex(&[9, 8, 7]));
+    assert_eq!(remembered(&store, &store.root().join("img/picture.png")).unwrap().hash, renamed.hash);
+}
+
+// ---------------------------------------------------------------------------
+// The bundle (vault.md §4.2)
+
+#[tokio::test]
+async fn each_bundle_note_carries_the_hash_of_the_text_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("A.md"), "# A\n").unwrap();
+    fs::write(dir.path().join("Z.md"), "# Z before\n").unwrap();
+    let store = VaultStore::new(dir.path().to_path_buf(), None);
+    let listing = store.list().await.unwrap();
+    let first = store.read_bundle_note(&listing[0]).await.unwrap();
+    assert_eq!(first.path, "A.md");
+    // Another device saves Z while this one is part-way through.
+    store.write("Z.md", Bytes::from("# Z after another device saved it\n"), None).await.unwrap();
+    let z = store.read_bundle_note(&listing[1]).await.unwrap();
+    assert_eq!(z.text, "# Z after another device saved it\n");
+    assert_eq!(z.hash, hash(&z.text));
+    assert_ne!(z.hash, listing[1].hash);
+    let info = fs::metadata(dir.path().join("Z.md")).unwrap();
+    assert_eq!(z.mtime, Mtime::of(&info).millis());
+    assert_eq!(remembered(&store, &dir.path().join("Z.md")).unwrap().hash, z.hash);
+}
+
+#[tokio::test]
+async fn a_bundle_note_that_went_away_is_left_out() {
+    let (_dir, store) = vault();
+    let listing = store.list().await.unwrap();
+    fs::remove_file(store.root().join("Home.md")).unwrap();
+    assert_eq!(store.read_bundle_note(&listing[0]).await, None);
+    let unlistable = VaultEntry { path: "../x.md".into(), size: 0, mtime: 0, hash: String::new(), is_markdown: true };
+    assert_eq!(store.read_bundle_note(&unlistable).await, None);
+}
+
+#[tokio::test]
+async fn bundle_text_is_lossy_utf8_with_everything_else_kept() {
+    let (_dir, store) = vault();
+    let bytes = b"\xef\xbb\xbf# T\r\nline\rend\xff\xfe\xe2\x82 ok\n";
+    fs::write(store.root().join("Odd.md"), bytes).unwrap();
+    let listing = store.list().await.unwrap();
+    let entry = listing.iter().find(|e| e.path == "Odd.md").unwrap();
+    let note = store.read_bundle_note(entry).await.unwrap();
+    assert_eq!(note.text, "\u{FEFF}# T\r\nline\rend\u{FFFD}\u{FFFD}\u{FFFD} ok\n");
+    assert_eq!(note.hash, sha256_hex(bytes), "the hash covers the raw bytes");
+}
+
+// ---------------------------------------------------------------------------
+// Per-file serialisation (vault.md §10)
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lock_table_empties_once_everything_is_done() {
+    let (_dir, store) = vault();
+    let store = Arc::new(store);
+    let mut tasks = Vec::new();
+    for i in 0..40 {
+        let store = Arc::clone(&store);
+        tasks.push(tokio::spawn(async move {
+            let name = format!("N{}.md", i % 4);
+            let _ = store.write(&name, Bytes::from(format!("{i}")), None).await;
+            let _ = store.rename(&name, &format!("M{}.md", i % 4)).await;
+            let _ = store.remove(&format!("M{}.md", i % 4), None).await;
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert!(store.disk.locks.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_operation_waits_for_the_one_before_it_on_the_same_file() {
+    let (_dir, store) = vault();
+    let held = store.lock(&[&store.root().join("Home.md")]).await;
+    let waiting = store.write("home.md", Bytes::from("x"), None);
+    tokio::pin!(waiting);
+    // Lock keys ignore case, so `home.md` waits for `Home.md`.
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut waiting).await.is_err());
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), &mut waiting).await.unwrap().unwrap();
+    // A different file does not wait.
+    let _other = store.lock(&[&store.root().join("Ideas/Seed.md")]).await;
+    tokio::time::timeout(Duration::from_secs(5), store.write("Free.md", Bytes::from("y"), None))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rename_takes_both_locks_in_order() {
+    let (_dir, store) = vault();
+    let locks = store.lock(&[&store.root().join("b.md"), &store.root().join("A.md"), &store.root().join("a.md")]).await;
+    let keys: Vec<&str> = locks.held.iter().map(|(key, _)| key.as_str()).collect();
+    let root = path_text(store.root()).to_lowercase();
+    assert_eq!(keys, [format!("{root}/a.md"), format!("{root}/b.md")]);
+}

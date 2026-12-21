@@ -5,22 +5,39 @@
 //! Owner: **vault**. Spec: docs/rust-port/vault.md (all of it).
 //!
 //! Threading: every method that touches the disk is `async` and does its file
-//! work on a blocking thread (`tokio::task::spawn_blocking` with `std::fs`, or
-//! `tokio::fs`). Writes, removes and renames hold the per-file locks of §10 for
-//! the whole check-and-change, across that blocking work. `resolve_on_disk`
-//! runs outside the locks, as in Node.
+//! work on a blocking thread (`tokio::task::spawn_blocking` with `std::fs`).
+//! Writes, removes and renames hold the per-file locks of §10 for the whole
+//! check-and-change, across that blocking work. `resolve_on_disk` runs outside
+//! the locks, as in Node.
 //!
 //! The names rules (`is_skipped`, `is_hidden`, `TEMP_PREFIX`) are in
 //! [`crate::common::rules`], shared with the feed's watchers.
+//!
+//! Where this port differs from Node on purpose, it is one of the fixes listed in
+//! vault.md §13, and the comment at that spot says which:
+//! - the temp file is synced before it replaces the note, and the folder after;
+//! - the link check walks the path with `lstat` rather than comparing realpath
+//!   strings, so a wrong-case spelling on a case-insensitive disk is not taken for
+//!   a link (and a symlink loop is refused as a link, where Node answers 500);
+//! - on Windows, names the system would read as something else are refused;
+//! - a rename that only changes the case of a name works on case-insensitive disks;
+//! - on Windows, a rename blocked for a moment by another program is retried;
+//! - a name that is not UTF-8 is left out of the listing and logged once.
 
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytes::Bytes;
 use serde::Serialize;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::common::VaultError;
+use crate::common::js::{js_trim, math_round};
+use crate::common::rules::{TEMP_PREFIX, is_hidden, is_skipped};
+use crate::common::util::{path_text, sha256_hex, uuid_v4};
 
 /// Called with `(relative path, new hash)` just before a change lands on disk:
 /// after a write's temp file is written and before its rename, before a
@@ -98,93 +115,939 @@ pub struct BundleNote {
     pub text: String,
 }
 
+// The sentences of vault.md §1 that do not name a path.
+const PATH_REQUIRED: &str = "A path is required.";
+const PATH_NOT_VALID: &str = "That path is not valid.";
+const TOO_LONG: &str = "That path, or a name in it, is too long for the disk the vault is on.";
+const ROOT_NOT_A_FOLDER: &str = "The path this vault points at is not a folder.";
+const ROOT_MISSING: &str =
+    "The folder this vault lives in is not there. It may have been moved or renamed, or its drive may not be mounted.";
+const ALREADY_EXISTS: &str = "That file already exists.";
+const CHANGED: &str = "The file changed since you last read it.";
+
+fn not_in_vault(rel: &str) -> VaultError {
+    VaultError::NotFound(format!("\"{rel}\" is not in the vault."))
+}
+
+fn is_a_folder(rel: &str) -> VaultError {
+    VaultError::Path(format!("\"{rel}\" is a folder, not a file."))
+}
+
+fn cannot_be_created(rel: &str) -> VaultError {
+    VaultError::Path(format!("\"{rel}\" cannot be created: a file sits where one of its folders would be."))
+}
+
+fn too_long() -> VaultError {
+    VaultError::Path(TOO_LONG.to_string())
+}
+
+fn conflict(message: &str, current_hash: &str) -> VaultError {
+    VaultError::Conflict { message: message.to_string(), current_hash: current_hash.to_string() }
+}
+
+/// An accident, for stderr only. It names the path on disk, which helps whoever
+/// reads the log and never reaches a client (`VaultError::Internal`).
+fn internal(what: &str, path: &Path, error: io::Error) -> VaultError {
+    VaultError::Internal(format!("could not {what} {}: {error}", path.display()))
+}
+
+/// ENAMETOOLONG, or what Windows says for a path past its limits. Both are the
+/// caller's mistake, not the server's.
+fn is_too_long(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::InvalidFilename
+}
+
+/// `pathRefusal` (VS:80-89): a disk refusal of a name, which a person can act
+/// on, or `None` for a real fault.
+fn path_refusal(error: &io::Error, rel: &str) -> Option<VaultError> {
+    if is_too_long(error) {
+        return Some(too_long());
+    }
+    match error.kind() {
+        io::ErrorKind::IsADirectory => Some(is_a_folder(rel)),
+        io::ErrorKind::NotADirectory => Some(cannot_be_created(rel)),
+        _ => None,
+    }
+}
+
+/// `pathRefusal(error, rel) ?? error`.
+fn refuse(what: &str, path: &Path, error: io::Error, rel: &str) -> VaultError {
+    match path_refusal(&error, rel) {
+        Some(refusal) => refusal,
+        None => internal(what, path, error),
+    }
+}
+
+/// A modification time exactly as the disk reports it. Node keeps a float
+/// (`mtimeMs`), which only ever meets an exact-equality check in the hash cache,
+/// so the pair it was computed from does the same job without rounding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mtime {
+    sec: i64,
+    nsec: i64,
+}
+
+impl Mtime {
+    fn of(info: &Metadata) -> Mtime {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Mtime { sec: info.mtime(), nsec: info.mtime_nsec() }
+        }
+        #[cfg(not(unix))]
+        {
+            use std::time::UNIX_EPOCH;
+            match info.modified() {
+                Ok(time) => match time.duration_since(UNIX_EPOCH) {
+                    Ok(after) => Mtime { sec: after.as_secs() as i64, nsec: i64::from(after.subsec_nanos()) },
+                    Err(before) => {
+                        // Before 1970: a negative second and a positive fraction, as
+                        // a timespec has it, so the arithmetic below matches Node.
+                        let total = -(before.duration().as_nanos() as i128);
+                        let sec = total.div_euclid(1_000_000_000) as i64;
+                        Mtime { sec, nsec: total.rem_euclid(1_000_000_000) as i64 }
+                    }
+                },
+                Err(_) => Mtime { sec: 0, nsec: 0 },
+            }
+        }
+    }
+
+    /// `Math.round(mtimeMs)`, with `mtimeMs` computed as Node does,
+    /// `sec * 1000 + nsec / 1e6` in doubles. This is the mtime on the wire.
+    fn millis(self) -> i64 {
+        math_round(self.sec as f64 * 1000.0 + self.nsec as f64 / 1e6)
+    }
+}
+
+/// One remembered hash (vault.md §3.5), valid while size and mtime both match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Remembered {
+    size: u64,
+    mtime: Mtime,
+    hash: String,
+}
+
+/// `readWithStats` (VS:105-114): open once, stat the handle, read through the
+/// same handle. The bytes, size and mtime then describe one inode, even when an
+/// atomic save replaces the file at that moment.
+///
+/// Anything but a regular file is refused before it is opened: opening a FIFO
+/// waits for a writer, which would hold a blocking thread for good. Node waits
+/// there too; every caller treats the refusal as "cannot be read", which is
+/// what Node answers for a folder.
+fn read_with_stats(absolute: &Path) -> io::Result<(Vec<u8>, Metadata)> {
+    if !fs::metadata(absolute)?.is_file() {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory));
+    }
+    let mut file = File::open(absolute)?;
+    let info = file.metadata()?;
+    let mut body = Vec::with_capacity(usize::try_from(info.len()).unwrap_or(0));
+    file.read_to_end(&mut body)?;
+    Ok((body, info))
+}
+
+/// `/\.md$/i`: `.MD` counts; `.markdown` and `.mdx` do not.
+fn is_markdown_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() >= 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".md")
+}
+
+/// The names Windows reads as something other than a file of that name: an
+/// alternate data stream (`Home.md:x`), a device (`CON`, `nul.md`, `COM1`), and
+/// a trailing dot or space, which Windows drops (`Home.md.` is `Home.md`).
+/// vault.md §13 item 3. The characters Windows forbids outright are refused here
+/// too: the system would refuse them anyway, with an error that would otherwise
+/// read as "too long".
+///
+/// Compiled everywhere so its tests run on every platform; only Windows calls it.
+fn windows_refuses(segment: &str) -> bool {
+    if segment.ends_with('.') || segment.ends_with(' ') {
+        return true;
+    }
+    if segment.chars().any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') || u32::from(c) < 0x20) {
+        return true;
+    }
+    // A device name is reserved with any extension, and with spaces before it.
+    let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    let chars: Vec<char> = upper.chars().collect();
+    chars.len() == 4
+        && (upper.starts_with("COM") || upper.starts_with("LPT"))
+        && matches!(chars[3], '1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')
+}
+
+/// `rename`, retried on Windows while another program (an antivirus scanner, an
+/// editor holding the file without delete sharing) blocks it for a moment.
+/// Node gives up at once and answers 500 (vault.md §13 item 5).
+fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let mut tries = 1;
+        loop {
+            match fs::rename(from, to) {
+                Err(error)
+                    if tries < 5
+                        && matches!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)) =>
+                {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                other => return other,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
+/// Makes what was just renamed in `folder` survive a power cut. A folder
+/// cannot be synced on Windows, and a failure here changes nothing the caller
+/// can act on: the rename itself has happened.
+fn sync_folder(folder: &Path) {
+    #[cfg(unix)]
+    {
+        if let Ok(handle) = File::open(folder) {
+            let _ = handle.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+    }
+}
+
+/// Whether two paths name one file: the same `(dev, ino)`, or on Windows the
+/// same volume serial and file index. False when either cannot be looked at.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        match (windows_file_identity(a), windows_file_identity(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+/// Whether the folder `path` is in holds an entry spelled exactly like its last
+/// name. On a case-insensitive disk `A.md` is found when only `a.md` is there,
+/// but the folder's listing shows the stored spelling, so this tells a second
+/// name for one file (a hard link) from the same name in another case.
+fn has_entry_named(path: &Path) -> bool {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    match fs::read_dir(folder) {
+        Ok(entries) => entries.filter_map(Result::ok).any(|entry| entry.file_name() == name),
+        // Unknown: the safe answer is that the name is taken.
+        Err(_) => true,
+    }
+}
+
+/// A file's volume serial number and file index, which std does not expose on
+/// Windows.
+#[cfg(windows)]
+fn windows_file_identity(path: &Path) -> io::Result<(u32, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+    // No access rights are needed to read a file's identity, so this opens
+    // files other programs hold, and folders too (backup semantics).
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // SAFETY: the structure is plain data that the call fills in, and the
+    // handle stays open for the duration of the call.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.dwVolumeSerialNumber, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
+/// What a store keeps, shared with the blocking threads that do its file work.
+struct Disk {
+    root: PathBuf,
+    before_change: Option<BeforeChange>,
+    /// `hashes` (VS:210): absolute lexical path to the last hash seen there.
+    hashes: Mutex<HashMap<PathBuf, Remembered>>,
+    /// `realRoot` (VS:189): set on success only, so a drive mounted again works at once.
+    real_root: Mutex<Option<PathBuf>>,
+    /// `locks` (VS:194): one async mutex per lock key, dropped when nobody holds it.
+    locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    /// Names that are not UTF-8, already logged once.
+    logged_names: Mutex<HashSet<PathBuf>>,
+    /// How many times `hash_for` has read a file, for the cache tests.
+    #[cfg(test)]
+    hash_reads: std::sync::atomic::AtomicUsize,
+}
+
+/// A poisoned lock means another thread panicked while holding it. The maps
+/// behind these locks hold nothing a half-finished update can corrupt, so the
+/// store goes on with them.
+fn unpoisoned<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Runs file work on a blocking thread.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, VaultError> + Send + 'static,
+) -> Result<T, VaultError> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => result,
+        Err(error) => Err(VaultError::Internal(format!("the vault's file work stopped: {error}"))),
+    }
+}
+
+impl Disk {
+    fn note(&self, rel: &str, hash: &str) {
+        if let Some(hook) = &self.before_change {
+            hook(rel, hash);
+        }
+    }
+
+    fn remember(&self, absolute: &Path, info: &Metadata, hash: &str) {
+        let remembered = Remembered { size: info.len(), mtime: Mtime::of(info), hash: hash.to_string() };
+        unpoisoned(&self.hashes).insert(absolute.to_path_buf(), remembered);
+    }
+
+    fn forget(&self, absolute: &Path) {
+        unpoisoned(&self.hashes).remove(absolute);
+    }
+
+    /// `hashFor` (VS:237-253): the remembered hash when size and mtime say the
+    /// file cannot have changed, else a fresh read. `None` when it cannot be read.
+    fn hash_for(&self, absolute: &Path, info: &Metadata) -> Option<String> {
+        if let Some(remembered) = unpoisoned(&self.hashes).get(absolute)
+            && remembered.size == info.len()
+            && remembered.mtime == Mtime::of(info)
+        {
+            return Some(remembered.hash.clone());
+        }
+        #[cfg(test)]
+        self.hash_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match read_with_stats(absolute) {
+            Ok((body, read_info)) => {
+                let hash = sha256_hex(&body);
+                // Filed under the size and mtime of the bytes actually hashed, not
+                // the `info` the listing stat-ed a moment earlier: a save in between
+                // would otherwise pair one version's hash with another's size and mtime.
+                self.remember(absolute, &read_info, &hash);
+                Some(hash)
+            }
+            Err(_) => {
+                self.forget(absolute);
+                None
+            }
+        }
+    }
+
+    /// `resolvePath` (VS:269-301), vault.md §2.1. The first failing step wins.
+    fn resolve_path(&self, input: &str) -> Result<ResolvedPath, VaultError> {
+        // JavaScript's trim, not Rust's: they disagree about U+0085 and U+FEFF.
+        // Only this test uses the trimmed text; " a.md" names a file whose name
+        // starts with a space.
+        if js_trim(input).is_empty() {
+            return Err(VaultError::Path(PATH_REQUIRED.to_string()));
+        }
+        if input.contains('\0') {
+            return Err(VaultError::Path(PATH_NOT_VALID.to_string()));
+        }
+
+        let mut cleaned = String::with_capacity(input.len());
+        for c in input.chars() {
+            let c = if c == '\\' { '/' } else { c };
+            if c == '/' && cleaned.ends_with('/') {
+                continue;
+            }
+            cleaned.push(c);
+        }
+        if cleaned.starts_with('/') {
+            return Err(VaultError::Path(format!("\"{input}\" must be relative to the vault.")));
+        }
+        if cleaned.is_empty() || cleaned == "." {
+            return Err(VaultError::Path(PATH_REQUIRED.to_string()));
+        }
+        let outside = || VaultError::Path(format!("\"{input}\" is outside the vault."));
+
+        // On Windows `C:x.md` and `C:/x.md` name another drive, and joining one onto
+        // the root would replace the root. Node's win32 `resolve` lands outside the
+        // vault for them, so they are refused as outside here, on every platform
+        // (no Unix path can produce such a component).
+        if Path::new(&cleaned).components().any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)) {
+            return Err(outside());
+        }
+
+        // `relative(root, resolve(root, cleaned))`, worked out on the names alone.
+        // `..` climbs above the root and may come back down into it, as in
+        // `../Notes/a.md` for a vault called Notes, which Node accepts.
+        let root_names: Vec<&std::ffi::OsStr> = self
+            .root
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let mut names: Vec<&std::ffi::OsStr> = root_names.clone();
+        for segment in cleaned.split('/') {
+            match segment {
+                "" | "." => {}
+                // Never above the filesystem's root, which is what Node does.
+                ".." => {
+                    names.pop();
+                }
+                name => names.push(std::ffi::OsStr::new(name)),
+            }
+        }
+        if names.len() <= root_names.len() || names[..root_names.len()] != root_names[..] {
+            return Err(outside());
+        }
+        // Everything past the root came from the input, so it is valid UTF-8.
+        let inside: Vec<&str> =
+            names[root_names.len()..].iter().map(|name| name.to_str().unwrap_or("\u{FFFD}")).collect();
+        let relative = inside.join("/");
+        // A string test, as in Node: a top-level `..foo.md` is "outside", not hidden.
+        if relative.starts_with("..") {
+            return Err(outside());
+        }
+
+        for (index, segment) in inside.iter().enumerate() {
+            if is_skipped(segment, index == 0) {
+                return Err(VaultError::Path(format!("\"{input}\" is in a directory the vault does not sync.")));
+            }
+            if is_hidden(segment) {
+                return Err(VaultError::Path(format!(
+                    "\"{input}\" is hidden, and hidden files are not part of the vault."
+                )));
+            }
+            if cfg!(windows) && windows_refuses(segment) {
+                return Err(VaultError::Path(PATH_NOT_VALID.to_string()));
+            }
+        }
+
+        let mut absolute = self.root.clone();
+        for segment in &inside {
+            absolute.push(segment);
+        }
+        Ok(ResolvedPath { relative, absolute })
+    }
+
+    /// `realRootPath` (VS:313-331), blocking.
+    fn real_root(&self) -> Result<PathBuf, VaultError> {
+        if let Some(real) = unpoisoned(&self.real_root).as_ref() {
+            return Ok(real.clone());
+        }
+        match fs::canonicalize(&self.root) {
+            Ok(real) => {
+                *unpoisoned(&self.real_root) = Some(real.clone());
+                Ok(real)
+            }
+            Err(error) => match error.kind() {
+                io::ErrorKind::NotADirectory => Err(VaultError::Unreachable(ROOT_NOT_A_FOLDER.to_string())),
+                io::ErrorKind::NotFound => Err(VaultError::Unreachable(ROOT_MISSING.to_string())),
+                _ => Err(internal("find the real path of", &self.root, error)),
+            },
+        }
+    }
+
+    /// The link check of `resolveOnDisk` (VS:342-364), blocking.
+    ///
+    /// Node compares the deepest existing ancestor's realpath with its lexical
+    /// path re-rooted at the real root. That string comparison takes a
+    /// wrong-case or differently normalised spelling on a case-insensitive disk
+    /// for a link. So this walks down from the root instead, `lstat`ing each
+    /// name, refuses at the first link (on Windows, any name-surrogate reparse
+    /// point, junctions included, which is what std calls a symlink there), and
+    /// stops at the first name that is not there (vault.md §13 item 2). On a
+    /// case-sensitive disk the two give the same answers, except that a symlink
+    /// loop is refused as a link rather than failing with a 500. The root itself
+    /// may be a link.
+    fn check_links(&self, input: &str, entry: &ResolvedPath) -> Result<(), VaultError> {
+        let mut probe = self.root.clone();
+        for segment in entry.relative.split('/') {
+            probe.push(segment);
+            match fs::symlink_metadata(&probe) {
+                Ok(info) if info.file_type().is_symlink() => {
+                    return Err(VaultError::Path(format!(
+                        "\"{input}\" goes through a link, and the vault does not follow links."
+                    )));
+                }
+                Ok(_) => {}
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                    return Ok(());
+                }
+                Err(error) if is_too_long(&error) => return Err(too_long()),
+                Err(error) => return Err(internal("look at", &probe, error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// `stat(…).catch(() => null)`, except that a name too long for the disk is
+    /// said so. Node finds that out in `resolveOnDisk`'s realpath; the walk above
+    /// stops at the first missing folder, so a long name under it surfaces here.
+    fn stat_or_absent(&self, absolute: &Path) -> Result<Option<Metadata>, VaultError> {
+        match fs::metadata(absolute) {
+            Ok(info) => Ok(Some(info)),
+            Err(error) if is_too_long(&error) => Err(too_long()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// `list` (VS:402-478), blocking.
+    fn list(&self) -> Result<Vec<VaultEntry>, VaultError> {
+        // The root is read directly, so a symlinked root is followed. Any failure
+        // is a 503: "I cannot see your notes" must never read as "you have none".
+        let top = fs::read_dir(&self.root).map_err(|error| {
+            VaultError::Unreachable(
+                if error.kind() == io::ErrorKind::NotADirectory { ROOT_NOT_A_FOLDER } else { ROOT_MISSING }.to_string(),
+            )
+        })?;
+        let mut entries = Vec::new();
+        // A stack rather than recursion, so a very deep tree cannot exhaust the
+        // thread's stack. The order of the walk does not matter: the result is sorted.
+        let mut pending = vec![(top, self.root.clone(), String::new(), true)];
+        while let Some((contents, folder, prefix, is_root)) = pending.pop() {
+            for item in contents {
+                // An entry that cannot be read mid-walk is not in this listing.
+                let Ok(item) = item else { continue };
+                let raw_name = item.file_name();
+                let Some(name) = raw_name.to_str() else {
+                    self.log_unreadable_name(&folder.join(&raw_name));
+                    continue;
+                };
+                if is_hidden(name) || is_skipped(name, is_root) {
+                    continue;
+                }
+                let child = folder.join(name);
+                let child_path = if prefix.is_empty() { name.to_string() } else { format!("{prefix}/{name}") };
+                // The entry's own type: a link is neither a folder nor a file here.
+                let Ok(kind) = item.file_type() else { continue };
+                if kind.is_dir() {
+                    // A folder that went away or cannot be read is silently left out.
+                    if let Ok(contents) = fs::read_dir(&child) {
+                        pending.push((contents, child, child_path, false));
+                    }
+                    continue;
+                }
+                if !kind.is_file() {
+                    continue;
+                }
+                let Ok(info) = fs::metadata(&child) else { continue };
+                let mtime = Mtime::of(&info).millis();
+                let is_markdown = is_markdown_name(name);
+                let hash = if is_markdown {
+                    // Notes are read and content-hashed (through the cache).
+                    match self.hash_for(&child, &info) {
+                        Some(hash) => hash,
+                        None => continue,
+                    }
+                } else {
+                    // Attachments are never read for a listing: size and mtime
+                    // identify a change well enough, and cost nothing.
+                    sha256_hex(format!("{}:{}", info.len(), mtime).as_bytes())
+                };
+                entries.push(VaultEntry { path: child_path, size: info.len(), mtime, hash, is_markdown });
+            }
+        }
+        // Node sorts with `localeCompare`; code-unit order is the documented
+        // difference (ARCHITECTURE.md §7.5). Every client re-sorts.
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(entries)
+    }
+
+    /// Node would list a name that is not UTF-8 with U+FFFD in it, a path that
+    /// then 404s on every read. It is left out instead, and said once
+    /// (vault.md §13 item 6).
+    fn log_unreadable_name(&self, path: &Path) {
+        if unpoisoned(&self.logged_names).insert(path.to_path_buf()) {
+            eprintln!("SpaceLink: leaving out {}, whose name is not valid UTF-8.", path.display());
+        }
+    }
+
+    /// `makeFolderFor` (VS:637-646): `mkdir -p` the folder `absolute` lives in.
+    fn make_folder_for(&self, absolute: &Path, rel: &str) -> Result<(), VaultError> {
+        let Some(folder) = absolute.parent() else { return Ok(()) };
+        match fs::create_dir_all(folder) {
+            Ok(()) => Ok(()),
+            Err(error) if matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory) => {
+                Err(cannot_be_created(rel))
+            }
+            Err(error) => Err(refuse("make the folder", folder, error, rel)),
+        }
+    }
+
+    /// `writeNow` (VS:579-628), blocking, holding the lock on `entry.absolute`.
+    fn write_now(&self, entry: &ResolvedPath, body: &[u8], expected: Option<&str>) -> Result<WriteOutcome, VaultError> {
+        let (absolute, rel) = (&entry.absolute, entry.relative.as_str());
+        if let Some(target) = self.stat_or_absent(absolute)?
+            && !target.is_file()
+        {
+            return Err(is_a_folder(rel));
+        }
+        // Any failure to read counts as absent (vault.md §12 quirk 3).
+        let existing = read_with_stats(absolute).ok();
+        let current = existing.as_ref().map(|(bytes, _)| sha256_hex(bytes)).unwrap_or_default();
+        let incoming = sha256_hex(body);
+
+        // Same content: answered before the precondition. A save whose 200 was lost
+        // is retried with the same body, and by then the file holds exactly that
+        // body; refusing it would make the device write a conflict copy of its own
+        // text. Nothing on disk is touched, so the mtime stays.
+        if let Some((_, info)) = &existing
+            && current == incoming
+        {
+            self.remember(absolute, info, &current);
+            return Ok(WriteOutcome {
+                path: rel.to_string(),
+                hash: current,
+                mtime: Mtime::of(info).millis(),
+                changed: false,
+            });
+        }
+
+        match expected {
+            Some("*") if existing.is_some() => return Err(conflict(ALREADY_EXISTS, &current)),
+            Some("*") | None => {}
+            Some(expected) if current != expected => return Err(conflict(CHANGED, &current)),
+            Some(_) => {}
+        }
+
+        self.make_folder_for(absolute, rel)?;
+        let folder = absolute.parent().unwrap_or(&self.root);
+        let temporary = folder.join(format!("{TEMP_PREFIX}{}", uuid_v4()));
+        let replaced = (|| {
+            let mut file = File::create(&temporary)?;
+            file.write_all(body)?;
+            // Node does not sync, and a power cut can then leave an empty note under
+            // the real name (vault.md §13 item 1). The bytes reach the disk first.
+            file.sync_all()?;
+            drop(file);
+            self.note(rel, &incoming);
+            rename_retrying(&temporary, absolute)
+        })();
+        if let Err(error) = replaced {
+            let _ = fs::remove_file(&temporary);
+            // Another device turning this path into a folder, or one of its folders
+            // into a file, between the checks above and here.
+            return Err(refuse("save", absolute, error, rel));
+        }
+        sync_folder(folder);
+
+        let info = fs::metadata(absolute).map_err(|error| internal("look at the saved file", absolute, error))?;
+        self.remember(absolute, &info, &incoming);
+        Ok(WriteOutcome { path: rel.to_string(), hash: incoming, mtime: Mtime::of(&info).millis(), changed: true })
+    }
+
+    /// `remove` once it holds the file (VS:664-678), blocking.
+    fn remove_now(&self, entry: &ResolvedPath, expected: Option<&str>) -> Result<RemoveOutcome, VaultError> {
+        let (absolute, rel) = (&entry.absolute, entry.relative.as_str());
+        let Some(info) = self.stat_or_absent(absolute)? else { return Err(not_in_vault(rel)) };
+        if !info.is_file() {
+            return Err(is_a_folder(rel));
+        }
+        // A delete leaves nothing behind, no conflict copy and no trash, so a device
+        // that has not seen another device's save is refused rather than destroy it.
+        if let Some(expected) = expected
+            && expected != "*"
+        {
+            let Ok(existing) = fs::read(absolute) else { return Err(not_in_vault(rel)) };
+            let current = sha256_hex(&existing);
+            if current != expected {
+                return Err(conflict(CHANGED, &current));
+            }
+        }
+        self.note(rel, "");
+        match fs::remove_file(absolute) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(internal("delete", absolute, error)),
+        }
+        self.forget(absolute);
+        Ok(RemoveOutcome { path: rel.to_string() })
+    }
+
+    /// `rename` once it holds both files (VS:690-712), blocking.
+    fn rename_now(&self, source: &ResolvedPath, target: &ResolvedPath) -> Result<RenameOutcome, VaultError> {
+        let Some(info) = self.stat_or_absent(&source.absolute)? else {
+            return Err(not_in_vault(&source.relative));
+        };
+        if !info.is_file() {
+            return Err(is_a_folder(&source.relative));
+        }
+        if self.stat_or_absent(&target.absolute)?.is_some() {
+            // On a case-insensitive disk `A.md` finds `a.md` itself. A rename that
+            // only changes case is then let through, and the disk stores the new
+            // spelling; Node refuses it (vault.md §13 item 4). Hard links to one
+            // file under two different names are still a clash.
+            let case_only = source.relative != target.relative
+                && source.relative.to_lowercase() == target.relative.to_lowercase()
+                && same_file(&source.absolute, &target.absolute)
+                && !has_entry_named(&target.absolute);
+            if !case_only {
+                return Err(conflict(&format!("\"{}\" already exists.", target.relative), ""));
+            }
+        }
+        self.make_folder_for(&target.absolute, &target.relative)?;
+        // Known before the move, so the watcher can be told what the new name will
+        // hold before it can see it.
+        let hash = self.hash_for(&source.absolute, &info).unwrap_or_default();
+        self.note(&source.relative, "");
+        self.note(&target.relative, &hash);
+        if let Err(error) = rename_retrying(&source.absolute, &target.absolute) {
+            return Err(refuse("rename", &source.absolute, error, &target.relative));
+        }
+        if let Some(folder) = target.absolute.parent() {
+            sync_folder(folder);
+        }
+        // The hash travels with the bytes; only the key it is filed under changes.
+        {
+            let mut hashes = unpoisoned(&self.hashes);
+            if let Some(moved) = hashes.remove(&source.absolute) {
+                hashes.insert(target.absolute.clone(), moved);
+            }
+        }
+        Ok(RenameOutcome { hash, from: source.relative.clone(), to: target.relative.clone() })
+    }
+}
+
+/// The per-file locks one operation holds (vault.md §10). Dropping it releases
+/// them and takes each key out of the table when nobody else wants it.
+struct FileLocks {
+    disk: Arc<Disk>,
+    held: Vec<(String, OwnedMutexGuard<()>)>,
+}
+
+impl Drop for FileLocks {
+    fn drop(&mut self) {
+        for (key, guard) in self.held.drain(..).rev() {
+            let mutex = Arc::clone(OwnedMutexGuard::mutex(&guard));
+            drop(guard);
+            let mut table = unpoisoned(&self.disk.locks);
+            // Two references are the table's and this one: nobody is waiting.
+            if Arc::strong_count(&mutex) == 2 && table.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &mutex)) {
+                table.remove(&key);
+            }
+        }
+    }
+}
+
 /// One vault folder's files. One store per folder, owned by that folder's
 /// [`crate::feed::VaultContext`]. `Send + Sync`; share it by reference.
 pub struct VaultStore {
-    root: PathBuf,
-    before_change: Option<BeforeChange>,
+    disk: Arc<Disk>,
 }
 
 impl VaultStore {
     /// A store for `root`, which must already be absolute and lexically resolved.
     /// Nothing is touched on disk.
     pub fn new(root: PathBuf, before_change: Option<BeforeChange>) -> Self {
-        // The implementer adds the hash cache, the cached real root and the lock
-        // table (vault.md §2.4, §3.5, §10) to this struct.
-        VaultStore { root, before_change }
+        VaultStore {
+            disk: Arc::new(Disk {
+                root,
+                before_change,
+                hashes: Mutex::new(HashMap::new()),
+                real_root: Mutex::new(None),
+                locks: Mutex::new(HashMap::new()),
+                logged_names: Mutex::new(HashSet::new()),
+                #[cfg(test)]
+                hash_reads: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        }
     }
 
     /// The root as given (lexical, not the realpath).
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.disk.root
     }
 
     /// `ensureRoot`: `mkdir -p` the root. Called once at start-up; an error stops
     /// the server (cli.md §6 step 8).
     pub async fn ensure_root(&self) -> io::Result<()> {
-        todo!("vault: mkdir -p the root (cli.md §6 step 8)")
+        let root = self.disk.root.clone();
+        match tokio::task::spawn_blocking(move || fs::create_dir_all(root)).await {
+            Ok(result) => result,
+            Err(error) => Err(io::Error::other(error)),
+        }
     }
 
     /// `resolvePath`: validation only, never the disk (vault.md §2.1). Windows
     /// refusals of §13 item 3 included.
     pub fn resolve_path(&self, input: &str) -> Result<ResolvedPath, VaultError> {
-        let _ = (input, &self.before_change);
-        todo!("vault: vault.md §2.1")
+        self.disk.resolve_path(input)
     }
 
     /// `resolveOnDisk`: [`Self::resolve_path`], then the link check (vault.md
     /// §2.2, with the component walk of §13 item 2).
     pub async fn resolve_on_disk(&self, input: &str) -> Result<ResolvedPath, VaultError> {
-        let _ = input;
-        todo!("vault: vault.md §2.2")
+        // Validation errors come first, before any disk access.
+        let entry = self.disk.resolve_path(input)?;
+        let disk = Arc::clone(&self.disk);
+        let input = input.to_string();
+        blocking(move || {
+            disk.real_root()?;
+            disk.check_links(&input, &entry)?;
+            Ok(entry)
+        })
+        .await
     }
 
     /// `realRootPath`: the root's realpath, cached on success only (vault.md §2.4).
     /// 503 when the root is missing or not a folder. `GET /api/vault` calls it.
     pub async fn real_root(&self) -> Result<PathBuf, VaultError> {
-        todo!("vault: vault.md §2.4")
+        if let Some(real) = unpoisoned(&self.disk.real_root).as_ref() {
+            return Ok(real.clone());
+        }
+        let disk = Arc::clone(&self.disk);
+        blocking(move || disk.real_root()).await
     }
 
     /// `list`: every synced file, hashed (vault.md §3). 503 when the root cannot
     /// be read.
     pub async fn list(&self) -> Result<Vec<VaultEntry>, VaultError> {
-        todo!("vault: vault.md §3")
+        let disk = Arc::clone(&self.disk);
+        blocking(move || disk.list()).await
     }
 
     /// `read`: `GET /api/file` (vault.md §5). Updates the hash cache.
     pub async fn read(&self, input: &str) -> Result<FileContents, VaultError> {
-        let _ = input;
-        todo!("vault: vault.md §5")
+        let entry = self.resolve_on_disk(input).await?;
+        let disk = Arc::clone(&self.disk);
+        blocking(move || match read_with_stats(&entry.absolute) {
+            Ok((body, info)) => {
+                let hash = sha256_hex(&body);
+                disk.remember(&entry.absolute, &info, &hash);
+                Ok(FileContents {
+                    relative: entry.relative,
+                    body: Bytes::from(body),
+                    hash,
+                    mtime: Mtime::of(&info).millis(),
+                })
+            }
+            Err(error) if is_too_long(&error) => Err(too_long()),
+            // Missing, a folder, unreadable: all "not in the vault".
+            Err(_) => Err(not_in_vault(&entry.relative)),
+        })
+        .await
     }
 
     /// One note for the bundle (vault.md §4.2): `entry` comes from the listing the
     /// bundle was started with. `None` when the note cannot be read now (it is
     /// then left out silently). Updates the hash cache.
+    ///
+    /// The path is resolved lexically only, as in Node. A listed name that does
+    /// not resolve (a Linux name holding `\` and `..`, vault.md §12 quirk 7) is
+    /// left out too; Node would end the bundle there instead.
     pub async fn read_bundle_note(&self, entry: &VaultEntry) -> Option<BundleNote> {
-        let _ = entry;
-        todo!("vault: vault.md §4.2")
+        let resolved = self.disk.resolve_path(&entry.path).ok()?;
+        let disk = Arc::clone(&self.disk);
+        let path = entry.path.clone();
+        blocking(move || {
+            let Ok((body, info)) = read_with_stats(&resolved.absolute) else {
+                // Gone since the listing: the change feed tells every device.
+                return Ok(None);
+            };
+            // The hash of the bytes just read, not the listing's, so a note saved
+            // while the bundle is under way goes out with the hash of its text.
+            let hash = sha256_hex(&body);
+            disk.remember(&resolved.absolute, &info, &hash);
+            let text = String::from_utf8_lossy(&body).into_owned();
+            Ok(Some(BundleNote { path, mtime: Mtime::of(&info).millis(), hash, text }))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// `write`: `PUT /api/file` (vault.md §6). `expected` is the `If-Match` value
     /// after `ifMatchOf` (one quote stripped from each end), or `None` when the
     /// header was absent.
     pub async fn write(&self, input: &str, body: Bytes, expected: Option<&str>) -> Result<WriteOutcome, VaultError> {
-        let _ = (input, body, expected);
-        todo!("vault: vault.md §6")
+        let entry = self.resolve_on_disk(input).await?;
+        let locks = self.lock(&[&entry.absolute]).await;
+        let disk = Arc::clone(&self.disk);
+        let expected = expected.map(str::to_string);
+        // The locks travel with the work, so they are held until the disk is done
+        // even if the request that asked for it goes away first.
+        blocking(move || {
+            let _locks = locks;
+            disk.write_now(&entry, &body, expected.as_deref())
+        })
+        .await
     }
 
     /// `remove`: `DELETE /api/file` (vault.md §8), with the same `expected` as
     /// [`Self::write`].
     pub async fn remove(&self, input: &str, expected: Option<&str>) -> Result<RemoveOutcome, VaultError> {
-        let _ = (input, expected);
-        todo!("vault: vault.md §8")
+        let entry = self.resolve_on_disk(input).await?;
+        let locks = self.lock(&[&entry.absolute]).await;
+        let disk = Arc::clone(&self.disk);
+        let expected = expected.map(str::to_string);
+        blocking(move || {
+            let _locks = locks;
+            disk.remove_now(&entry, expected.as_deref())
+        })
+        .await
     }
 
     /// `rename`: `POST /api/rename` (vault.md §9). `from` and `to` are already
     /// coerced to strings by the route.
     pub async fn rename(&self, from: &str, to: &str) -> Result<RenameOutcome, VaultError> {
-        let _ = (from, to);
-        todo!("vault: vault.md §9")
+        // In that order, so a bad source is reported first.
+        let source = self.resolve_on_disk(from).await?;
+        let target = self.resolve_on_disk(to).await?;
+        let locks = self.lock(&[&source.absolute, &target.absolute]).await;
+        let disk = Arc::clone(&self.disk);
+        blocking(move || {
+            let _locks = locks;
+            disk.rename_now(&source, &target)
+        })
+        .await
+    }
+
+    /// `serialized(keys, …)` (VS:378-391): waits until everything earlier on any
+    /// of these paths is done, and holds them until the returned value is dropped.
+    ///
+    /// The keys are lowercased, so `a.md` and `A.md` serialise even on a
+    /// case-insensitive disk, where they are one file. On a case-sensitive one
+    /// that only makes two files wait for each other now and then, which is
+    /// harmless. They are taken in sorted order, which keeps two renames over the
+    /// same pair from deadlocking, as the sort in Node does.
+    async fn lock(&self, paths: &[&Path]) -> FileLocks {
+        let mut keys: Vec<String> = paths.iter().map(|path| path_text(path).to_lowercase()).collect();
+        keys.sort();
+        keys.dedup();
+        let mut locks = FileLocks { disk: Arc::clone(&self.disk), held: Vec::with_capacity(keys.len()) };
+        for key in keys {
+            let mutex = Arc::clone(unpoisoned(&self.disk.locks).entry(key.clone()).or_default());
+            let guard = mutex.lock_owned().await;
+            locks.held.push((key, guard));
+        }
+        locks
     }
 }
 
@@ -199,21 +1062,4 @@ pub fn vault_name(root: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_vault_is_named_after_its_folder() {
-        assert_eq!(vault_name(Path::new("/home/me/Notes")), "Notes");
-        assert_eq!(vault_name(Path::new("/")), "vault");
-    }
-
-    #[test]
-    fn entries_serialise_in_node_key_order() {
-        let entry = VaultEntry { path: "a.md".into(), size: 7, mtime: 1, hash: "h".into(), is_markdown: true };
-        assert_eq!(
-            serde_json::to_string(&entry).unwrap(),
-            r#"{"path":"a.md","size":7,"mtime":1,"hash":"h","isMarkdown":true}"#
-        );
-    }
-}
+mod tests;
