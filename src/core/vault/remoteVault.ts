@@ -11,11 +11,11 @@
  *    no save loops.
  *  - **Live changes.** `watch` streams the server's change feed, so a note
  *    edited on a phone appears on the laptop without a refresh. Events caused
- *    by this device are dropped — a device does not need telling about its own
- *    save.
+ *    by this copy of the app are dropped — it does not need telling about its
+ *    own save.
  */
 import type { NotePath, VaultAdapter, VaultChange, VaultFile } from '../../types'
-import { comparePaths, dirName, extensionOf, joinPath, normalizePath, stemOf } from './paths'
+import { canonicalPath, comparePaths, dirName, extensionOf, isMarkdown, stemOf } from './paths'
 
 export interface RemoteVaultOptions {
   /** Base address of the sync server, e.g. `https://notes.example.ts.net`. */
@@ -36,7 +36,6 @@ interface RemoteFile {
   isMarkdown: boolean
 }
 
-const DEVICE_KEY = 'spacelink.device'
 /** How long to wait before reconnecting a dropped change stream. */
 const RECONNECT_MIN_MS = 1000
 const RECONNECT_MAX_MS = 30_000
@@ -70,20 +69,22 @@ function withinReach(): { signal?: AbortSignal } {
 const READ_ALL_BATCH = 250
 
 /**
- * A stable id for this browser, so the server can tag events with the device
- * that caused them and this one can ignore its own.
+ * A new id for one copy of the app, so the server can tag each change with the
+ * client that made it and that client can ignore its own.
+ *
+ * One per adapter, and never stored. It used to be kept in `localStorage`,
+ * which every tab and window of a browser profile shares — as does every PC
+ * cloned from one disk image — so each of them dropped the others' saves as
+ * its own: a save in one window never reached the other, which kept the old
+ * text and turned its next edit into a conflict copy. Nothing needs an id that
+ * outlives the page: the account's list of devices goes by `describeDevice`.
  */
-export function deviceId(): string {
-  try {
-    const stored = localStorage.getItem(DEVICE_KEY)
-    if (stored) return stored
-    const created = globalThis.crypto?.randomUUID?.() ?? `device-${Math.floor(Date.now()).toString(36)}`
-    localStorage.setItem(DEVICE_KEY, created)
-    return created
-  } catch {
-    // Private mode: a per-session id still stops self-echo within this tab.
-    return `device-${Math.floor(Date.now()).toString(36)}`
-  }
+export function clientId(): string {
+  const random = globalThis.crypto?.randomUUID?.()
+  if (random) return random
+  // Random characters first: the leading ones also tag this client's conflict
+  // copies, and a timestamp there would be the same for every client.
+  return `${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`
 }
 
 /** Trim a server address to its origin, tolerating what a person would type. */
@@ -307,8 +308,36 @@ export class RemoteConflict extends Error {
   }
 }
 
-/** `Note (conflict from this device, 2026-08-30 14-05).md` */
-function conflictPathFor(path: NotePath, when: Date): NotePath {
+/**
+ * Thrown when a delete was refused because the note changed on another device
+ * since this one last saw it.
+ *
+ * Nothing of this device's is at stake — it was throwing the note away — so
+ * there is no copy to make. The note stays as the other device saved it, and
+ * the reader sees that version before deciding again; deleting it unseen is
+ * how one device's delete destroyed another's newer save.
+ */
+export class RemoteDeleteConflict extends Error {
+  readonly path: NotePath
+  constructor(path: NotePath) {
+    super(`"${stemOf(path)}" changed on another device, so it was not deleted.`)
+    this.name = 'RemoteDeleteConflict'
+    this.path = path
+  }
+}
+
+/**
+ * `Note (conflict 2026-08-30 14-05-11 3f9a).md`, or with ` 2`, ` 3` … after
+ * the tag when an earlier name was taken.
+ *
+ * The time alone is not enough: two devices refused in the same second — the
+ * everyday case when a server comes back and every device saves at once —
+ * built the same name, and the second copy replaced the first while both were
+ * told their version was kept. The tag is this client's, so two devices never
+ * start from the same name, and the copy is written create-only besides, so a
+ * name that is taken anyway moves on to the next rather than overwriting.
+ */
+function conflictPathFor(path: NotePath, when: Date, tag: string, attempt: number): NotePath {
   const pad = (value: number): string => String(value).padStart(2, '0')
   const stamp =
     `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}` +
@@ -317,12 +346,21 @@ function conflictPathFor(path: NotePath, when: Date): NotePath {
   const extension = extensionOf(path)
   // `stemOf`, not `baseName`: the latter keeps the extension, which would name
   // the copy "Home.md (conflict …).md".
-  const suffix = ` (conflict ${stamp})${extension ? `.${extension}` : ''}`
+  const suffix = ` (conflict ${stamp} ${tag}${attempt > 1 ? ` ${attempt}` : ''})${extension ? `.${extension}` : ''}`
   // A file name has a limit — 255 bytes on every common file system — and a
   // note named near it has no room for the suffix. The copy is the only place
   // this device's text goes, so the stem gives way rather than the copy.
-  return joinPath(folder, `${fitStem(stemOf(path), MAX_FILE_NAME_BYTES - utf8Length(suffix))}${suffix}`)
+  const name = `${fitStem(stemOf(path), MAX_FILE_NAME_BYTES - utf8Length(suffix))}${suffix}`
+  // Joined by hand: `joinPath` trims, and the folder is the server's own
+  // spelling, leading space and all.
+  return folder ? `${folder}/${name}` : name
 }
+
+/**
+ * How many names a conflict copy tries before giving up. One is the rule; the
+ * rest are for a device that conflicts on one note several times in a second.
+ */
+const COPY_ATTEMPTS = 20
 
 const MAX_FILE_NAME_BYTES = 255
 const utf8Length = (text: string): number => new TextEncoder().encode(text).length
@@ -337,10 +375,25 @@ function fitStem(stem: string, bytes: number): string {
 export async function createRemoteVault(options: RemoteVaultOptions): Promise<VaultAdapter> {
   const origin = normalizeServerUrl(options.url)
   const token = options.token
-  const device = deviceId()
+  const client = clientId()
+  /** A few characters of `client`, to keep this client's conflict copies apart from others'. */
+  const tag = client.replace(/[^0-9a-z]/gi, '').slice(0, 4).toLowerCase()
 
   /** Hash of what this device last saw for each path, for conditional writes. */
   const hashes = new Map<NotePath, string>()
+
+  /**
+   * Paths this device knows are gone: deleted or renamed away, here or
+   * elsewhere, and not seen since.
+   *
+   * Forgetting a deleted note's hash used to leave the next save of that path
+   * with no condition at all. A device still holding an edit of a note another
+   * device deleted then wrote over whatever a third device had made under the
+   * same name since. A save to a path in here is create-only instead: if the
+   * path is still free the note simply comes back, and if somebody has made a
+   * file there it is a conflict copy, never an overwrite.
+   */
+  const gone = new Set<NotePath>()
 
   /**
    * The listing's hash for each attachment, kept apart from `hashes`.
@@ -352,9 +405,37 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    */
   const listed = new Map<NotePath, string>()
 
+  /**
+   * `size:mtime` of each attachment this device uploaded and no listing has
+   * shown it yet — the two things a listing hashes for an attachment.
+   *
+   * Without it the next catch-up found an attachment it had never listed,
+   * announced it, and the store reloaded the whole vault for a file this very
+   * device had just pasted.
+   */
+  const uploaded = new Map<NotePath, string>()
+
+  /**
+   * Each note's save while it is on its way, until it is answered.
+   *
+   * A delete is conditional on the hash this device last saw, and a save's
+   * hash is only known once its answer is back. A delete sent while this
+   * device's own save of the same note was still out carried the hash from
+   * before that save — which the server, already holding the save, refused —
+   * and the reader was told another device had changed a note nobody else had
+   * touched. So a delete waits for the save to be answered first.
+   */
+  const writing = new Map<NotePath, Promise<void>>()
+
+  /** What this device has now seen of `path`: its hash, and that it exists. */
+  function know(path: NotePath, hash: string): void {
+    hashes.set(path, hash)
+    gone.delete(path)
+  }
+
   const headers = (extra: Record<string, string> = {}): Record<string, string> => ({
     authorization: `Bearer ${token}`,
-    'x-spacelink-client': device,
+    'x-spacelink-client': client,
     ...extra,
   })
 
@@ -379,67 +460,187 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   let reconnectDelay = RECONNECT_MIN_MS
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
-  /** A file is gone: nothing is known about it any more. */
+  /** A file is gone: nothing is known about it any more, except that. */
   function forget(path: NotePath): void {
     hashes.delete(path)
     listed.delete(path)
+    uploaded.delete(path)
+    gone.add(path)
   }
 
   /** A file moved: what is known about it moves with it. */
   function carry(from: NotePath, to: NotePath): void {
-    for (const known of [hashes, listed]) {
+    for (const known of [hashes, listed, uploaded]) {
       const value = known.get(from)
       known.delete(from)
       if (value !== undefined) known.set(to, value)
     }
+    gone.add(from)
+    if (hashes.has(to)) gone.delete(to)
   }
 
-  /** Set when a stream fails, so the next one to open knows to catch up. */
+  /**
+   * Set when a stream fails, so the next one to open knows to catch up even
+   * without a listing to compare with. Cleared only once a catch-up has
+   * actually been made.
+   */
   let dropped = false
 
   /**
-   * Bring this device level with the server after the stream was down.
+   * Set once this device has listed the vault or read the bundle — once there
+   * is something to compare a listing with.
+   *
+   * From then on every stream that opens catches up, the first one included.
+   * Opening a vault lists it and reads the bundle before the stream is asked
+   * for, and that takes seconds on a large one; a save made elsewhere in
+   * between was announced to nobody here, and the device showed the old note
+   * until a reload, then turned its next edit into a conflict copy.
+   */
+  let baseline = false
+
+  /** A catch-up that failed, waiting to be tried again while its stream stays open. */
+  let catchUpTimer: ReturnType<typeof setTimeout> | null = null
+  let catchUpDelay = RECONNECT_MIN_MS
+
+  /**
+   * Set when the server has refused this device's credential for good: the
+   * session was ended, the password changed, the token rotated. Nothing
+   * reconnects after that; retrying a 401 is not an outage being waited out.
+   */
+  let refusedForGood = false
+
+  /**
+   * Bring this device level with the server: after the stream was down, and
+   * when it first opens after a listing.
    *
    * One listing, compared with what this device last knew, announced as the
    * changes the stream would have carried. It never learns a note's new hash
    * itself — that is the store's read, as for a live change — and it skips any
    * path whose hash moved while the listing was on its way: that is this
    * device's own save landing, or a read, and the listing may predate it.
+   *
+   * Belongs to the stream it was started for: if that stream is gone by the
+   * time the listing arrives, nothing is announced and the next stream to open
+   * does the whole thing again. Resolves to whether it was made.
    */
-  async function catchUp(): Promise<void> {
+  async function catchUp(opened: EventSource): Promise<boolean> {
     const before = new Map(hashes)
+    const listedBefore = new Map(listed)
     let files: RemoteFile[]
     try {
       const response = await request('/api/files')
-      if (!response.ok) return
+      if (!response.ok) return false
       files = ((await response.json()) as { files: RemoteFile[] }).files
-    } catch {
-      return // still away; the next reconnect tries again
+    } catch (error) {
+      if (error instanceof RemoteRefused) refuse(error.message)
+      return false // still away; tried again while the stream stays open
     }
-    if (listeners.size === 0) return
+    if (stream !== opened) return false
+    if (listeners.size === 0) return true
 
     const present = new Set<NotePath>()
     const notes: NotePath[] = []
     let attachment: NotePath | null = null
     for (const file of files) {
-      const path = normalizePath(file.path)
+      let path: NotePath
+      try {
+        path = canonicalPath(file.path)
+      } catch {
+        continue
+      }
       present.add(path)
       if (file.isMarkdown) {
         if (file.hash !== before.get(path) && hashes.get(path) === before.get(path)) notes.push(path)
-      } else if (file.hash !== listed.get(path)) {
+      } else if (file.hash !== listed.get(path) && listed.get(path) === listedBefore.get(path)) {
         listed.set(path, file.hash)
+        // This device's own upload, now showing in a listing: known, not news.
+        if (uploaded.get(path) === `${file.size}:${file.mtime}`) {
+          uploaded.delete(path)
+          continue
+        }
         // One is enough: the store reloads the whole listing for any attachment.
         attachment ??= path
       }
     }
 
-    for (const path of new Set([...before.keys(), ...listed.keys()])) {
-      if (present.has(path) || hashes.get(path) !== before.get(path)) continue
+    for (const path of new Set([...before.keys(), ...listedBefore.keys()])) {
+      if (present.has(path) || hashes.get(path) !== before.get(path) || listed.get(path) !== listedBefore.get(path)) {
+        continue
+      }
       forget(path)
       emit({ type: 'remove', path })
     }
     for (const path of notes) emit({ type: 'upsert', path })
     if (attachment) emit({ type: 'upsert', path: attachment })
+    return true
+  }
+
+  /**
+   * Catch up for `opened`, and keep trying while it stays open.
+   *
+   * The stream can open while the listing cannot be had: a host restarted
+   * before the drive holding its vault was mounted answers 503 for the listing
+   * and 200 for the stream. One failed listing used to be the end of it, and
+   * the device stayed behind for good, with no notice, while the stream
+   * carried on as if all were well.
+   */
+  function startCatchUp(opened: EventSource): void {
+    void catchUp(opened).then((made) => {
+      if (made) {
+        if (stream === opened) dropped = false
+        catchUpDelay = RECONNECT_MIN_MS
+        return
+      }
+      if (refusedForGood || stream !== opened || listeners.size === 0) return
+      catchUpTimer = setTimeout(() => {
+        catchUpTimer = null
+        if (stream === opened) startCatchUp(opened)
+      }, catchUpDelay)
+      catchUpDelay = Math.min(catchUpDelay * 2, RECONNECT_MAX_MS)
+    })
+  }
+
+  function stopCatchingUp(): void {
+    if (catchUpTimer !== null) clearTimeout(catchUpTimer)
+    catchUpTimer = null
+    catchUpDelay = RECONNECT_MIN_MS
+  }
+
+  /**
+   * The credential is no longer accepted: stop, and say so.
+   *
+   * A device that is only showing notes — a reader, a wall display — never
+   * saves, so the refused save that tells everyone else never comes. The
+   * server closes a revoked session's stream within five seconds; the device
+   * took that for an outage and retried a 401 every thirty seconds for good,
+   * while the notes on screen quietly stopped changing.
+   */
+  function refuse(message: string): void {
+    if (refusedForGood) return
+    refusedForGood = true
+    stopCatchingUp()
+    if (reconnectTimer !== null) clearTimeout(reconnectTimer)
+    reconnectTimer = null
+    stream?.close()
+    stream = null
+    emit({ type: 'refused', message })
+  }
+
+  /** One cheap request after a stream fails, to tell a refusal from an outage. */
+  let checking = false
+  async function checkCredential(): Promise<void> {
+    if (checking || refusedForGood) return
+    checking = true
+    try {
+      // `EventSource` hides the status of a failed connection, so the stream
+      // itself cannot say whether it was refused.
+      await request('/api/auth/me', withinReach())
+    } catch (error) {
+      if (error instanceof RemoteRefused) refuse(error.message)
+      // Anything else is the network: the reconnect already scheduled waits it out.
+    } finally {
+      checking = false
+    }
   }
 
   function emit(change: VaultChange): void {
@@ -447,7 +648,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   }
 
   function connect(): void {
-    if (typeof EventSource !== 'function' || listeners.size === 0) return
+    if (typeof EventSource !== 'function' || listeners.size === 0 || refusedForGood) return
     // Already connected, or already on the way back. Without this, a watcher
     // added between an error and the reconnect it scheduled opened a second
     // stream, and the pending reconnect then opened a third — leaving two live
@@ -459,43 +660,57 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // EventSource cannot carry an Authorization header, so the token rides in
     // the query string. It never leaves the connection to this server, and the
     // server treats both places the same.
-    stream = new EventSource(`${origin}/api/events?token=${encodeURIComponent(token)}`)
-    stream.onopen = () => {
+    const opened = new EventSource(`${origin}/api/events?token=${encodeURIComponent(token)}`)
+    stream = opened
+    opened.onopen = () => {
       reconnectDelay = RECONNECT_MIN_MS
-      // Back after a drop: whatever changed while the stream was down was
-      // announced to nobody here, and the server keeps no backlog to replay.
-      // A laptop that slept through another device's edit went on showing the
-      // old note until somebody reloaded the page.
-      if (dropped) {
-        dropped = false
-        void catchUp()
-      }
+      // Whatever changed while there was no stream — down after a drop, or not
+      // yet open after the vault was listed — was announced to nobody here,
+      // and the server keeps no backlog to replay. A laptop that slept through
+      // another device's edit went on showing the old note until somebody
+      // reloaded the page.
+      if (baseline || dropped) startCatchUp(opened)
     }
-    stream.onmessage = (event: MessageEvent<string>) => {
+    opened.onmessage = (event: MessageEvent<string>) => {
       let change: (VaultChange & { origin?: string; hash?: string }) | null = null
       try {
         change = JSON.parse(event.data)
       } catch {
         return
       }
-      if (!change || change.origin === device) return // our own save
+      if (!change || change.origin === client) return // our own save
+      // Only what the server announces. `refused` is this adapter's own word,
+      // never something a stream gets to say.
+      if (change.type !== 'upsert' && change.type !== 'remove' && change.type !== 'rename') return
+      // Exactly as the listing spells them, so they match the store's paths.
+      let path: NotePath | undefined
+      let from: NotePath | undefined
+      let to: NotePath | undefined
+      try {
+        path = change.path ? canonicalPath(change.path) : undefined
+        from = change.from ? canonicalPath(change.from) : undefined
+        to = change.to ? canonicalPath(change.to) : undefined
+      } catch {
+        return
+      }
       // An upsert does NOT teach this device the new hash. Knowing a hash means
       // "I have seen this version", and nothing has been seen yet: the store
       // reads the note, which learns the hash, unless the note has unsaved
       // edits — and then the stale hash is exactly what makes the next save a
       // conflict copy. Learning it here let that save pass the check and write
       // over the other device's version without a word.
-      if (change.type === 'remove' && change.path) forget(change.path)
+      if (change.type === 'remove' && path) forget(path)
       // A rename done elsewhere: the bytes, and so the hash, travel with the
       // file. Left filed under the old name, the next save of the new one
       // would carry no If-Match and write over whatever that device did next.
-      if (change.type === 'rename' && change.from && change.to) carry(change.from, change.to)
-      emit({ type: change.type, path: change.path, from: change.from, to: change.to })
+      if (change.type === 'rename' && from && to) carry(from, to)
+      emit({ type: change.type, path, from, to })
     }
-    stream.onerror = () => {
+    opened.onerror = () => {
       stream?.close()
       stream = null
       dropped = true
+      stopCatchingUp()
       if (listeners.size === 0) return
       // Back off, so a server that is down does not turn into a reconnect storm.
       reconnectTimer = setTimeout(() => {
@@ -505,7 +720,86 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         connect()
       }, reconnectDelay)
       reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS)
+      void checkCredential()
     }
+  }
+
+  /**
+   * Keep this device's version beside the server's, under a name nobody has.
+   *
+   * Written create-only: a name that is taken — another device's copy made in
+   * the same second, or any file at all — is never written over; the next name
+   * is tried instead. Returns the name it was written under.
+   */
+  async function keepCopy(target: NotePath, content: string): Promise<NotePath> {
+    const when = new Date()
+    let status = 409
+    for (let attempt = 1; attempt <= COPY_ATTEMPTS; attempt += 1) {
+      const conflictPath = conflictPathFor(target, when, tag, attempt)
+      const copy = await request(`/api/file?path=${encodeURIComponent(conflictPath)}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'text/markdown; charset=utf-8', 'if-match': '*' },
+        body: content,
+      })
+      status = copy.status
+      if (status === 409) continue
+      if (!copy.ok) break
+      const saved = (await copy.json().catch(() => ({}))) as { hash?: string }
+      if (saved.hash) know(conflictPath, saved.hash)
+      return conflictPath
+    }
+    // RemoteConflict means "your version was kept". When the copy could not
+    // be written — a name too long, a full disk — that promise would have the
+    // store clear the note's unsaved flag and load the server's text over the
+    // only copy of this one. An ordinary failure keeps the note marked, and
+    // the hash is left as it was so the next save is refused again rather
+    // than writing over the other device's text.
+    throw new Error(
+      `Could not save "${target}": it changed on another device, and a copy of this version could not be written (${status}).`,
+    )
+  }
+
+  /** A note's save, as `write` makes it; see there. */
+  async function writeNote(target: NotePath, content: string): Promise<void> {
+    const known = hashes.get(target)
+    // The version this save is based on: the one this device saw; or, for a
+    // path it knows was deleted, none at all — create-only, `*`. A path it
+    // has never heard of is written as asked, as every other adapter does.
+    const precondition = known !== undefined ? `"${known}"` : gone.has(target) ? '*' : undefined
+    const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'text/markdown; charset=utf-8',
+        ...(precondition === undefined ? {} : { 'if-match': precondition }),
+      },
+      body: content,
+    })
+
+    if (response.status === 409) {
+      // Somebody else got there first. Keep this device's version beside the
+      // server's rather than choosing a winner, and let the change feed bring
+      // the server's version down.
+      //
+      // The refusal carries the server's current hash, and it is NOT taken
+      // on: this device has not seen that version. Taking it let the next
+      // save — the reader kept typing while this one was refused — pass the
+      // check and replace the other device's text, which was then in no file
+      // at all. The hash is learned when the store reads the note, as for
+      // any change made elsewhere.
+      await response.text().catch(() => '')
+      const conflictPath = await keepCopy(target, content)
+      // Only the new copy is announced. Reloading the original is the store's
+      // job, in the same step that clears the note's unsaved flag — announcing
+      // it here would race that flag and leave the note dirty forever, saving
+      // a fresh conflict copy on every retry.
+      emit({ type: 'upsert', path: conflictPath })
+      throw new RemoteConflict(target, conflictPath)
+    }
+
+    if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
+    const saved = (await response.json().catch(() => ({}))) as { hash?: string }
+    gone.delete(target)
+    if (saved.hash) know(target, saved.hash)
   }
 
   /* ---- the adapter --------------------------------------------------- */
@@ -521,9 +815,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       const body = (await response.json()) as { files: RemoteFile[] }
       hashes.clear()
       listed.clear()
+      uploaded.clear()
+      gone.clear()
+      baseline = true
       return body.files
         .map((file) => {
-          const path = normalizePath(file.path)
+          const path = canonicalPath(file.path)
           hashes.set(path, file.hash)
           if (!file.isMarkdown) listed.set(path, file.hash)
           return {
@@ -553,6 +850,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (!response.ok || !response.body) {
         throw new Error(`The server could not send the vault (${response.status}).`)
       }
+      baseline = true
 
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
@@ -569,8 +867,13 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           return
         }
         if (record.type !== 'note' || typeof record.path !== 'string' || typeof record.text !== 'string') return
-        const path = normalizePath(record.path)
-        if (record.hash) hashes.set(path, record.hash)
+        let path: NotePath
+        try {
+          path = canonicalPath(record.path)
+        } catch {
+          return
+        }
+        if (record.hash) know(path, record.hash)
         batch.set(path, record.text)
       }
 
@@ -594,93 +897,79 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     },
 
     async read(path: NotePath): Promise<string> {
-      const target = normalizePath(path)
+      const target = canonicalPath(path)
       const response = await request(`/api/file?path=${encodeURIComponent(target)}`)
-      if (response.status === 404) throw new Error(`"${target}" is not in the vault.`)
+      // What every other adapter says for a file that is not there, which is
+      // how the store tells a note deleted since it was announced from a read
+      // that merely failed.
+      if (response.status === 404) throw new Error(`File not found: ${target}`)
       if (!response.ok) throw new Error(`Could not read "${target}" (${response.status}).`)
       const text = await response.text()
       const etag = response.headers.get('etag')
-      if (etag) hashes.set(target, etag.replace(/^"|"$/g, ''))
+      if (etag) know(target, etag.replace(/^"|"$/g, ''))
       return text
     },
 
     async readBinary(path: NotePath): Promise<Blob> {
-      const target = normalizePath(path)
+      const target = canonicalPath(path)
       const response = await request(`/api/file?path=${encodeURIComponent(target)}`)
       if (!response.ok) throw new Error(`Could not read "${target}" (${response.status}).`)
       return response.blob()
     },
 
-    async write(path: NotePath, content: string): Promise<void> {
-      const target = normalizePath(path)
-      const known = hashes.get(target)
-      const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
-        method: 'PUT',
-        headers: {
-          'content-type': 'text/markdown; charset=utf-8',
-          ...(known === undefined ? {} : { 'if-match': `"${known}"` }),
-        },
-        body: content,
+    write(path: NotePath, content: string): Promise<void> {
+      const target = canonicalPath(path)
+      const saving = writeNote(target, content)
+      // Kept until it is answered, so a delete of the same note waits for it.
+      const answered = saving.then(
+        () => undefined,
+        () => undefined,
+      )
+      writing.set(target, answered)
+      void answered.then(() => {
+        if (writing.get(target) === answered) writing.delete(target)
       })
-
-      if (response.status === 409) {
-        // Somebody else got there first. Keep this device's version beside the
-        // server's rather than choosing a winner, and let the change feed bring
-        // the server's version down.
-        const body = (await response.json().catch(() => ({}))) as { currentHash?: string }
-        const conflictPath = conflictPathFor(target, new Date())
-        const copy = await request(`/api/file?path=${encodeURIComponent(conflictPath)}`, {
-          method: 'PUT',
-          headers: { 'content-type': 'text/markdown; charset=utf-8' },
-          body: content,
-        })
-        if (!copy.ok) {
-          // RemoteConflict means "your version was kept". When the copy could
-          // not be written — a name too long, a full disk — that promise would
-          // have the store clear the note's unsaved flag and load the server's
-          // text over the only copy of this one. An ordinary failure keeps the
-          // note marked, and the hash is left as it was so the next save is
-          // refused again rather than writing over the other device's text.
-          throw new Error(
-            `Could not save "${target}": it changed on another device, and a copy of this version could not be written (${copy.status}).`,
-          )
-        }
-        if (body.currentHash) hashes.set(target, body.currentHash)
-        // Only the new copy is announced. Reloading the original is the store's
-        // job, in the same step that clears the note's unsaved flag — announcing
-        // it here would race that flag and leave the note dirty forever, saving
-        // a fresh conflict copy on every retry.
-        emit({ type: 'upsert', path: conflictPath })
-        throw new RemoteConflict(target, conflictPath)
-      }
-
-      if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
-      const saved = (await response.json().catch(() => ({}))) as { hash?: string }
-      if (saved.hash) hashes.set(target, saved.hash)
+      return saving
     },
 
     async writeBinary(path: NotePath, data: Blob): Promise<void> {
-      const target = normalizePath(path)
+      const target = canonicalPath(path)
       const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
         method: 'PUT',
         headers: { 'content-type': data.type || 'application/octet-stream' },
         body: data,
       })
       if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
+      const saved = (await response.json().catch(() => ({}))) as { mtime?: number }
+      gone.delete(target)
+      if (typeof saved.mtime === 'number') uploaded.set(target, `${data.size}:${saved.mtime}`)
     },
 
     async remove(path: NotePath): Promise<void> {
-      const target = normalizePath(path)
-      const response = await request(`/api/file?path=${encodeURIComponent(target)}`, { method: 'DELETE' })
+      const target = canonicalPath(path)
+      await writing.get(target)
+      // Conditional on the version this device saw, as a save is: deleting a
+      // note another device has changed since destroyed that device's newer
+      // text, with no copy anywhere. Notes only — an attachment's known hash
+      // is the listing's size-and-mtime one, which the server would never
+      // match.
+      const known = isMarkdown(target) ? hashes.get(target) : undefined
+      const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
+        method: 'DELETE',
+        ...(known === undefined ? {} : { headers: { 'if-match': `"${known}"` } }),
+      })
       // What every other adapter says for a file that is not there.
       if (response.status === 404) throw new Error(`File not found: ${target}`)
+      // Not learned from the refusal, for the reason a refused save is not:
+      // the store reads the note, which is how this device sees that version.
+      if (response.status === 409) throw new RemoteDeleteConflict(target)
       if (!response.ok) throw new Error(`Could not delete "${target}" (${response.status}).`)
       forget(target)
     },
 
     async rename(from: NotePath, to: NotePath): Promise<void> {
-      const source = normalizePath(from)
-      const target = normalizePath(to)
+      const source = canonicalPath(from)
+      const target = canonicalPath(to)
       if (source === target) return // `./Home.md` is Home.md; nothing to do, as in every other adapter
       const response = await request('/api/rename', {
         method: 'POST',
@@ -700,11 +989,17 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // usual reason to ask is exactly that it may not be there. The listing
       // is small and never 404s.
       try {
-        const target = normalizePath(path)
+        const target = canonicalPath(path)
         const response = await request('/api/files')
         if (!response.ok) return false
         const body = (await response.json()) as { files: RemoteFile[] }
-        return body.files.some((file) => normalizePath(file.path) === target)
+        return body.files.some((file) => {
+          try {
+            return canonicalPath(file.path) === target
+          } catch {
+            return false
+          }
+        })
       } catch {
         return false
       }
@@ -719,6 +1014,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         if (listeners.size === 0) {
           if (reconnectTimer !== null) clearTimeout(reconnectTimer)
           reconnectTimer = null
+          stopCatchingUp()
           stream?.close()
           stream = null
         }

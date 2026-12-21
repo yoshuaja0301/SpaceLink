@@ -206,12 +206,20 @@ export type VaultKind = 'demo' | 'browser' | 'directory' | 'remote'
  * through the sync server, or an editor writing to the folder directly.
  */
 export interface VaultChange {
-  type: 'upsert' | 'remove' | 'rename'
+  /**
+   * `refused` is not a change to a file: the backend's credential is no longer
+   * accepted — a sign-in ended from another device, a password changed, a
+   * token rotated — so no further changes will arrive until the reader signs
+   * in again. `message` says which, in words for the reader.
+   */
+  type: 'upsert' | 'remove' | 'rename' | 'refused'
   /** Set for `upsert` and `remove`. */
   path?: NotePath
   /** Set for `rename`. */
   from?: NotePath
   to?: NotePath
+  /** Set for `refused`. */
+  message?: string
 }
 
 /**

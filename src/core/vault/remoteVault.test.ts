@@ -16,6 +16,7 @@ import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { Blob as NodeBlob } from 'node:buffer'
 import { join } from 'node:path'
 
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
@@ -24,13 +25,14 @@ import { comparePaths } from './paths'
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { addAccount, setPassword } from '../../../server/accounts.mjs'
 import {
+  clientId,
   createRemoteVault,
   describeDevice,
-  deviceId,
   normalizeServerUrl,
   openWithAccount,
   probeServer,
   RemoteConflict,
+  RemoteDeleteConflict,
   RemoteRefused,
   signIn,
   signOut,
@@ -223,6 +225,60 @@ describe('signing in', () => {
         createRemoteVault({ url, token: session.token, email: 'lost@example.com' }),
       ).rejects.toBeInstanceOf(RemoteRefused)
     } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }, 30_000)
+
+  it('tells a device that is only watching when its sign-in is ended, and stops retrying', async () => {
+    // The server closes the stream of a revoked session within five seconds.
+    // The device took that for an outage and retried a 401 every thirty
+    // seconds for good, while the notes on screen quietly stopped updating:
+    // a reader who never saves was never told.
+    const revoked = join(home, 'revoked-while-watching.json')
+    await addAccount({ file: revoked, email: 'watcher@example.com', password: PASSWORD, vault: accountVault })
+    const sync = createSyncServer({
+      vault: join(home, 'Unused'),
+      token: 'h'.repeat(43),
+      distDir: join(home, '__no_dist__'),
+      accountsFile: revoked,
+    })
+    const server = createServer((request, response) => void sync.handle(request, response))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address()
+    const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+
+    const instances: { onopen: (() => void) | null; onerror: (() => void) | null; closed: boolean }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+      onopen: (() => void) | null = null
+      onmessage = null
+      onerror: (() => void) | null = null
+      closed = false
+      constructor() {
+        instances.push(this)
+      }
+      close(): void {
+        this.closed = true
+      }
+    }
+    try {
+      const session = await signIn(url, 'watcher@example.com', PASSWORD)
+      if (!session.ok) throw new Error(session.error)
+      const remote = await createRemoteVault({ url, token: session.token, email: 'watcher@example.com' })
+      const heard: { type: string; message?: string }[] = []
+      remote.watch!((change) => heard.push(change as { type: string; message?: string }))
+      instances[0]!.onopen?.()
+
+      await setPassword({ file: revoked, email: 'watcher@example.com', password: 'a different long password' })
+      // What the browser does when the server ends the stream.
+      instances[0]!.onerror?.()
+
+      await vi.waitFor(() => expect(heard.map((change) => change.type)).toContain('refused'), { timeout: 3000 })
+      expect(heard.find((change) => change.type === 'refused')?.message).toMatch(/sign in again/i)
+      // …and it stops knocking: no new stream once the back-off has passed.
+      await new Promise((done) => setTimeout(done, 1500))
+      expect(instances.filter((instance) => !instance.closed)).toHaveLength(0)
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   }, 30_000)
@@ -512,8 +568,10 @@ describe('two devices editing the same note', () => {
 
     await expect(laptop.write('Home.md', '# Home\n\nlaptop again\n')).rejects.toBeInstanceOf(RemoteConflict)
 
-    // The adapter has taken on the server's version, so the next save is a
-    // normal one — not a second conflict, and not a second copy.
+    // Settling is the store reading the server's version, which is what
+    // teaches the adapter its hash. After that the next save is a normal one:
+    // not a second conflict, and not a second copy.
+    await laptop.read('Home.md')
     await laptop.write('Home.md', '# Home\n\nlaptop, having caught up\n')
     expect(await onDisk('Home.md')).toBe('# Home\n\nlaptop, having caught up\n')
 
@@ -531,14 +589,14 @@ describe('two devices editing the same note', () => {
   })
 })
 
-describe('deviceId', () => {
-  it('is stable for a browser profile', () => {
-    const first = deviceId()
-    expect(deviceId()).toBe(first)
+describe('clientId', () => {
+  it('is new every time, so two copies of the app in one browser never share one', () => {
+    const first = clientId()
+    expect(clientId()).not.toBe(first)
     expect(first.length).toBeGreaterThan(8)
   })
 
-  it('survives storage being unavailable', () => {
+  it('needs no storage, so a browser that blocks it still gets one', () => {
     const original = Object.getOwnPropertyDescriptor(window, 'localStorage')
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
@@ -546,8 +604,11 @@ describe('deviceId', () => {
         throw new Error('blocked')
       },
     })
-    expect(() => deviceId()).not.toThrow()
-    if (original) Object.defineProperty(window, 'localStorage', original)
+    try {
+      expect(() => clientId()).not.toThrow()
+    } finally {
+      if (original) Object.defineProperty(window, 'localStorage', original)
+    }
   })
 })
 
@@ -892,6 +953,39 @@ describe('catching up after the change stream was down', () => {
     }
   }
 
+  /**
+   * `dropAndReturn`, with the first `failures` listings after the drop
+   * answering 503, as a server does while its vault folder is not mounted.
+   */
+  async function dropAndReturnWith(whileAway: () => Promise<void>, failures: number) {
+    const realFetch = globalThis.fetch
+    let armed = false
+    let left = failures
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (armed && left > 0 && new URL(url).pathname === '/api/files') {
+        left -= 1
+        return new Response(JSON.stringify({ error: 'The folder this vault lives in is not there.' }), { status: 503 })
+      }
+      return realFetch(input, init)
+    }
+    try {
+      const result = await dropAndReturn(async () => {
+        await whileAway()
+        armed = true
+      })
+      const restore = result.streams.restore
+      result.streams.restore = () => {
+        globalThis.fetch = realFetch
+        restore()
+      }
+      return result
+    } catch (error) {
+      globalThis.fetch = realFetch
+      throw error
+    }
+  }
+
   it('announces what changed, appeared and went while it was away', async () => {
     const { remote, seen, stop, streams } = await dropAndReturn(async () => {
       await writeFile(join(vault, 'Home.md'), '# Home\n\nedited on another computer\n')
@@ -972,20 +1066,72 @@ describe('catching up after the change stream was down', () => {
     }
   })
 
-  it('does not list the vault on the first connection, only after a drop', async () => {
+  it('catches up on the first connection too, once it has a listing to compare with', async () => {
+    // Opening a vault lists it and reads the bundle before the stream is
+    // asked for; a save made elsewhere in between was announced to nobody
+    // here, and the device went on showing the old note.
     const streams = fakeStreams()
     const seen: string[] = []
     try {
       const remote = await connect()
       await remote.list()
-      const stop = remote.watch!((change) => seen.push(String(change.path)))
+      const stop = remote.watch!((change) => seen.push(`${change.type} ${change.path}`))
       await writeFile(join(vault, 'Home.md'), '# changed before the stream opened\n')
+      streams.open(0)
+      await until(() => seen.length > 0, 1500)
+      expect(seen).toEqual(['upsert Home.md'])
+      stop()
+    } finally {
+      streams.restore()
+    }
+  })
+
+  it('does not list the vault on the first connection when it has nothing to compare with', async () => {
+    // Without a listing every file would look new.
+    const streams = fakeStreams()
+    const seen: string[] = []
+    try {
+      const remote = await connect()
+      const stop = remote.watch!((change) => seen.push(String(change.path)))
       streams.open(0)
       await later(400)
       expect(seen).toEqual([])
       stop()
     } finally {
       streams.restore()
+    }
+  })
+
+  it('tries the catch-up again until it works, rather than staying behind for good', async () => {
+    // The stream can open while the listing cannot be had: a host restarted
+    // before the drive holding the vault was mounted answers 503 for the
+    // listing and 200 for the stream. One failed listing used to leave the
+    // device stale, with no notice, until somebody reloaded.
+    const { seen, stop, streams } = await dropAndReturnWith(async () => {
+      await writeFile(join(vault, 'Home.md'), '# Home\n\nedited while the listing was failing\n')
+    }, 1)
+    try {
+      await until(() => seen.length > 0, 4000)
+      expect(seen).toEqual(['upsert Home.md'])
+      stop()
+    } finally {
+      streams.restore()
+    }
+  })
+
+  it('does not announce an attachment it uploaded itself back to itself', async () => {
+    // Each such announcement reloads the whole vault in the store.
+    const { seen, stop, streams } = await dropAndReturn(async (remote) => {
+      // Node's Blob, not jsdom's: the fetch under test is Node's, which takes only its own.
+      await remote.writeBinary('pasted.png', new NodeBlob(['png bytes'], { type: 'image/png' }) as unknown as Blob)
+    })
+    try {
+      await later(400)
+      expect(seen).toEqual([])
+      stop()
+    } finally {
+      streams.restore()
+      await rm(join(vault, 'pasted.png'), { force: true })
     }
   })
 })
@@ -1062,4 +1208,279 @@ describe('a server that never answers', () => {
       vi.unstubAllGlobals()
     }
   }, 20_000)
+})
+
+describe('several devices saving against the same note', () => {
+  /** Another device's save, as the server sees it. */
+  const saveElsewhere = (path: string, body: string, client = 'another-device'): Promise<Response> =>
+    fetch(`${origin}/api/file?path=${encodeURIComponent(path)}`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${TOKEN}`, 'x-spacelink-client': client },
+      body,
+    })
+
+  async function conflictCopies(): Promise<string[]> {
+    return (await filesInVault()).filter((name) => name.includes('(conflict')).sort()
+  }
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    for (const name of await conflictCopies()) await rm(join(vault, name), { force: true })
+  })
+
+  it('keeps every device’s version when two conflict in the same second', async () => {
+    // The copy's name is stamped to the second. Two devices whose saves were
+    // refused in the same second built the same name, and the second copy
+    // replaced the first while both were told their version was kept.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 21, 14, 19, 24))
+    const laptop = await connect()
+    const desktop = await connect()
+    await laptop.read('Home.md')
+    await desktop.read('Home.md')
+    expect((await saveElsewhere('Home.md', '# Home\n\nfrom the tablet\n')).status).toBe(200)
+
+    const results = await Promise.allSettled([
+      laptop.write('Home.md', '# Home\n\nfrom the laptop\n'),
+      desktop.write('Home.md', '# Home\n\nfrom the desktop\n'),
+    ])
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
+    for (const result of results) {
+      expect(result.status === 'rejected' && result.reason).toBeInstanceOf(RemoteConflict)
+    }
+    const copies = await conflictCopies()
+    expect(copies).toHaveLength(2)
+    const texts = await Promise.all(copies.map((name) => onDisk(name)))
+    expect(texts.sort()).toEqual(['# Home\n\nfrom the desktop\n', '# Home\n\nfrom the laptop\n'])
+    expect(await onDisk('Home.md')).toBe('# Home\n\nfrom the tablet\n')
+  })
+
+  it('never writes a conflict copy over a file that is already there', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 21, 14, 17, 53))
+    const laptop = await connect()
+    await laptop.read('Home.md')
+    await saveElsewhere('Home.md', '# Home\n\nfirst elsewhere\n')
+    const first = await laptop.write('Home.md', '# Home\n\nmine, first\n').then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(first).toBeInstanceOf(RemoteConflict)
+    const name = (first as RemoteConflict).conflictPath
+
+    // Somebody else's file now sits under that very name, and this device
+    // conflicts again within the same second.
+    await writeFile(join(vault, name), 'somebody else’s file\n')
+    await laptop.read('Home.md')
+    await saveElsewhere('Home.md', '# Home\n\nsecond elsewhere\n')
+    const second = await laptop.write('Home.md', '# Home\n\nmine, second\n').then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(second).toBeInstanceOf(RemoteConflict)
+    const other = (second as RemoteConflict).conflictPath
+    expect(other).not.toBe(name)
+    expect(await onDisk(name)).toBe('somebody else’s file\n')
+    expect(await onDisk(other)).toBe('# Home\n\nmine, second\n')
+  })
+
+  it('does not take a refused save as having seen the other version', async () => {
+    // A 409 carries the server's hash, but this device has not seen that
+    // version. Learning it let the next save, made while the reader kept
+    // typing, pass the check and replace the other device's text, which then
+    // existed in no file at all.
+    const laptop = await connect()
+    await laptop.read('Home.md')
+    await saveElsewhere('Home.md', '# Home\n\nthe other computer\n')
+    await expect(laptop.write('Home.md', '# Home\n\nmine\n')).rejects.toBeInstanceOf(RemoteConflict)
+
+    await expect(laptop.write('Home.md', '# Home\n\nmine, and more typed meanwhile\n')).rejects.toBeInstanceOf(RemoteConflict)
+    expect(await onDisk('Home.md')).toBe('# Home\n\nthe other computer\n')
+    const texts = await Promise.all((await conflictCopies()).map((name) => onDisk(name)))
+    expect(texts.sort()).toEqual(['# Home\n\nmine\n', '# Home\n\nmine, and more typed meanwhile\n'])
+  })
+
+  it('does not write over a note made under the name of one deleted elsewhere', async () => {
+    // Another device deletes Home.md, and a third makes a new Home.md. This
+    // device, still holding an edit of the old one, knew no hash for the
+    // path any more, and its save went out unconditional.
+    const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+      onopen = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror = null
+      constructor() {
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    try {
+      const remote = await connect()
+      await remote.list()
+      remote.watch!(() => {})
+      await rm(join(vault, 'Home.md'))
+      streams[0]?.onmessage?.({ data: JSON.stringify({ type: 'remove', path: 'Home.md', origin: 'device-b' }) })
+      expect((await saveElsewhere('Home.md', '# a brand new Home\n', 'device-c')).status).toBe(200)
+
+      await expect(remote.write('Home.md', '# my edit of the old Home\n')).rejects.toBeInstanceOf(RemoteConflict)
+      expect(await onDisk('Home.md')).toBe('# a brand new Home\n')
+      const texts = await Promise.all((await conflictCopies()).map((name) => onDisk(name)))
+      expect(texts).toEqual(['# my edit of the old Home\n'])
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
+  })
+
+  it('still puts back a note deleted elsewhere when nobody has made a new one there', async () => {
+    const remote = await connect()
+    await remote.list()
+    await remote.remove('Home.md')
+    await remote.write('Home.md', '# back again\n')
+    expect(await onDisk('Home.md')).toBe('# back again\n')
+    expect(await conflictCopies()).toEqual([])
+  })
+
+  it('does not delete a note that changed on another device since this one saw it', async () => {
+    const remote = await connect()
+    await remote.list()
+    await saveElsewhere('Home.md', '# Home\n\nedited elsewhere\n')
+
+    const thrown = await remote.remove('Home.md').then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(thrown).toBeInstanceOf(RemoteDeleteConflict)
+    expect((thrown as Error).message).toMatch(/Home/)
+    expect(await onDisk('Home.md')).toBe('# Home\n\nedited elsewhere\n')
+
+    // Once it has seen that version, deleting it is the reader's choice.
+    await remote.read('Home.md')
+    await remote.remove('Home.md')
+    expect(await filesInVault()).not.toContain('Home.md')
+  })
+
+  it('deletes a note whose own save is still on its way back, rather than calling it changed elsewhere', async () => {
+    // The reader types, the autosave goes out, and they delete the note
+    // before its answer is back. The server already holds that save, but this
+    // device does not know its hash yet: a delete sent now carried the old
+    // one, was refused, and the reader was told another device had changed a
+    // note nobody else had touched.
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let releaseSave: () => void = () => {}
+    const saveAnswered = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT') await saveAnswered
+      return response
+    }
+    try {
+      const saving = remote.write('Home.md', '# Home\n\ntyped just now\n')
+      // The save has landed on disk; only its answer is held back.
+      const deadline = Date.now() + 3000
+      while ((await onDisk('Home.md')) !== '# Home\n\ntyped just now\n' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      const deleting = remote.remove('Home.md')
+      setTimeout(releaseSave, 50)
+      await saving
+      await deleting
+    } finally {
+      releaseSave()
+      globalThis.fetch = realFetch
+    }
+    expect(await filesInVault()).not.toContain('Home.md')
+  })
+})
+
+describe('two copies of the app open in one browser', () => {
+  it('each hears the other’s saves', async () => {
+    // Both share one localStorage. An id kept there made each window drop
+    // the other's saves as its own, so the second window kept the old text
+    // and turned its next edit into a conflict copy.
+    const clients = new Map<number, string>()
+    const realFetch = globalThis.fetch
+    let current = 0
+    globalThis.fetch = async (input, init) => {
+      const header = new Headers(init?.headers).get('x-spacelink-client')
+      if (header) clients.set(current, header)
+      return realFetch(input, init)
+    }
+    const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+      onopen = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror = null
+      constructor() {
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    try {
+      const first = await connect()
+      const second = await connect()
+      const heard: string[] = []
+      second.watch!((change) => heard.push(`${change.type} ${change.path}`))
+
+      current = 1
+      await first.write('Home.md', '# Home\n\nsaved in the first window\n')
+      current = 2
+      await second.read('Home.md')
+      expect(clients.get(1)).toBeTruthy()
+      expect(clients.get(1)).not.toBe(clients.get(2))
+
+      // The server tags the broadcast with the first window's id.
+      streams[0]?.onmessage?.({ data: JSON.stringify({ type: 'upsert', path: 'Home.md', origin: clients.get(1) }) })
+      expect(heard).toEqual(['upsert Home.md'])
+    } finally {
+      globalThis.fetch = realFetch
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
+  })
+})
+
+describe('a folder whose name starts with a space', () => {
+  afterEach(async () => {
+    await rm(join(vault, ' Inbox'), { recursive: true, force: true })
+  })
+
+  it('is addressed exactly as the server lists it', async () => {
+    // A leading space is a common way to sort a folder first. Trimmed, the
+    // path named `Inbox/…`, which is not in the vault: reads failed, live
+    // changes never matched the note, and a save made a conflict copy in a
+    // new `Inbox` folder beside the real one.
+    await mkdir(join(vault, ' Inbox'), { recursive: true })
+    await writeFile(join(vault, ' Inbox', 'todo.md'), '- [ ] milk\n')
+    const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+      onopen = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror = null
+      constructor() {
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    try {
+      const remote = await connect()
+      const paths = (await remote.list()).map((file) => file.path)
+      expect(paths).toContain(' Inbox/todo.md')
+      expect(await remote.read(' Inbox/todo.md')).toBe('- [ ] milk\n')
+
+      await remote.write(' Inbox/todo.md', '- [x] milk\n')
+      expect(await readFile(join(vault, ' Inbox', 'todo.md'), 'utf8')).toBe('- [x] milk\n')
+      const { readdir } = await import('node:fs/promises')
+      expect((await readdir(vault)).filter((name) => name.trim() === 'Inbox')).toEqual([' Inbox'])
+
+      const heard: string[] = []
+      remote.watch!((change) => heard.push(String(change.path)))
+      streams[0]?.onmessage?.({ data: JSON.stringify({ type: 'upsert', path: ' Inbox/todo.md', origin: 'other' }) })
+      expect(heard).toEqual([' Inbox/todo.md'])
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
+  })
 })

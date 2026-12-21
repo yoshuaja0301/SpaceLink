@@ -7,7 +7,7 @@
  * read straight back with `fs`.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { chmod, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -558,6 +558,120 @@ describe('change events', () => {
     expect(events.some((event) => event.path === 'Home.md' && event.origin === 'device-a')).toBe(true)
     expect(events.filter((event) => event.path === 'Home.md' && event.type === 'upsert').every((event) => event.hash)).toBe(true)
   })
+
+  it('announces a write to a path spelled another way once, under the path the listing uses', async () => {
+    const { events } = await waitFor(
+      () => false,
+      async () => {
+        const answer = await call(`/api/file?path=${encodeURIComponent('Ideas//Spelled.md')}`, {
+          method: 'PUT',
+          headers: { 'x-spacelink-client': 'device-a' },
+          body: '# Spelled\n',
+        })
+        expect(answer.status).toBe(200)
+        // The answer names the note the way every listing will.
+        expect((await answer.json()).path).toBe('Ideas/Spelled.md')
+      },
+      1500,
+    )
+    const about = events.filter((event) => String(event.path ?? '').includes('Spelled'))
+    expect(about, `saw ${JSON.stringify(events)}`).toEqual([
+      expect.objectContaining({ type: 'upsert', path: 'Ideas/Spelled.md', origin: 'device-a' }),
+    ])
+  })
+
+  it('announces a rename and a delete given in another spelling under the canonical paths', async () => {
+    await call('/api/file?path=Ideas/Before.md', { method: 'PUT', body: '# Before\n' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const { events } = await waitFor(
+      () => false,
+      async () => {
+        const renamed = await call('/api/rename', {
+          method: 'POST',
+          headers: { 'x-spacelink-client': 'device-a' },
+          body: JSON.stringify({ from: 'Ideas//Before.md', to: 'Ideas\\After.md' }),
+        })
+        expect(renamed.status).toBe(200)
+        expect(await renamed.json()).toMatchObject({ from: 'Ideas/Before.md', to: 'Ideas/After.md' })
+        const removed = await call(`/api/file?path=${encodeURIComponent('./Ideas/After.md')}`, {
+          method: 'DELETE',
+          headers: { 'x-spacelink-client': 'device-a' },
+        })
+        expect(removed.status).toBe(200)
+        expect((await removed.json()).path).toBe('Ideas/After.md')
+      },
+      1500,
+    )
+    const about = events.filter((event) => /Before|After/.test(`${event.path ?? ''}${event.from ?? ''}${event.to ?? ''}`))
+    expect(about, `saw ${JSON.stringify(events)}`).toEqual([
+      expect.objectContaining({ type: 'rename', from: 'Ideas/Before.md', to: 'Ideas/After.md', origin: 'device-a' }),
+      expect.objectContaining({ type: 'remove', path: 'Ideas/After.md', origin: 'device-a' }),
+    ])
+  })
+
+  it('does not wake other devices for a save that changed nothing', async () => {
+    await call('/api/file?path=Home.md', { method: 'PUT', body: '# Home\n\nsettled\n' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const { events } = await waitFor(
+      () => false,
+      async () => {
+        const again = await call('/api/file?path=Home.md', {
+          method: 'PUT',
+          headers: { 'x-spacelink-client': 'device-a' },
+          body: '# Home\n\nsettled\n',
+        })
+        expect(again.status).toBe(200)
+      },
+      1500,
+    )
+    expect(events.filter((event) => event.path === 'Home.md'), `saw ${JSON.stringify(events)}`).toEqual([])
+  })
+
+  it('knows a save is its own before the file lands, so a fast watcher never announces it anonymously', async () => {
+    // The watcher can see the renamed file before the request handler runs
+    // again. A store that answers slowly after the rename stands in for a
+    // server busy with a hundred devices.
+    const realWrite = sync.store.write
+    sync.store.write = async (...args) => {
+      const written = await realWrite.apply(sync.store, args)
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      return written
+    }
+    try {
+      const { events } = await waitFor(
+        (event) => event.path === 'Home.md' && event.origin === 'device-a',
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 300)) // past the beforeEach write's own echo
+          await call('/api/file?path=Home.md', {
+            method: 'PUT',
+            headers: { 'x-spacelink-client': 'device-a' },
+            body: '# Home\n\nlanded before the handler came back\n',
+          })
+        },
+      )
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      const mine = events.filter((event) => event.path === 'Home.md' && event.hash === hashOf('# Home\n\nlanded before the handler came back\n'))
+      expect(mine, `saw ${JSON.stringify(events)}`).toEqual([expect.objectContaining({ type: 'upsert', origin: 'device-a' })])
+    } finally {
+      sync.store.write = realWrite
+    }
+  })
+
+  it('watches a Library folder that is not at the top of the vault', async () => {
+    await mkdir(join(vault, 'Reading/Library'), { recursive: true })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    try {
+      const { found, events } = await waitFor(
+        (event) => event.type === 'upsert' && event.path === 'Reading/Library/Dune.md',
+        async () => {
+          await writeFile(join(vault, 'Reading/Library/Dune.md'), '# Dune\n')
+        },
+      )
+      expect(found, `saw ${JSON.stringify(events)}`).toBe(true)
+    } finally {
+      await rm(join(vault, 'Reading'), { recursive: true, force: true })
+    }
+  })
 })
 
 describe('being launched by another program', () => {
@@ -688,6 +802,49 @@ describe('being launched by another program', () => {
       await rm(folder, { recursive: true, force: true })
     }
   }, 40_000)
+
+  it('stops promptly on SIGTERM while a device has its change stream open', async () => {
+    const { spawn } = await import('node:child_process')
+    const { mkdtemp, rm } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { fileURLToPath } = await import('node:url')
+
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-stop-'))
+    const entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
+    const child = spawn(process.execPath, [entry, '--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    const stream = new AbortController()
+    try {
+      const ready = await new Promise((resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => rejectPromise(new Error('no ready line')), 15_000)
+        let buffered = ''
+        child.stdout.on('data', (chunk) => {
+          buffered += String(chunk)
+          const line = buffered.split('\n').find((candidate) => candidate.startsWith('{'))
+          if (!line) return
+          clearTimeout(timer)
+          resolvePromise(JSON.parse(line))
+        })
+      })
+      const events = await fetch(`${ready.url}api/events?token=${TOKEN}`, { signal: stream.signal })
+      expect(events.status).toBe(200)
+      await events.body.getReader().read() // the stream is really open
+
+      const exited = new Promise((resolvePromise) => child.on('exit', (code) => resolvePromise(code)))
+      const asked = Date.now()
+      child.kill('SIGTERM')
+      const code = await exited
+      expect(code).toBe(0)
+      // The fallback timer that ends a server whose connections will not close
+      // is 2 s; an open stream must not be what makes every restart wait for it.
+      expect(Date.now() - asked).toBeLessThan(1500)
+    } finally {
+      stream.abort()
+      child.kill('SIGKILL')
+      await rm(folder, { recursive: true, force: true })
+    }
+  }, 30_000)
 
   it('keeps the token off stdout unless it was asked for', async () => {
     const { spawn } = await import('node:child_process')
@@ -1180,6 +1337,372 @@ describe('a folder that vanishes while the watcher is scanning it', () => {
       process.stderr.write = write
       controller.abort()
       await rm(home, { recursive: true, force: true })
+    }
+  })
+})
+
+describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linux needs it', { timeout: 30_000 }, () => {
+  /*
+   * Linux has no recursive watch, so the server keeps one per folder and has
+   * to follow folders coming, going and being replaced itself. Each test has
+   * a vault and a server of its own: what is being tested is the watch's own
+   * bookkeeping, which another test's folders would disturb.
+   */
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  /** @param {(root: string) => Promise<void>} [prepare] */
+  async function watchedVault(prepare) {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-folders-'))
+    const root = join(home, 'Notes')
+    await mkdir(root, { recursive: true })
+    await prepare?.(root)
+    const server = createSyncServer({ vault: root, token: TOKEN, distDir: join(home, '__no_dist__') })
+    /** @type {any[]} */
+    const events = []
+    server.listeners.add({
+      writableEnded: false,
+      destroyed: false,
+      write: (chunk) => {
+        for (const line of String(chunk).split('\n')) {
+          if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6)))
+        }
+      },
+    })
+    const controller = new AbortController()
+    server.startWatching(controller.signal, 'folders')
+    await sleep(400) // the first walk, which announces nothing
+    /** @param {(event: any) => boolean} condition */
+    const until = async (condition, timeoutMs = 8_000) => {
+      const started = Date.now()
+      while (!events.some(condition) && Date.now() - started < timeoutMs) await sleep(25)
+      return events.some(condition)
+    }
+    const stop = async () => {
+      controller.abort()
+      await rm(home, { recursive: true, force: true })
+    }
+    return { home, root, server, events, until, stop }
+  }
+
+  /** How many folders this process holds an inotify watch on. */
+  function inotifyWatches() {
+    let count = 0
+    for (const fd of readdirSync('/proc/self/fdinfo')) {
+      try {
+        count += (readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8').match(/^inotify wd:/gm) ?? []).length
+      } catch {
+        // an fd closed while it was being read
+      }
+    }
+    return count
+  }
+
+  it('watches a folder again after it is deleted and made anew in one go', async () => {
+    // `git checkout`, `rsync --delete`, or `rm -rf d && mkdir d`: by the time
+    // the watcher hears the folder went, a new one is already there. The old
+    // watch, on the deleted folder, was kept under the name, so the new folder
+    // was never watched and nothing in it was ever announced.
+    const vault = await watchedVault(async (root) => {
+      await mkdir(join(root, 'Journal'))
+      await writeFile(join(root, 'Journal/Old.md'), '# Old\n')
+    })
+    try {
+      // In one tick, so the new folder is there before any event is handled.
+      rmSync(join(vault.root, 'Journal'), { recursive: true })
+      mkdirSync(join(vault.root, 'Journal'))
+      writeFileSync(join(vault.root, 'Journal/New.md'), '# New\n')
+
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Journal/New.md'), JSON.stringify(vault.events)).toBe(true)
+      await writeFile(join(vault.root, 'Journal/Later.md'), '# Later\n')
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Journal/Later.md'), JSON.stringify(vault.events)).toBe(true)
+      await sleep(300)
+      expect(vault.events.filter((event) => event.path === 'Journal/Old.md')).toEqual([expect.objectContaining({ type: 'remove' })])
+      // The folder's own watch reports the folder going under the folder's
+      // own name; that is not a note called Journal/Journal.
+      expect(vault.events.filter((event) => event.path === 'Journal/Journal')).toEqual([])
+    } finally {
+      await vault.stop()
+    }
+  })
+
+  it('announces every file of a folder moved out of the vault as gone, attachments included, without a listing first', async () => {
+    const vault = await watchedVault(async (root) => {
+      await mkdir(join(root, 'Trip'))
+      await writeFile(join(root, 'Trip/Plan.md'), '# Plan\n')
+      await writeFile(join(root, 'Trip/map.png'), 'not really a png')
+    })
+    try {
+      await rename(join(vault.root, 'Trip'), join(vault.home, 'Trip'))
+      expect(await vault.until((event) => event.type === 'remove' && event.path === 'Trip/map.png'), JSON.stringify(vault.events)).toBe(true)
+      expect(await vault.until((event) => event.type === 'remove' && event.path === 'Trip/Plan.md'), JSON.stringify(vault.events)).toBe(true)
+    } finally {
+      await vault.stop()
+    }
+  })
+
+  it('watches a new folder made under the name of one just moved away, and reports the moved one only under its new name', async () => {
+    // `mv Inbox Inbox-2026-12 && mkdir Inbox`: archive the month, start afresh.
+    const vault = await watchedVault(async (root) => {
+      await mkdir(join(root, 'Inbox'))
+      await writeFile(join(root, 'Inbox/x.md'), '# x\n')
+    })
+    try {
+      renameSync(join(vault.root, 'Inbox'), join(vault.root, 'Inbox-2026-12'))
+      mkdirSync(join(vault.root, 'Inbox'))
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Inbox-2026-12/x.md'), JSON.stringify(vault.events)).toBe(true)
+      expect(await vault.until((event) => event.type === 'remove' && event.path === 'Inbox/x.md'), JSON.stringify(vault.events)).toBe(true)
+
+      await writeFile(join(vault.root, 'Inbox/new.md'), '# new\n')
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Inbox/new.md'), JSON.stringify(vault.events)).toBe(true)
+      await writeFile(join(vault.root, 'Inbox-2026-12/x.md'), '# x, edited after the move\n')
+      expect(
+        await vault.until((event) => event.type === 'upsert' && event.path === 'Inbox-2026-12/x.md' && event.hash === hashOf('# x, edited after the move\n')),
+        JSON.stringify(vault.events),
+      ).toBe(true)
+      await sleep(300)
+      // Gone once, at the move, and never again from the moved folder's watch.
+      expect(vault.events.filter((event) => event.path === 'Inbox/x.md')).toEqual([expect.objectContaining({ type: 'remove' })])
+    } finally {
+      await vault.stop()
+    }
+  })
+
+  it('takes the watch again when the vault folder itself is replaced', async () => {
+    // A restore from a copy (`mv Notes Notes.old && cp -a Notes.old Notes`):
+    // reads find the new folder at once, and so must the watch.
+    const vault = await watchedVault(async (root) => {
+      await writeFile(join(root, 'Home.md'), '# Home\n')
+    })
+    try {
+      renameSync(vault.root, join(vault.home, 'Notes.old'))
+      mkdirSync(vault.root)
+      writeFileSync(join(vault.root, 'Home.md'), '# Home\n')
+      await sleep(1000)
+      await writeFile(join(vault.root, 'Home.md'), '# Home\n\nedited in the restored folder\n')
+      expect(
+        await vault.until((event) => event.type === 'upsert' && event.path === 'Home.md' && event.hash === hashOf('# Home\n\nedited in the restored folder\n')),
+        JSON.stringify(vault.events),
+      ).toBe(true)
+      // The old folder is outside the vault now; what happens in it is not news.
+      await writeFile(join(vault.home, 'Notes.old/Home.md'), '# Home\n\nin the old copy\n')
+      await sleep(500)
+      expect(vault.events.some((event) => event.hash === hashOf('# Home\n\nin the old copy\n'))).toBe(false)
+      // Nor is the vault folder's own name a note that went away.
+      expect(vault.events.filter((event) => event.path === 'Notes')).toEqual([])
+    } finally {
+      await vault.stop()
+    }
+  })
+
+  it('takes the watch again when the vault folder comes back after a while away', async () => {
+    // An external drive unplugged and plugged back in.
+    const vault = await watchedVault(async (root) => {
+      await writeFile(join(root, 'Home.md'), '# Home\n')
+    })
+    const write = process.stderr.write.bind(process.stderr)
+    process.stderr.write = () => true
+    try {
+      await rename(vault.root, join(vault.home, 'Away'))
+      await sleep(500)
+      await rename(join(vault.home, 'Away'), join(vault.home, 'Copy'))
+      await mkdir(vault.root)
+      // Past the retry, which waits a few seconds between looks.
+      await sleep(6500)
+      await writeFile(join(vault.root, 'Back.md'), '# Back\n')
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Back.md'), JSON.stringify(vault.events)).toBe(true)
+    } finally {
+      process.stderr.write = write
+      await vault.stop()
+    }
+  })
+
+  it('does not follow a link inside the vault into what it points at', async () => {
+    // The listing and the file API leave links alone; the watch walked into a
+    // link made while the server ran, and a link to a big tree (or to /) ran
+    // the system out of watches for the real vault.
+    const target = await mkdtemp(join(tmpdir(), 'spacelink-linked-'))
+    for (let index = 0; index < 30; index += 1) await mkdir(join(target, `folder-${index}`))
+    const vault = await watchedVault()
+    try {
+      const before = inotifyWatches()
+      await symlink(target, join(vault.root, 'Linked'))
+      await sleep(1000)
+      expect(inotifyWatches() - before).toBeLessThan(5)
+    } finally {
+      await vault.stop()
+      await rm(target, { recursive: true, force: true })
+    }
+  })
+
+  it('does not watch inside a media library package, as the listing does not list it', async () => {
+    const vault = await watchedVault()
+    try {
+      const before = inotifyWatches()
+      for (let index = 0; index < 30; index += 1) await mkdir(join(vault.root, `Pictures/Family.photoslibrary/folder-${index}`), { recursive: true })
+      await sleep(1000)
+      expect(inotifyWatches() - before).toBeLessThan(5)
+    } finally {
+      await vault.stop()
+    }
+  })
+
+  it('announces a file that went away once, not once per event about it', async () => {
+    // `sed -i` writes a scratch file and moves it over the note: inotify
+    // reports the scratch file several times, and by the time each report is
+    // handled it is gone. Every one of them went out as a remove.
+    const vault = await watchedVault(async (root) => {
+      await mkdir(join(root, 'Old'))
+      await writeFile(join(root, 'Old/c.md'), '# c\n')
+      await writeFile(join(root, 'Old/d.png'), 'png')
+    })
+    try {
+      writeFileSync(join(vault.root, 'sedA1b2C3'), '# note\n')
+      writeFileSync(join(vault.root, 'sedA1b2C3'), '# note\n\nedited\n')
+      renameSync(join(vault.root, 'sedA1b2C3'), join(vault.root, 'note.md'))
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'note.md'), JSON.stringify(vault.events)).toBe(true)
+
+      await rm(join(vault.root, 'Old'), { recursive: true })
+      expect(await vault.until((event) => event.type === 'remove' && event.path === 'Old/d.png'), JSON.stringify(vault.events)).toBe(true)
+      await sleep(600)
+      const removes = vault.events.filter((event) => event.type === 'remove').map((event) => event.path)
+      expect(removes.filter((path) => path === 'sedA1b2C3').length, JSON.stringify(vault.events)).toBeLessThanOrEqual(1)
+      expect(removes.filter((path) => path === 'Old/c.md'), JSON.stringify(vault.events)).toEqual(['Old/c.md'])
+      expect(removes.filter((path) => path === 'Old/Old'), JSON.stringify(vault.events)).toEqual([])
+      // Nor is the folder itself, reported going by its own watch and then by its parent's.
+      expect(removes.filter((path) => path === 'Old'), JSON.stringify(vault.events)).toEqual([])
+    } finally {
+      await vault.stop()
+    }
+  })
+
+  it('does not take a change to a folder itself for a note inside it that went away', async () => {
+    // A folder's watch reports `chmod` or `touch` on the folder under the
+    // folder's own name, as if it were an entry inside it.
+    const vault = await watchedVault(async (root) => {
+      await mkdir(join(root, 'Projects'))
+      await writeFile(join(root, 'Projects/Plan.md'), '# Plan\n')
+    })
+    try {
+      await chmod(join(vault.root, 'Projects'), 0o755)
+      await chmod(vault.root, 0o755)
+      await sleep(600)
+      expect(vault.events).toEqual([])
+    } finally {
+      await vault.stop()
+    }
+  })
+
+  it('still announces a note deleted again after it came back', async () => {
+    // One remove per path must not become one remove per path for ever.
+    const vault = await watchedVault(async (root) => {
+      await writeFile(join(root, 'Flip.md'), '# Flip\n')
+    })
+    try {
+      const removes = () => vault.events.filter((event) => event.type === 'remove' && event.path === 'Flip.md').length
+      await unlink(join(vault.root, 'Flip.md'))
+      expect(await vault.until(() => removes() === 1)).toBe(true)
+      await writeFile(join(vault.root, 'Flip.md'), '# Flip\n')
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Flip.md')).toBe(true)
+      await unlink(join(vault.root, 'Flip.md'))
+      expect(await vault.until(() => removes() === 2), JSON.stringify(vault.events)).toBe(true)
+    } finally {
+      await vault.stop()
+    }
+  })
+})
+
+describe.skipIf(process.platform !== 'linux')('a folder in the vault that the server is not allowed to read', { timeout: 40_000 }, () => {
+  // Root reads every folder whatever its mode, so a server running as root
+  // is started without the two capabilities that let it, as a normal user
+  // would run it. Without `setpriv` there is no way to stand in for one.
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0
+  const setpriv = ['/usr/bin/setpriv', '/bin/setpriv'].find((candidate) => existsSync(candidate))
+  const runnable = !asRoot || Boolean(setpriv)
+
+  it.skipIf(!runnable)('skips that folder, says so once, keeps the rest of the vault watched, and stays up when another such folder appears', async () => {
+    const { spawn } = await import('node:child_process')
+    const { fileURLToPath } = await import('node:url')
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-unreadable-'))
+    await writeFile(join(folder, 'a.md'), '# a\n')
+    // `lost+found` at the root of every ext4 drive: owned by root, mode 700.
+    await mkdir(join(folder, 'lost+found'))
+    await chmod(join(folder, 'lost+found'), 0o000)
+    const entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
+    const command = [process.execPath, entry, '--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN]
+    const wrapped = asRoot ? [setpriv, '--inh-caps=-all', '--bounding-set=-dac_override,-dac_read_search', ...command] : command
+    const child = spawn(wrapped[0], wrapped.slice(1), { stdio: ['pipe', 'pipe', 'pipe'] })
+    let stderr = ''
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk)
+    })
+    let exited = null
+    child.on('exit', (code, signal) => {
+      exited = `${code ?? signal}`
+    })
+    const stream = new AbortController()
+    try {
+      const ready = await new Promise((resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => rejectPromise(new Error(`no ready line; stderr was:\n${stderr}`)), 15_000)
+        let buffered = ''
+        child.stdout.on('data', (chunk) => {
+          buffered += String(chunk)
+          const line = buffered.split('\n').find((candidate) => candidate.startsWith('{'))
+          if (!line) return
+          clearTimeout(timer)
+          resolvePromise(JSON.parse(line))
+        })
+      })
+      /** @type {any[]} */
+      const events = []
+      const response = await fetch(`${ready.url}api/events?token=${TOKEN}`, { signal: stream.signal })
+      const reader = response.body.getReader()
+      void (async () => {
+        const decoder = new TextDecoder()
+        let buffer = ''
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          let end
+          while ((end = buffer.indexOf('\n\n')) !== -1) {
+            const line = buffer.slice(0, end).trim()
+            buffer = buffer.slice(end + 2)
+            if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6)))
+          }
+        }
+      })().catch(() => {})
+      /** @param {(event: any) => boolean} condition */
+      const until = async (condition, timeoutMs = 8_000) => {
+        const started = Date.now()
+        while (!events.some(condition) && Date.now() - started < timeoutMs) await sleep(25)
+        return events.some(condition)
+      }
+      await sleep(500)
+
+      await writeFile(join(folder, 'a.md'), '# a\n\nedited\n')
+      expect(await until((event) => event.type === 'upsert' && event.path === 'a.md'), `events ${JSON.stringify(events)}; stderr ${stderr}`).toBe(true)
+
+      // Another user's, or a container's, folder arriving whole while it runs.
+      const staging = join(tmpdir(), `spacelink-private-${process.pid}-${Date.now()}`)
+      await mkdir(staging)
+      await chmod(staging, 0o000)
+      await rename(staging, join(folder, 'private'))
+      await sleep(800)
+      expect(exited, `the server stopped; stderr ${stderr}`).toBeNull()
+      expect((await fetch(`${ready.url}api/health`)).status).toBe(200)
+
+      await writeFile(join(folder, 'new.md'), '# new\n')
+      expect(await until((event) => event.type === 'upsert' && event.path === 'new.md'), `events ${JSON.stringify(events)}; stderr ${stderr}`).toBe(true)
+      expect(stderr).not.toMatch(/stopped watching the vault/)
+      expect(stderr.match(/lost\+found/g) ?? [], stderr).toHaveLength(1)
+    } finally {
+      stream.abort()
+      child.kill('SIGKILL')
+      await chmod(join(folder, 'lost+found'), 0o700).catch(() => {})
+      await chmod(join(folder, 'private'), 0o700).catch(() => {})
+      await rm(folder, { recursive: true, force: true })
     }
   })
 })
@@ -3266,4 +3789,208 @@ describe('an accounts path that cannot be looked at', { timeout: 40_000 }, () =>
     const fresh = await start(join(home, 'not-made-either.json'))
     expect(fresh.said).not.toContain('could not be read')
   }, 30_000)
+})
+
+describe('every hash the server hands out is the hash of the bytes beside it', () => {
+  it('pairs each bundle line with the hash of that line, even for a note saved while the bundle is being read', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-bundle-race-'))
+    try {
+      await writeFile(join(folder, 'A.md'), '# A\n')
+      await writeFile(join(folder, 'Z.md'), '# Z before\n')
+      const store = new VaultStore(folder)
+      const notes = store.readAllMarkdown()
+      const first = await notes.next()
+      expect(first.value.path).toBe('A.md')
+      // Another device saves Z while this one is still part-way through.
+      await store.write('Z.md', Buffer.from('# Z after another device saved it\n'))
+      const rest = []
+      for (let next = await notes.next(); !next.done; next = await notes.next()) rest.push(next.value)
+      const z = rest.find((note) => note.path === 'Z.md')
+      expect(z.text).toBe('# Z after another device saved it\n')
+      expect(z.hash).toBe(hashOf(z.text))
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('lists the vault once to send the whole of it', async () => {
+    const realList = sync.store.list
+    let listings = 0
+    sync.store.list = async (...args) => {
+      listings += 1
+      return realList.apply(sync.store, args)
+    }
+    try {
+      const response = await call('/api/bundle')
+      expect(response.status).toBe(200)
+      const lines = (await response.text()).trim().split('\n').map((line) => JSON.parse(line))
+      expect(lines.at(-1)).toEqual({ type: 'end' })
+      expect(listings).toBe(1)
+    } finally {
+      sync.store.list = realList
+    }
+  })
+
+  it('never files a hash under the size and mtime of other bytes', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-hash-cache-'))
+    try {
+      const file = join(folder, 'Note.md')
+      await writeFile(file, 'short\n')
+      const before = await stat(file)
+      await new Promise((resolve) => setTimeout(resolve, 12))
+      await writeFile(file, 'a good deal longer than it was\n')
+      const store = new VaultStore(folder)
+      // A listing hands over what it stat-ed a moment ago; the file has moved on.
+      const hash = await store.hashFor(file, before)
+      expect(hash).toBe(hashOf('a good deal longer than it was\n'))
+      const remembered = store.hashes.get(file)
+      const now = await stat(file)
+      expect(remembered).toEqual({ size: now.size, mtimeMs: now.mtimeMs, hash })
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the listing true when a note is read while it is being saved', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-read-race-'))
+    try {
+      const store = new VaultStore(folder)
+      let wrong = 0
+      for (let round = 0; round < 1500; round++) {
+        const body = Buffer.from(`v${round} ${'z'.repeat(100 + (round % 5))}`)
+        const operations = [store.write('Hot.md', body)]
+        for (let reader = 0; reader < 6; reader++) {
+          operations.push(new Promise((resolve) => setTimeout(resolve, reader % 3)).then(() => store.read('Hot.md').catch(() => null)))
+        }
+        await Promise.all(operations)
+        const listed = (await store.list()).find((entry) => entry.path === 'Hot.md')
+        if (listed?.hash !== hashOf(await readFile(join(folder, 'Hot.md')))) wrong += 1
+      }
+      expect(wrong).toBe(0)
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  }, 60_000)
+})
+
+describe('conditional writes and deletes', () => {
+  it('refuses a delete based on a version the device has not seen', async () => {
+    const first = await (await call('/api/file?path=Plan.md', { method: 'PUT', body: 'v0' })).json()
+    const newer = await call('/api/file?path=Plan.md', {
+      method: 'PUT',
+      headers: { 'if-match': `"${first.hash}"` },
+      body: 'v1, written on another device',
+    })
+    expect(newer.status).toBe(200)
+
+    const stale = await call('/api/file?path=Plan.md', { method: 'DELETE', headers: { 'if-match': `"${first.hash}"` } })
+    expect(stale.status).toBe(409)
+    expect((await stale.json()).currentHash).toBe(hashOf('v1, written on another device'))
+    expect(await onDisk('Plan.md')).toBe('v1, written on another device')
+
+    const current = await call('/api/file?path=Plan.md', {
+      method: 'DELETE',
+      headers: { 'if-match': `"${hashOf('v1, written on another device')}"` },
+    })
+    expect(current.status).toBe(200)
+    expect(existsSync(join(vault, 'Plan.md'))).toBe(false)
+  })
+
+  it('still deletes unconditionally when no If-Match is sent', async () => {
+    await call('/api/file?path=Plan.md', { method: 'PUT', body: 'v0' })
+    expect((await call('/api/file?path=Plan.md', { method: 'DELETE' })).status).toBe(200)
+    expect(existsSync(join(vault, 'Plan.md'))).toBe(false)
+  })
+
+  it('accepts a retried save whose first answer was lost', async () => {
+    const first = await (await call('/api/file?path=Retry.md', { method: 'PUT', body: 'r0' })).json()
+    const save = () => call('/api/file?path=Retry.md', { method: 'PUT', headers: { 'if-match': `"${first.hash}"` }, body: 'r1' })
+    expect((await save()).status).toBe(200)
+    // The same body against the same base: nothing would be lost by accepting it.
+    const retried = await save()
+    expect(retried.status).toBe(200)
+    expect((await retried.json()).hash).toBe(hashOf('r1'))
+    // Different text against that base is still somebody else's version.
+    const other = await call('/api/file?path=Retry.md', { method: 'PUT', headers: { 'if-match': `"${first.hash}"` }, body: 'r2' })
+    expect(other.status).toBe(409)
+    expect(await onDisk('Retry.md')).toBe('r1')
+    await rm(join(vault, 'Retry.md'), { force: true })
+  })
+
+  it('accepts a retried create-only save whose first answer was lost', async () => {
+    const create = () => call('/api/file?path=Fresh.md', { method: 'PUT', headers: { 'if-match': '*' }, body: 'new note' })
+    expect((await create()).status).toBe(200)
+    expect((await create()).status).toBe(200)
+    const different = await call('/api/file?path=Fresh.md', { method: 'PUT', headers: { 'if-match': '*' }, body: 'another note' })
+    expect(different.status).toBe(409)
+    expect(await onDisk('Fresh.md')).toBe('new note')
+    await rm(join(vault, 'Fresh.md'), { force: true })
+  })
+})
+
+describe('folders a whole-home vault skips', () => {
+  it('skips Library and Applications only at the top of the vault', async () => {
+    const notes = ['Library/Caches.md', 'Applications/App.md', 'Reading/Library/Dune.md', 'Work/Applications/Job offer.md', 'Library.md']
+    for (const note of notes) {
+      await mkdir(join(vault, note, '..'), { recursive: true })
+      await writeFile(join(vault, note), `# ${note}\n`)
+    }
+    try {
+      const { files } = await (await call('/api/files')).json()
+      const paths = files.map((file) => file.path)
+      expect(paths).toEqual(expect.arrayContaining(['Reading/Library/Dune.md', 'Work/Applications/Job offer.md', 'Library.md']))
+      expect(paths).not.toContain('Library/Caches.md')
+      expect(paths).not.toContain('Applications/App.md')
+
+      expect((await call(`/api/file?path=${encodeURIComponent('Reading/Library/New.md')}`, { method: 'PUT', body: 'x' })).status).toBe(200)
+      expect((await call(`/api/file?path=${encodeURIComponent('Library/New.md')}`, { method: 'PUT', body: 'x' })).status).toBe(400)
+    } finally {
+      for (const folder of ['Library', 'Applications', 'Reading', 'Work']) await rm(join(vault, folder), { recursive: true, force: true })
+      await rm(join(vault, 'Library.md'), { force: true })
+    }
+  })
+
+  it('still skips a media library package wherever it is', async () => {
+    await mkdir(join(vault, 'Music/Jazz.band'), { recursive: true })
+    await writeFile(join(vault, 'Music/Jazz.band/Setlist.md'), '# Setlist\n')
+    try {
+      const { files } = await (await call('/api/files')).json()
+      expect(files.map((file) => file.path)).not.toContain('Music/Jazz.band/Setlist.md')
+    } finally {
+      await rm(join(vault, 'Music'), { recursive: true, force: true })
+    }
+  })
+})
+
+describe('ordinary mistakes are answered as mistakes', () => {
+  it('says a name is too long rather than failing', async () => {
+    for (const name of [`${'n'.repeat(256)}.md`, `${'語'.repeat(89)}.md`, `${'deep/'.repeat(1000)}x.md`]) {
+      const put = await call(`/api/file?path=${encodeURIComponent(name)}`, { method: 'PUT', body: 'x' })
+      expect(put.status, name.slice(0, 20)).toBe(400)
+      expect((await put.json()).error).toMatch(/too long/)
+      expect((await call(`/api/file?path=${encodeURIComponent(name)}`)).status).toBe(400)
+    }
+    const renamed = await call('/api/rename', { method: 'POST', body: JSON.stringify({ from: 'Home.md', to: `${'n'.repeat(300)}.md` }) })
+    expect(renamed.status).toBe(400)
+    expect(await onDisk('Home.md')).toContain('# Home')
+  })
+
+  it('refuses a rename whose body is not an object', async () => {
+    for (const body of ['null', '[]', '"Home.md"']) {
+      const answer = await call('/api/rename', { method: 'POST', body })
+      expect(answer.status, body).toBe(400)
+    }
+  })
+
+  it('answers a file and a folder of the same name created at once with a sentence, not a fault', async () => {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const name = `Clash${attempt}`
+      const answers = await Promise.all([
+        call(`/api/file?path=${name}`, { method: 'PUT', body: 'file' }),
+        call(`/api/file?path=${name}/inside.md`, { method: 'PUT', body: 'note' }),
+      ])
+      for (const answer of answers) expect([200, 400, 409], `${name}: ${answer.status}`).toContain(answer.status)
+      await rm(join(vault, name), { recursive: true, force: true })
+    }
+  })
 })

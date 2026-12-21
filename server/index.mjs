@@ -23,10 +23,10 @@
 import { EventEmitter } from 'node:events'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
-import { rmSync, watch as watchDirectory } from 'node:fs'
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { rmSync, statSync, watch as watchDirectory } from 'node:fs'
+import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { networkInterfaces } from 'node:os'
-import { dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -42,7 +42,7 @@ import {
   verifyLogin,
 } from './accounts.mjs'
 import { ACCOUNTS_FILE, HELP, loadOrCreateToken, parseArgs, tightenMode, tokensMatch } from './config.mjs'
-import { SKIP_DIRECTORIES, TEMP_PREFIX, VaultConflictError, VaultNotFoundError, VaultPathError, VaultStore, hashOf } from './vaultStore.mjs'
+import { TEMP_PREFIX, VaultConflictError, VaultNotFoundError, VaultPathError, VaultStore, hashOf, isSkippedDirectory } from './vaultStore.mjs'
 
 /**
  * Where the running server records its live address for local tools to find.
@@ -253,6 +253,17 @@ function bearerToken(request) {
   return match ? match[1].trim() : ''
 }
 
+/**
+ * The version a request says it was based on, from `If-Match`: a hash with
+ * its quotes taken off, `*`, or undefined when there is no precondition. Read
+ * the same way for a save and a delete, so the two make the same promise.
+ * @param {import('node:http').IncomingMessage} request
+ */
+function ifMatchOf(request) {
+  const header = request.headers['if-match']
+  return typeof header === 'string' ? header.replace(/^"|"$/g, '') : undefined
+}
+
 /** Addresses this machine can be reached on, for the startup banner. */
 function localAddresses() {
   /** @type {string[]} */
@@ -284,8 +295,32 @@ function createVault(root) {
 
   /** @type {Set<import('node:http').ServerResponse>} */
   const listeners = new Set()
-  /** @type {Map<string, { hash: string, at: number }>} */
+  /**
+   * Every hash a path was given in the last few seconds, not only the latest.
+   *
+   * The store notes a change just before it lands, so a save that follows
+   * close behind another — an autosave, or a rename and then a delete — is
+   * noted while the watcher may still be reading the first. Keeping only the
+   * latest, the watcher then found the first version on disk, took it for
+   * nobody's, and announced it, stale, to every device.
+   * @type {Map<string, { hash: string, at: number }[]>}
+   */
   const recentWrites = new Map()
+  /**
+   * When each path was last announced as gone, for the same few seconds.
+   *
+   * One deletion reaches the watcher as several events — `sed -i`'s scratch
+   * file is reported three or four times, a folder deleted whole is reported
+   * by its own watch and again by its parent's — and each one, handled after
+   * the file was already gone, went out to every device as another remove.
+   * Kept apart from `recentWrites` because a file that comes back is noted
+   * there, and a remove noted among those would then excuse the next real
+   * deletion as an echo. Anything written to the path since — by the API or
+   * seen by the watcher — clears it, so a note deleted, restored and deleted
+   * again is announced gone twice.
+   * @type {Map<string, number>}
+   */
+  const recentRemoves = new Map()
 
   /** @param {{ type: string, path?: string, from?: string, to?: string, hash?: string, origin?: string }} event */
   function broadcast(event) {
@@ -318,24 +353,49 @@ function createVault(root) {
    * @param {string} hash
    */
   function noteOwnWrite(path, hash) {
-    recentWrites.set(path, { hash, at: Date.now() })
-    for (const [key, value] of recentWrites) {
-      if (Date.now() - value.at > ECHO_WINDOW_MS) recentWrites.delete(key)
+    const now = Date.now()
+    recentWrites.set(path, [...(recentWrites.get(path) ?? []), { hash, at: now }])
+    for (const [key, writes] of recentWrites) {
+      const current = writes.filter((write) => now - write.at <= ECHO_WINDOW_MS)
+      if (current.length === 0) recentWrites.delete(key)
+      else if (current.length !== writes.length) recentWrites.set(key, current)
     }
+    if (hash !== '') recentRemoves.delete(path)
   }
+
+  /**
+   * Whether `path` was announced as gone a moment ago; records that it is now.
+   * @param {string} path
+   */
+  function alreadyAnnouncedGone(path) {
+    const now = Date.now()
+    for (const [key, at] of recentRemoves) if (now - at > ECHO_WINDOW_MS) recentRemoves.delete(key)
+    if (recentRemoves.has(path)) return true
+    recentRemoves.set(path, now)
+    return false
+  }
+
+  // Every change the API makes is noted by the store itself, under the path a
+  // listing uses and before the change lands on disk, so the watcher can never
+  // see it first and announce it again as nobody's.
+  store.beforeChange = noteOwnWrite
 
   /**
    * @param {string} path
    * @param {string} hash
    */
   function isOwnEcho(path, hash) {
-    const recent = recentWrites.get(path)
-    if (!recent) return false
-    if (Date.now() - recent.at > ECHO_WINDOW_MS) {
-      recentWrites.delete(path)
-      return false
-    }
-    return recent.hash === hash
+    const now = Date.now()
+    const writes = (recentWrites.get(path) ?? []).filter((write) => now - write.at <= ECHO_WINDOW_MS)
+    const index = writes.findLastIndex((write) => write.hash === hash)
+    if (index === -1) return false
+    // The file holds this write now, so everything noted before it has
+    // already been replaced on disk. Forgotten, so that a later change which
+    // happens to repeat one of them — an editor restoring the earlier text, a
+    // note deleted outside the app after the API deleted and re-created it —
+    // is announced rather than excused as an echo.
+    recentWrites.set(path, writes.slice(index))
+    return true
   }
 
   /**
@@ -360,6 +420,7 @@ function createVault(root) {
     const body = info ? await readFile(entry.absolute).catch(() => null) : null
     if (body === null) {
       if (isOwnEcho(entry.relative, '')) return
+      if (alreadyAnnouncedGone(entry.relative)) return
       // The file is gone, and with it what was last written there: a file
       // that comes back with the same bytes is news, not an echo of that write.
       recentWrites.delete(entry.relative)
@@ -392,6 +453,15 @@ function createVault(root) {
    * used to take the server with it. A test puts an error through the emitter
    * to prove the listener is there; nothing else needs the return value.
    *
+   * The watch is on the folder, not on its path. A vault folder replaced while
+   * the server runs — a drive unplugged and plugged back in, a restore from a
+   * copy — left the watch on the old folder, or on nothing: reads found the new
+   * folder at once, and the change feed stayed silent until a restart. So the
+   * watch is taken again whenever the folder at the vault's path is no longer
+   * the one being watched: at once when the watch itself reports its folder
+   * gone, and otherwise at the next look, one `stat` every few seconds, which
+   * also catches a drive mounted over an empty mount point without a word.
+   *
    * @param {AbortSignal} [signal]
    * @param {'folders' | 'recursive'} [mode]
    */
@@ -422,9 +492,24 @@ function createVault(root) {
 
     /** @type {ReturnType<typeof setTimeout> | null} */
     let retry = null
+    /**
+     * The folder the watch was taken on, as the disk names it, while there is
+     * one: what the vault's path must still lead to for the watch to be worth
+     * anything.
+     * @type {FolderIdentity | null}
+     */
+    let watching = null
+    let closed = false
+    // Nothing should be kept alive by the look: a server with nothing else to
+    // do must still be able to exit.
+    const looking = setInterval(() => void checkFolder(), WATCH_RETRY_MS)
+    looking.unref?.()
     watcher.close = () => {
+      closed = true
+      clearInterval(looking)
       if (retry) clearTimeout(retry)
       retry = null
+      watching = null
       stop()
     }
 
@@ -443,7 +528,11 @@ function createVault(root) {
     const attach = () => {
       retry = null
       try {
-        stop = mode === 'recursive' ? watchRecursively(store.root, watcher) : watchEachFolder(store.root, watcher, store)
+        // Which folder this is, taken before the watch: one swapped in between
+        // is then told apart at the next look, and the watch taken again.
+        const folder = statSync(store.root)
+        stop = mode === 'recursive' ? watchRecursively(store.root, watcher) : watchEachFolder(store.root, watcher)
+        watching = folderIdentity(folder)
       } catch (error) {
         if (error?.code !== 'ENOENT') {
           process.stderr.write(`SpaceLink: could not watch the vault (${error?.message ?? error}).\n`)
@@ -455,6 +544,30 @@ function createVault(root) {
         retry.unref?.()
       }
     }
+
+    /** Let go of a watch on a folder that is no longer the vault's, and take it again. */
+    const rearm = () => {
+      if (closed || retry) return
+      stop()
+      stop = () => {}
+      watching = null
+      attach()
+      if (retry) process.stderr.write(`SpaceLink: ${store.root} has gone; watching for it to come back.\n`)
+    }
+
+    /** Whether the vault's path still leads to the folder being watched. */
+    const checkFolder = async () => {
+      const taken = watching
+      if (!taken) return // not watching: waiting for the folder, or given up on it
+      const now = await stat(store.root).catch(() => null)
+      if (watching !== taken) return // taken again meanwhile
+      if (now && sameFolder(now, taken)) return
+      rearm()
+    }
+
+    // The per-folder watch saying its own folder went: deleted, moved away, or
+    // its drive unmounted. Taken again at once, whatever is there now.
+    watcher.on('gone', rearm)
 
     const first = store.root
     attach()
@@ -765,7 +878,9 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         gone = true
       })
       response.write(JSON.stringify({ type: 'head', files: files.length, notes: files.filter((f) => f.isMarkdown).length }) + '\n')
-      for await (const note of context.store.readAllMarkdown()) {
+      // The same listing: walking a large vault twice per device that opens
+      // it is pure cost, and the notes are read fresh below either way.
+      for await (const note of context.store.readAllMarkdown(files)) {
         if (gone) return
         // Back-pressure: a fast disk must not outrun a slow connection into an
         // unbounded write buffer.
@@ -799,22 +914,28 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         return
       }
 
+      // Announced and answered under the path the store resolved, never the
+      // one in the query. `Ideas\\Plan.md`, `Ideas//Plan.md` and `./Plan.md`
+      // all name a note the listing calls something else: announced as given,
+      // every open device filed a second, phantom note beside the real one,
+      // and the watcher — whose echo window is keyed by the listing's path —
+      // announced the same write again, anonymously.
       if (request.method === 'PUT') {
         const body = await readBody(request)
-        const ifMatch = request.headers['if-match']
-        const expected = typeof ifMatch === 'string' ? ifMatch.replace(/^"|"$/g, '') : undefined
-        const written = await context.store.write(path, body, expected)
-        context.noteOwnWrite(path, written.hash)
-        context.broadcast({ type: 'upsert', path, hash: written.hash, origin: client })
-        sendJson(response, 200, { path, ...written }, { etag: `"${written.hash}"` })
+        const written = await context.store.write(path, body, ifMatchOf(request))
+        // A save that changed nothing is not news: every other device would
+        // read the note again to find exactly what it already has.
+        if (written.changed) context.broadcast({ type: 'upsert', path: written.path, hash: written.hash, origin: client })
+        sendJson(response, 200, { path: written.path, hash: written.hash, mtime: written.mtime }, { etag: `"${written.hash}"` })
         return
       }
 
       if (request.method === 'DELETE') {
-        await context.store.remove(path)
-        context.noteOwnWrite(path, '')
-        context.broadcast({ type: 'remove', path, origin: client })
-        sendJson(response, 200, { path, removed: true })
+        // Conditional exactly as a save is. No header still deletes whatever is
+        // there, which is what every client written before this expects.
+        const removed = await context.store.remove(path, ifMatchOf(request))
+        context.broadcast({ type: 'remove', path: removed.path, origin: client })
+        sendJson(response, 200, { path: removed.path, removed: true })
         return
       }
     }
@@ -826,15 +947,19 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       } catch {
         throw new VaultPathError('The request body is not valid JSON.')
       }
+      // Valid JSON is not the same as a JSON object: `null` parsed cleanly and
+      // then threw on `.from`, which reached the caller as a 500.
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        throw new VaultPathError('The request body must be a JSON object with a from and a to.')
+      }
+      // Both names, old and new, are noted by the store before the move: the
+      // watcher sees a file go and one appear, and without that it would
+      // announce them as an anonymous delete and write — which the renaming
+      // device, whose note is still marked unsaved, takes for somebody else's
+      // edit.
       const renamed = await context.store.rename(String(body.from ?? ''), String(body.to ?? ''))
-      context.noteOwnWrite(String(body.from ?? ''), '')
-      // The new name too: the watcher will see a file appear there, and
-      // without this it would announce it as an anonymous write — which the
-      // renaming device, whose note is still marked unsaved, takes for
-      // somebody else's edit.
-      context.noteOwnWrite(String(body.to ?? ''), renamed.hash)
-      context.broadcast({ type: 'rename', from: String(body.from), to: String(body.to), origin: client })
-      sendJson(response, 200, { from: body.from, to: body.to, renamed: true })
+      context.broadcast({ type: 'rename', from: renamed.from, to: renamed.to, origin: client })
+      sendJson(response, 200, { from: renamed.from, to: renamed.to, renamed: true })
       return
     }
 
@@ -1050,7 +1175,54 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     return watcher
   }
 
-  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify }
+  /**
+   * End every open change stream, in every vault, so the server can stop.
+   *
+   * A stream is a request that never finishes on its own, and closing the
+   * listening socket waits for every request to finish: with one device
+   * connected, every stop or restart sat out the whole fallback timer. Ending
+   * them is what a device would see from a server going away anyway — its
+   * `EventSource` reconnects, and catches up, when the server is back.
+   * @returns {Promise<void>} once each stream has been written out
+   */
+  function endStreams() {
+    /** @type {Promise<void>[]} */
+    const ended = []
+    for (const context of byFolder.values()) {
+      for (const stream of context.listeners) {
+        context.listeners.delete(stream)
+        if (stream.writableEnded || stream.destroyed) continue
+        ended.push(new Promise((resolve) => stream.end(resolve)))
+      }
+    }
+    return Promise.all(ended).then(() => undefined)
+  }
+
+  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams }
+}
+
+/**
+ * Which folder a path leads to, as the disk tells it: what a watch is on.
+ *
+ * The device and inode number name a folder while it exists; a folder made
+ * the moment another was deleted can be given the same number, so its birth
+ * time is part of it as well, where the filesystem keeps one. Where it does
+ * not (`born` is 0 on both sides), a folder deleted and made again under the
+ * same number cannot be told from the one before.
+ * @typedef {{ dev: number, ino: number, born: number }} FolderIdentity
+ * @param {import('node:fs').Stats} info
+ * @returns {FolderIdentity}
+ */
+function folderIdentity(info) {
+  return { dev: info.dev, ino: info.ino, born: info.birthtimeMs }
+}
+
+/**
+ * @param {import('node:fs').Stats} info
+ * @param {FolderIdentity} identity
+ */
+function sameFolder(info, identity) {
+  return info.dev === identity.dev && info.ino === identity.ino && info.birthtimeMs === identity.born
 }
 
 /**
@@ -1069,62 +1241,144 @@ function watchRecursively(root, facade) {
  * One plain watch per folder, folders that appear included. Returns what
  * stops them all.
  *
- * A folder that goes takes its notes with it, and inotify says nothing about
- * those: the ones the store has seen are announced as gone from here, one by
- * one. A folder that appears whole — moved in from elsewhere — has its notes
- * announced the same way, since no watch was there to see them arrive.
+ * A folder that goes takes its files with it, and inotify says nothing about
+ * those: the ones this watch has seen in it — every file, attachments as well
+ * as notes, whether or not a device has listed the vault yet — are announced
+ * as gone from here, one by one. A folder that appears whole — moved in from
+ * elsewhere — has its files announced the same way, since no watch was there
+ * to see them arrive.
+ *
+ * A watch follows the folder, not its name. Deleted, the folder's watch ends;
+ * moved, the watch goes with it and reports what happens there under the old
+ * name. Either way, a new folder made under the old name at once (`git
+ * checkout`, `rm -rf d && mkdir d`, `mv Inbox Inbox-old && mkdir Inbox`) found
+ * that name still taken, was never watched, and nothing in it was ever
+ * announced. So a folder's watch saying the folder itself went, or a folder
+ * that is not the one the watch was taken on, ends the old watch and walks
+ * what is there now.
+ *
+ * Nothing in here may stop the rest. A folder the system will not let the
+ * server watch — `lost+found` at the root of a drive, another user's folder —
+ * is reported once and left out; before, it stopped the watch on the whole
+ * vault, or, arriving while the server ran, took the server down with it.
+ * Only the vault's own folder failing is a failure to watch at all, and the
+ * caller deals with that.
  *
  * @param {string} root
- * @param {EventEmitter} facade
- * @param {VaultStore} store
+ * @param {EventEmitter} facade `change` for each entry, and `gone` when the
+ *   vault's own folder is
  */
-function watchEachFolder(root, facade, store) {
-  /** @type {Map<string, import('node:fs').FSWatcher>} */
+function watchEachFolder(root, facade) {
+  /**
+   * Every folder watched: its watch, which folder it is on disk, so another
+   * folder under the same name is told apart from it, and the names of the
+   * files seen in it, which are what is announced when it goes.
+   * @typedef {{ native: import('node:fs').FSWatcher, files: Set<string> } & FolderIdentity} Watched
+   * @type {Map<string, Watched>}
+   */
   const watchers = new Map()
+  /** Folders already reported as impossible to watch, so each is said once. */
+  const refused = new Set()
+  /**
+   * Folders whose watch was ended a moment ago because they went, and when.
+   * A folder's going is reported twice, by its own watch and by its parent's,
+   * and whichever comes second finds no watch under the name any more: that
+   * one must not go out as a note, named like the folder, that went away.
+   * @type {Map<string, number>}
+   */
+  const forgotten = new Map()
   let closed = false
 
-  /** @param {string} name */
-  const skipped = (name) => name.startsWith('.') || SKIP_DIRECTORIES.has(name)
+  // The listing's own rule, so the watch covers exactly the folders the
+  // listing shows: `Library` is skipped directly inside the vault, and watched
+  // like any other folder anywhere below it.
+  /**
+   * @param {string} name
+   * @param {string} folder the folder `name` is in
+   */
+  const skipped = (name, folder) => name.startsWith('.') || isSkippedDirectory(name, folder === root)
 
-  /** Stop watching `folder` and everything under it. @param {string} folder */
+  /**
+   * Say, once, that `folder` will not be watched, and why.
+   * @param {string} folder
+   * @param {NodeJS.ErrnoException} error
+   */
+  const refuse = (folder, error) => {
+    // Gone again before it could be watched: nothing to say.
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return
+    if (refused.has(folder)) return
+    refused.add(folder)
+    process.stderr.write(
+      error?.code === 'ENOSPC'
+        ? `SpaceLink: too many folders to watch; changes under ${folder} will not be noticed (raise fs.inotify.max_user_watches).\n`
+        : `SpaceLink: cannot watch ${folder} (${error?.code ?? error?.message ?? error}); changes under it will not be noticed.\n`,
+    )
+  }
+
+  /**
+   * Stop watching `folder` and everything under it, and announce every file
+   * seen there. Each is checked against the disk as it is announced: one that
+   * is gone is a remove, and one still there — the folder replaced by another
+   * holding a file of the same name — is announced for what it holds now.
+   * @param {string} folder
+   */
   const forget = (folder) => {
-    for (const [watched, native] of watchers) {
+    const now = Date.now()
+    for (const [gone, at] of forgotten) if (now - at > ECHO_WINDOW_MS) forgotten.delete(gone)
+    forgotten.set(folder, now)
+    /** @type {string[]} */
+    const seen = []
+    for (const [watched, entry] of watchers) {
       if (watched === folder || watched.startsWith(`${folder}${sep}`)) {
-        native.close()
+        entry.native.close()
         watchers.delete(watched)
+        for (const name of entry.files) seen.push(join(watched, name))
       }
     }
+    for (const file of seen) facade.emit('change', 'rename', relative(root, file))
   }
 
   /**
    * Start watching one folder. False when it is already watched, or when the
-   * system has run out of watches — that folder is then reported and skipped
+   * system will not watch it — that folder is then reported and skipped
    * rather than costing the rest of the vault its watch.
    * @param {string} folder
+   * @param {import('node:fs').Stats} identity which folder it is on disk
    */
-  const watchFolder = (folder) => {
+  const watchFolder = (folder, identity) => {
     if (closed || watchers.has(folder)) return false
     let native
     try {
       native = watchDirectory(folder)
     } catch (error) {
-      if (error?.code === 'ENOSPC') {
-        process.stderr.write(
-          `SpaceLink: too many folders to watch; changes under ${folder} will not be noticed (raise fs.inotify.max_user_watches).\n`,
-        )
-        return false
-      }
-      throw error
+      if (folder === root) throw error
+      refuse(folder, /** @type {NodeJS.ErrnoException} */ (error))
+      return false
     }
+    refused.delete(folder)
+    forgotten.delete(folder)
+    /** @type {Watched} */
+    const entry = { native, ...folderIdentity(identity), files: new Set() }
     native.on('error', (/** @type {NodeJS.ErrnoException} */ error) => {
-      // The folder itself went away: its watch is done, the others carry on.
-      if (error?.code === 'ENOENT') forget(folder)
-      else facade.emit('error', error)
+      if (watchers.get(folder) !== entry) return
+      if (folder === root) {
+        // The vault's own folder went: the caller takes the watch again.
+        if (error?.code === 'ENOENT') facade.emit('gone')
+        else facade.emit('error', error)
+        return
+      }
+      // One folder's watch failing is that folder's problem, not the vault's.
+      refuse(folder, error)
+      forget(folder)
     })
     native.on('change', (type, name) => {
-      if (name) void onEntry(folder, type, String(name))
+      // A watch that has been replaced, or closed, has nothing more to say.
+      if (!name || watchers.get(folder) !== entry) return
+      onEntry(folder, entry, String(type), String(name)).catch((error) => {
+        process.stderr.write(`SpaceLink: could not follow a change in ${folder} (${error?.message ?? error}).\n`)
+      })
     })
-    watchers.set(folder, native)
+    watchers.set(folder, entry)
     return true
   }
 
@@ -1137,7 +1391,13 @@ function watchEachFolder(root, facade, store) {
   const walk = async (folder, announce) => {
     // The root is watched before the walk starts; everything below it is
     // watched here, and a folder the system cannot watch is not walked.
-    if (!watchers.has(folder) && !watchFolder(folder)) return
+    let entry = watchers.get(folder)
+    if (!entry) {
+      // `lstat`: whatever is at this name now, never what a link there leads to.
+      const info = await lstat(folder).catch(() => null)
+      if (!info?.isDirectory() || !watchFolder(folder, info)) return
+      entry = /** @type {Watched} */ (watchers.get(folder))
+    }
     /** @type {import('node:fs').Dirent[]} */
     let entries = []
     try {
@@ -1145,33 +1405,87 @@ function watchEachFolder(root, facade, store) {
     } catch {
       return // gone again already
     }
-    for (const entry of entries) {
-      if (skipped(entry.name)) continue
-      const child = join(folder, entry.name)
-      if (entry.isDirectory()) await walk(child, announce)
-      else if (announce && entry.isFile()) facade.emit('change', 'rename', relative(root, child))
+    for (const dirent of entries) {
+      if (skipped(dirent.name, folder)) continue
+      const child = join(folder, dirent.name)
+      // A `Dirent` describes the entry itself, so a link is neither: like
+      // the listing, the walk never follows one.
+      if (dirent.isDirectory()) await walk(child, announce)
+      else if (dirent.isFile()) {
+        entry.files.add(dirent.name)
+        if (announce) facade.emit('change', 'rename', relative(root, child))
+      }
     }
   }
 
   /**
+   * The watch on `folder` reported the folder itself: it went, or something
+   * that is not it now has its name — or only its own details changed.
    * @param {string} folder
+   * @param {Watched} entry
+   */
+  const folderGone = async (folder, entry) => {
+    if (watchers.get(folder) !== entry) return // already dealt with
+    // The vault's own path may be a link to where the notes are; nothing
+    // below it is ever followed.
+    const now = await (folder === root ? stat : lstat)(folder).catch(() => null)
+    if (watchers.get(folder) !== entry) return
+    // Linux reports `chmod` or `touch` on a folder exactly as it reports the
+    // folder going. Still the same folder, it is no news: re-walking it
+    // would announce every file in it again, and `chmod -R` on the vault had
+    // every device re-read every note.
+    if (now && sameFolder(now, entry)) return
+    if (folder === root) {
+      facade.emit('gone') // the caller takes the whole watch again
+      return
+    }
+    forget(folder)
+    if (now?.isDirectory()) await walk(folder, true)
+  }
+
+  /**
+   * @param {string} folder
+   * @param {Watched} entry the watch on `folder` that reported this
    * @param {string} type
    * @param {string} name
    */
-  const onEntry = async (folder, type, name) => {
+  const onEntry = async (folder, entry, type, name) => {
     const absolute = join(folder, name)
-    if (!skipped(name)) {
-      const info = await stat(absolute).catch(() => null)
+    // A watch reports its own folder going — deleted, moved, or its drive
+    // unmounted — under the folder's own name, as if it were an entry inside
+    // it, and a change to the folder's own details (`chmod`, `touch`) the
+    // same way. Both were announced as a note called `<folder>/<folder>` that
+    // had gone. It is only the folder itself if nothing inside has that name,
+    // or had it a moment ago; and a change to its details is no news.
+    if (name === basename(folder) && !entry.files.has(name) && !watchers.has(absolute)) {
+      if (!(await lstat(absolute).catch(() => null))) {
+        if (type === 'rename') await folderGone(folder, entry)
+        return
+      }
+    }
+    if (!skipped(name, folder)) {
+      // `lstat`, not `stat`: a link made while the server runs is not
+      // followed, any more than the listing follows one. Following one into
+      // a big tree, or to `/`, ran the system out of watches for the vault.
+      const info = await lstat(absolute).catch(() => null)
+      const watched = watchers.get(absolute)
       if (info?.isDirectory()) {
+        entry.files.delete(name)
+        // A folder deleted and made again under the same name before this
+        // was handled: the watch kept under the name is on the old one.
+        if (watched && !sameFolder(info, watched)) forget(absolute)
         if (!watchers.has(absolute)) await walk(absolute, true)
         return
       }
-      if (!info && watchers.has(absolute)) {
+      if (info?.isFile()) entry.files.add(name)
+      else entry.files.delete(name)
+      if (watched) {
+        // A watched folder is gone, or something else now has its name; its
+        // files are announced from `forget`, the folder itself is not a note.
         forget(absolute)
-        for (const known of store.hashes.keys()) {
-          if (known.startsWith(`${absolute}${sep}`)) facade.emit('change', 'rename', relative(root, known))
-        }
-        return
+        if (!info) return
+      } else if (!info && forgotten.has(absolute)) {
+        return // the second report of a folder going, already dealt with
       }
     }
     facade.emit('change', type, relative(root, absolute))
@@ -1179,11 +1493,13 @@ function watchEachFolder(root, facade, store) {
 
   // The root is watched now, so a failure there is a failure to start; the
   // rest of the tree follows as fast as it can be read.
-  watchFolder(root)
-  void walk(root, false).catch((error) => facade.emit('error', error))
+  watchFolder(root, statSync(root))
+  void walk(root, false).catch((error) => {
+    process.stderr.write(`SpaceLink: could not watch every folder of the vault (${error?.message ?? error}).\n`)
+  })
   return () => {
     closed = true
-    for (const native of watchers.values()) native.close()
+    for (const entry of watchers.values()) entry.native.close()
     watchers.clear()
   }
 }
@@ -1588,6 +1904,9 @@ async function main() {
       }
     }
     listener.close(() => process.exit(0))
+    // Open change streams are ended first; once they are, their connections
+    // are idle and can be closed, and nothing is left for `close` to wait on.
+    void server.endStreams().then(() => listener.closeIdleConnections())
     setTimeout(() => process.exit(0), 2000).unref()
   }
   process.on('SIGINT', shutdown)

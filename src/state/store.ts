@@ -27,6 +27,8 @@ import type {
 import { parseNote } from '../core/markdown/parse'
 import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget } from '../core/graph/index'
 import { toVaultFile } from '../core/vault/paths'
+import { reconnectFailure } from '../core/vault/remoteConnection'
+import { RemoteRefused } from '../core/vault/remoteVault'
 import {
   attachmentName,
   DEFAULT_ATTACHMENT_FOLDER,
@@ -306,8 +308,46 @@ const saveTimers = new Map<NotePath, ReturnType<typeof setTimeout>>()
 const saveSequence = new Map<NotePath, number>()
 const saveLanded = new Map<NotePath, number>()
 
-/** Unsubscribes the current vault's change feed; replaced on every open. */
+/** Unsubscribes the current vault's change feed; replaced when another vault opens. */
 let detachVaultWatch: (() => void) | null = null
+
+/**
+ * The text each note's unsaved edits were typed on top of: what the vault held
+ * for it when this device last loaded or saved it.
+ *
+ * The sync adapter makes every save conditional on the version it last *saw*,
+ * and a read or a reload shows it a newer one. An unsaved edit made on the
+ * older version would then be saved against the newer one, and the other
+ * device's text would be gone without a conflict. Comparing what the vault
+ * now holds with this is how the store notices that before it happens, and
+ * moves the edit into a conflict copy instead (`keepAsCopy`).
+ */
+const editBase = new Map<NotePath, string>()
+
+/**
+ * Conflict copies this device made and then took back (see `saveNote`), so the
+ * read that answers their announcement cannot put them back in the store.
+ */
+const discardedCopies = new Set<NotePath>()
+
+/**
+ * The adapter whose vault is being read again (`reloadVault`), while it is.
+ *
+ * Saves to it wait for the reload to be published. Listing the vault teaches
+ * the sync adapter the current version of every note, and a save sent
+ * meanwhile would be checked against that rather than the version its edit
+ * was made on — the one way a reload could write over another device's text.
+ * The publish compares the two first, and saves only what is safe.
+ */
+let reloadingVault: VaultAdapter | null = null
+
+/**
+ * How many reloads of `reloadingVault` are still reading it. The Reload
+ * command run twice starts a second read before the first is published, and
+ * that one teaches the adapter the vault's versions all over again: saves stay
+ * held until the last of them is published, not just the first.
+ */
+let reloadsReading = 0
 
 /** Trailing debounce before a typing burst is reflected in the link index. */
 const INDEX_REBUILD_MS = 150
@@ -319,6 +359,120 @@ let pendingNotes: Map<NotePath, Note> | null = null
 let pendingIndex: VaultIndex | null = null
 /** The note being typed in, so a burst in one note cannot slow an edit to another. */
 let burstPath: NotePath | null = null
+
+/** What every adapter says when asked for a file that is not there. */
+function isNotFound(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('File not found')
+}
+
+/**
+ * Four characters of this window's own, for the conflict copies it names. Two
+ * devices typing in one note as each other's change arrives make their copies
+ * in the same second, and a copy the store names is written as an ordinary
+ * save: without this the second would replace the first.
+ */
+const COPY_TAG = Math.random().toString(36).slice(2, 6).padEnd(4, '0')
+
+const MAX_NAME_BYTES = 255
+const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length
+
+/** `text` cut, at a whole character, to at most `bytes` bytes of UTF-8. */
+function fitBytes(text: string, bytes: number): string {
+  const characters = Array.from(text)
+  while (characters.length > 1 && utf8Bytes(characters.join('')) > bytes) characters.pop()
+  return characters.join('')
+}
+
+/**
+ * A conflict copy's name, for a copy the store makes itself rather than the
+ * adapter: `Note (conflict 2026-12-21 10-04-55 k3x9).md`, beside the note, as
+ * the sync adapter names its own, with ` 2`, ` 3` … when that is taken.
+ */
+function conflictCopyPath(path: NotePath, taken: (candidate: NotePath) => boolean): NotePath {
+  const stamp = formatDate('YYYY-MM-DD HH-mm-ss', new Date())
+  for (let attempt = 1; ; attempt += 1) {
+    const suffix = ` (conflict ${stamp} ${COPY_TAG}${attempt > 1 ? ` ${attempt}` : ''}).md`
+    // A file name has a limit — 255 bytes on every common file system — and a
+    // note named near it leaves no room for the suffix. A copy that cannot be
+    // written leaves the typed text in this window alone, so the stem gives
+    // way, as it does for the copies the sync adapter names.
+    const name = `${fitBytes(basename(path), MAX_NAME_BYTES - utf8Bytes(suffix))}${suffix}`
+    const candidate = joinPath(dirname(path), name)
+    if (!taken(candidate)) return candidate
+  }
+}
+
+/**
+ * The state with this device's `text` for `path` moved into a conflict copy:
+ * the copy holds it, unsaved, and every tab on `path` moves to the copy, so
+ * the reader goes on typing in their own words. `path` loses its unsaved mark
+ * and shows `server` — the vault's version — when that is known; otherwise the
+ * caller reloads it.
+ */
+function moveToCopy(
+  s: AppState,
+  path: NotePath,
+  text: string,
+  copy: NotePath | null,
+  server: string | null,
+): { copy: NotePath; patch: Partial<AppState> } {
+  const notes = new Map(s.notes)
+  const target =
+    copy ?? conflictCopyPath(path, (candidate) => notes.has(candidate) || s.attachments.some((file) => file.path === candidate))
+  notes.set(target, makeNote(target, text, Date.now(), s.notes.get(path)?.lineEnding))
+  if (server !== null) notes.set(path, makeNote(path, server, Date.now()))
+  const dirty = new Set(s.dirty)
+  dirty.delete(path)
+  dirty.add(target)
+  return {
+    copy: target,
+    patch: {
+      notes,
+      index: buildIndex(notes),
+      dirty,
+      panes: s.panes.map((pane) => ({
+        ...pane,
+        tabs: pane.tabs.map((tab) => (tab.kind === 'note' && tab.path === path ? { ...tab, path: target } : tab)),
+      })),
+      revision: s.revision + 1,
+    },
+  }
+}
+
+/**
+ * Keep this device's unsaved `text` for `path` as a conflict copy, because the
+ * vault now holds a version of `path` that the text was not written on.
+ *
+ * Saving it to `path` would replace that version without a word, and showing
+ * that version instead would lose the text; a copy keeps both, as the sync
+ * adapter does for a refused save. `copy` is a copy the adapter already wrote
+ * (holding `copyBase`); without one the store names its own. Returns the copy.
+ */
+function keepAsCopy(
+  path: NotePath,
+  text: string,
+  options: { copy?: NotePath; copyBase?: string; server?: string; message?: string } = {},
+): NotePath {
+  const timer = saveTimers.get(path)
+  if (timer) {
+    clearTimeout(timer)
+    saveTimers.delete(path)
+  }
+  let copy = options.copy ?? ''
+  useAppStore.setState((s) => {
+    const moved = moveToCopy(s, path, text, options.copy ?? null, options.server ?? null)
+    copy = moved.copy
+    return moved.patch
+  })
+  editBase.delete(path)
+  if (options.copyBase !== undefined) editBase.set(copy, options.copyBase)
+  else editBase.delete(copy)
+  useAppStore
+    .getState()
+    .pushToast(options.message ?? `"${basename(path)}" was edited on another device. Your version was kept as "${basename(copy)}".`, 'info')
+  void useAppStore.getState().saveNote(copy)
+  return copy
+}
 
 /** Disarm every autosave debounce — used when the vault underneath them goes away. */
 function clearSaveTimers(): void {
@@ -490,12 +644,44 @@ export const useAppStore = create<AppState>((set, get) => ({
     // still installed, which is the one that owns it.
     clearSaveTimers()
     set({ loading: true, error: null })
+    // Saves held for a reload of the outgoing vault are flushed to it now,
+    // like every other save, before it goes.
+    if (reloadingVault !== null && reloadingVault !== adapter) {
+      reloadingVault = null
+      reloadsReading = 0
+    }
     if (get().adapter) {
       await get().saveAll()
       const unsaved = [...get().dirty]
       if (unsaved.length > 0) {
         get().pushToast(`Unsaved changes in ${unsaved.join(', ')} could not be saved before loading the vault`, 'error')
       }
+    }
+
+    // The vault that is open, read again (the Reload command). The editor and
+    // the change feed stay live while it is read, which takes seconds on a
+    // large vault, so the store moves on meanwhile: the reader types, a save
+    // lands, another device's change is applied. All of that is newer than
+    // what the read brings back, and the publish below keeps it rather than
+    // putting the older text back over it.
+    const reloading = get().adapter === adapter
+    const before = { notes: get().notes, attachments: get().attachments }
+    // Whether this reload still holds the vault's saves; let go of once, at
+    // its publish or, failing that, when it ends.
+    let holding = reloading
+    if (reloading) {
+      reloadingVault = adapter
+      reloadsReading += 1
+    }
+    /** Let go of this reload's hold; true when it was the last one holding. */
+    const letGo = (): boolean => {
+      if (!holding) return false
+      holding = false
+      if (reloadingVault !== adapter) return false
+      reloadsReading = Math.max(0, reloadsReading - 1)
+      if (reloadsReading > 0) return false
+      reloadingVault = null
+      return true
     }
 
     try {
@@ -505,9 +691,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Listing took time, and the editor was live throughout: whatever was
       // typed into the outgoing vault meanwhile is flushed to it now, while
       // it is still the adapter installed. Otherwise the publish below would
-      // drop those keystrokes without a word.
+      // drop those keystrokes without a word. (A reload keeps them instead,
+      // and saves them once it is published.)
       // (A write that fails here raises saveNote's own error toast.)
-      if (get().adapter && get().dirty.size > 0) await get().saveAll()
+      if (!reloading && get().adapter && get().dirty.size > 0) await get().saveAll()
       const notes = new Map<NotePath, Note>()
       const attachments: VaultFile[] = []
       const mtimes = new Map<NotePath, number>()
@@ -555,6 +742,56 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       attachments.sort((a, b) => a.path.localeCompare(b.path))
+
+      // A reload: whatever changed in the store while the vault was read wins
+      // over what the read brought back for it. Without this, text typed
+      // during a reload was thrown away with its unsaved mark, and a change
+      // from another device applied meanwhile was replaced by the older text
+      // — while the adapter kept the newer version as the one this device
+      // had seen, so the next save wrote over the other device's text.
+      let kept = new Set<NotePath>()
+      const diverged: { path: NotePath; vault: string; local: string }[] = []
+      if (reloading && get().adapter === adapter) {
+        const live = get()
+        const changed = new Set<NotePath>(live.dirty)
+        for (const path of new Set([...before.notes.keys(), ...live.notes.keys()])) {
+          if (before.notes.get(path)?.content !== live.notes.get(path)?.content) changed.add(path)
+        }
+        const read = new Map(notes)
+        for (const path of changed) {
+          const note = live.notes.get(path)
+          if (note) notes.set(path, note)
+          else notes.delete(path)
+        }
+        // An unsaved edit made on a version the vault no longer holds: the
+        // reload has just taught the adapter the newer one, so saving the edit
+        // would replace it. It becomes a conflict copy once this is published.
+        // A save still in flight learns its own version when it lands.
+        for (const path of live.dirty) {
+          const vault = read.get(path)?.content
+          const base = editBase.get(path)
+          const local = notes.get(path)?.content
+          if (vault === undefined || base === undefined || local === undefined || live.saving.has(path)) continue
+          if (vault !== base && vault !== local) diverged.push({ path, vault, local })
+        }
+        kept = new Set([...live.dirty].filter((path) => notes.has(path)))
+        // The listing the same way: an attachment added, moved or removed
+        // while the vault was read is as the store now has it.
+        const listedBefore = new Map(before.attachments.map((file) => [file.path, file]))
+        const listedNow = new Map(live.attachments.map((file) => [file.path, file]))
+        const listing = new Map(attachments.map((file) => [file.path, file]))
+        for (const path of new Set([...listedBefore.keys(), ...listedNow.keys()])) {
+          if (listedBefore.get(path) === listedNow.get(path)) continue
+          const file = listedNow.get(path)
+          if (file) listing.set(path, file)
+          else listing.delete(path)
+        }
+        attachments.splice(0, attachments.length, ...[...listing.values()].sort((a, b) => a.path.localeCompare(b.path)))
+      } else {
+        editBase.clear()
+        discardedCopies.clear()
+      }
+
       const index = buildIndex(notes)
       clearPendingIndex()
       // Remember the kind so the next load reopens this vault instead of
@@ -570,7 +807,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         index,
         loading: false,
         loadingProgress: null,
-        dirty: new Set(),
+        dirty: kept,
         // A tab left on a note this vault does not have keeps rendering the
         // previous vault's text and silently swallows every keystroke, so it
         // goes back to being an empty tab.
@@ -585,12 +822,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       }))
 
       // Follow the vault's change feed, if it has one. Backends without a
-      // `watch` simply never report outside changes.
-      detachVaultWatch?.()
-      detachVaultWatch =
-        adapter.watch?.((change) => {
-          void get().applyVaultChange(change)
-        }) ?? null
+      // `watch` simply never report outside changes. A reload keeps the feed
+      // it has: unsubscribing closes the sync adapter's stream, and whatever
+      // another device saved before the new one opened was never heard of.
+      if (!reloading || !detachVaultWatch) {
+        detachVaultWatch?.()
+        detachVaultWatch =
+          adapter.watch?.((change) => {
+            void get().applyVaultChange(change)
+          }) ?? null
+      }
+
+      // Now the held saves. An edit the vault moved on from goes into a copy
+      // first; the rest are saved against the version they were made on.
+      // Another reload still reading keeps them held, and saves them when it
+      // is published; the copies are made now either way.
+      const released = letGo()
+      for (const { path, vault, local } of diverged) keepAsCopy(path, local, { server: vault })
+      if (released && get().dirty.size > 0) void get().saveAll()
 
       // Land on a sensible first note when nothing is open yet.
       const state = get()
@@ -606,6 +855,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       // The load failed: leave the vault that is open exactly as it was, down
       // to its adapter, rather than running on with a half-swapped store.
       set({ loading: false, loadingProgress: null, error: error instanceof Error ? error.message : String(error) })
+    } finally {
+      // Saves held for a reload that failed go out now, as they would have —
+      // unless another reload of the vault is still reading it.
+      if (letGo() && get().adapter === adapter && get().dirty.size > 0) void get().saveAll()
     }
   },
 
@@ -618,9 +871,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { adapter } = get()
     if (!adapter) return
 
+    // The backend's credential was refused while it was only listening — a
+    // sign-in ended from another device, a password changed. Said the way a
+    // refused credential is said everywhere else, with where to sign in
+    // again; nothing in the vault changed, and nothing here is touched.
+    if (change.type === 'refused') {
+      get().pushToast(reconnectFailure(new RemoteRefused(change.message ?? 'The server no longer accepts this device.')), 'error')
+      // And the vault stops being followed: nothing more will arrive on this
+      // credential, and the notes on screen are what the server last said.
+      // Signing in again opens the vault afresh, with a feed of its own.
+      detachVaultWatch?.()
+      detachVaultWatch = null
+      return
+    }
+
     if (change.type === 'rename' && change.from && change.to) {
       const from = change.from
       const to = change.to
+      if (!from.toLowerCase().endsWith('.md')) {
+        // An attachment moved: its entry in the listing moves with it.
+        set((s) => {
+          if (!s.attachments.some((file) => file.path === from)) return {}
+          const attachments = s.attachments
+            .filter((file) => file.path !== to)
+            .map((file) => (file.path === from ? { ...toVaultFile(to, file.size, file.mtime), path: to } : file))
+            .sort((a, b) => a.path.localeCompare(b.path))
+          return { attachments }
+        })
+        return
+      }
       // An autosave armed for the old name would find no note there and do
       // nothing; re-arm it for the new one so an unsaved edit still lands.
       const timer = saveTimers.get(from)
@@ -640,6 +919,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         notes.set(to, makeNote(to, note.content, note.mtime, note.lineEnding))
         const dirty = new Set(s.dirty)
         if (dirty.delete(from)) dirty.add(to)
+        const base = editBase.get(from)
+        editBase.delete(from)
+        if (base !== undefined) editBase.set(to, base)
         // A write still in flight for the old name finishes as a write to the
         // old name: it clears its own flag there, and saveNote (below) raises
         // its own for the new one. Moving the flag would leave it raised for
@@ -685,7 +967,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       // is no flag and no armed autosave to clean up — a write still in flight
       // for it will notice the note is gone and take its own file away again.
       set((s) => {
-        if (!s.notes.has(path)) return {}
+        // An attachment is only an entry in the listing.
+        if (!s.notes.has(path)) {
+          return s.attachments.some((file) => file.path === path)
+            ? { attachments: s.attachments.filter((file) => file.path !== path) }
+            : {}
+        }
         const notes = new Map(s.notes)
         notes.delete(path)
         return {
@@ -703,24 +990,72 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (!path.toLowerCase().endsWith('.md')) {
-      // An attachment: the listing is enough, the bytes are fetched on demand.
-      await get().reloadVault()
+      // An attachment: its entry in the listing is all that changes, and the
+      // bytes are fetched on demand. Nothing else is touched — not the notes,
+      // not what is unsaved, not the change feed. This used to reload the
+      // whole vault, so one image pasted on any device made every other one
+      // download every note again, throw away whatever was typed meanwhile,
+      // and close and reopen its feed. Nor is the vault listed again: for the
+      // sync adapter a listing takes every note's current version as seen,
+      // and a note with unsaved edits would then be saved over whatever
+      // another device did to it.
+      set((s) => {
+        const existing = s.attachments.find((file) => file.path === path)
+        const entry: VaultFile = { ...(existing ?? toVaultFile(path, 0, 0)), path, mtime: Date.now() }
+        const attachments = [...s.attachments.filter((file) => file.path !== path), entry].sort((a, b) =>
+          a.path.localeCompare(b.path),
+        )
+        return { attachments }
+      })
       return
     }
 
+    // What the note was before the read, to tell afterwards whether anything
+    // here changed it while the read was on its way.
+    const before = get().notes.get(path)
+    let content: string
     try {
-      const content = await adapter.read(path)
-      set((s) => {
-        const existing = s.notes.get(path)
-        if (existing?.content === content) return {}
-        const notes = new Map(s.notes)
-        notes.set(path, makeNote(path, content, Date.now()))
-        return { notes, index: buildIndex(notes), revision: s.revision + 1 }
-      })
-    } catch {
-      // The file went away between the announcement and the read; the next
-      // event, or a reload, will settle it.
+      content = await adapter.read(path)
+    } catch (error) {
+      // Gone by the time it was read: deleted on the other device right after
+      // it was saved there, or refused as a conflict here and deleted there
+      // meanwhile. It goes as a remove would, unless something here changed
+      // it since; otherwise this device keeps showing a note no other has.
+      // Any other failure is left for the next event, or a reload, to settle.
+      if (isNotFound(error) && get().adapter === adapter && get().notes.get(path) === before) {
+        await get().applyVaultChange({ type: 'remove', path })
+      }
+      return
     }
+    // A copy this device made and has taken back again; see saveNote.
+    if (discardedCopies.delete(path)) return
+    if (get().adapter !== adapter) return
+    const current = get().notes.get(path)
+    // Deleted or renamed away here while it was read: not to be brought back.
+    if (before && !current) return
+
+    if (current && get().dirty.has(path)) {
+      // Typed in while the read was on its way. The adapter has just learned
+      // the version it read as the one this device has seen, so the next save
+      // of the typed text would be checked against it and would pass. If that
+      // version is the one the edit was made on, nothing elsewhere is lost and
+      // the edit simply stays. If it is not, the edit becomes a conflict copy
+      // and the note shows the other device's version — what happens when the
+      // edit came before the announcement, instead of the typed line being
+      // replaced without a word.
+      const base = editBase.get(path) ?? before?.content
+      if (content === base || content === current.content) return
+      keepAsCopy(path, current.content, { server: content })
+      return
+    }
+
+    set((s) => {
+      const existing = s.notes.get(path)
+      if (existing?.content === content) return {}
+      const notes = new Map(s.notes)
+      notes.set(path, makeNote(path, content, Date.now()))
+      return { notes, index: buildIndex(notes), revision: s.revision + 1 }
+    })
   },
 
   setNoteContent(path, content) {
@@ -737,6 +1072,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     // note in the vault — which is why typing used to get slower the more notes
     // you had, in notes of any size.
     const dirty = state.dirty.has(path) ? state.dirty : new Set(state.dirty).add(path)
+    // The first unsaved edit: the text it is made on is what the vault holds.
+    if (!state.dirty.has(path)) editBase.set(path, previous.content)
     // The notes map is published synchronously — the editor, the word count and
     // the dirty markers all read it — but the link index is not: rebuilding it
     // is O(whole vault) and typing must not pay that per keystroke. It is
@@ -805,6 +1142,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       clearTimeout(timer)
       saveTimers.delete(path)
     }
+    // Held until the vault being read again is published; see reloadingVault.
+    // The note stays marked, and the publish saves it.
+    if (reloadingVault === adapter) return
     // The exact text this call is responsible for. The user can type again
     // while the write is in flight, and this write does not save that edit.
     const written = note.content
@@ -849,6 +1189,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         saving.delete(path)
         return { dirty, saving }
       })
+      // Still marked: what is typed since is now made on the text just saved.
+      if (get().dirty.has(path)) editBase.set(path, written)
+      else editBase.delete(path)
       // An older write that finished after a newer one has left the file
       // holding the older text. The note is still marked, and this puts the
       // newest text back on its own.
@@ -865,18 +1208,65 @@ export const useAppStore = create<AppState>((set, get) => ({
       // unsaved flag and reloading the server's version is what stops the next
       // save from making another copy, and another after that.
       if (error instanceof Error && error.name === 'RemoteConflict') {
+        const reported = (error as { conflictPath?: unknown }).conflictPath
+        const copy = typeof reported === 'string' && reported !== '' ? reported : undefined
+        const latest = get().notes.get(path)?.content
+        if (latest === undefined) {
+          // The note left this name while the refused write was on its way:
+          // renamed — here, or on another device, whose rename is what the
+          // server refused — or deleted here. Its text went with it, and the
+          // copy only repeats it under a third name, beside a toast about an
+          // edit nobody made. The copy is taken back, quietly. (A backend that
+          // does not say where it put the copy cannot have it taken back, so
+          // the reader is told about it instead.)
+          if (!copy) {
+            get().pushToast(error.message, 'info')
+          } else if (get().adapter === adapter) {
+            discardedCopies.add(copy)
+            try {
+              await adapter.remove(copy)
+              set((s) => {
+                if (!s.notes.has(copy)) return {}
+                const notes = new Map(s.notes)
+                notes.delete(copy)
+                return {
+                  notes,
+                  index: buildIndex(notes),
+                  panes: s.panes.map((pane) => closeTabsFor(pane, copy)),
+                  revision: s.revision + 1,
+                }
+              })
+            } catch {
+              // Kept after all (changed meanwhile, or the server is away): it
+              // is a file in the vault, so the store shows it.
+              discardedCopies.delete(copy)
+              void get().applyVaultChange({ type: 'upsert', path: copy })
+            }
+          }
+          return
+        }
+        // Still marked as well: a text replaced by the store itself — the
+        // other device's version, loaded when an earlier refused save of this
+        // note was settled — is not something the reader typed.
+        if (latest !== written && get().dirty.has(path)) {
+          // The reader kept typing while the refused write was on its way. The
+          // latest text belongs to this device's copy, not to the note: left
+          // here, unsaved, it would be saved over the other device's version
+          // once this device had read it, or refused into a copy of its own
+          // every time. It goes to the copy, and the reader's tabs go with it,
+          // so they keep typing in their own text; the note shows the other
+          // device's version again.
+          keepAsCopy(path, latest, { copy, copyBase: copy === undefined ? undefined : written, message: error.message })
+          await get().applyVaultChange({ type: 'upsert', path })
+          return
+        }
         get().pushToast(error.message, 'info')
-        // Only if nothing has been typed since. The conflict copy holds the
-        // text this write carried; anything typed while it was in flight is in
-        // no copy at all, and reloading the server's version over it would be
-        // the one way to lose it. It stays here, still unsaved, and the next
-        // save goes through the same door.
-        if (get().notes.get(path)?.content !== written) return
         set((s) => {
           const dirty = new Set(s.dirty)
           dirty.delete(path)
           return { dirty }
         })
+        editBase.delete(path)
         await get().applyVaultChange({ type: 'upsert', path })
         return
       }
@@ -995,6 +1385,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       try {
         await adapter.remove(path)
       } catch (error) {
+        if (error instanceof Error && error.name === 'RemoteDeleteConflict') {
+          // Changed on another device since this one last saw it. The note
+          // stays, and the reader sees the newer version before deciding
+          // again — unless it has unsaved edits here, which are not thrown
+          // away for a delete that did not happen.
+          get().pushToast(error.message, 'info')
+          if (!get().dirty.has(path)) await get().applyVaultChange({ type: 'upsert', path })
+          return
+        }
         get().pushToast(`Could not delete ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
         return
       }
@@ -1002,6 +1401,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Settled before clearPendingIndex forgets who still owes a parse.
     const settled = settleParses(get().notes)
     clearPendingIndex()
+    editBase.delete(path)
     set((s) => {
       const next = new Map(settled === notes ? s.notes : settled)
       next.delete(path)
@@ -1081,6 +1481,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const index = buildIndex(next)
     clearPendingIndex()
+    // What the moved and rewritten notes' unsaved edits are made on: the file
+    // moves with the text it held, and a note whose link is rewritten was
+    // saved as it stood until now.
+    const movedBase = state.dirty.has(from) ? editBase.get(from) : note.content
+    editBase.delete(from)
+    if (movedBase !== undefined) editBase.set(target, movedBase)
+    for (const path of rewritten) if (!state.dirty.has(path)) editBase.set(path, settled.get(path)!.content)
     set((s) => {
       const dirty = new Set(s.dirty)
       dirty.delete(from)

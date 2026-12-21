@@ -1,12 +1,26 @@
+/// <reference types="node" />
 /**
  * Tests for the central store — vault loading, autosave, the rename/link
  * rewrite, and the tab/pane invariants the whole workspace depends on.
+ *
+ * Node's types are pulled in for this file because a few tests run the store
+ * against a real sync server, where what matters is which version each save
+ * is checked against — something only the real adapter and server decide.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createServer } from 'node:http'
+import type { Server } from 'node:http'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-import type { Note, NotePath, Pane, VaultAdapter } from '../types'
+// @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
+import { createSyncServer } from '../../server/index.mjs'
+
+import type { Note, NotePath, Pane, VaultAdapter, VaultChange } from '../types'
 import { buildIndex, resolveLinkTarget } from '../core/graph/index'
 import { createMemoryVault } from '../core/vault/memoryVault'
+import { createRemoteVault, RemoteConflict, RemoteDeleteConflict } from '../core/vault/remoteVault'
 import type { AppState } from './store'
 import {
   LAST_VAULT_KEY,
@@ -1240,6 +1254,19 @@ describe('where an edit can be lost, and now is not', () => {
     expect(JSON.parse(localStorage.getItem('spacelink.starred')!)).toEqual(['B.md'])
   })
 
+  it('a sign-in refused while only watching is told to the reader, as a refused save is', async () => {
+    // The remote adapter says this when the server stops accepting its
+    // credential. A reader who never saves would otherwise never hear it,
+    // while the notes on screen silently stopped updating.
+    await openSeededVault({ 'A.md': 'a\n' })
+    await useAppStore.getState().applyVaultChange({ type: 'refused', message: 'That sign-in is no longer valid. Sign in again.' })
+    const toast = useAppStore.getState().toasts.at(-1)
+    expect(toast?.kind).toBe('error')
+    expect(toast?.message).toContain('That sign-in is no longer valid. Sign in again.')
+    expect(toast?.message).toContain('Connect to a server')
+    expect(useAppStore.getState().notes.has('A.md')).toBe(true)
+  })
+
   it('a remote delete blanks the tab, so keystrokes are not swallowed by a note that is gone', async () => {
     await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
     const adapter = useAppStore.getState().adapter!
@@ -1295,29 +1322,6 @@ describe('where an edit can be lost, and now is not', () => {
     // Nothing is dirty, so no save runs for the new name — and nothing must be
     // waiting for one: the tab's dot and the status bar both read this set.
     expect([...useAppStore.getState().saving]).toEqual([])
-  })
-
-  it('a sync conflict keeps text typed while the refused save was in flight', async () => {
-    await openSeededVault({ 'A.md': 'base\n' })
-    const adapter = useAppStore.getState().adapter!
-    const raw = adapter.write.bind(adapter)
-    await raw('A.md', 'SERVER VERSION\n')
-    const gate = holdWrites(adapter)
-    const conflict = new Error('"A" was edited on another device. Your version was kept as "A (conflict)".')
-    conflict.name = 'RemoteConflict'
-    gate.failWith!(conflict)
-
-    useAppStore.getState().setNoteContent('A.md', 'v1\n')
-    const saving = useAppStore.getState().saveNote('A.md')
-    useAppStore.getState().setNoteContent('A.md', 'v1\nTYPED DURING SAVE\n')
-    gate.release()
-    await saving
-
-    // The conflict copy only carries v1. The text typed since is in no copy
-    // at all — reloading the server's version over it would have lost it.
-    const state = useAppStore.getState()
-    expect(state.notes.get('A.md')?.content).toContain('TYPED DURING SAVE')
-    expect(state.dirty.has('A.md')).toBe(true)
   })
 
   it('two autosaves landing out of order leave the newest text on disk, not the oldest', async () => {
@@ -1471,6 +1475,720 @@ describe('where an edit can be lost, and now is not', () => {
       expect(state.notes.has('Gone.md')).toBe(false)
       expect(state.notes.get('Journal.md')!.parsed.links.some((link) => link.target === 'Brand New Link')).toBe(true)
       expect(state.index.unresolved.has('brand new link')).toBe(true)
+    })
+  })
+})
+
+describe('changes from other devices that land while this one is busy', () => {
+  /** A change feed on a memory vault, as the sync server's adapter has one. */
+  function withFeed(adapter: VaultAdapter): {
+    emit: (change: VaultChange) => void
+    listening: () => number
+    subscriptions: () => { subscribed: number; unsubscribed: number }
+  } {
+    const listeners = new Set<(change: VaultChange) => void>()
+    let subscribed = 0
+    let unsubscribed = 0
+    adapter.watch = (listener) => {
+      subscribed += 1
+      listeners.add(listener)
+      return () => {
+        unsubscribed += 1
+        listeners.delete(listener)
+      }
+    }
+    return {
+      emit: (change) => {
+        for (const listener of [...listeners]) listener(change)
+      },
+      listening: () => listeners.size,
+      subscriptions: () => ({ subscribed, unsubscribed }),
+    }
+  }
+
+  /** Count what the store asks the adapter to list and read. */
+  function countReads(adapter: VaultAdapter): { lists: number; reads: string[] } {
+    const counts = { lists: 0, reads: [] as string[] }
+    const list = adapter.list.bind(adapter)
+    const read = adapter.read.bind(adapter)
+    adapter.list = async () => {
+      counts.lists += 1
+      return list()
+    }
+    adapter.read = async (path) => {
+      counts.reads.push(path)
+      return read(path)
+    }
+    return counts
+  }
+
+  /** The conflict copy the store holds for `stem`, if any. */
+  function copyOf(stem: string): NotePath | undefined {
+    return [...useAppStore.getState().notes.keys()].find((path) => path.startsWith(`${stem} (conflict `))
+  }
+
+  it('an attachment saved on another device is listed without reloading the vault', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    const adapter = useAppStore.getState().adapter!
+    const counts = countReads(adapter)
+    useAppStore.getState().setNoteContent('A.md', 'a\ntyped, not saved yet\n')
+
+    await adapter.writeBinary('pics/pasted.png', new Blob(['png bytes'], { type: 'image/png' }))
+    await useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'pics/pasted.png' })
+
+    const state = useAppStore.getState()
+    expect({
+      lists: counts.lists,
+      reads: counts.reads,
+      attachments: state.attachments.map((file) => file.path),
+      typed: state.notes.get('A.md')?.content,
+      dirty: [...state.dirty],
+      loading: state.loading,
+    }).toEqual({
+      lists: 0,
+      reads: [],
+      attachments: ['pics/pasted.png'],
+      typed: 'a\ntyped, not saved yet\n',
+      dirty: ['A.md'],
+      loading: false,
+    })
+  })
+
+  it('an attachment deleted or renamed on another device leaves the listing, or moves in it', async () => {
+    const adapter = createMemoryVault({ 'A.md': 'a\n' }, { name: 'Test vault' })
+    await adapter.writeBinary('old.png', new Blob(['x'], { type: 'image/png' }))
+    await adapter.writeBinary('gone.png', new Blob(['y'], { type: 'image/png' }))
+    await useAppStore.getState().openVault(adapter)
+    const counts = countReads(adapter)
+
+    await useAppStore.getState().applyVaultChange({ type: 'remove', path: 'gone.png' })
+    await useAppStore.getState().applyVaultChange({ type: 'rename', from: 'old.png', to: 'pics/new.png' })
+
+    expect({ attachments: useAppStore.getState().attachments.map((file) => file.path), lists: counts.lists }).toEqual({
+      attachments: ['pics/new.png'],
+      lists: 0,
+    })
+  })
+
+  it('an attachment change does not close and reopen the change feed', async () => {
+    const adapter = createMemoryVault({ 'A.md': 'a\n' }, { name: 'Test vault' })
+    const feed = withFeed(adapter)
+    await useAppStore.getState().openVault(adapter)
+
+    feed.emit({ type: 'upsert', path: 'pasted.png' })
+    await vi.waitFor(() => expect(useAppStore.getState().attachments.map((file) => file.path)).toEqual(['pasted.png']))
+
+    expect(feed.subscriptions()).toEqual({ subscribed: 1, unsubscribed: 0 })
+  })
+
+  it('reloading the same vault keeps its change feed open', async () => {
+    const adapter = createMemoryVault({ 'A.md': 'a\n' }, { name: 'Test vault' })
+    const feed = withFeed(adapter)
+    await useAppStore.getState().openVault(adapter)
+    await useAppStore.getState().reloadVault()
+    expect({ ...feed.subscriptions(), listening: feed.listening() }).toEqual({ subscribed: 1, unsubscribed: 0, listening: 1 })
+  })
+
+  it('reloading keeps text typed while the vault is being read, and saves it once the reload is done', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    let typed = false
+    adapter.read = async (path) => {
+      const text = await read(path)
+      if (!typed) {
+        typed = true
+        useAppStore.getState().setNoteContent('A.md', 'a\nTYPED DURING RELOAD\n')
+      }
+      return text
+    }
+
+    await useAppStore.getState().reloadVault()
+
+    expect(useAppStore.getState().notes.get('A.md')?.content).toBe('a\nTYPED DURING RELOAD\n')
+    await vi.waitFor(async () => expect(await read('A.md')).toBe('a\nTYPED DURING RELOAD\n'))
+    await vi.waitFor(() => expect([...useAppStore.getState().dirty]).toEqual([]))
+  })
+
+  it('a save asked for while the same vault is being read again waits for the reload, then goes out', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    const write = adapter.write.bind(adapter)
+    const writes: string[] = []
+    let loading = false
+    adapter.write = async (path, content) => {
+      writes.push(`${useAppStore.getState().loading ? 'during' : 'after'} ${path}`)
+      await write(path, content)
+    }
+    adapter.read = async (path) => {
+      const text = await read(path)
+      if (loading && path === 'B.md') {
+        loading = false
+        useAppStore.getState().setNoteContent('A.md', 'a\nTYPED\n')
+        await useAppStore.getState().saveNote('A.md')
+        held = { dirty: useAppStore.getState().dirty.has('A.md'), saving: useAppStore.getState().saving.size }
+      }
+      return text
+    }
+
+    let held: { dirty: boolean; saving: number } | null = null
+    loading = true
+    await useAppStore.getState().reloadVault()
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+
+    expect({ held, writes, text: await read('A.md') }).toEqual({
+      held: { dirty: true, saving: 0 },
+      writes: ['after A.md'],
+      text: 'a\nTYPED\n',
+    })
+  })
+
+  it('a save asked for while a second reload of the same vault is still reading waits for that one too', async () => {
+    // Reload run twice in a row: the first one publishing must not let saves
+    // out while the second is still listing, which teaches the adapter the
+    // vault's current versions just as the first one did.
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    const adapter = useAppStore.getState().adapter!
+    const list = adapter.list.bind(adapter)
+    const write = adapter.write.bind(adapter)
+    let lists = 0
+    let releaseSecond: () => void = () => {}
+    const secondHeld = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    let secondReading = false
+    const writes: string[] = []
+    adapter.list = async () => {
+      lists += 1
+      if (lists === 2) {
+        secondReading = true
+        await secondHeld
+        secondReading = false
+      }
+      return list()
+    }
+    adapter.write = async (path, content) => {
+      writes.push(`${secondReading ? 'during' : 'after'} ${path}`)
+      await write(path, content)
+    }
+
+    const first = useAppStore.getState().reloadVault()
+    const second = useAppStore.getState().reloadVault()
+    await first
+    await vi.waitFor(() => expect(secondReading).toBe(true))
+    useAppStore.getState().setNoteContent('A.md', 'a\nTYPED\n')
+    await useAppStore.getState().saveNote('A.md')
+    const heldWhileReading = [...writes]
+    releaseSecond()
+    await second
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+
+    expect({ heldWhileReading, writes, text: useAppStore.getState().notes.get('A.md')?.content }).toEqual({
+      heldWhileReading: [],
+      writes: ['after A.md'],
+      text: 'a\nTYPED\n',
+    })
+  })
+
+  it('reloading does not put back the text of a note whose save landed while the vault was being read', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    let saved = false
+    adapter.read = async (path) => {
+      const text = await read(path)
+      // A's line has been read: typed and saved after it, as an autosave does.
+      if (path === 'A.md' && !saved) {
+        saved = true
+        useAppStore.getState().setNoteContent('A.md', 'a\nSAVED DURING RELOAD\n')
+        await useAppStore.getState().saveNote('A.md')
+      }
+      return text
+    }
+
+    await useAppStore.getState().reloadVault()
+
+    expect(useAppStore.getState().notes.get('A.md')?.content).toBe('a\nSAVED DURING RELOAD\n')
+  })
+
+  it('a live change applied while the vault is being reloaded is not replaced by the older text read before it', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    let changed = false
+    adapter.read = async (path) => {
+      const text = await read(path)
+      if (path === 'B.md' && !changed) {
+        // A has already been read for the reload. Another device saves it now,
+        // and the change feed delivers that while the reload is still running.
+        changed = true
+        await adapter.write('A.md', 'a\nFROM ANOTHER DEVICE\n')
+        await useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'A.md' })
+      }
+      return text
+    }
+
+    await useAppStore.getState().reloadVault()
+
+    expect(useAppStore.getState().notes.get('A.md')?.content).toBe('a\nFROM ANOTHER DEVICE\n')
+  })
+
+  it('reloading over an unsaved edit to a note changed elsewhere keeps the edit as a conflict copy', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    useAppStore.getState().openPath('A.md')
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    let raced = false
+    adapter.read = async (path) => {
+      if (path === 'A.md' && !raced) {
+        // Another device saves A, and the reader types in A, while the reload
+        // is on its way to reading it: the vault now holds a version the
+        // unsaved edit was not made on.
+        raced = true
+        await adapter.write('A.md', 'a\nFROM ANOTHER DEVICE\n')
+        useAppStore.getState().setNoteContent('A.md', 'a\nTYPED HERE\n')
+      }
+      return read(path)
+    }
+
+    await useAppStore.getState().reloadVault()
+
+    const copy = copyOf('A')
+    expect(copy).toBeDefined()
+    const state = useAppStore.getState()
+    expect({
+      original: state.notes.get('A.md')?.content,
+      originalDirty: state.dirty.has('A.md'),
+      copy: state.notes.get(copy!)?.content,
+      tab: state.activeTab()?.path,
+    }).toEqual({ original: 'a\nFROM ANOTHER DEVICE\n', originalDirty: false, copy: 'a\nTYPED HERE\n', tab: copy })
+    expect(state.toasts.some((toast) => toast.message.includes('edited on another device'))).toBe(true)
+    await vi.waitFor(async () => expect(await read(copy!)).toBe('a\nTYPED HERE\n'))
+    expect(await read('A.md')).toBe('a\nFROM ANOTHER DEVICE\n')
+  })
+
+  it('a keystroke made while a change from another device is being read is kept, as a conflict copy', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    useAppStore.getState().openPath('A.md')
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let reading = false
+    adapter.read = async (path) => {
+      reading = true
+      await gate
+      return read(path)
+    }
+
+    await adapter.write('A.md', 'a\nFROM ANOTHER DEVICE\n')
+    const applying = useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'A.md' })
+    await vi.waitFor(() => expect(reading).toBe(true))
+    useAppStore.getState().setNoteContent('A.md', 'a\nTYPED DURING THE READ\n')
+    release()
+    await applying
+
+    const copy = copyOf('A')
+    expect(copy).toBeDefined()
+    const state = useAppStore.getState()
+    expect({
+      original: state.notes.get('A.md')?.content,
+      originalDirty: state.dirty.has('A.md'),
+      copy: state.notes.get(copy!)?.content,
+      tab: state.activeTab()?.path,
+    }).toEqual({ original: 'a\nFROM ANOTHER DEVICE\n', originalDirty: false, copy: 'a\nTYPED DURING THE READ\n', tab: copy })
+    await vi.waitFor(async () => expect(await read(copy!)).toBe('a\nTYPED DURING THE READ\n'))
+  })
+
+  it('a conflict copy the store names for a note with a very long name still fits on the disk', async () => {
+    // A file name has a limit, 255 bytes on every common file system. A copy
+    // named by tacking the suffix onto a stem already near it could never be
+    // written, and the typed text would then live only in this window.
+    const stem = 'é'.repeat(120) // 240 bytes
+    const long = `${stem}.md`
+    await openSeededVault({ [long]: 'a\n' })
+    useAppStore.getState().openPath(long)
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let reading = false
+    adapter.read = async (path) => {
+      reading = true
+      await gate
+      return read(path)
+    }
+
+    await adapter.write(long, 'a\nFROM ANOTHER DEVICE\n')
+    const applying = useAppStore.getState().applyVaultChange({ type: 'upsert', path: long })
+    await vi.waitFor(() => expect(reading).toBe(true))
+    useAppStore.getState().setNoteContent(long, 'a\nTYPED DURING THE READ\n')
+    release()
+    await applying
+
+    const copy = [...useAppStore.getState().notes.keys()].find((path) => path.includes('(conflict '))
+    expect(copy).toBeDefined()
+    expect(new TextEncoder().encode(copy!).length).toBeLessThanOrEqual(255)
+    expect(copy!.startsWith('é')).toBe(true)
+    expect(useAppStore.getState().notes.get(copy!)?.content).toBe('a\nTYPED DURING THE READ\n')
+  })
+
+  it('a keystroke made while a change that left the note as it was is being read stays where it was typed', async () => {
+    await openSeededVault({ 'A.md': 'a\n' })
+    useAppStore.getState().openPath('A.md')
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let reading = false
+    adapter.read = async (path) => {
+      reading = true
+      await gate
+      return read(path)
+    }
+
+    const applying = useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'A.md' })
+    await vi.waitFor(() => expect(reading).toBe(true))
+    useAppStore.getState().setNoteContent('A.md', 'a\nTYPED\n')
+    release()
+    await applying
+
+    const state = useAppStore.getState()
+    expect({ text: state.notes.get('A.md')?.content, dirty: [...state.dirty], copy: copyOf('A') ?? null, tab: state.activeTab()?.path }).toEqual({
+      text: 'a\nTYPED\n',
+      dirty: ['A.md'],
+      copy: null,
+      tab: 'A.md',
+    })
+  })
+
+  it('a note deleted on another device after it was announced changed leaves the store too', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    const adapter = useAppStore.getState().adapter!
+    await adapter.remove('A.md')
+    await useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'A.md' })
+    expect(useAppStore.getState().notes.has('A.md')).toBe(false)
+  })
+
+  it('a note that cannot be read for another reason is left alone', async () => {
+    await openSeededVault({ 'A.md': 'a\n' })
+    const adapter = useAppStore.getState().adapter!
+    adapter.read = async () => {
+      throw new Error('Could not reach the server')
+    }
+    await useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'A.md' })
+    expect(useAppStore.getState().notes.get('A.md')?.content).toBe('a\n')
+  })
+
+  it('a delete refused because the note changed elsewhere keeps the note, shows the newer version, and says so', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    useAppStore.getState().openPath('A.md')
+    const adapter = useAppStore.getState().adapter!
+    await adapter.write('A.md', 'a\nNEWER, FROM ANOTHER DEVICE\n')
+    adapter.remove = async (path) => {
+      throw new RemoteDeleteConflict(path)
+    }
+
+    await useAppStore.getState().deleteNote('A.md')
+
+    const state = useAppStore.getState()
+    expect({ text: state.notes.get('A.md')?.content, tab: state.activeTab()?.path, dirty: [...state.dirty] }).toEqual({
+      text: 'a\nNEWER, FROM ANOTHER DEVICE\n',
+      tab: 'A.md',
+      dirty: [],
+    })
+    expect(state.toasts.at(-1)?.message).toContain('so it was not deleted')
+    expect(state.toasts.some((toast) => toast.message.startsWith('Deleted'))).toBe(false)
+  })
+
+  it('a delete refused over an unsaved edit keeps the edit', async () => {
+    await openSeededVault({ 'A.md': 'a\n' })
+    const adapter = useAppStore.getState().adapter!
+    useAppStore.getState().setNoteContent('A.md', 'a\nUNSAVED\n')
+    await adapter.write('A.md', 'a\nNEWER, FROM ANOTHER DEVICE\n')
+    adapter.remove = async (path) => {
+      throw new RemoteDeleteConflict(path)
+    }
+
+    await useAppStore.getState().deleteNote('A.md')
+
+    expect({ text: useAppStore.getState().notes.get('A.md')?.content, dirty: [...useAppStore.getState().dirty] }).toEqual({
+      text: 'a\nUNSAVED\n',
+      dirty: ['A.md'],
+    })
+  })
+
+  it('a sign-in refused while watching stops the store following the vault', async () => {
+    const adapter = createMemoryVault({ 'A.md': 'a\n' }, { name: 'Test vault' })
+    const feed = withFeed(adapter)
+    await useAppStore.getState().openVault(adapter)
+
+    feed.emit({ type: 'refused', message: 'That sign-in is no longer valid. Sign in again.' })
+    await vi.waitFor(() => expect(useAppStore.getState().toasts.some((toast) => toast.kind === 'error')).toBe(true))
+
+    expect(feed.listening()).toBe(0)
+  })
+
+  /**
+   * A write that fails the way the sync adapter's does when the note changed
+   * elsewhere: the server keeps its version, this device's goes into a copy,
+   * and the copy is announced.
+   */
+  function refuseNextWrite(adapter: VaultAdapter): { release: () => void; copyPath: NotePath } {
+    const raw = adapter.write.bind(adapter)
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const copyPath = 'A (conflict 2026-12-21 10-00-00 abcd).md'
+    let refused = false
+    adapter.write = async (path, content) => {
+      if (refused) return raw(path, content)
+      refused = true
+      await gate
+      await raw(copyPath, content)
+      void useAppStore.getState().applyVaultChange({ type: 'upsert', path: copyPath })
+      throw new RemoteConflict(path, copyPath)
+    }
+    return { release, copyPath }
+  }
+
+  it('a conflict on a remote rename while the save was in flight makes no copy and tells nobody of a conflict', async () => {
+    await openSeededVault({ 'A.md': 'a\n' })
+    const adapter = useAppStore.getState().adapter!
+    const refusal = refuseNextWrite(adapter)
+    useAppStore.getState().setNoteContent('A.md', 'a\nEDIT\n')
+    const saving = useAppStore.getState().saveNote('A.md')
+
+    await adapter.rename('A.md', 'Start.md')
+    await useAppStore.getState().applyVaultChange({ type: 'rename', from: 'A.md', to: 'Start.md' })
+    refusal.release()
+    await saving
+    await vi.waitFor(() => expect(useAppStore.getState().saving.size).toBe(0))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const state = useAppStore.getState()
+    expect({
+      notes: [...state.notes.keys()].sort(),
+      copyOnDisk: await adapter.exists(refusal.copyPath),
+      start: await adapter.read('Start.md'),
+      conflictToast: state.toasts.some((toast) => toast.message.includes('edited on another device')),
+    }).toEqual({ notes: ['Start.md'], copyOnDisk: false, start: 'a\nEDIT\n', conflictToast: false })
+  })
+
+  it('a conflict on a note deleted elsewhere while the save was in flight leaves no ghost of it', async () => {
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    const adapter = useAppStore.getState().adapter!
+    const refusal = refuseNextWrite(adapter)
+    useAppStore.getState().setNoteContent('A.md', 'a\nEDIT\n')
+    const saving = useAppStore.getState().saveNote('A.md')
+
+    await adapter.remove('A.md')
+    await useAppStore.getState().applyVaultChange({ type: 'remove', path: 'A.md' })
+    refusal.release()
+    await saving
+
+    await vi.waitFor(() => expect(useAppStore.getState().notes.get(refusal.copyPath)?.content).toBe('a\nEDIT\n'))
+    expect(useAppStore.getState().notes.has('A.md')).toBe(false)
+  })
+
+  it('after a conflict where the reader kept typing, the latest text goes to the copy and the tabs follow it', async () => {
+    await openSeededVault({ 'A.md': 'base\n' })
+    useAppStore.getState().openPath('A.md')
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    await adapter.write('A.md', 'SERVER VERSION\n')
+    const refusal = refuseNextWrite(adapter)
+
+    useAppStore.getState().setNoteContent('A.md', 'v1\n')
+    const saving = useAppStore.getState().saveNote('A.md')
+    useAppStore.getState().setNoteContent('A.md', 'v1\nTYPED DURING SAVE\n')
+    refusal.release()
+    await saving
+
+    // The original is the other device's version again, and nothing of this
+    // device's is pending against it; everything typed is in the copy, which
+    // is where the reader goes on typing.
+    let state = useAppStore.getState()
+    expect({
+      original: state.notes.get('A.md')?.content,
+      originalDirty: state.dirty.has('A.md'),
+      copy: state.notes.get(refusal.copyPath)?.content,
+      tab: state.activeTab()?.path,
+    }).toEqual({
+      original: 'SERVER VERSION\n',
+      originalDirty: false,
+      copy: 'v1\nTYPED DURING SAVE\n',
+      tab: refusal.copyPath,
+    })
+    await vi.waitFor(async () => expect(await read(refusal.copyPath)).toBe('v1\nTYPED DURING SAVE\n'))
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+
+    useAppStore.getState().setNoteContent(refusal.copyPath, 'v1\nTYPED DURING SAVE\nand on\n')
+    await useAppStore.getState().saveAll()
+    state = useAppStore.getState()
+    expect({ original: await read('A.md'), copy: await read(refusal.copyPath), dirty: [...state.dirty] }).toEqual({
+      original: 'SERVER VERSION\n',
+      copy: 'v1\nTYPED DURING SAVE\nand on\n',
+      dirty: [],
+    })
+  })
+
+  it('a second refused save of the same note does not put the version from the other device into its copy', async () => {
+    await openSeededVault({ 'A.md': 'base\n' })
+    useAppStore.getState().openPath('A.md')
+    const adapter = useAppStore.getState().adapter!
+    const raw = adapter.write.bind(adapter)
+    const read = adapter.read.bind(adapter)
+    await raw('A.md', 'SERVER VERSION\n')
+    // Two saves of A in flight at once, as an autosave that fires while the
+    // previous one is still on its way makes; the server refuses both.
+    const gates: (() => void)[] = []
+    let refusals = 0
+    adapter.write = async (path, content) => {
+      if (path !== 'A.md') return raw(path, content)
+      refusals += 1
+      const copy = `A (conflict 2026-12-21 10-00-0${refusals} abcd).md`
+      await new Promise<void>((resolve) => gates.push(resolve))
+      await raw(copy, content)
+      void useAppStore.getState().applyVaultChange({ type: 'upsert', path: copy })
+      throw new RemoteConflict(path, copy)
+    }
+
+    useAppStore.getState().setNoteContent('A.md', 'v1\n')
+    const first = useAppStore.getState().saveNote('A.md')
+    useAppStore.getState().setNoteContent('A.md', 'v1\nv2\n')
+    const second = useAppStore.getState().saveNote('A.md')
+    await vi.waitFor(() => expect(gates.length).toBe(2))
+    gates[0]!()
+    await first
+    gates[1]!()
+    await second
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+
+    expect({
+      original: await read('A.md'),
+      first: await read('A (conflict 2026-12-21 10-00-01 abcd).md'),
+      second: await read('A (conflict 2026-12-21 10-00-02 abcd).md'),
+      shown: useAppStore.getState().notes.get('A.md')?.content,
+    }).toEqual({ original: 'SERVER VERSION\n', first: 'v1\nv2\n', second: 'v1\nv2\n', shown: 'SERVER VERSION\n' })
+  })
+
+  it('after a conflict with nothing typed since, the original shows the version from the other device and the tab stays on it', async () => {
+    await openSeededVault({ 'A.md': 'base\n' })
+    useAppStore.getState().openPath('A.md')
+    const adapter = useAppStore.getState().adapter!
+    await adapter.write('A.md', 'SERVER VERSION\n')
+    const refusal = refuseNextWrite(adapter)
+
+    useAppStore.getState().setNoteContent('A.md', 'v1\n')
+    const saving = useAppStore.getState().saveNote('A.md')
+    refusal.release()
+    await saving
+    await vi.waitFor(() => expect(useAppStore.getState().notes.get(refusal.copyPath)?.content).toBe('v1\n'))
+
+    const state = useAppStore.getState()
+    expect({ original: state.notes.get('A.md')?.content, dirty: [...state.dirty], tab: state.activeTab()?.path }).toEqual({
+      original: 'SERVER VERSION\n',
+      dirty: [],
+      tab: 'A.md',
+    })
+  })
+})
+
+describe('two devices on a real sync server', () => {
+  const TOKEN = 'c'.repeat(43)
+  let vault: string
+  let listener: Server
+  let origin: string
+  let stopWatching: AbortController
+
+  beforeAll(async () => {
+    vault = await mkdtemp(join(tmpdir(), 'spacelink-store-'))
+    const sync = createSyncServer({ vault, token: TOKEN, distDir: join(vault, '__no_dist__') })
+    listener = createServer((request, response) => void sync.handle(request, response))
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', () => resolve()))
+    const address = listener.address()
+    origin = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    stopWatching = new AbortController()
+    void sync.startWatching(stopWatching.signal)
+  })
+
+  afterAll(async () => {
+    stopWatching.abort()
+    await new Promise<void>((resolve) => listener.close(() => resolve()))
+    await rm(vault, { recursive: true, force: true })
+  })
+
+  beforeEach(async () => {
+    for (const name of await readdir(vault)) await rm(join(vault, name), { recursive: true, force: true })
+    await writeFile(join(vault, 'Home.md'), 'line one\n')
+  })
+
+  /** Every note on the server's disk, by name. */
+  async function onDisk(): Promise<Record<string, string>> {
+    const files: Record<string, string> = {}
+    for (const name of (await readdir(vault)).filter((entry) => entry.endsWith('.md')).sort()) {
+      files[name] = await readFile(join(vault, name), 'utf8')
+    }
+    return files
+  }
+
+  /** Open the vault as this device, with Home.md in the active tab. */
+  async function openAsThisDevice(): Promise<void> {
+    await useAppStore.getState().openVault(await createRemoteVault({ url: origin, token: TOKEN }))
+    useAppStore.getState().openPath('Home.md')
+  }
+
+  it('a conflict where the reader kept typing during the save loses neither version, and the reader types on in the copy', async () => {
+    await openAsThisDevice()
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nA1\n')
+    await other.write('Home.md', 'line one\nB VERSION\n')
+    const saving = useAppStore.getState().saveNote('Home.md')
+    // Typed while the refused save is on its way.
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nA1\nA2\n')
+    await saving
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+
+    const copy = useAppStore.getState().activeTab()?.path ?? ''
+    expect(copy).toMatch(/^Home \(conflict .+\)\.md$/)
+    useAppStore.getState().setNoteContent(copy, 'line one\nA1\nA2\nA3\n')
+    await useAppStore.getState().saveAll()
+
+    const state = useAppStore.getState()
+    expect({ disk: await onDisk(), shown: state.notes.get('Home.md')?.content, dirty: [...state.dirty] }).toEqual({
+      disk: { [copy]: 'line one\nA1\nA2\nA3\n', 'Home.md': 'line one\nB VERSION\n' },
+      shown: 'line one\nB VERSION\n',
+      dirty: [],
+    })
+  })
+
+  it('a keystroke made while a save from another device is being read is kept, and that save is not written over', async () => {
+    await openAsThisDevice()
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+
+    await other.write('Home.md', 'line one\nB LINE\n')
+    const applying = useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'Home.md' })
+    // The read of the other device's version is on its way.
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nTYPED HERE\n')
+    await applying
+    await useAppStore.getState().saveAll()
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+
+    const disk = await onDisk()
+    const copies = Object.keys(disk).filter((name) => name.startsWith('Home (conflict '))
+    expect({ home: disk['Home.md'], copies: copies.map((name) => disk[name]) }).toEqual({
+      home: 'line one\nB LINE\n',
+      copies: ['line one\nTYPED HERE\n'],
     })
   })
 })

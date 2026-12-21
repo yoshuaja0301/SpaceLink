@@ -372,7 +372,8 @@ export interface RemoteVaultOptions {
 /** Which of the two credentials a call is carrying. */
 export type Credential = 'token' | 'account'
 
-export function deviceId(): string
+/** A new id on every call: one per adapter, never stored. */
+export function clientId(): string
 export function normalizeServerUrl(input: string): string
 export function describeDevice(agent?: string): string
 export function probeServer(
@@ -386,7 +387,10 @@ export function signIn(
   password: string,
 ): Promise<{ ok: true; token: string; email: string; name: string } | { ok: false; error: string }>
 export function signOut(url: string, token: string): Promise<void>
+export class RemoteRefused extends Error {}
 export class RemoteConflict extends Error { readonly conflictPath: NotePath }
+/** A delete refused because the note changed elsewhere since this device saw it. */
+export class RemoteDeleteConflict extends Error { readonly path: NotePath }
 export function createRemoteVault(options: RemoteVaultOptions): Promise<VaultAdapter>
 ```
 `kind: 'remote'`. Every write is conditional on the hash the device believed it
@@ -396,16 +400,78 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   bundle, a read, or its own write. An `upsert` on the change stream does not
   teach it — the store reads the note, which does, unless the note has unsaved
   edits, and then the stale hash is what turns the next save into a conflict
-  copy instead of an overwrite of the other device's version.
-- After the change stream **drops and comes back**, the adapter lists the vault
-  once and announces the difference as `upsert` / `remove` events, because the
-  server keeps no backlog. Not on the first connection — only after a drop.
+  copy instead of an overwrite of the other device's version. Nor does a `409`:
+  the hash it carries is of a version this device has not seen, so every save
+  stays refused (each its own copy) until the store reads the note.
+- `read` of a file that is not there rejects with `File not found: <path>`, as
+  every adapter does; the store takes that, for an announced note, as the note
+  having been deleted since.
+- A **conflict copy** is named `<stem> (conflict <date> <time> <tag>).<ext>`,
+  `<tag>` being four characters of this adapter's `clientId`, and is written
+  create-only (`If-Match: *`); a name that is taken moves on to
+  `… <tag> 2)`, `… <tag> 3)` and so on. An existing file is never overwritten by
+  a copy. `RemoteConflict` is raised only once the copy is written.
+- A path the adapter knows is **gone** — deleted or renamed away, here or on the
+  stream — is saved create-only until it is seen again, so a note made there by
+  somebody else since becomes a conflict copy rather than being overwritten. A
+  path never heard of is written unconditionally, as every adapter does.
+- `remove` of a note sends `If-Match` with the known hash; a `409` raises
+  `RemoteDeleteConflict` and deletes nothing (no copy: nothing of this device's
+  is lost). Attachments are deleted unconditionally — their known hash is the
+  listing's, which the server never matches. A `remove` waits for this
+  adapter's own save of the same note to be answered first, so it carries the
+  hash of that save rather than being refused over it.
+- Paths from the server are kept exactly (`canonicalPath`, not
+  `normalizePath`): a folder named ` Inbox` stays ` Inbox`.
+- Events tagged with this adapter's own `clientId` are dropped. The id is new
+  for every adapter, so two windows of one browser hear each other.
+- Whenever a change stream **opens** and the adapter has a listing or the bundle
+  to compare with — the first connection included — it lists the vault once and
+  announces the difference as `upsert` / `remove` events, because the server
+  keeps no backlog. A catch-up that fails is tried again, with the stream's
+  back-off, for as long as that stream stays open.
 - That catch-up skips a path whose hash moved while the listing was in flight
   (its own save landing, or a read), so it never announces this device's own
-  change back to it or removes a note it has just written.
+  change back to it or removes a note it has just written. An attachment this
+  adapter uploaded is recognised by its size and mtime and not announced back.
 - Attachments are compared listing-to-listing (the server hashes them from size
-  and mtime there, from their bytes elsewhere), and changed attachments are one
-  event, not one each: the store reloads the whole listing for any of them.
+  and mtime there, from their bytes elsewhere), and each changed attachment is
+  announced as an `upsert` or `remove` of its own path.
+- When a stream fails, the adapter checks its credential once
+  (`GET /api/auth/me`). On a `401` it stops reconnecting and emits
+  `{ type: 'refused', message }`; the store shows it as an error toast, worded as
+  `reconnectFailure` words a refused credential, and stops following the vault
+  (it unsubscribes; signing in again opens the vault afresh).
+
+What the store does with the feed and with these errors (`src/state/store.ts`):
+
+- An attachment `upsert`, `remove` or `rename` changes that attachment's entry in
+  `attachments` and nothing else: no `list()`, no reload, no new `watch`. A
+  listing would teach the adapter every note's current version as seen, and a
+  note with unsaved edits would then save over another device's change.
+- A note `upsert` is read with `read`. If the reader typed in the note while the
+  read was on its way, and the version read is not the one the edit was made on,
+  the typed text becomes a conflict copy (the store names it
+  `<stem> (conflict <date> <time> <tag>).md`, with a tag of its own window), the
+  tabs on the note move to the copy, and the note shows the version read. A read
+  answered `File not found` removes the note, unless it changed here meanwhile.
+- `RemoteConflict` on a save: if nothing was typed since the write went out, the
+  note loses its unsaved mark and is read again. If the reader kept typing, the
+  latest text is written to `conflictPath` (it is what the copy is for), the tabs
+  on the note move to the copy, and the note is read again. The note is never
+  left unsaved against a version it was not edited on. If the note had left that
+  name meanwhile (renamed, or deleted here), the copy is removed again and no
+  conflict is reported.
+- `RemoteDeleteConflict`: the note stays, the reader is told, and the note is
+  read again unless it has unsaved edits.
+- `reloadVault` (`openVault` with the adapter already open) keeps the change feed
+  subscribed, holds saves until it publishes (until the last of them does, when
+  a second reload starts before the first is published), and publishes what
+  changed in the store while the vault was read — typed text with its unsaved
+  mark, notes saved, changes applied from the feed — over what the read
+  returned. An unsaved edit to
+  a note whose read text is no longer the one the edit was made on becomes a
+  conflict copy, as above; the held saves then go out.
 
 Two credentials reach the same API and are not interchangeable in what they
 *mean*: an access token is the server's, a session belongs to one account and

@@ -53,8 +53,32 @@ export function normalizePath(path: string): NotePath {
   if (typeof path !== 'string') {
     throw new Error('Invalid path: expected a string')
   }
+  return canonicalSegments(path, path.replace(/\\/g, '/').trim())
+}
+
+/**
+ * `normalizePath` without the trim, for a path the vault itself supplied — a
+ * listing, the bundle, the change feed — and every path that came from one.
+ *
+ * The trim is there for what a person typed or pasted. A path the sync server
+ * lists is not that: a folder named ` Inbox` (a leading space, a common way to
+ * sort it first) is a real folder, and trimming it addressed `Inbox/…`, which
+ * is not in the vault. Reads failed, live changes never matched the note they
+ * were about, and a save became a conflict copy in a new `Inbox` folder beside
+ * the real one. Separators, `.` segments and `..` are handled exactly as
+ * `normalizePath` handles them.
+ */
+export function canonicalPath(path: string): NotePath {
+  if (typeof path !== 'string') {
+    throw new Error('Invalid path: expected a string')
+  }
+  return canonicalSegments(path, path.replace(/\\/g, '/'))
+}
+
+/** The segments of a `/`-separated path, rejoined; `path` is for the messages. */
+function canonicalSegments(path: string, posix: string): NotePath {
   const segments: string[] = []
-  for (const segment of path.replace(/\\/g, '/').trim().split('/')) {
+  for (const segment of posix.split('/')) {
     // Empty segments come from a leading `/`, a trailing `/` or a `//` run.
     if (segment === '' || segment === '.') continue
     if (segment === '..') {

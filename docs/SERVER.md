@@ -425,7 +425,21 @@ On a Linux host, a `systemd` user service with the same command line does the
 same job. Linux has no folder watch that covers subfolders, so the server watches
 each folder of the vault on its own; a vault with tens of thousands of folders
 can run past the kernel's default allowance, in which case the server says so on
-stderr and `sysctl fs.inotify.max_user_watches=524288` raises it.
+stderr and `sysctl fs.inotify.max_user_watches=524288` raises it. That watch
+follows what happens to the folders themselves:
+
+- a folder the server is not allowed to read (`lost+found` at the root of a
+  drive, another user's or a container's folder) is left out, with one line on
+  stderr naming it; the rest of the vault is still watched, and the server stays
+  up when such a folder appears while it runs;
+- a folder deleted and made again under the same name (`git checkout`,
+  `rm -rf d && mkdir d`), or a new folder made under the name of one just moved
+  away, is watched afresh, and the files in it are announced;
+- a folder deleted, or moved out of the vault, has every file that was in it
+  announced as gone, attachments as well as notes — once each, however many
+  times the system reports it;
+- a link inside the vault is not followed, any more than the listing follows
+  one, so a link to a big tree cannot use up the watches the vault needs.
 
 ---
 
@@ -438,17 +452,40 @@ the device writes its version alongside instead:
 
 ```
 Ideas/Zettelkasten.md
-Ideas/Zettelkasten (conflict 2026-08-30 14-05-11).md
+Ideas/Zettelkasten (conflict 2026-08-30 14-05-11 3f9a).md
 ```
 
-Nothing is merged automatically and nothing is thrown away. You open both,
+The four characters after the time belong to the window that made the copy, so
+two devices refused in the same second never pick the same name; and a copy is only ever written
+where no file is, so if a name is taken anyway the next one (`… 3f9a 2)`) is
+used. Nothing is merged automatically and nothing is thrown away. You open both,
 decide, and delete the copy. The app tells you when this happens; it does not
-happen silently.
+happen silently. Text typed while the save was being refused goes into the same
+copy, and the note's tab moves to the copy, so you keep typing in your own
+version while the note shows the other device's. The same happens if you type
+in a note at the very moment another device's change to it arrives: what you
+typed is kept as a copy, never replaced. Until the device has loaded the other
+version, every save of its own is refused the same way, so nothing it sends can
+land over the other device's version.
+
+Deleting works the same way. A note changed on another device since this one
+last loaded it is not deleted; the app says so and you see the new version
+first. And a note deleted on another device is never written back over a new
+note somebody has since made under the same name: that save becomes a conflict
+copy too.
+
+Adding, changing or removing an attachment (a pasted image, say) on one device
+updates only that file's entry on the others: they do not download the vault
+again, and nothing being typed on them is touched.
 
 Notes edited on different devices, or the same note edited at different times,
 never produce a conflict. That includes a device that was asleep or offline: as
 soon as its connection comes back it catches up on everything that changed
-meanwhile, without a reload. A conflict copy appears only when two devices both
+meanwhile, without a reload — and keeps trying until that works, should the
+server be up but its vault folder not yet there. It includes a device that was
+in the middle of opening the vault, too: it catches up the moment its connection
+opens. Each window or tab of the app counts as a device of its own, so a note
+saved in one appears in the others. A conflict copy appears only when two devices both
 changed the same note before either had seen the other's version — editing at
 the same moment, or editing a note on a device that was offline while somebody
 else changed it.
@@ -498,12 +535,27 @@ else changed it.
   app. A device signed out this way is told which of the two things happened —
   "that sign-in is no longer valid, sign in again" rather than "could not reach
   your sync server" — and keeps its address and email, so signing in again is
-  one field.
+  one field. That includes a device that is only showing notes and never saves:
+  when its change stream is closed it asks the server once whether its sign-in
+  still holds, and on a no it says so and stops reconnecting.
 - **Hidden files and folders, `node_modules`, and anything behind a symlink are
   never listed, served, announced or written to.** A `.obsidian` folder in the
   same vault is left alone, and a link inside the vault is not followed — not
   even one that points back into it — so the listing and the file API always
   agree on what the vault holds, and a link cannot lead a request outside it.
+  Exactly what is skipped, so a vault can point at a whole home folder or disk
+  without the server walking into the system's own files:
+  - anything whose name starts with a dot, at any depth (`.git`, `.obsidian`,
+    `.trash`, `.spacelink`, and the old `.spacefore`, among them);
+  - `node_modules`, at any depth;
+  - folders whose names end in a media library's package extension, at any
+    depth: `.photoslibrary`, `.photolibrary`, `.aplibrary`,
+    `.migratedaplibrary`, `.musiclibrary`, `.tvlibrary`, `.imovielibrary`,
+    `.theater`, `.fcpbundle`, `.logicx`, `.band`;
+  - `Library` and `Applications`, **only directly inside the vault**, where a
+    home folder keeps them. Anywhere deeper they are ordinary folders of notes:
+    `Reading/Library/Dune.md` and `Work/Applications/Offer.md` sync like any
+    other note.
 
 ---
 
@@ -546,7 +598,10 @@ an account is refused in those same words rather than paired and then broken,
 and the session that sign-in created is ended again rather than left in
 `--list-accounts` as a device that never got in. Its live change feed comes back
 too: a folder that is not there when the server tries to watch it is checked
-for again every few seconds. Changes made while it was away are not announced,
+for again every few seconds, and so is a folder that goes, or is replaced by
+another, while the server runs — a drive unplugged and plugged back in, a
+restore from a copy — so the watch is taken again on whatever folder is at
+that path now. Changes made while it was away are not announced,
 since nothing was watching to see them; a device's next listing reconciles
 those, the same as for a device that was simply offline.
 
@@ -642,10 +697,10 @@ which vault the request reaches.
 | `GET /api/auth/me` | `{ signedIn, email, vault }` for whatever credential was presented |
 | `GET /api/vault` | the vault's name. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing |
 | `GET /api/files` | every file with size, mtime and a SHA-256 of its contents |
-| `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note |
+| `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash |
 | `GET /api/file?path=…` | the file; `ETag` is its hash |
-| `PUT /api/file?path=…` | write it. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s |
-| `DELETE /api/file?path=…` | remove it |
+| `PUT /api/file?path=…` | write it. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices |
+| `DELETE /api/file?path=…` | remove it. `If-Match: "<hash>"` makes it conditional exactly as for `PUT`: a file that no longer has that hash is left alone and the answer is `409` with the current hash. Without the header (or with `If-Match: *`) it removes whatever is there |
 | `POST /api/rename` | `{ from, to }` |
 | `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request |
 
@@ -653,6 +708,22 @@ Writes are atomic: the file is written beside the target and moved into place, s
 an interrupted save leaves the previous version whole rather than a truncated
 file.
 
+A path may be spelled with backslashes, doubled slashes or `./`; the server
+resolves it, and the answer, and the event every device receives, name the file
+the way `/api/files` does — once, tagged with the `X-SpaceLink-Client` of the
+device that made the change. The app makes up a new one each time it opens a
+vault, so two windows on one computer are two clients and hear each other's
+saves. A name too long for the disk (255 bytes, which is
+about 85 CJK characters), and a file and a folder of the same name created at the
+same moment, are a `400` with a sentence, not a `500`.
+
+Stopping the server (`Ctrl-C`, `SIGTERM`) ends every open change stream first, so
+it exits at once rather than waiting on connected devices; they reconnect, and
+catch up, when it is back.
+
 Content hashes are remembered against each file's size and mtime, so listing a
 vault does not re-read every byte of it. A file whose size and mtime both match
-what was seen last time keeps its hash; anything else is read again.
+what was seen last time keeps its hash; anything else is read again. The bytes behind
+a hash, and the size and mtime it is filed under, are always read through one
+open file, so a save landing in the middle of a read cannot leave one version's
+hash filed under the next version's size and mtime.

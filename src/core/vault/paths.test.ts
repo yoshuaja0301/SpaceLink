@@ -1,5 +1,6 @@
 import {
   baseName,
+  canonicalPath,
   comparePaths,
   dirName,
   displayName,
@@ -63,6 +64,21 @@ describe('normalizePath', () => {
   it('rejects non-string input at runtime', () => {
     expect(() => normalizePath(null as unknown as string)).toThrow(/expected a string/)
     expect(() => normalizePath(undefined as unknown as string)).toThrow(/expected a string/)
+  })
+})
+
+describe('canonicalPath', () => {
+  it('keeps the spaces a listed name really has, which normalizePath trims', () => {
+    expect(canonicalPath(' Inbox/todo.md')).toBe(' Inbox/todo.md')
+    expect(canonicalPath('notes/a.md ')).toBe('notes/a.md ')
+    expect(normalizePath(' Inbox/todo.md')).toBe('Inbox/todo.md')
+  })
+
+  it('otherwise canonicalises exactly as normalizePath does', () => {
+    expect(canonicalPath('./notes//sub\\a.md/')).toBe('notes/sub/a.md')
+    expect(() => canonicalPath('notes/../../secrets.md')).toThrow(/".." segments are not allowed/)
+    expect(() => canonicalPath('///')).toThrow(/the path is empty/)
+    expect(() => canonicalPath(null as unknown as string)).toThrow(/expected a string/)
   })
 })
 

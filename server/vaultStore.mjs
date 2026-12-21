@@ -10,13 +10,13 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 /** Prefix for the scratch file an atomic write moves into place. */
 export const TEMP_PREFIX = '.spacelink-tmp-'
 
-/** Directories never walked, watched, written to, or served. */
+/** Directories never walked, watched, written to, or served, at any depth. */
 // `.spacefore` is the old name of this app's own folder, kept beside the new
 // one: a vault that has been synced before may still hold it, and a folder that
 // stopped being skipped would start being served as notes.
@@ -28,13 +28,22 @@ const SKIP_DIRECTORIES = new Set([
   'node_modules',
   '.trash',
   '.DS_Store',
-  // Heavy system folders that never hold notes. Pointing a vault at a whole
-  // home folder or a disk is only usable if the walk does not descend into
-  // them: `Library` alone (caches, DerivedData, application support) is larger
-  // than most people's entire document tree, and `Applications` is bundles.
-  'Library',
-  'Applications',
 ])
+
+/**
+ * Heavy system folders that never hold notes, skipped only directly inside the
+ * vault. Pointing a vault at a whole home folder or a disk is only usable if
+ * the walk does not descend into them: `Library` alone (caches, DerivedData,
+ * application support) is larger than most people's entire document tree, and
+ * `Applications` is bundles.
+ *
+ * Only at the top, because that is the only place the system puts them. One
+ * level down the same names are ordinary note folders — `Reading/Library` for
+ * book notes, `Work/Applications` for job applications — and skipping them at
+ * every depth dropped those notes from every device without a word, and
+ * refused new ones with a 400.
+ */
+const SKIP_TOP_LEVEL_DIRECTORIES = new Set(['Library', 'Applications'])
 
 /**
  * Package folders that hold a media library's thousands of internal files.
@@ -46,9 +55,62 @@ const SKIP_DIRECTORIES = new Set([
 const SKIP_DIRECTORY_PATTERN =
   /\.(photoslibrary|photolibrary|aplibrary|migratedaplibrary|musiclibrary|tvlibrary|imovielibrary|theater|fcpbundle|logicx|band)$/i
 
-/** @param {string} name */
-function isSkippedDirectory(name) {
-  return SKIP_DIRECTORIES.has(name) || SKIP_DIRECTORY_PATTERN.test(name)
+/**
+ * Whether the walk, the watcher and the file API all leave `name` alone.
+ * @param {string} name one path segment
+ * @param {boolean} topLevel whether it sits directly inside the vault
+ */
+export function isSkippedDirectory(name, topLevel) {
+  return SKIP_DIRECTORIES.has(name) || SKIP_DIRECTORY_PATTERN.test(name) || (topLevel && SKIP_TOP_LEVEL_DIRECTORIES.has(name))
+}
+
+/**
+ * The error a path the disk itself refuses becomes, or null for any other.
+ *
+ * A name longer than the filesystem allows (255 bytes is about 85 CJK
+ * characters), a path past the system's limit, and a file and a folder of the
+ * same name created at the same moment by two devices are the caller's
+ * mistake or an ordinary race — not a fault in the server. Left alone they
+ * reached the device as a bare 500, "Something went wrong.", which says
+ * nothing a person can act on.
+ *
+ * @param {any} error
+ * @param {string} rel
+ */
+function pathRefusal(error, rel) {
+  if (error?.code === 'ENAMETOOLONG') {
+    return new VaultPathError('That path, or a name in it, is too long for the disk the vault is on.')
+  }
+  if (error?.code === 'EISDIR') return new VaultPathError(`"${rel}" is a folder, not a file.`)
+  if (error?.code === 'ENOTDIR') {
+    return new VaultPathError(`"${rel}" cannot be created: a file sits where one of its folders would be.`)
+  }
+  return null
+}
+
+/**
+ * A file's bytes and its size and mtime, through one open handle.
+ *
+ * Reading and stat-ing by path are two lookups, and an atomic save that lands
+ * between them swaps the file underneath: the bytes come from the old version
+ * and the size and mtime from the new one. Remembered together, that pairing
+ * outlives the race — every later listing trusts the new size and mtime and
+ * reports the old version's hash beside the new text, and a device that saves
+ * on top of exactly what it was given gets a 409. One handle is one inode, so
+ * the three always describe the same bytes.
+ *
+ * @param {string} absolute
+ * @returns {Promise<{ body: Buffer, info: import('node:fs').Stats }>}
+ */
+async function readWithStats(absolute) {
+  const handle = await open(absolute, 'r')
+  try {
+    const info = await handle.stat()
+    const body = await handle.readFile()
+    return { body, info }
+  } finally {
+    await handle.close()
+  }
 }
 
 /** @typedef {{ path: string, size: number, mtime: number, hash: string, isMarkdown: boolean }} VaultEntry */
@@ -146,6 +208,22 @@ export class VaultStore {
      * @type {Map<string, { size: number, mtimeMs: number, hash: string }>}
      */
     this.hashes = new Map()
+    /**
+     * Told what a write, delete or rename is about to put on disk — the
+     * vault-relative path and the hash it will hold, `''` for gone — just
+     * before the change lands.
+     *
+     * The server's watcher sees every change this store makes, and drops the
+     * ones it was told about as echoes of an API call the server has already
+     * announced with the device that made it. Telling it afterwards was a race
+     * the watcher could win: the rename is visible to `fs.watch` at once, the
+     * request handler only once its awaits come back, and under load — a
+     * hundred devices — the watcher got there first and announced the save a
+     * second time with no origin, so the writer was told its own save came
+     * from elsewhere.
+     * @type {((path: string, hash: string) => void) | null}
+     */
+    this.beforeChange = null
   }
 
   /**
@@ -161,13 +239,16 @@ export class VaultStore {
     if (remembered && remembered.size === info.size && remembered.mtimeMs === info.mtimeMs) {
       return remembered.hash
     }
-    const body = await readFile(absolute).catch(() => null)
-    if (!body) {
+    const read = await readWithStats(absolute).catch(() => null)
+    if (!read) {
       this.hashes.delete(absolute)
       return null
     }
-    const hash = hashOf(body)
-    this.hashes.set(absolute, { size: info.size, mtimeMs: info.mtimeMs, hash })
+    const hash = hashOf(read.body)
+    // Filed under the size and mtime of the bytes actually hashed, not the
+    // `info` the listing stat-ed a moment earlier: a save in between would
+    // otherwise pair one version's hash with another's size and mtime.
+    this.rememberHash(absolute, read.info, hash)
     return hash
   }
 
@@ -208,8 +289,8 @@ export class VaultStore {
     // hidden: the listing walks past every dot-entry, and a note the listing
     // does not show must not be announced, served or written either — a device
     // would add it, then lose it on the next reload.
-    for (const segment of inside.split(sep)) {
-      if (isSkippedDirectory(segment)) {
+    for (const [index, segment] of inside.split(sep).entries()) {
+      if (isSkippedDirectory(segment, index === 0)) {
         throw new VaultPathError(`"${inputPath}" is in a directory the vault does not sync.`)
       }
       if (segment.startsWith('.')) {
@@ -268,6 +349,7 @@ export class VaultStore {
       try {
         real = await realpath(probe)
       } catch (error) {
+        if (error?.code === 'ENAMETOOLONG') throw pathRefusal(error, entry.relative)
         if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error
       }
       if (real !== null) {
@@ -352,7 +434,7 @@ export class VaultStore {
         )
       }
       for (const entry of contents) {
-        if (entry.name.startsWith('.') || isSkippedDirectory(entry.name)) continue
+        if (entry.name.startsWith('.') || isSkippedDirectory(entry.name, isRoot)) continue
         const childAbsolute = join(absolute, entry.name)
         const childPath = prefix ? `${prefix}/${entry.name}` : entry.name
         if (entry.isDirectory()) {
@@ -402,11 +484,14 @@ export class VaultStore {
   async read(path) {
     const { absolute, relative: rel } = await this.resolveOnDisk(path)
     try {
-      const [body, info] = await Promise.all([readFile(absolute), stat(absolute)])
+      const { body, info } = await readWithStats(absolute)
       const hash = hashOf(body)
       this.rememberHash(absolute, info, hash)
       return { body, hash, mtime: Math.round(info.mtimeMs) }
-    } catch {
+    } catch (error) {
+      // A path too long for the disk cannot name a note at all, and saying so
+      // tells the person more than "not found" does.
+      if (error?.code === 'ENAMETOOLONG') throw pathRefusal(error, rel)
       throw new VaultNotFoundError(`"${rel}" is not in the vault.`)
     }
   }
@@ -424,17 +509,29 @@ export class VaultStore {
    * than the notes, and nothing needs them until a note that embeds one is
    * actually rendered.
    *
+   * The hash on each note is the hash of the text beside it, read at the same
+   * moment. Not the listing's: the listing is taken before the first note is
+   * sent, and a large bundle over a slow link takes seconds, so another device
+   * saving meanwhile used to send its new text with the old version's hash.
+   * The device opening the vault then held the newest text and a stale hash,
+   * and its first edit came back as a conflict copy of a conflict that never
+   * happened.
+   *
+   * @param {VaultEntry[]} [listing] a listing just taken, so a caller that
+   *   needed one anyway does not walk the vault twice
    * @returns {AsyncGenerator<{ path: string, mtime: number, hash: string, text: string }>}
    */
-  async *readAllMarkdown() {
-    for (const entry of await this.list()) {
+  async *readAllMarkdown(listing) {
+    for (const entry of listing ?? (await this.list())) {
       if (!entry.isMarkdown) continue
       const { absolute } = this.resolvePath(entry.path)
-      const body = await readFile(absolute, 'utf8').catch(() => null)
+      const read = await readWithStats(absolute).catch(() => null)
       // A note that vanished between the listing and the read is simply not in
       // this bundle; the change feed will tell every device it is gone.
-      if (body === null) continue
-      yield { path: entry.path, mtime: entry.mtime, hash: entry.hash, text: body }
+      if (read === null) continue
+      const hash = hashOf(read.body)
+      this.rememberHash(absolute, read.info, hash)
+      yield { path: entry.path, mtime: Math.round(read.info.mtimeMs), hash, text: read.body.toString('utf8') }
     }
   }
 
@@ -455,10 +552,16 @@ export class VaultStore {
    *  - `'*'`          → the file must not exist yet
    *  - a hash         → the file must still match, otherwise it is a conflict
    *
+   * A body identical to what the file already holds is accepted whatever the
+   * precondition says: nothing can be lost by it.
+   *
+   * What comes back names the file the way a listing does, whatever spelling
+   * it was asked for by, and says whether anything on disk changed.
+   *
    * @param {string} path
    * @param {Buffer} body
    * @param {string} [expectedHash]
-   * @returns {Promise<{ hash: string, mtime: number }>}
+   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean }>}
    */
   async write(path, body, expectedHash) {
     const { absolute, relative: rel } = await this.resolveOnDisk(path)
@@ -471,14 +574,29 @@ export class VaultStore {
    * @param {string} rel
    * @param {Buffer} body
    * @param {string} [expectedHash]
-   * @returns {Promise<{ hash: string, mtime: number }>}
+   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean }>}
    */
   async writeNow(absolute, rel, body, expectedHash) {
     const target = await stat(absolute).catch(() => null)
     if (target && !target.isFile()) throw new VaultPathError(`"${rel}" is a folder, not a file.`)
-    const existing = await readFile(absolute).catch(() => null)
-    const current = existing ? hashOf(existing) : ''
+    const existing = await readWithStats(absolute).catch(() => null)
+    const current = existing ? hashOf(existing.body) : ''
     const incoming = hashOf(body)
+
+    // Same-content writes are dropped: an editor that saves on every keystroke
+    // must not wake every other device for nothing. `changed: false` is what
+    // tells the caller not to announce it.
+    //
+    // Checked before the precondition, not after. A save whose answer was lost
+    // on the way back — Wi-Fi dropping between the write and the 200 — is
+    // retried with the same body against the same base, and by then the file
+    // holds exactly that body. Refusing it as a conflict made the device write
+    // a conflict copy of its own text and report another device that never
+    // existed. Accepting it loses nothing, whatever If-Match says, `*` included.
+    if (existing && current === incoming) {
+      this.rememberHash(absolute, existing.info, current)
+      return { path: rel, hash: current, mtime: Math.round(existing.info.mtimeMs), changed: false }
+    }
 
     if (expectedHash === '*') {
       if (existing) throw new VaultConflictError('That file already exists.', current)
@@ -486,14 +604,6 @@ export class VaultStore {
       if (current !== expectedHash) {
         throw new VaultConflictError('The file changed since you last read it.', current)
       }
-    }
-
-    // Same-content writes are dropped: an editor that saves on every keystroke
-    // must not wake every other device for nothing.
-    if (existing && current === incoming) {
-      const info = await stat(absolute)
-      this.rememberHash(absolute, info, current)
-      return { hash: current, mtime: Math.round(info.mtimeMs) }
     }
 
     await this.makeFolderFor(absolute, rel)
@@ -504,14 +614,17 @@ export class VaultStore {
     const temporary = join(dirname(absolute), `${TEMP_PREFIX}${randomUUID()}`)
     try {
       await writeFile(temporary, body)
+      this.beforeChange?.(rel, incoming)
       await rename(temporary, absolute)
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => {})
-      throw error
+      // Another device turning this path into a folder, or one of its folders
+      // into a file, between the check above and here.
+      throw pathRefusal(error, rel) ?? error
     }
     const info = await stat(absolute)
     this.rememberHash(absolute, info, incoming)
-    return { hash: incoming, mtime: Math.round(info.mtimeMs) }
+    return { path: rel, hash: incoming, mtime: Math.round(info.mtimeMs), changed: true }
   }
 
   /**
@@ -528,26 +641,48 @@ export class VaultStore {
       if (error?.code === 'EEXIST' || error?.code === 'ENOTDIR') {
         throw new VaultPathError(`"${rel}" cannot be created: a file sits where one of its folders would be.`)
       }
-      throw error
+      throw pathRefusal(error, rel) ?? error
     }
   }
 
-  /** @param {string} path */
-  async remove(path) {
+  /**
+   * Delete a file.
+   *
+   * `expectedHash` is the hash the client believed it was deleting, as for
+   * `write`: omitted (or `'*'`, "whatever is there") deletes unconditionally,
+   * a hash must still match or it is a conflict. A delete is the one change
+   * that leaves nothing behind — no conflict copy, no trash — so a device that
+   * had not yet seen another device's save must be refused here rather than
+   * destroy it.
+   *
+   * @param {string} path
+   * @param {string} [expectedHash]
+   * @returns {Promise<{ path: string }>} the file's vault-relative path
+   */
+  async remove(path, expectedHash) {
     const { absolute, relative: rel } = await this.resolveOnDisk(path)
     return this.serialized([absolute], async () => {
       const info = await stat(absolute).catch(() => null)
       if (!info) throw new VaultNotFoundError(`"${rel}" is not in the vault.`)
       if (!info.isFile()) throw new VaultPathError(`"${rel}" is a folder, not a file.`)
+      if (expectedHash !== undefined && expectedHash !== '*') {
+        const existing = await readFile(absolute).catch(() => null)
+        if (!existing) throw new VaultNotFoundError(`"${rel}" is not in the vault.`)
+        const current = hashOf(existing)
+        if (current !== expectedHash) throw new VaultConflictError('The file changed since you last read it.', current)
+      }
+      this.beforeChange?.(rel, '')
       await rm(absolute, { force: true })
       this.hashes.delete(absolute)
+      return { path: rel }
     })
   }
 
   /**
    * @param {string} from
    * @param {string} to
-   * @returns {Promise<{ hash: string }>} the moved file's hash
+   * @returns {Promise<{ hash: string, from: string, to: string }>} the moved
+   *   file's hash, and both paths as a listing names them
    */
   async rename(from, to) {
     const source = await this.resolveOnDisk(from)
@@ -559,12 +694,21 @@ export class VaultStore {
       const clash = await stat(target.absolute).catch(() => null)
       if (clash) throw new VaultConflictError(`"${target.relative}" already exists.`, '')
       await this.makeFolderFor(target.absolute, target.relative)
-      await rename(source.absolute, target.absolute)
+      // Known before the move, so the watcher can be told what the new name
+      // will hold before it can see it.
+      const hash = (await this.hashFor(source.absolute, info)) ?? ''
+      this.beforeChange?.(source.relative, '')
+      this.beforeChange?.(target.relative, hash)
+      try {
+        await rename(source.absolute, target.absolute)
+      } catch (error) {
+        throw pathRefusal(error, target.relative) ?? error
+      }
       // The hash travels with the bytes; only the key it is filed under changes.
       const moved = this.hashes.get(source.absolute)
       this.hashes.delete(source.absolute)
       if (moved) this.hashes.set(target.absolute, moved)
-      return { hash: moved?.hash ?? hashOf(await readFile(target.absolute)) }
+      return { hash, from: source.relative, to: target.relative }
     })
   }
 
