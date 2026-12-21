@@ -1,0 +1,191 @@
+# Installers for the desktop app (src-tauri): .deb, .rpm and .AppImage on Linux,
+# .msi and -setup.exe on Windows, a universal .dmg on macOS.
+#
+# When it runs, and why only then: this repository is private, where GitHub
+# bills Windows minutes at twice the Linux rate and macOS minutes at ten times.
+# A full run is one of each, so it runs only
+#   - when somebody starts it from the Actions tab (workflow_dispatch): the
+#     installers are attached to the run as artifacts, to download and try,
+#     and nothing is published; or
+#   - when a tag v* is pushed: the same installers, then a DRAFT release for
+#     that tag with them attached. Nobody sees a draft until it is published
+#     by hand, so a bad build costs a deletion, not a recall.
+# Never on an ordinary push or pull request. ci.yml checks every change on
+# Linux, including that the desktop crate compiles and its tests pass.
+#
+# The version comes from src-tauri/tauri.conf.json, the one the installers
+# carry. A tag has to name that same version (v0.1.0 for "0.1.0"), or the run
+# stops before building anything.
+#
+# Unsigned, on purpose for now, so the workflow needs no secrets at all:
+#   - macOS: tauri.conf.json signs the app ad hoc (signingIdentity "-"). The
+#     download then opens once the user allows it in System Settings > Privacy
+#     & Security ("Open Anyway"); without even the ad-hoc signature, Apple
+#     Silicon would call it damaged. Signing for real takes an Apple Developer
+#     ID: APPLE_CERTIFICATE (the .p12, base64), APPLE_CERTIFICATE_PASSWORD and
+#     APPLE_SIGNING_IDENTITY, plus notarization, which a Developer ID
+#     certificate requires, through APPLE_ID, APPLE_PASSWORD (an app-specific
+#     password) and APPLE_TEAM_ID, or an App Store Connect API key
+#     (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_PATH). They would go in
+#     as repository secrets, passed to tauri-action as env on the macOS leg.
+#   - Windows: the installers run, but SmartScreen warns about a download from
+#     an unknown publisher ("More info" > "Run anyway"), and Windows 11 with
+#     Smart App Control on blocks an unsigned app outright. Signing takes a
+#     code-signing certificate (OV or EV, or Azure Artifact Signing), wired in
+#     through bundle.windows.signCommand or certificateThumbprint in
+#     tauri.conf.json, with the credentials as secrets on the Windows leg.
+#   - Linux: nothing to sign and no gate; .rpm can optionally be GPG-signed.
+# docs/rust-port/tauri.md §8.2 has the details and sources.
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+# One run per ref at a time. A second tag push for the same tag waits rather
+# than racing the first to create the release.
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version from tauri.conf.json
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        name: Read the app version
+        run: echo "version=$(node -p "require('./src-tauri/tauri.conf.json').version")" >> "$GITHUB_OUTPUT"
+      - name: The tag names the same version
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ steps.read.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $VERSION in src-tauri/tauri.conf.json (expected v$VERSION)."
+            exit 1
+          fi
+
+  installers:
+    name: Installers (${{ matrix.name }})
+    needs: version
+    # Read-only, even on a tag. This job runs npm ci, the web build and cargo
+    # build scripts, so it never holds a token that can write to the
+    # repository; the release job below, which runs none of that, does.
+    permissions:
+      contents: read
+    strategy:
+      # One OS failing should not throw away the other two's installers.
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04, not latest: a .deb or .AppImage built against an older glibc
+          # runs on more distributions.
+          - name: linux
+            platform: ubuntu-22.04
+            args: ''
+            bundles: |
+              target/release/bundle/deb/*.deb
+              target/release/bundle/rpm/*.rpm
+              target/release/bundle/appimage/*.AppImage
+          - name: windows
+            platform: windows-latest
+            args: ''
+            bundles: |
+              target/release/bundle/msi/*.msi
+              target/release/bundle/nsis/*.exe
+          # One universal .dmg (Apple Silicon and Intel), built from both
+          # targets, rather than two downloads to choose between.
+          - name: macos
+            platform: macos-latest
+            args: '--target universal-apple-darwin'
+            bundles: |
+              target/universal-apple-darwin/release/bundle/dmg/*.dmg
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      # webkit2gtk-4.1 and dbus are linked. ayatana-appindicator (the tray) is
+      # loaded at run time, and the .deb declares it as a dependency. librsvg
+      # is on Tauri's Linux prerequisites, for SVG icons. patchelf and
+      # xdg-utils are what bundling the AppImage needs.
+      - name: Install the Linux libraries Tauri builds against
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libdbus-1-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            patchelf xdg-utils
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # Saved only from main: a cache saved on a tag can be restored by that
+      # tag alone, so it would only take space from the caches ci.yml uses.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: npm ci
+      # The repository's own build. tauri.conf.json's beforeBuildCommand runs
+      # `npm run build` again inside tauri build; doing it here first makes a
+      # web build failure show up as its own step.
+      - run: npm run build
+      # No tagName, so tauri-action only builds; publishing is the release
+      # job's, with a token this job never sees.
+      - uses: tauri-apps/tauri-action@v1
+        with:
+          args: ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spacelink-${{ needs.version.outputs.version }}-${{ matrix.name }}
+          path: ${{ matrix.bundles }}
+          if-no-files-found: error
+          # Long enough to try a build or to publish a release from it; the
+          # installers are large (the Windows ones carry the offline WebView2
+          # installer) and artifact storage is billed on a private repository.
+          retention-days: 14
+
+  release:
+    name: Draft release
+    # Tags only. A manual run stops at the artifacts above.
+    if: github.ref_type == 'tag'
+    needs: [version, installers]
+    runs-on: ubuntu-latest
+    # The only job allowed to write, and it runs nothing from the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          pattern: spacelink-*
+          merge-multiple: true
+      - name: Create a draft release with the installers attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ls -l installers
+          cat > notes.md <<'EOF'
+          Installers for Windows (.msi or -setup.exe), macOS (universal .dmg) and Linux (.deb, .rpm or .AppImage).
+
+          These builds are not signed yet:
+          - macOS: open the app once, then allow it in System Settings > Privacy & Security ("Open Anyway").
+          - Windows: SmartScreen may warn about an unknown publisher; choose "More info", then "Run anyway". Smart App Control, where it is on, blocks the app.
+          - Linux: no extra step.
+          EOF
+          gh release create "$GITHUB_REF_NAME" installers/* \
+            --draft --verify-tag \
+            --title "SpaceLink v$VERSION" \
+            --notes-file notes.md
