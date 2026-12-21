@@ -399,6 +399,10 @@ Test vectors (Node `crypto.scryptSync`, N=32768, r=8, p=1, dkLen=64):
   - 80 **code points** (`[...s].slice(0, 80)`), so an emoji is never split.
 - Inside `updateAccounts`: `sessions = [...sessions with expiresAt > now, newSession]`. This is
   the only place expired sessions are swept. The file is always written.
+- At most `MAX_SESSIONS_PER_ACCOUNT = 100` live sessions per account (those whose `accountId`
+  is `=== account.id`): before the new one is added, the oldest of the account's own are dropped
+  until 99 are left. Other accounts' sessions are untouched. Both servers do this; before it, a
+  password holder could add a thirty-day session per sign-in and grow the file without end.
 - Returns `{token, session}`.
 
 ### 5.4 `accountForSession(store, token, now)` (AC:557-570)

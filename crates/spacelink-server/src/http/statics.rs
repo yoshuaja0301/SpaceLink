@@ -176,7 +176,8 @@ mod tests {
 
     #[test]
     fn every_name_windows_opens_as_a_device_is_not_a_file_there() {
-        for name in ["CON", "nul.txt", "com1", "CONIN$", "conout$.js", "COM\u{00B9}", "lpt\u{00B3}.css", "index.html."] {
+        for name in ["CON", "nul.txt", "com1", "CONIN$", "conout$.js", "COM\u{00B9}", "lpt\u{00B3}.css", "index.html."]
+        {
             assert!(!usable_on(name, true), "{name}");
             assert!(usable_on(name, false), "{name}");
         }

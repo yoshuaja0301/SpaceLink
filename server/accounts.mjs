@@ -53,6 +53,14 @@ const SCRYPT = { N: 32768, r: 8, p: 1, keylen: 64, maxmem: 96 * 1024 * 1024 }
 /** How long a device stays signed in before it has to prove itself again. */
 export const SESSION_DAYS = 30
 
+/**
+ * The most devices one account keeps signed in at once. Without a cap, each
+ * sign-in added a session for thirty days, and anyone holding a password
+ * could grow the accounts file (rewritten whole on every sign-in) without
+ * end. The oldest session goes when a new one would pass it.
+ */
+export const MAX_SESSIONS_PER_ACCOUNT = 100
+
 /** A password shorter than this is refused when the account is made. */
 export const MIN_PASSWORD_LENGTH = 8
 
@@ -538,7 +546,10 @@ export async function createSession({ file, account, device = 'a device', now = 
   await updateAccounts(file, (store) => {
     // Expired sessions are swept here rather than on a timer: this is the only
     // moment the file is being rewritten anyway.
-    store.sessions = [...liveSessions(store, now), session]
+    const live = liveSessions(store, now)
+    const own = live.filter((existing) => existing.accountId === account.id)
+    const dropped = new Set(own.slice(0, Math.max(0, own.length - (MAX_SESSIONS_PER_ACCOUNT - 1))))
+    store.sessions = [...live.filter((existing) => !dropped.has(existing)), session]
   })
   return { token, session }
 }

@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MIN_PASSWORD_LENGTH, plainText, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setPassword, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
+import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setPassword, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
 
 /** @type {string} */
 let home
@@ -238,6 +238,24 @@ describe('sessions', () => {
     const day = 24 * 60 * 60 * 1000
     expect(accountForSession(store, token, 1_000 + SESSION_DAYS * day - 1)).not.toBe(null)
     expect(accountForSession(store, token, 1_000 + SESSION_DAYS * day + 1)).toBe(null)
+  })
+
+  it('keeps at most a hundred devices signed in to one account, dropping the oldest', async () => {
+    const account = await make()
+    const other = { ...account, id: 'someone-else' }
+    await createSession({ file, account: other, device: 'theirs', now: 1 })
+    const tokens = []
+    for (let index = 0; index < MAX_SESSIONS_PER_ACCOUNT + 2; index += 1) {
+      tokens.push((await createSession({ file, account, device: `device ${index}`, now: 2 + index })).token)
+    }
+    const store = await loadAccounts(file)
+    const mine = store.sessions.filter((session) => session.accountId === account.id)
+    expect(mine.length).toBe(MAX_SESSIONS_PER_ACCOUNT)
+    expect(mine[0].device).toBe('device 2')
+    expect(accountForSession(store, tokens[0], 10)).toBe(null)
+    expect(accountForSession(store, tokens.at(-1), 10)?.id).toBe(account.id)
+    // Another account's sessions are not this account's to drop.
+    expect(store.sessions.some((session) => session.device === 'theirs')).toBe(true)
   })
 
   it('sweeps expired sessions when the next one is made', async () => {

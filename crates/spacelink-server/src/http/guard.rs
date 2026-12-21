@@ -29,10 +29,41 @@ use super::MAX_HEADER_BYTES;
 
 /// llhttp's methods for HTTP (Node's `http.METHODS`). Anything else is a 400.
 const METHODS: &[&str] = &[
-    "ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK", "LOCK", "M-SEARCH", "MERGE",
-    "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH",
-    "PURGE", "PUT", "QUERY", "REBIND", "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK",
-    "UNLOCK", "UNSUBSCRIBE",
+    "ACL",
+    "BIND",
+    "CHECKOUT",
+    "CONNECT",
+    "COPY",
+    "DELETE",
+    "GET",
+    "HEAD",
+    "LINK",
+    "LOCK",
+    "M-SEARCH",
+    "MERGE",
+    "MKACTIVITY",
+    "MKCALENDAR",
+    "MKCOL",
+    "MOVE",
+    "NOTIFY",
+    "OPTIONS",
+    "PATCH",
+    "POST",
+    "PROPFIND",
+    "PROPPATCH",
+    "PURGE",
+    "PUT",
+    "QUERY",
+    "REBIND",
+    "REPORT",
+    "SEARCH",
+    "SOURCE",
+    "SUBSCRIBE",
+    "TRACE",
+    "UNBIND",
+    "UNLINK",
+    "UNLOCK",
+    "UNSUBSCRIBE",
 ];
 
 /// Node's answer to a head its parser refuses, byte for byte.
@@ -271,7 +302,11 @@ enum Judged {
     Refuse,
     /// A CONNECT: Node closes the connection.
     HangUp,
-    Pass { head: Vec<u8>, legacy: bool, body: Body },
+    Pass {
+        head: Vec<u8>,
+        legacy: bool,
+        body: Body,
+    },
 }
 
 /// Judges one complete head (ending in an empty line, every line ending in CRLF).
@@ -285,7 +320,8 @@ fn inspect(head: &[u8]) -> Judged {
     };
     if request_line.first() == Some(&b' ')
         || request_line.last() == Some(&b' ')
-        || !METHODS.iter().any(|known| known.as_bytes() == method) {
+        || !METHODS.iter().any(|known| known.as_bytes() == method)
+    {
         return Judged::Refuse;
     }
     let legacy = match version {

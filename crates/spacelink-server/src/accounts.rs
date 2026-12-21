@@ -40,6 +40,10 @@ pub type Record = Map<String, Value>;
 /// How long a session lasts: 30 days in milliseconds (AC:54).
 pub const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// The shortest password, in UTF-16 units (AC:57).
+/// The most devices one account keeps signed in at once (accounts.md §5.3):
+/// the oldest session goes when a new one would pass it. Without it anyone
+/// holding a password could grow the accounts file without end.
+pub const MAX_SESSIONS_PER_ACCOUNT: usize = 100;
 pub const MIN_PASSWORD_LENGTH: usize = 8;
 /// scrypt cost for new hashes (AC:51): N, r, p, key length, and OpenSSL's memory cap.
 pub const SCRYPT_N: u64 = 32768;
@@ -1089,6 +1093,17 @@ pub async fn create_session(
         // Expired sessions are swept here rather than on a timer: this is the
         // only moment the file is being rewritten anyway.
         store.sessions.retain(|existing| expires_after(existing, now));
+        let owner = stored.get("accountId").cloned();
+        let own = |existing: &Record| js_strict_equal(existing.get("accountId"), owner.as_ref());
+        let mut surplus =
+            store.sessions.iter().filter(|existing| own(existing)).count().saturating_sub(MAX_SESSIONS_PER_ACCOUNT - 1);
+        store.sessions.retain(|existing| {
+            if surplus > 0 && own(existing) {
+                surplus -= 1;
+                return false;
+            }
+            true
+        });
         store.sessions.push(stored);
         Ok(Change::Write(()))
     })
@@ -2117,6 +2132,27 @@ mod tests {
         for session in made {
             assert_eq!(account_for_session(&store, &session.token, now_ms()).unwrap()["id"], json!("a"));
         }
+    }
+
+    #[tokio::test]
+    async fn keeps_at_most_a_hundred_devices_signed_in_to_one_account() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        let account = cheap_account("a", "me@example.com", PASSWORD);
+        let other = cheap_account("b", "you@example.com", PASSWORD);
+        seed(&file, vec![account.clone(), other.clone()]);
+        create_session(&file, &other, "theirs", 1).await.unwrap();
+        let mut tokens = Vec::new();
+        for index in 0..MAX_SESSIONS_PER_ACCOUNT as i64 + 2 {
+            tokens.push(create_session(&file, &account, &format!("device {index}"), 2 + index).await.unwrap().token);
+        }
+        let store = load_accounts(&file).unwrap();
+        let mine: Vec<_> = store.sessions.iter().filter(|session| session["accountId"] == json!("a")).collect();
+        assert_eq!(mine.len(), MAX_SESSIONS_PER_ACCOUNT);
+        assert_eq!(mine[0]["device"], json!("device 2"));
+        assert!(account_for_session(&store, &tokens[0], 10).is_none());
+        assert!(account_for_session(&store, tokens.last().unwrap(), 10).is_some());
+        assert!(store.sessions.iter().any(|session| session["device"] == json!("theirs")));
     }
 
     /* ---------------- accounts end to end ---------------- */

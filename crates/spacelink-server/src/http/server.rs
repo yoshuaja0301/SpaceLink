@@ -357,8 +357,12 @@ fn refused_early<B>(request: &Request<B>, legacy: bool) -> Option<Response<Respo
     if !request.headers().contains_key(HOST) {
         return Some(bare(400, true));
     }
-    let expect: Vec<String> =
-        request.headers().get_all(EXPECT).iter().map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()).collect();
+    let expect: Vec<String> = request
+        .headers()
+        .get_all(EXPECT)
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect();
     if !expect.is_empty() && !asks_to_continue(&expect.join(", ")) {
         return Some(bare(417, false));
     }

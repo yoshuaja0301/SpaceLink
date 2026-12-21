@@ -724,7 +724,9 @@ impl Disk {
                     // it: a read or delete finds nothing (404) and a save renames
                     // onto the link itself, never its target.
                     match fs::metadata(&probe) {
-                        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                        Err(error)
+                            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) =>
+                        {
                             return Ok(());
                         }
                         _ => {

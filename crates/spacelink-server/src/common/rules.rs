@@ -45,9 +45,7 @@ pub fn is_skipped(name: &str, top_level: bool) -> bool {
         return true;
     }
     SKIPPED_EXTENSIONS.iter().any(|ext| {
-        folded.len() > ext.len()
-            && folded.ends_with(ext)
-            && folded.as_bytes()[folded.len() - ext.len() - 1] == b'.'
+        folded.len() > ext.len() && folded.ends_with(ext) && folded.as_bytes()[folded.len() - ext.len() - 1] == b'.'
     })
 }
 
