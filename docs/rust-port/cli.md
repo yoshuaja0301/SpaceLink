@@ -243,7 +243,11 @@ signal); use `crossterm` raw mode.
 6. `loadAccounts(accountsFile)` as a check; an error writes `\n  ${message}\n\n` to stderr and
    exits 1 (IX:1804-1810). A missing file is fine. Example: `--accounts <regular file>/accounts.json`
    gives ENOTDIR, and stderr holds the path and `could not be read`.
-7. Token: `--token`, or `loadOrCreateToken()` (accounts.md §2.3) (IX:1812-1815).
+7. Token: `--token`, or `loadOrCreateToken()` (accounts.md §2.3) (IX:1812-1815). A `--token` shorter than
+   `MIN_TOKEN_LENGTH` (32 UTF-16 units, the bar a stored token must clear) is still taken, and
+   one line on stderr says it is short and that nothing slows down a device guessing at it.
+   Bearer guesses are not counted or delayed by either server: the stored token is 256 random
+   bits, and the warning is for the one way to pick a weaker one.
 8. `createSyncServer({vault, token, accountsFile, distDir?})` (IX:1816-1821; `distDir` only with
    `--dist`), then `ensureRoot()`: `mkdir -p` the vault folder (IX:1822). A failure (a file at the
    vault path, no permission) rejects `main`: stack trace, exit 1.

@@ -41,7 +41,7 @@ import {
   setPassword,
   verifyLogin,
 } from './accounts.mjs'
-import { ACCOUNTS_FILE, HELP, loadOrCreateToken, parseArgs, tightenMode, tokensMatch } from './config.mjs'
+import { ACCOUNTS_FILE, HELP, loadOrCreateToken, MIN_TOKEN_LENGTH, parseArgs, tightenMode, tokensMatch } from './config.mjs'
 import { TEMP_PREFIX, VaultConflictError, VaultNotFoundError, VaultPathError, VaultStore, hashOf, isSkippedDirectory } from './vaultStore.mjs'
 
 /**
@@ -1813,6 +1813,14 @@ async function main() {
     options.token !== null
       ? { token: options.token, created: false, file: '(passed on the command line)' }
       : await loadOrCreateToken()
+  if (options.token !== null && options.token.length < MIN_TOKEN_LENGTH) {
+    // Nothing slows down a caller guessing at the token, so its length is all
+    // that keeps one out. A short one is still taken, as it always was, but
+    // the person who typed it is told.
+    process.stderr.write(
+      `SpaceLink: the token given with --token is shorter than ${MIN_TOKEN_LENGTH} characters, and nothing slows down a device guessing at it. Leave --token out to use the stored token, or pass a long random one.\n`,
+    )
+  }
   const server = createSyncServer({
     vault: options.vault,
     token: stored.token,

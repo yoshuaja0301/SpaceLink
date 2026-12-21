@@ -20,6 +20,10 @@ pub struct StoredToken {
     pub file: PathBuf,
 }
 
+/// `MIN_TOKEN_LENGTH` (CF): a stored token shorter than this, in UTF-16 units,
+/// is replaced, and a shorter `--token` is warned about.
+pub const MIN_TOKEN_LENGTH: usize = 32;
+
 /// `generateToken()`: 32 CSPRNG bytes as base64url without padding (43 characters).
 pub fn generate_token() -> String {
     crate::common::util::random_base64url(32)
@@ -58,7 +62,7 @@ fn stored_token(file: &Path) -> Option<String> {
     let raw = std::fs::read(file).ok()?;
     let parsed = js::parse_json(&String::from_utf8_lossy(&raw)).ok()?;
     let token = parsed.as_object()?.get("token")?.as_str()?;
-    if js::js_len(token) < 32 {
+    if js::js_len(token) < MIN_TOKEN_LENGTH {
         return None;
     }
     // This file is read on every start and rewritten on none, so one left

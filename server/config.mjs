@@ -57,6 +57,9 @@ export function tokensMatch(a, b) {
   return timingSafeEqual(left, right)
 }
 
+/** A stored token shorter than this is replaced, and a shorter `--token` is warned about. */
+export const MIN_TOKEN_LENGTH = 32
+
 /**
  * Load the stored token, creating one on first run.
  * @returns {Promise<{ token: string, created: boolean, file: string }>}
@@ -65,7 +68,7 @@ export async function loadOrCreateToken() {
   try {
     const raw = await readFile(CONFIG_FILE, 'utf8')
     const parsed = JSON.parse(raw)
-    if (typeof parsed?.token === 'string' && parsed.token.length >= 32) {
+    if (typeof parsed?.token === 'string' && parsed.token.length >= MIN_TOKEN_LENGTH) {
       // The token is the whole of the vault's access, and this file is read on
       // every start and rewritten on none — so a file left readable by every
       // account on the machine, by an older build or by whatever copied it

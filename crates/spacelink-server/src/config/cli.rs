@@ -104,6 +104,16 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
         }
     };
 
+    if options.token.is_some() && crate::common::js::js_len(&token) < super::token::MIN_TOKEN_LENGTH {
+        // Nothing slows down a caller guessing at the token, so its length is
+        // all that keeps one out. A short one is still taken, as it always
+        // was, but the person who typed it is told.
+        write_err(&format!(
+            "SpaceLink: the token given with --token is shorter than {} characters, and nothing slows down a device guessing at it. Leave --token out to use the stored token, or pass a long random one.\n",
+            super::token::MIN_TOKEN_LENGTH
+        ));
+    }
+
     // The signals and the leash are in place before the server starts, so a
     // stop that arrives while it starts is not lost: it is acted on as soon as
     // the server is up, which is what Node's handlers, installed as `listen`

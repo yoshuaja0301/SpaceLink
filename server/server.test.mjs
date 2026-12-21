@@ -932,6 +932,30 @@ describe('the command line, as a launcher meets it', { timeout: 30_000 }, () => 
     }
   })
 
+  it('warns, on stderr, about a token too short to stand up to guessing', async () => {
+    // Nothing slows down a caller guessing at the token, so its length is all
+    // that keeps one out; the stored token is 43 characters for that reason.
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-short-'))
+    try {
+      for (const [token, warned] of [['abc123', true], ['b'.repeat(31), true], ['c'.repeat(32), false], [TOKEN, false]]) {
+        const child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', /** @type {string} */ (token)], {
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+        let err = ''
+        child.stderr?.on('data', (chunk) => (err += chunk))
+        try {
+          await readReady(child)
+        } finally {
+          child.stdin?.end()
+          await exitOf(child)
+        }
+        expect(/--token is shorter than 32 characters/.test(err), `${token}: ${err}`).toBe(warned)
+      }
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
   it('takes the vault as a bare argument, and defaults to loopback', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-bare-'))
     try {
