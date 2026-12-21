@@ -821,7 +821,11 @@ mod tests {
 
     const FAST: watch::Timing = watch::Timing { retry: Duration::from_millis(300), look: Duration::from_millis(300) };
 
-    /// A vault being watched, with every announcement collected.
+    /// A vault being watched, with every announcement collected. The tests
+    /// that watch a real folder run on Unix only, and all but one of them on
+    /// Linux only, so elsewhere most of this goes unused.
+    #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     struct Watching {
         home: tempfile::TempDir,
         root: PathBuf,
@@ -830,6 +834,8 @@ mod tests {
         cancel: CancellationToken,
     }
 
+    #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     impl Watching {
         async fn start(mode: WatchMode, prepare: impl FnOnce(&Path)) -> Self {
             let home = tempfile::tempdir().unwrap();
@@ -903,17 +909,20 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Watching {
         fn drop(&mut self) {
             self.cancel.cancel();
         }
     }
 
+    #[cfg(unix)]
     fn write(path: PathBuf, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
+    #[cfg(unix)]
     async fn sleep(ms: u64) {
         tokio::time::sleep(Duration::from_millis(ms)).await;
     }
