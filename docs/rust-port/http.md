@@ -147,6 +147,10 @@ Where errors are caught. There are three layers, and each logs differently:
     400, see §6.11.
   - `LOGIN_BODY_BYTES = 4 * 1024` = 4096 (IX:72). Message ‹That sign-in request is too large.›
     (IX:1057).
+- A body whose declared `content-length` is already over the limit is refused before a byte of
+  it is read; Node reads up to the limit and then refuses. Status, body and headers are the
+  same; the port answers sooner, and then reads and throws away what the client still sends for
+  up to 2 s, so the client is not reset before it reads the answer.
 - A body-stream error (the client aborted mid-upload) rejects with a non-deliberate error.
   That gives 500 for `PUT` and 400 for login (§6.2 step 2) and rename (§6.11).
 - The request `content-type` is never checked. Routes that do not read a body (GET routes,
