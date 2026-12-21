@@ -28,6 +28,7 @@ import {
 } from '@codemirror/view'
 
 import type { NotePath } from '../../types'
+import { blockDrag } from './blockDrag'
 import { editorAppearance, editorHighlighting, editorTheme } from './editorTheme'
 import { flashLineHighlight, markdownDecorations } from './markdownDecorations'
 import { slashCompletion } from './slashMenu'
@@ -119,6 +120,9 @@ export function createEditorExtensions(opts: EditorSetupOptions): Extension[] {
     // state they need on first use, and with it removed every guarantee below
     // still held — the fold, the placeholder to click, the gutter.
     foldGutter(),
+    // A grip beside every block, to reorder the note by dragging. After the fold
+    // gutter so the arrows stay where they always were, nearest the text.
+    blockDrag(),
     EditorView.lineWrapping,
     EditorState.allowMultipleSelections.of(true),
     EditorState.tabSize.of(2),

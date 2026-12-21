@@ -150,6 +150,42 @@ export function compareCells(a: unknown, b: unknown): number
   switcher uses: in a list somebody can already see, "dr" quietly matching
   "Dashboard" is noise.
 
+## `src/ui/editor/blockRange.ts`
+
+```ts
+export function frontmatterEnd(state: EditorState): number
+export function blockAt(state: EditorState, pos: number): BlockRange | null
+export function siblingsOf(state: EditorState, block: BlockRange): BlockRange[]
+export function blockBefore(state: EditorState, block: BlockRange): BlockRange | null
+export function blockAfter(state: EditorState, block: BlockRange): BlockRange | null
+export function reorderSiblings(state: EditorState, siblings: readonly BlockRange[], from: number, to: number):
+  { from: number; to: number; insert: string; landsAt: number } | null
+```
+
+The block model behind dragging a block and *Move block up/down*.
+
+- A **block** is a top-level node of the Markdown syntax tree: a paragraph, a
+  list, a quote, a fenced code block, a table. Blank lines are not blocks.
+- A **heading is its section**: the heading plus everything up to the next
+  heading of the same or a higher level (what folding it would hide). Setext
+  headings count.
+- **Frontmatter is never a block.** `frontmatterEnd` finds the closing fence by
+  scanning lines, and it agrees with `parseFrontmatter` on where the
+  frontmatter ends: anything inside it gets no grip and cannot be moved.
+- A block moves only **among its siblings**: the blocks with the same parent
+  section, so a paragraph cannot be dropped into the middle of another
+  heading's section by accident.
+- Reordering keeps the **separators in their slots**: the blank lines between
+  blocks stay where they were, and only the blocks change places. No character
+  is added or lost.
+- A target past either end is clamped. `landsAt` is where the moved block
+  starts afterwards, so the caret can follow it.
+- The move is **one transaction** (`userEvent: 'move.block'`), so one undo
+  puts it back.
+- Dropping: over the top half of a block's lines it lands before that block,
+  past the middle after it. A one-line block is split at the middle of the
+  line, so it can take a drop on either side.
+
 ## `src/core/graph/index.ts`
 
 ```ts

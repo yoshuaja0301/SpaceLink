@@ -227,6 +227,8 @@ type EditorCommandName =
   | 'insertLink'
   | 'insertTable'
   | 'insertWikiLink'
+  | 'moveBlockDown'
+  | 'moveBlockUp'
   | 'moveLineDown'
   | 'moveLineUp'
   | 'toggleBlockquote'
@@ -595,6 +597,12 @@ export function buildCommands(context: CommandContext): Command[] {
     editorCommand('insert-code-block', 'Insert code block', 'insertCodeBlock'),
     editorCommand('move-line-up', 'Move line up', 'moveLineUp'),
     editorCommand('move-line-down', 'Move line down', 'moveLineDown'),
+    // No default chord: every nearby arrow combination is already claimed by
+    // the line moves, the editor's own selection keys or the OS. The palette is
+    // the keyboard route, and the only route on a touch screen, where the
+    // drag grip's HTML5 events never fire.
+    editorCommand('move-block-up', 'Move block up', 'moveBlockUp'),
+    editorCommand('move-block-down', 'Move block down', 'moveBlockDown'),
     editorCommand('duplicate-line', 'Duplicate line', 'duplicateLine'),
 
     /* ---------------------------------------------------------- View */

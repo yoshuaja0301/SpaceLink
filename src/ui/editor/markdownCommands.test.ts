@@ -3,6 +3,8 @@
  * against a two-line stand-in for `EditorView`: a `state` getter and a
  * `dispatch` that folds the transaction back in. No DOM, no layout, no timers.
  */
+import { markdown } from '@codemirror/lang-markdown'
+import { ensureSyntaxTree } from '@codemirror/language'
 import { EditorSelection, EditorState, Transaction } from '@codemirror/state'
 
 import { renderMarkdown } from '../../core/markdown/render'
@@ -17,6 +19,8 @@ import {
   insertLink,
   insertTable,
   insertWikiLink,
+  moveBlockDown,
+  moveBlockUp,
   moveLineDown,
   moveLineUp,
   registerEditor,
@@ -407,5 +411,114 @@ describe('what the third bug hunt found', () => {
     const decomposed = harness('un cafe\u0301 noir', 4)
     decomposed.run(toggleBold)
     expect(decomposed.doc()).toBe('un **cafe\u0301** noir')
+  })
+})
+
+describe('moving a block', () => {
+  /**
+   * A harness with the markdown parser loaded — a block is whatever the syntax
+   * tree says it is, and the plain harness above has no tree to ask. `caret` is
+   * a substring to put the caret at the start of.
+   */
+  function blockHarness(doc: string, caret: string) {
+    const at = doc.indexOf(caret)
+    if (at === -1) throw new Error(`no ${JSON.stringify(caret)} in the document`)
+    let state = EditorState.create({ doc, selection: EditorSelection.cursor(at), extensions: [markdown()] })
+    ensureSyntaxTree(state, state.doc.length, 5000)
+    const transactions: Transaction[] = []
+    const view = {
+      get state() {
+        return state
+      },
+      dispatch(spec: TransactionSpec) {
+        const tr = state.update(spec)
+        transactions.push(tr)
+        state = tr.state
+        ensureSyntaxTree(state, state.doc.length, 5000)
+      },
+    } as unknown as EditorView
+    return {
+      run: (command: Command) => command(view),
+      doc: () => state.doc.toString(),
+      caretOn: () => state.doc.lineAt(state.selection.main.head).text,
+      transactions,
+    }
+  }
+
+  it('moves a paragraph past the whole paragraph above it, not one line', () => {
+    const h = blockHarness('one\nstill one\n\ntwo\nstill two\n', 'two')
+    expect(h.run(moveBlockUp)).toBe(true)
+    expect(h.doc()).toBe('two\nstill two\n\none\nstill one\n')
+  })
+
+  it('moves down as well as up', () => {
+    const h = blockHarness('one\n\ntwo\n\nthree\n', 'one')
+    expect(h.run(moveBlockDown)).toBe(true)
+    expect(h.doc()).toBe('two\n\none\n\nthree\n')
+  })
+
+  it('takes a heading together with its section', () => {
+    const h = blockHarness('# A\nunder a\n\n# B\nunder b\n', '# B')
+    expect(h.run(moveBlockUp)).toBe(true)
+    expect(h.doc()).toBe('# B\nunder b\n\n# A\nunder a\n')
+  })
+
+  it('does not move a paragraph out of its section', () => {
+    // The top of a section is a wall for the keyboard: a paragraph that quietly
+    // changed which heading it lives under is a worse outcome than no move.
+    const h = blockHarness('# A\nfirst in a\n\n# B\nfirst in b\n', 'first in b')
+    expect(h.run(moveBlockUp)).toBe(false)
+    expect(h.doc()).toBe('# A\nfirst in a\n\n# B\nfirst in b\n')
+  })
+
+  it('refuses at the bottom of the note', () => {
+    const h = blockHarness('one\n\ntwo\n', 'two')
+    expect(h.run(moveBlockDown)).toBe(false)
+    expect(h.transactions).toHaveLength(0)
+  })
+
+  it('refuses on a blank line, where there is no block', () => {
+    // The caret on the empty line between the two paragraphs.
+    const doc = 'one\n\ntwo\n'
+    const state = EditorState.create({ doc, selection: EditorSelection.cursor(4), extensions: [markdown()] })
+    ensureSyntaxTree(state, state.doc.length, 5000)
+    expect(state.doc.lineAt(4).text).toBe('')
+    let dispatched = false
+    const view = { state, dispatch: () => (dispatched = true) } as unknown as EditorView
+    expect(moveBlockUp(view)).toBe(false)
+    expect(moveBlockDown(view)).toBe(false)
+    expect(dispatched).toBe(false)
+  })
+
+  it('refuses inside the frontmatter', () => {
+    const doc = '---\ntitle: Hi\n---\n\nbody\n'
+    const h = blockHarness(doc, 'title')
+    expect(h.run(moveBlockDown)).toBe(false)
+    expect(h.doc()).toBe(doc)
+  })
+
+  it('keeps the caret on the block that moved, so pressing again moves it again', () => {
+    const h = blockHarness('one\n\ntwo\n\nthree\n', 'three')
+    h.run(moveBlockUp)
+    expect(h.caretOn()).toBe('three')
+    h.run(moveBlockUp)
+    expect(h.doc()).toBe('three\n\none\n\ntwo\n')
+    expect(h.caretOn()).toBe('three')
+  })
+
+  it('keeps the caret at the same place inside the block, not at its start', () => {
+    const h = blockHarness('alpha\n\nbravo charlie\n', 'charlie')
+    h.run(moveBlockUp)
+    const after = h.doc()
+    expect(after).toBe('bravo charlie\n\nalpha\n')
+    // Still at the start of "charlie".
+    expect(h.transactions[0]!.state.selection.main.head).toBe(after.indexOf('charlie'))
+  })
+
+  it('is one transaction, so one undo puts it back', () => {
+    const h = blockHarness('one\n\ntwo\n', 'two')
+    h.run(moveBlockUp)
+    expect(h.transactions).toHaveLength(1)
+    expect(h.transactions[0]!.isUserEvent('move')).toBe(true)
   })
 })

@@ -22,6 +22,10 @@ yourself and sign in to it.
   checkboxes, heading cycling, line move/duplicate) on standard shortcuts
 - Fold a heading and everything under it, and collapse a callout written with
   a fold marker (`> [!note]-`)
+- Drag a block by the grip in the gutter to move it — a paragraph, a list, a
+  table, or a heading with its whole section — or use *Move block up/down* from
+  the command palette. A block moves among its siblings, frontmatter stays put,
+  and one move is one undo
 
 **Properties**
 - A page header on every note: an emoji icon, a cover image, and the
@@ -161,7 +165,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 1878 unit and component tests
+npm test         # vitest — 1933 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -187,8 +191,8 @@ the one that rots without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 149 real
-user flows — 117 of them in Chromium alone, the rest in the other two engines.
+`npm run e2e` starts the preview server, opens a real browser and walks 158 real
+user flows — 126 of them in Chromium alone, the rest in the other two engines.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
 palette, open the graph, rename a note and watch the links follow it, delete,

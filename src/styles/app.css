@@ -908,6 +908,34 @@ ul, ol { margin: 0; padding: 0; }
   background: var(--bg-tertiary);
   color: var(--text-muted);
 }
+/* The block grip: one ⠿ per block, hidden until the editor is hovered so a
+ * note being read carries no furniture. Opacity rather than visibility, so the
+ * gutter keeps its width and the text never shifts sideways on hover. */
+.editor-host .cm-blockDragGutter { width: 1.1em; }
+.editor-host .cm-blockGrip {
+  cursor: grab;
+  opacity: 0;
+  text-align: center;
+  user-select: none;
+  color: var(--text-faint);
+  transition: opacity 120ms ease;
+}
+.editor-host .cm-editor:hover .cm-blockGrip { opacity: 0.45; }
+.editor-host .cm-blockGrip:hover { opacity: 1; color: var(--text-normal); }
+.editor-host .cm-blockGrip:active { cursor: grabbing; }
+@media (prefers-reduced-motion: reduce) {
+  .editor-host .cm-blockGrip { transition: none; }
+}
+/* HTML5 drag never fires from a finger; a grip that does nothing would only be
+ * a promise broken. "Move block up / down" in the palette is the route there. */
+@media (hover: none) {
+  .editor-host .cm-blockDragGutter { display: none; }
+}
+/* While dragging: the block being carried dims, and a rule shows where it
+ * will land — above a block, or under the last one when it goes to the end. */
+.editor-host .cm-line.cm-blockDragging { opacity: 0.45; }
+.editor-host .cm-line.cm-blockDropBefore { box-shadow: inset 0 2px 0 var(--accent); }
+.editor-host .cm-line.cm-blockDropAfter { box-shadow: inset 0 -2px 0 var(--accent); }
 .editor-host .cm-panels { border-color: var(--border); background: var(--bg-secondary); color: var(--text-normal); }
 .editor-host .cm-searchMatch { border-radius: 2px; background: var(--highlight); }
 .editor-host .cm-searchMatch-selected { background: var(--accent-soft); outline: 1px solid var(--accent); }

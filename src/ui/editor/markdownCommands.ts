@@ -18,6 +18,8 @@ import { EditorSelection } from '@codemirror/state'
 import { copyLineDown, moveLineDown as cmMoveLineDown, moveLineUp as cmMoveLineUp } from '@codemirror/commands'
 import type { Command, EditorView } from '@codemirror/view'
 
+import { blockAt, reorderSiblings, siblingsOf } from './blockRange'
+
 /* ------------------------------------------------------------------ *
  * The focused editor
  * ------------------------------------------------------------------ */
@@ -391,3 +393,46 @@ export const insertCodeBlock: Command = (view) => {
 export const moveLineUp: Command = cmMoveLineUp
 export const moveLineDown: Command = cmMoveLineDown
 export const duplicateLine: Command = copyLineDown
+
+/* ------------------------------------------------------------------ *
+ * Block manipulation
+ *
+ * A *block* is a paragraph, a list, a fence, a quote — or a heading together
+ * with its whole section. Moving one is the keyboard half of dragging a block
+ * by its grip; both are built on `blockRange.ts`, so they agree on what a block
+ * is and where it can go.
+ * ------------------------------------------------------------------ */
+
+/**
+ * Move the block under the caret one place among its siblings.
+ *
+ * Refuses — returns false, changes nothing — at the top or bottom of the
+ * section the block belongs to, and on a blank line or in the frontmatter,
+ * where there is no block to move.
+ */
+function moveBlock(view: EditorView, direction: -1 | 1): boolean {
+  const { state } = view
+  const block = blockAt(state, state.selection.main.head)
+  if (!block) return false
+  const siblings = siblingsOf(state, block)
+  const at = siblings.findIndex((one) => one.from === block.from && one.to === block.to)
+  if (at === -1) return false
+  const target = at + direction
+  if (target < 0 || target >= siblings.length) return false
+
+  const edit = reorderSiblings(state, siblings, at, target)
+  if (!edit) return false
+  // Keep the caret where it was inside the block, so a second press moves the
+  // same block again rather than whatever now sits under the old offset.
+  const offset = state.selection.main.head - block.from
+  view.dispatch({
+    changes: { from: edit.from, to: edit.to, insert: edit.insert },
+    selection: { anchor: edit.landsAt + offset },
+    scrollIntoView: true,
+    userEvent: 'move.block',
+  })
+  return true
+}
+
+export const moveBlockUp: Command = (view) => moveBlock(view, -1)
+export const moveBlockDown: Command = (view) => moveBlock(view, 1)
