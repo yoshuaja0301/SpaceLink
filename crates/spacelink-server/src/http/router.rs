@@ -45,9 +45,12 @@ where
         }
     };
     // The CORS headers go on every response when `Origin` was sent: static
-    // files, 401s, 404s, 500s, the stream and the 204 alike.
-    if let Some(cors) = cors {
-        response.headers_mut().extend(cors);
+    // files, 401s, 404s, 500s, the stream and the 204 alike. Node sets them
+    // before the response writes its own, so they come first on the wire too,
+    // and a header the response sets itself wins over one of these.
+    if let Some(mut cors) = cors {
+        cors.extend(std::mem::take(response.headers_mut()));
+        *response.headers_mut() = cors;
     }
     response
 }
@@ -287,6 +290,8 @@ mod tests {
             let answer = send(&state, request(method, target, &[("origin", "null")], b"")).await;
             assert_eq!(answer.headers["access-control-allow-origin"], "null", "{target}");
             assert_eq!(answer.headers["vary"], "Origin");
+            // First on the wire, as Node writes them before the response's own.
+            assert_eq!(answer.headers.keys().next().unwrap(), "access-control-allow-origin", "{target}");
         }
         let answer = send(&state, request("GET", "/api/health", &[], b"")).await;
         assert!(answer.headers.get("access-control-allow-origin").is_none());
