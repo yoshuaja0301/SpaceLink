@@ -579,7 +579,15 @@ export class VaultStore {
   async writeNow(absolute, rel, body, expectedHash) {
     const target = await stat(absolute).catch(() => null)
     if (target && !target.isFile()) throw new VaultPathError(`"${rel}" is a folder, not a file.`)
-    const existing = await readWithStats(absolute).catch(() => null)
+    // Whether something is there is the stat's answer, not the read's. A note
+    // the server cannot read — another program holding it, its permissions — is
+    // still there, and taking it for absent let `If-Match: *`, whose whole point
+    // is never to replace anything, replace it.
+    let unreadable = false
+    const existing = await readWithStats(absolute).catch((error) => {
+      unreadable = target !== null && error?.code !== 'ENOENT'
+      return null
+    })
     const current = existing ? hashOf(existing.body) : ''
     const incoming = hashOf(body)
 
@@ -599,9 +607,10 @@ export class VaultStore {
     }
 
     if (expectedHash === '*') {
-      if (existing) throw new VaultConflictError('That file already exists.', current)
+      if (existing || unreadable) throw new VaultConflictError('That file already exists.', current)
     } else if (expectedHash !== undefined) {
-      if (current !== expectedHash) {
+      // A precondition about bytes that cannot be read cannot be shown to hold.
+      if (unreadable || current !== expectedHash) {
         throw new VaultConflictError('The file changed since you last read it.', current)
       }
     }
@@ -666,8 +675,10 @@ export class VaultStore {
       if (!info) throw new VaultNotFoundError(`"${rel}" is not in the vault.`)
       if (!info.isFile()) throw new VaultPathError(`"${rel}" is a folder, not a file.`)
       if (expectedHash !== undefined && expectedHash !== '*') {
+        // There, but unreadable: it cannot be shown to be the version the device
+        // saw, so it is kept, and the answer says so rather than "not there".
         const existing = await readFile(absolute).catch(() => null)
-        if (!existing) throw new VaultNotFoundError(`"${rel}" is not in the vault.`)
+        if (!existing) throw new VaultConflictError('The file changed since you last read it.', '')
         const current = hashOf(existing)
         if (current !== expectedHash) throw new VaultConflictError('The file changed since you last read it.', current)
       }

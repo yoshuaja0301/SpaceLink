@@ -1774,6 +1774,50 @@ describe.skipIf(process.platform !== 'linux')('a folder in the vault that the se
   })
 })
 
+describe.skipIf(process.platform !== 'linux')('a note that the server is not allowed to read', { timeout: 30_000 }, () => {
+  // As above: root reads a mode-000 file anyway, so a server running as root
+  // is started without the capabilities that let it.
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0
+  const setpriv = ['/usr/bin/setpriv', '/bin/setpriv'].find((candidate) => existsSync(candidate))
+  const runnable = !asRoot || Boolean(setpriv)
+
+  // `If-Match: *` promises never to replace anything. A note the server
+  // cannot read is still there, so it is refused, and so is any other
+  // precondition about bytes the server cannot see; nothing is overwritten
+  // or deleted.
+  it.skipIf(!runnable)('is still there for If-Match, and is neither replaced nor deleted', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-locked-'))
+    const locked = join(folder, 'Locked.md')
+    await writeFile(locked, 'precious notes')
+    await chmod(locked, 0o000)
+    const child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      wrap: asRoot && setpriv ? [setpriv, '--inh-caps=-all', '--bounding-set=-dac_override,-dac_read_search'] : [],
+    })
+    try {
+      const { ready } = await readReady(child)
+      const put = (/** @type {string} */ ifMatch) =>
+        fetch(`${ready.url}api/file?path=Locked.md`, { method: 'PUT', headers: { authorization: `Bearer ${TOKEN}`, 'if-match': ifMatch }, body: 'new device text' })
+      const star = await put('*')
+      expect(star.status).toBe(409)
+      expect((await star.json()).error).toBe('That file already exists.')
+      expect((await put('""')).status).toBe(409)
+      expect((await put(`"${hashOf(Buffer.from('precious notes'))}"`)).status).toBe(409)
+      const removed = await fetch(`${ready.url}api/file?path=Locked.md`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${TOKEN}`, 'if-match': '""' },
+      })
+      expect(removed.status).toBe(409)
+      await chmod(locked, 0o600)
+      expect(await readFile(locked, 'utf8')).toBe('precious notes')
+    } finally {
+      child.kill('SIGKILL')
+      await chmod(locked, 0o600).catch(() => {})
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('a device that goes away half-way through the bundle', () => {
   itInProcess('drives the handler with a stand-in response that never drains', 'releases the handler instead of waiting forever for a drain', async () => {
     // A response whose buffer is always full and whose socket then closes:

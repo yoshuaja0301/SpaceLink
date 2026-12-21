@@ -782,6 +782,57 @@ async fn the_if_match_matrix_for_an_existing_file() {
 }
 
 #[tokio::test]
+async fn a_note_that_cannot_be_read_is_still_there_for_a_precondition() {
+    let held = "precious notes";
+    for expected in [Some("*"), Some(""), Some("deadbeef")] {
+        let (_dir, store) = vault();
+        let path = store.root().join("Locked.md");
+        fs::write(&path, held).unwrap();
+        store.disk.unreadable.lock().unwrap().insert(path.clone());
+        let result = store.write("Locked.md", Bytes::from("new device text"), expected).await;
+        let sentence = if expected == Some("*") { ALREADY_EXISTS } else { CHANGED };
+        assert_eq!(result, Err(conflict(sentence, "")), "{expected:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), held, "{expected:?}: nothing was overwritten");
+        assert!(temp_files(store.root()).is_empty());
+
+        // A conditional delete keeps it too, and says it changed rather than
+        // that it is not there.
+        if let Some(expected) = expected.filter(|e| *e != "*") {
+            assert_eq!(store.remove("Locked.md", Some(expected)).await, Err(conflict(CHANGED, "")));
+            assert!(path.exists());
+        }
+    }
+    // Without a precondition the save goes ahead, as it always has.
+    let (_dir, store) = vault();
+    let path = store.root().join("Locked.md");
+    fs::write(&path, held).unwrap();
+    store.disk.unreadable.lock().unwrap().insert(path.clone());
+    assert!(store.write("Locked.md", Bytes::from("new"), None).await.unwrap().changed);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+}
+
+#[tokio::test]
+async fn a_file_too_large_to_read_whole_is_not_in_the_vault() {
+    let (_dir, store) = vault();
+    let path = store.root().join("huge.bin");
+    let file = File::create(&path).unwrap();
+    // Sparse: no disk space is used.
+    file.set_len(MAX_READ_BYTES + 1).unwrap();
+    drop(file);
+    assert_eq!(message(store.read("huge.bin").await), (404, "\"huge.bin\" is not in the vault.".into()));
+    // A note that large is left out of the listing, as Node leaves it out.
+    let notes = store.root().join("huge.md");
+    File::create(&notes).unwrap().set_len(MAX_READ_BYTES + 1).unwrap();
+    let paths: Vec<String> = store.list().await.unwrap().into_iter().map(|e| e.path).collect();
+    assert!(paths.contains(&"huge.bin".to_string()));
+    assert!(!paths.contains(&"huge.md".to_string()));
+    // And one just under the limit is hashed without being held whole.
+    let (hash, info) = hash_with_stats(&store.root().join("Home.md")).unwrap();
+    assert_eq!(hash, sha256_hex(b"# Home\n\nSee [[Ideas/Seed]].\n"));
+    assert_eq!(info.len(), 28);
+}
+
+#[tokio::test]
 async fn the_if_match_matrix_for_a_missing_file() {
     for expected in [None, Some("*"), Some("")] {
         let (_dir, store) = vault();

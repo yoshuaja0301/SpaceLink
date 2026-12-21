@@ -252,15 +252,52 @@ struct Remembered {
 /// waits for a writer, which would hold a blocking thread for good. Node waits
 /// there too; every caller treats the refusal as "cannot be read", which is
 /// what Node answers for a folder.
+///
+/// A file larger than Node's `readFile` will read (2 GiB) is refused too, as
+/// Node refuses it: whole files are held in memory, and one allocation that
+/// large could take the process down with it.
 fn read_with_stats(absolute: &Path) -> io::Result<(Vec<u8>, Metadata)> {
-    if !fs::metadata(absolute)?.is_file() {
-        return Err(io::Error::from(io::ErrorKind::IsADirectory));
-    }
-    let mut file = File::open(absolute)?;
-    let info = file.metadata()?;
+    let (mut file, info) = open_regular(absolute)?;
     let mut body = Vec::with_capacity(usize::try_from(info.len()).unwrap_or(0));
     file.read_to_end(&mut body)?;
     Ok((body, info))
+}
+
+/// The most `readFile` reads (`kIoMaxLength`, 2 GiB - 1). Node refuses anything
+/// larger with ERR_FS_FILE_TOO_LARGE, which every caller treats as unreadable.
+const MAX_READ_BYTES: u64 = (1 << 31) - 1;
+
+/// Opens a regular file for reading and stats the handle, refusing anything
+/// else and anything too large to read whole.
+fn open_regular(absolute: &Path) -> io::Result<(File, Metadata)> {
+    if !fs::metadata(absolute)?.is_file() {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory));
+    }
+    let file = File::open(absolute)?;
+    let info = file.metadata()?;
+    if info.len() > MAX_READ_BYTES {
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+    }
+    Ok((file, info))
+}
+
+/// `readWithStats` for a caller that only needs the hash: the same one handle,
+/// hashed as it is read, so a large attachment is never held in memory just to
+/// compare it.
+fn hash_with_stats(absolute: &Path) -> io::Result<(String, Metadata)> {
+    use sha2::{Digest, Sha256};
+    let (mut file, info) = open_regular(absolute)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&chunk[..n]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((hex::encode(hasher.finalize()), info))
 }
 
 /// `/\.md$/i`: `.MD` counts; `.markdown` and `.mdx` do not.
@@ -419,6 +456,10 @@ struct Disk {
     /// How many times `hash_for` has read a file, for the cache tests.
     #[cfg(test)]
     hash_reads: std::sync::atomic::AtomicUsize,
+    /// Files the tests pretend cannot be read. The tests run as root, which
+    /// reads a mode-000 file anyway.
+    #[cfg(test)]
+    unreadable: Mutex<HashSet<PathBuf>>,
 }
 
 /// A poisoned lock means another thread panicked while holding it. The maps
@@ -454,6 +495,15 @@ impl Disk {
         unpoisoned(&self.hashes).remove(absolute);
     }
 
+    /// [`hash_with_stats`], through the tests' list of unreadable files.
+    fn hash_file(&self, absolute: &Path) -> io::Result<(String, Metadata)> {
+        #[cfg(test)]
+        if unpoisoned(&self.unreadable).contains(absolute) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        hash_with_stats(absolute)
+    }
+
     /// `hashFor` (VS:237-253): the remembered hash when size and mtime say the
     /// file cannot have changed, else a fresh read. `None` when it cannot be read.
     fn hash_for(&self, absolute: &Path, info: &Metadata) -> Option<String> {
@@ -465,9 +515,8 @@ impl Disk {
         }
         #[cfg(test)]
         self.hash_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match read_with_stats(absolute) {
-            Ok((body, read_info)) => {
-                let hash = sha256_hex(&body);
+        match self.hash_file(absolute) {
+            Ok((hash, read_info)) => {
                 // Filed under the size and mtime of the bytes actually hashed, not
                 // the `info` the listing stat-ed a moment earlier: a save in between
                 // would otherwise pair one version's hash with another's size and mtime.
@@ -729,14 +778,22 @@ impl Disk {
     /// `writeNow` (VS:579-628), blocking, holding the lock on `entry.absolute`.
     fn write_now(&self, entry: &ResolvedPath, body: &[u8], expected: Option<&str>) -> Result<WriteOutcome, VaultError> {
         let (absolute, rel) = (&entry.absolute, entry.relative.as_str());
-        if let Some(target) = self.stat_or_absent(absolute)?
+        let target = self.stat_or_absent(absolute)?;
+        if let Some(target) = &target
             && !target.is_file()
         {
             return Err(is_a_folder(rel));
         }
-        // Any failure to read counts as absent (vault.md §12 quirk 3).
-        let existing = read_with_stats(absolute).ok();
-        let current = existing.as_ref().map(|(bytes, _)| sha256_hex(bytes)).unwrap_or_default();
+        // Whether something is there is the stat's answer, not the read's. A note
+        // the server cannot read (locked by another program, permissions, too
+        // large) is still there: Node took it for absent (vault.md §12 quirk 3),
+        // so `If-Match: *`, whose whole point is never to replace anything,
+        // replaced it, and so did `If-Match: ""` (§13 item 7).
+        let (existing, unreadable) = match self.hash_file(absolute) {
+            Ok(found) => (Some(found), false),
+            Err(error) => (None, target.is_some() && error.kind() != io::ErrorKind::NotFound),
+        };
+        let current = existing.as_ref().map(|(hash, _)| hash.clone()).unwrap_or_default();
         let incoming = sha256_hex(body);
 
         // Same content: answered before the precondition. A save whose 200 was lost
@@ -756,8 +813,11 @@ impl Disk {
         }
 
         match expected {
-            Some("*") if existing.is_some() => return Err(conflict(ALREADY_EXISTS, &current)),
+            Some("*") if existing.is_some() || unreadable => return Err(conflict(ALREADY_EXISTS, &current)),
             Some("*") | None => {}
+            // A precondition about bytes that cannot be read cannot be shown to
+            // hold, so it does not.
+            Some(_) if unreadable => return Err(conflict(CHANGED, &current)),
             Some(expected) if current != expected => return Err(conflict(CHANGED, &current)),
             Some(_) => {}
         }
@@ -800,8 +860,10 @@ impl Disk {
         if let Some(expected) = expected
             && expected != "*"
         {
-            let Ok(existing) = fs::read(absolute) else { return Err(not_in_vault(rel)) };
-            let current = sha256_hex(&existing);
+            // A note that is there but cannot be read cannot be shown to be the
+            // one the device saw, so it is kept. Node answered 404 for it, as if
+            // it were not there at all (§13 item 7).
+            let Ok((current, _)) = self.hash_file(absolute) else { return Err(conflict(CHANGED, "")) };
             if current != expected {
                 return Err(conflict(CHANGED, &current));
             }
@@ -901,6 +963,8 @@ impl VaultStore {
                 logged_names: Mutex::new(HashSet::new()),
                 #[cfg(test)]
                 hash_reads: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                unreadable: Mutex::new(HashSet::new()),
             }),
         }
     }

@@ -526,10 +526,8 @@ strings, not the raw JSON values)**. The event carries no hash.
    broadcasts nothing (§6.2 step 5).
 2. **`If-Match` parsing** strips one quote from each end only. `""` means "must not exist" for a
    PUT and refuses any existing file for a DELETE; `W/"…"` and lists never match.
-3. **An unreadable existing file counts as absent for a PUT** (VS:582). With `If-Match: *` the
-   precondition passes and the write is attempted; the rename then usually succeeds (the folder is
-   writable) or fails with a 500. A conditional DELETE of an unreadable file answers 404
-   (VS:669-670). Reproduce both; they only matter for files the server cannot read.
+3. *(Fixed, both servers: §13 item 7.)* An unreadable existing file used to count as absent
+   for a PUT.
 4. **The real root is cached for the life of the process** (VS:314). If the root is a link that
    is later repointed, every request is judged against the old target and refused as "goes
    through a link". Restarting the server is the cure, in Node and in the port.
@@ -591,3 +589,14 @@ strings, not the raw JSON values)**. The event carries no hash.
 6. **Names that are not UTF-8** (Unix only). Node emits U+FFFD names that then 404 on read.
    - Port: skip such entries in the listing and the watchers, and log once per name.
    - Node fix: skip such names in `list()` and the watchers in the same way.
+7. **An unreadable existing file counted as absent** (VS:582, VS:669-670). `If-Match: *`, whose
+   point is never to replace anything, replaced a note the server could not read (permissions,
+   another program holding it on Windows), and so did `If-Match: ""`; a conditional DELETE of it
+   answered 404.
+   - Port and Node: existence is the stat's answer. Without a precondition the save goes ahead as
+     before; with `*` it is a 409 ‹That file already exists.›, with any hash (`""` included) a 409
+     ‹The file changed since you last read it.›, `currentHash` `""` in both. A conditional DELETE
+     of such a file is the same 409. A file over 2 GiB, which Node's `readFile` refuses, counts as
+     unreadable in the same way, and is left out of the listing (a note) and 404s on read, as in
+     Node; the port hashes for writes and the listing by streaming, so it never holds a file only
+     to compare it.
