@@ -73,26 +73,16 @@ pub(super) fn map_path(decoded: &str) -> Mapped {
 
 /// Whether a file of this name could exist in dist on this system.
 fn usable_name(name: &str) -> bool {
-    if name.contains([':', '\0']) {
-        return false;
-    }
-    if cfg!(windows) {
-        // Windows drops trailing dots and spaces, so `index.html.` would open
-        // `index.html` under another name; and device names open devices.
-        if name.ends_with(['.', ' ']) {
-            return false;
-        }
-        let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ').to_ascii_uppercase();
-        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.as_bytes()[3].is_ascii_digit()
-                && stem.as_bytes()[3] != b'0');
-        if device {
-            return false;
-        }
-    }
-    true
+    usable_on(name, cfg!(windows))
+}
+
+/// [`usable_name`] for Windows or for any other system. On Windows the vault's
+/// own rule decides: names that end in a dot or a space (Windows drops them,
+/// so `index.html.` would open `index.html` under another name), the
+/// characters Windows refuses, and device names with any extension, `CONIN$`,
+/// `CONOUT$` and `COM¹`-`LPT³` among them, which open devices.
+fn usable_on(name: &str, windows: bool) -> bool {
+    !name.contains([':', '\0']) && !(windows && crate::vault::windows_refuses(name))
 }
 
 /// `serveStatic(pathname, response, distDir)`: the file, the shell, the 400 for
@@ -182,6 +172,17 @@ mod tests {
         assert_eq!(map_path("/index.html::$DATA"), Mapped::Shell);
         assert_eq!(map_path("/a\0b"), Mapped::Shell);
         assert_eq!(map_path("/.well-known/x"), file(&[".well-known", "x"]));
+    }
+
+    #[test]
+    fn every_name_windows_opens_as_a_device_is_not_a_file_there() {
+        for name in ["CON", "nul.txt", "com1", "CONIN$", "conout$.js", "COM\u{00B9}", "lpt\u{00B3}.css", "index.html."] {
+            assert!(!usable_on(name, true), "{name}");
+            assert!(usable_on(name, false), "{name}");
+        }
+        for name in ["com0", "console", "COM10", "index.html"] {
+            assert!(usable_on(name, true), "{name}");
+        }
     }
 
     #[cfg(windows)]

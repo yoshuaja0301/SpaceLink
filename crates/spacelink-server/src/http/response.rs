@@ -162,7 +162,12 @@ impl ApiError {
 /// The six CORS headers for a request that sent `Origin` (any value, verbatim).
 pub(super) fn cors_headers(origin: &HeaderValue) -> HeaderMap {
     let mut map = HeaderMap::new();
-    map.insert("access-control-allow-origin", origin.clone());
+    // Node reads a header's bytes as latin1 and writes a header's characters
+    // as UTF-8, so an origin byte above 0x7F comes back as two bytes. Echoed
+    // the same way, a client comparing the two sees what it sees from Node.
+    let echoed: String = origin.as_bytes().iter().map(|&byte| char::from(byte)).collect();
+    let echoed = HeaderValue::from_bytes(echoed.as_bytes()).unwrap_or_else(|_| origin.clone());
+    map.insert("access-control-allow-origin", echoed);
     map.insert("vary", HeaderValue::from_static("Origin"));
     map.insert("access-control-allow-headers", HeaderValue::from_static(ALLOW_HEADERS));
     map.insert("access-control-allow-methods", HeaderValue::from_static(ALLOW_METHODS));
@@ -329,6 +334,9 @@ mod tests {
         assert_eq!(map.len(), 6);
         assert_eq!(map["access-control-allow-origin"], "null");
         assert_eq!(map["vary"], "Origin");
+        // A byte above 0x7F is read as latin1 and written as UTF-8, as Node does.
+        let origin = HeaderValue::from_bytes(b"http://\xc3\xa9.x").unwrap();
+        assert_eq!(cors_headers(&origin)["access-control-allow-origin"].as_bytes(), b"http://\xc3\x83\xc2\xa9.x");
         assert_eq!(map["access-control-allow-headers"], ALLOW_HEADERS);
         assert_eq!(map["access-control-allow-methods"], ALLOW_METHODS);
         assert_eq!(map["access-control-expose-headers"], EXPOSE_HEADERS);

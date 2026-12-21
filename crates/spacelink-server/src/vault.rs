@@ -314,7 +314,7 @@ fn is_markdown_name(name: &str) -> bool {
 /// read as "too long".
 ///
 /// Compiled everywhere so its tests run on every platform; only Windows calls it.
-fn windows_refuses(segment: &str) -> bool {
+pub(crate) fn windows_refuses(segment: &str) -> bool {
     if segment.ends_with('.') || segment.ends_with(' ') {
         return true;
     }
@@ -614,10 +614,11 @@ impl Disk {
         }
         let outside = || VaultError::Path(format!("\"{input}\" is outside the vault."));
 
-        // On Windows `C:x.md` and `C:/x.md` name another drive, and joining one onto
-        // the root would replace the root. Node's win32 `resolve` lands outside the
-        // vault for them, so they are refused as outside here, on every platform
-        // (no Unix path can produce such a component).
+        // On Windows `C:/x.md` names another drive's root and `C:x.md` a path on
+        // that drive, and joining either onto the root would replace the root.
+        // Node's win32 `resolve` lands outside the vault for both, so they are
+        // refused as outside here. On Unix no component is a prefix or a root
+        // after the cleaning above, and `C:x.md` is an ordinary name there.
         if Path::new(&cleaned).components().any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)) {
             return Err(outside());
         }

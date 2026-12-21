@@ -724,6 +724,11 @@ Query parameters read: `path` (file routes) and `token` (`/api/events` only).
     (§14).
 11. **A session written without its token reaching anyone** when `account.vault` is not a
     string (§6.2 step 13). Only a hand-edited file can cause it.
+12. **A non-ASCII origin comes back changed.** Node reads header bytes as latin1 and writes
+    header characters as UTF-8, so an `Origin` byte above 0x7F is echoed in
+    `access-control-allow-origin` as two bytes (`é` sent as `c3 a9` comes back as
+    `c3 83 c2 a9`). Browsers send origins in ASCII, so nothing depends on it; the port echoes
+    the same bytes.
 
 ## 14. Node bugs the port fixes (and the Node fix that should follow)
 

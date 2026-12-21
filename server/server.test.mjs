@@ -4246,6 +4246,17 @@ describe('requests as Node\'s own parser reads them', { timeout: 30_000 }, () =>
     expect(closed).toBe(true)
   })
 
+  it('echoes an origin byte above 0x7F as Node does, read as latin1 and written as UTF-8', async () => {
+    const head = Buffer.concat([
+      Buffer.from('GET /api/health HTTP/1.1\r\nHost: a\r\nConnection: close\r\nOrigin: http://'),
+      Buffer.from([0xc3, 0xa9]),
+      Buffer.from('.x\r\n\r\n'),
+    ])
+    const { text } = await exchange(head)
+    const echoed = Buffer.from(text, 'latin1')
+    expect(echoed.includes(Buffer.from([0x2f, 0x2f, 0xc3, 0x83, 0xc2, 0xa9, 0x2e, 0x78, 0x0d, 0x0a]))).toBe(true)
+  })
+
   it('closes on a CONNECT without a word', async () => {
     expect(await exchange('CONNECT a:443 HTTP/1.1\r\nHost: a\r\n\r\n')).toEqual({ text: '', closed: true })
   })
