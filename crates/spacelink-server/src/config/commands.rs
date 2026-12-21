@@ -2,9 +2,27 @@
 //! instead of the server. They use the accounts module for every file
 //! operation and never touch `accounts.json` themselves.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::Value;
+
 use super::Options;
+use super::blocking;
 use super::prompt::PasswordPrompt;
-use crate::accounts::{AccountsFile, Record};
+use crate::accounts::{self, AccountsFile, Record};
+use crate::common::js::{self, js_string_or_empty};
+use crate::common::util::{now_ms, path_text};
+
+/// The largest time a JavaScript `Date` holds: ±8.64e15 ms, 100 million days
+/// either side of 1970. Outside it, `new Date(x).toISOString()` throws.
+const MAX_DATE_MS: f64 = 8.64e15;
+
+/// What an account command says when `--accounts ""` leaves nowhere to keep
+/// the account (cli.md §12 fix 1). Node would lock `./.lock` in the working
+/// directory and fail at the final rename, possibly leaving a temp file
+/// holding a password hash; this refuses before asking for a password.
+pub const ACCOUNTS_OFF: &str = "--accounts \"\" turns accounts off, so there is nowhere to keep an account.";
 
 /// `runAccountCommand(options, accountsFile)` (IX:1691-1765). `accounts_file` is
 /// the path as typed, `""` when accounts are off (§12 fix 1 applies then).
@@ -19,8 +37,95 @@ pub async fn run_account_command(
     accounts_file: &str,
     prompt: &mut PasswordPrompt,
 ) -> Result<Option<String>, String> {
-    let _ = (options, accounts_file, prompt);
-    todo!("cli: cli.md §5")
+    // One command runs, in this order, and only when its field is truthy:
+    // `--add-account ""` is not a command, and the server starts instead.
+    if options.list_accounts {
+        let file = accounts_file.to_string();
+        return blocking(move || list_accounts(&file)).await.map(Some);
+    }
+
+    if let Some(email) = options.add_account.as_deref().filter(|email| !email.is_empty()) {
+        if accounts_file.is_empty() {
+            return Err(ACCOUNTS_OFF.to_string());
+        }
+        // Writing `./vault` into an account record would remember, for good, a
+        // folder nobody chose, which depends on where the command was typed.
+        if !options.vault_chosen {
+            return Err("--add-account needs --vault, so the account has a folder of notes.".to_string());
+        }
+        // A folder that is not there yet is fine: the server makes it. A path
+        // that is there and is not a folder would give every device on the
+        // account a 503, so it is refused while the person is still here.
+        let vault = options.vault.clone();
+        let not_a_folder = blocking(move || matches!(std::fs::metadata(&vault), Ok(info) if !info.is_dir())).await;
+        if not_a_folder {
+            return Err(format!(
+                "{} is not a folder, so it cannot hold an account's notes.",
+                path_text(&options.vault)
+            ));
+        }
+        let password = answer(options, prompt, &format!("  Password for {email}: "))?;
+        let again = answer(options, prompt, "  Again: ")?;
+        if password != again {
+            return Err("Those did not match.".to_string());
+        }
+        let account = accounts::add_account(Path::new(accounts_file), email, &password, &options.vault)
+            .await
+            .map_err(|error| error.message)?;
+        return Ok(Some(format!(
+            "\n  Made an account for {}\n    notes  {}\n\n  Sign in from any device with that email and password.\n\n",
+            js_string_or_empty(account.get("email")),
+            js_string_or_empty(account.get("vault")),
+        )));
+    }
+
+    if let Some(email) = options.set_password.as_deref().filter(|email| !email.is_empty()) {
+        if accounts_file.is_empty() {
+            return Err(ACCOUNTS_OFF.to_string());
+        }
+        let password = answer(options, prompt, &format!("  New password for {email}: "))?;
+        let again = answer(options, prompt, "  Again: ")?;
+        if password != again {
+            return Err("Those did not match.".to_string());
+        }
+        accounts::set_password(Path::new(accounts_file), email, &password).await.map_err(|error| error.message)?;
+        return Ok(Some(format!(
+            "\n  Changed the password for {email}.\n  Every device that was signed in has been signed out.\n\n"
+        )));
+    }
+
+    Ok(None)
+}
+
+/// `options.password ?? await askPassword(question)`: `--password` answers
+/// every prompt, even when it is empty; otherwise the person is asked.
+fn answer(options: &Options, prompt: &mut PasswordPrompt, question: &str) -> Result<String, String> {
+    match &options.password {
+        Some(password) => Ok(password.clone()),
+        None => ask_blocking(prompt, question),
+    }
+}
+
+/// The prompt blocks on stdin, so on the multi-thread runtime the program runs
+/// on, the worker hands its other tasks away while it waits.
+fn ask_blocking(prompt: &mut PasswordPrompt, question: &str) -> Result<String, String> {
+    let multi_thread = tokio::runtime::Handle::try_current()
+        .map(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+        .unwrap_or(false);
+    if multi_thread { tokio::task::block_in_place(|| prompt.ask(question)) } else { prompt.ask(question) }
+}
+
+/// `--list-accounts`: load the file and lay it out. Blocking. `""` (accounts
+/// off) is the empty store, as Node finds it (ENOENT).
+fn list_accounts(accounts_file: &str) -> Result<String, String> {
+    let store = if accounts_file.is_empty() {
+        AccountsFile::empty()
+    } else {
+        accounts::load_accounts(Path::new(accounts_file)).map_err(|error| error.message)?
+    };
+    Ok(format_listing(accounts_file, &store, now_ms(), &|folder| {
+        std::fs::metadata(folder).map(|info| info.is_dir()).unwrap_or(false)
+    }))
 }
 
 /// The `--list-accounts` text for a loaded store (cli.md §5.1, with §12 fixes 3
@@ -32,20 +137,427 @@ pub fn format_listing(
     now: i64,
     folder_exists: &dyn Fn(&str) -> bool,
 ) -> String {
-    let _ = (accounts_file, store, now, folder_exists);
-    todo!("cli: cli.md §5.1")
+    let problems =
+        if store.accounts.is_empty() { BTreeMap::new() } else { accounts::account_problems(&store.accounts) };
+    listing_with_problems(accounts_file, store, now, folder_exists, &problems)
+}
+
+/// The warning for entries that are not records: said before the list,
+/// because it changes what the list means, and the next write drops them.
+fn left_out_warning(unreadable: usize) -> String {
+    format!(
+        "  ** {unreadable} {} not an account or a session at all and had to be left out. They will be gone from the file the next time it is written.\n\n",
+        if unreadable == 1 { "entry is" } else { "entries are" }
+    )
+}
+
+/// [`format_listing`] with the account problems already worked out, so the
+/// layout can be tested on its own.
+fn listing_with_problems(
+    accounts_file: &str,
+    store: &AccountsFile,
+    now: i64,
+    folder_exists: &dyn Fn(&str) -> bool,
+    problems: &BTreeMap<usize, String>,
+) -> String {
+    const NO_ACCOUNTS: &str =
+        "  No accounts yet. Make one:\n\n    npm run server -- --vault <folder> --add-account you@example.com\n\n";
+    if store.accounts.is_empty() {
+        // A file whose every account is `null` still says what was left out
+        // (§12 fix 4); Node returned before the warning.
+        return if store.unreadable > 0 {
+            format!("\n{}{NO_ACCOUNTS}", left_out_warning(store.unreadable))
+        } else {
+            format!("\n{NO_ACCOUNTS}")
+        };
+    }
+
+    let mut out = format!("\n  Accounts in {accounts_file}\n\n");
+    if store.unreadable > 0 {
+        out.push_str(&left_out_warning(store.unreadable));
+    }
+    for (index, account) in store.accounts.iter().enumerate() {
+        // Through `plainText` even though what is written now is clean: the
+        // file can be older than that rule, or edited by hand.
+        out.push_str(&format!(
+            "    {}\n      notes  {}\n",
+            plain_text(&js_string_or_empty(account.get("email"))),
+            plain_text(&js_string_or_empty(account.get("vault"))),
+        ));
+        // Looked at, not just printed: this is where a mistyped folder or an
+        // unmounted drive is caught. A vault that is not a string cannot be
+        // stat'ed, which Node reports as not there.
+        let there = matches!(account.get("vault"), Some(Value::String(folder)) if folder_exists(folder));
+        if !there {
+            out.push_str("             not there — moved, renamed, unmounted, or mistyped in --add-account\n");
+        }
+        if let Some(problem) = problems.get(&index).filter(|problem| !problem.is_empty()) {
+            out.push_str(&format!("      ** {problem}\n"));
+        }
+        let mut devices: Vec<&Record> = store
+            .sessions
+            .iter()
+            .filter(|session| {
+                strictly_equal(session.get("accountId"), account.get("id"))
+                    && session.get("expiresAt").map(to_number).unwrap_or(f64::NAN) > now as f64
+            })
+            .collect();
+        if devices.is_empty() {
+            out.push_str("      no device signed in\n");
+        }
+        // Stable, as JavaScript's sort is; every key is finite, so the order is total.
+        devices.sort_by(|a, b| signed_in_at(a).total_cmp(&signed_in_at(b)));
+        for device in devices {
+            out.push_str(&format!(
+                "      signed in  {} — {}\n",
+                plain_text(&js_string_or_empty(device.get("device"))),
+                signed_in_on(device)
+            ));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `plainText` (AC:402-405): U+0000-U+001F and U+007F-U+009F removed. The same
+/// rule as `accounts::plain_text`, kept here so the listing can be tested on
+/// its own; a file edited by hand must not be able to move the cursor or clear
+/// the screen of whoever lists it.
+fn plain_text(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')).collect()
+}
+
+/// JavaScript's `===` between two fields of parsed records. Two missing fields
+/// are equal (`undefined === undefined`), as are two nulls; objects and arrays
+/// never are, being different objects.
+fn strictly_equal(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(Value::Null), Some(Value::Null)) => true,
+        (Some(Value::Bool(x)), Some(Value::Bool(y))) => x == y,
+        (Some(Value::String(x)), Some(Value::String(y))) => x == y,
+        (Some(Value::Number(x)), Some(Value::Number(y))) => x.as_f64() == y.as_f64(),
+        _ => false,
+    }
+}
+
+/// JavaScript's `ToNumber` of a parsed value, as `expiresAt > now` applies it to
+/// a hand-edited field: a numeric string counts, `true` is 1, `null` is 0, an
+/// array goes through its text, and an object is NaN.
+fn to_number(value: &Value) -> f64 {
+    match value {
+        Value::Null => 0.0,
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        Value::String(s) => super::js_number(s),
+        Value::Array(_) => super::js_number(&js::js_string(value)),
+        Value::Object(_) => f64::NAN,
+    }
+}
+
+/// `createdAt` when it is a number a JavaScript `Date` can hold, else `None`.
+fn created_at(session: &Record) -> Option<f64> {
+    match session.get("createdAt") {
+        Some(Value::Number(n)) => n.as_f64().filter(|ms| ms.abs() <= MAX_DATE_MS),
+        _ => None,
+    }
 }
 
 /// `signedInAt(session)` (IX:1673-1675): `createdAt` if it is a finite number
 /// (and, per §12 fix 3, within `±8.64e15`), else 0.
 pub fn signed_in_at(session: &Record) -> f64 {
-    let _ = session;
-    todo!("cli: cli.md §5.1")
+    created_at(session).unwrap_or(0.0)
 }
 
 /// `signedInOn(session)` (IX:1678-1680): the UTC date `YYYY-MM-DD` of `createdAt`,
 /// or `a date this file does not say`.
 pub fn signed_in_on(session: &Record) -> String {
-    let _ = session;
-    todo!("cli: cli.md §5.1")
+    match created_at(session) {
+        Some(ms) => iso_date_prefix(ms),
+        None => "a date this file does not say".to_string(),
+    }
+}
+
+/// `new Date(ms).toISOString().slice(0, 10)` for `|ms| <= 8.64e15`. The time is
+/// truncated toward zero first, as `Date` does. A year outside 0-9999 is
+/// written with a sign and six digits (`+010000-01-01T…`), so its first ten
+/// characters end at the month, exactly as in Node.
+fn iso_date_prefix(ms: f64) -> String {
+    let time = ms.trunc() as i64;
+    let days = time.div_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    let full = if (0..=9999).contains(&year) {
+        format!("{year:04}-{month:02}-{day:02}")
+    } else {
+        let sign = if year < 0 { '-' } else { '+' };
+        format!("{sign}{:06}-{month:02}-{day:02}", year.unsigned_abs())
+    };
+    full.chars().take(10).collect()
+}
+
+/// Days since 1970-01-01 to a proleptic Gregorian (year, month, day), by
+/// Howard Hinnant's `civil_from_days`.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 } as u32;
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn record(value: Value) -> Record {
+        match value {
+            Value::Object(map) => map,
+            _ => panic!("not an object"),
+        }
+    }
+
+    const NOW: i64 = 1_766_300_000_000;
+    const DAY: i64 = 86_400_000;
+
+    fn account(id: &str, email: &str, vault: &str) -> Record {
+        record(json!({"id": id, "email": email, "vault": vault, "salt": "s", "hash": "h", "createdAt": NOW}))
+    }
+
+    fn session(id: &str, account_id: &str, device: &str, created: Value, expires: Value) -> Record {
+        record(json!({"id": id, "accountId": account_id, "device": device, "createdAt": created, "expiresAt": expires}))
+    }
+
+    fn listing(store: &AccountsFile, problems: &BTreeMap<usize, String>) -> String {
+        listing_with_problems("/home/me/.spacelink/accounts.json", store, NOW, &|folder| folder != "/gone", problems)
+    }
+
+    #[test]
+    fn says_what_to_do_when_there_are_no_accounts() {
+        let empty = listing(&AccountsFile::empty(), &BTreeMap::new());
+        assert_eq!(
+            empty,
+            "\n  No accounts yet. Make one:\n\n    npm run server -- --vault <folder> --add-account you@example.com\n\n"
+        );
+    }
+
+    #[test]
+    fn says_what_was_left_out_even_when_nothing_else_is_there() {
+        let store = AccountsFile { unreadable: 1, ..AccountsFile::empty() };
+        let shown = listing(&store, &BTreeMap::new());
+        assert!(shown.starts_with("\n  ** 1 entry is not an account or a session at all and had to be left out."));
+        assert!(shown.ends_with(
+            "next time it is written.\n\n  No accounts yet. Make one:\n\n    npm run server -- --vault <folder> --add-account you@example.com\n\n"
+        ));
+    }
+
+    #[test]
+    fn lists_accounts_and_their_devices_in_the_documented_layout() {
+        let store = AccountsFile {
+            accounts: vec![account("A", "me@example.com", "/home/me/Notes"), account("B", "typo@example.com", "/gone")],
+            sessions: vec![
+                session("1", "A", "a Mac", json!(NOW - 2 * DAY), json!(NOW + DAY)),
+                session("2", "A", "an iPhone or iPad", json!(NOW - 3 * DAY), json!(NOW + DAY)),
+                session("3", "A", "expired", json!(NOW - 40 * DAY), json!(NOW - 1)),
+                session("4", "C", "someone else's", json!(NOW), json!(NOW + DAY)),
+            ],
+            unreadable: 3,
+            malformed: false,
+        };
+        let mut problems = BTreeMap::new();
+        problems.insert(1, "This account can never be signed in to.".to_string());
+        let shown = listing(&store, &problems);
+        let expected = [
+            "",
+            "  Accounts in /home/me/.spacelink/accounts.json",
+            "",
+            "  ** 3 entries are not an account or a session at all and had to be left out. They will be gone from the file the next time it is written.",
+            "",
+            "    me@example.com",
+            "      notes  /home/me/Notes",
+            "      signed in  an iPhone or iPad — 2025-12-18",
+            "      signed in  a Mac — 2025-12-19",
+            "",
+            "    typo@example.com",
+            "      notes  /gone",
+            "             not there — moved, renamed, unmounted, or mistyped in --add-account",
+            "      ** This account can never be signed in to.",
+            "      no device signed in",
+            "",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(shown, expected);
+        // The split the Node tests use: the email line starts with exactly four
+        // spaces, everything else with more.
+        let parts: Vec<&str> = shown.split("\n    ").filter(|p| !p.starts_with(' ')).collect();
+        assert_eq!(parts.len(), 3);
+        assert!(!shown.contains("expired"));
+        assert!(!shown.contains("someone else"));
+    }
+
+    #[test]
+    fn strips_control_characters_from_what_it_prints() {
+        let store = AccountsFile {
+            accounts: vec![account("A", "me\u{1b}[2J@example.com\u{85}", "/home/me/No\ntes")],
+            sessions: vec![session("1", "A", "a\u{7}Mac\u{9f}", json!(NOW), json!(NOW + 1))],
+            ..AccountsFile::empty()
+        };
+        let shown = listing(&store, &BTreeMap::new());
+        assert!(shown.contains("    me[2J@example.com\n      notes  /home/me/Notes\n"));
+        assert!(shown.contains("      signed in  aMac — "));
+    }
+
+    #[test]
+    fn still_lists_a_hand_edited_file() {
+        let mut odd = session("1", "A", "a Mac", json!("yesterday"), json!(NOW + DAY));
+        odd.remove("device");
+        let store = AccountsFile {
+            accounts: vec![
+                record(json!({"id": "A", "email": 42, "vault": ["x"]})),
+                record(json!({"email": "no-id@example.com", "vault": "/home/me/Notes"})),
+            ],
+            sessions: vec![
+                odd,
+                // A session with no accountId matches an account with no id, as
+                // `undefined === undefined` does in Node.
+                record(json!({"device": "orphan", "createdAt": 9e15, "expiresAt": "99999999999999"})),
+                record(json!({"accountId": "A", "device": "never", "createdAt": NOW, "expiresAt": {}})),
+            ],
+            ..AccountsFile::empty()
+        };
+        let shown = listing(&store, &BTreeMap::new());
+        assert!(shown.contains("    42\n      notes  x\n             not there"));
+        assert!(shown.contains("      signed in   — a date this file does not say\n"));
+        assert!(shown.contains("    no-id@example.com\n      notes  /home/me/Notes\n      signed in  orphan — a date this file does not say\n"));
+        assert!(!shown.contains("never"));
+    }
+
+    #[test]
+    fn sorts_devices_by_when_they_signed_in_keeping_ties_in_file_order() {
+        let store = AccountsFile {
+            accounts: vec![account("A", "me@example.com", "/home/me/Notes")],
+            sessions: vec![
+                session("1", "A", "third", json!(NOW), json!(NOW + 1)),
+                session("2", "A", "first-undated", json!(null), json!(NOW + 1)),
+                session("3", "A", "second-undated", json!("text"), json!(NOW + 1)),
+                session("4", "A", "epoch", json!(0), json!(NOW + 1)),
+            ],
+            ..AccountsFile::empty()
+        };
+        let shown = listing(&store, &BTreeMap::new());
+        let order: Vec<&str> = shown
+            .lines()
+            .filter_map(|l| l.strip_prefix("      signed in  "))
+            .map(|l| l.split(" — ").next().unwrap())
+            .collect();
+        assert_eq!(order, ["first-undated", "second-undated", "epoch", "third"]);
+        assert!(shown.contains("epoch — 1970-01-01"));
+    }
+
+    #[test]
+    fn expiry_is_compared_as_javascript_compares_it() {
+        assert!(to_number(&json!("99999999999999")) > NOW as f64);
+        assert!(to_number(&json!(" 0x10 ")) == 16.0);
+        assert!(to_number(&json!([5])) == 5.0);
+        assert!(to_number(&json!([])) == 0.0);
+        assert!(to_number(&json!(true)) == 1.0);
+        assert!(to_number(&json!(null)) == 0.0);
+        assert!(to_number(&json!({})).is_nan());
+        assert!(to_number(&json!("soon")).is_nan());
+    }
+
+    #[test]
+    fn strict_equality_follows_javascript() {
+        assert!(strictly_equal(None, None));
+        assert!(strictly_equal(Some(&json!(null)), Some(&json!(null))));
+        assert!(!strictly_equal(None, Some(&json!(null))));
+        assert!(strictly_equal(Some(&json!("a")), Some(&json!("a"))));
+        assert!(strictly_equal(Some(&json!(1)), Some(&json!(1.0))));
+        assert!(!strictly_equal(Some(&json!(1)), Some(&json!("1"))));
+        assert!(!strictly_equal(Some(&json!([])), Some(&json!([]))));
+        assert!(!strictly_equal(Some(&json!({})), Some(&json!({}))));
+    }
+
+    #[test]
+    fn dates_are_utc_and_cope_with_any_number_a_date_can_hold() {
+        let at = |created: Value| signed_in_on(&record(json!({ "createdAt": created })));
+        assert_eq!(at(json!(1_766_300_000_000_i64)), "2025-12-21");
+        assert_eq!(at(json!(0)), "1970-01-01");
+        assert_eq!(at(json!(-1)), "1969-12-31");
+        assert_eq!(at(json!(-0.5)), "1970-01-01");
+        assert_eq!(at(json!(951_782_400_000_i64)), "2000-02-29");
+        assert_eq!(at(json!(253_402_300_799_999_i64)), "9999-12-31");
+        assert_eq!(at(json!(253_402_300_800_000_i64)), "+010000-01");
+        assert_eq!(at(json!(-62_167_219_200_001_i64)), "-000001-12");
+        assert_eq!(at(json!(8.64e15)), "+275760-09");
+        assert_eq!(at(json!(-8.64e15)), "-271821-04");
+        // Past what a Date holds, Node threw and lost the whole listing (§12 fix 3).
+        assert_eq!(at(json!(8.64e15 + 1.0)), "a date this file does not say");
+        assert_eq!(at(json!(1e300)), "a date this file does not say");
+        assert_eq!(at(json!("2025-12-21")), "a date this file does not say");
+        assert_eq!(signed_in_on(&Record::new()), "a date this file does not say");
+        assert_eq!(signed_in_at(&record(json!({ "createdAt": 1e300 }))), 0.0);
+        assert_eq!(signed_in_at(&record(json!({ "createdAt": 12.5 }))), 12.5);
+        assert_eq!(signed_in_at(&record(json!({ "createdAt": true }))), 0.0);
+    }
+
+    fn options(args: &[&str]) -> Options {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        super::super::parse_args_in(&args, Path::new("/work")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn no_command_starts_the_server() {
+        let mut prompt = PasswordPrompt::new();
+        for args in [&[][..], &["--add-account", ""], &["--set-password", ""], &["--password", "x"]] {
+            assert_eq!(run_account_command(&options(args), "/x/accounts.json", &mut prompt).await, Ok(None));
+        }
+    }
+
+    #[tokio::test]
+    async fn account_commands_refuse_when_accounts_are_off() {
+        let mut prompt = PasswordPrompt::new();
+        let add = options(&["--vault", "/n", "--add-account", "me@example.com", "--password", "a long password"]);
+        assert_eq!(run_account_command(&add, "", &mut prompt).await, Err(ACCOUNTS_OFF.to_string()));
+        let set = options(&["--set-password", "me@example.com"]);
+        assert_eq!(run_account_command(&set, "", &mut prompt).await, Err(ACCOUNTS_OFF.to_string()));
+        // Listing an accounts file that is off is the empty listing, as in Node.
+        let listed = run_account_command(&options(&["--list-accounts"]), "", &mut prompt).await.unwrap().unwrap();
+        assert!(listed.contains("No accounts yet"));
+    }
+
+    #[tokio::test]
+    async fn add_account_needs_a_folder_that_is_a_folder() {
+        let mut prompt = PasswordPrompt::new();
+        let homeless = options(&["--add-account", "me@example.com", "--password", "a long password"]);
+        assert_eq!(
+            run_account_command(&homeless, "/x/accounts.json", &mut prompt).await,
+            Err("--add-account needs --vault, so the account has a folder of notes.".to_string())
+        );
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("not-a-folder.txt");
+        std::fs::write(&file, "a file").unwrap();
+        let file_text = path_text(&file);
+        let shaped = options(&["--vault", &file_text, "--add-account", "me@example.com", "--password", "pw"]);
+        let accounts = scratch.path().join("accounts.json");
+        assert_eq!(
+            run_account_command(&shaped, &path_text(&accounts), &mut prompt).await,
+            Err(format!("{file_text} is not a folder, so it cannot hold an account's notes."))
+        );
+        assert!(!accounts.exists());
+    }
+
+    #[tokio::test]
+    async fn list_comes_before_add_and_set() {
+        let mut prompt = PasswordPrompt::new();
+        let both = options(&["--add-account", "me@example.com", "--set-password", "x@example.com", "--list-accounts"]);
+        let shown = run_account_command(&both, "", &mut prompt).await.unwrap().unwrap();
+        assert!(shown.contains("No accounts yet"));
+    }
 }

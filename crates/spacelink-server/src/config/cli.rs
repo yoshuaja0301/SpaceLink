@@ -1,5 +1,27 @@
 //! `main` (IX:1767-1929): the order things happen in, from parsing to exit.
 
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+
+use super::commands::run_account_command;
+use super::prompt::PasswordPrompt;
+use super::runtime::{
+    BannerInfo, ReadyInfo, banner, local_ipv4_addresses, ready_line, remove_runtime_file, write_runtime_file,
+};
+use super::{ConfigPaths, HELP, Options, blocking, default_dist_dir, load_or_create_token, parse_args, tighten_mode};
+use crate::common::util::path_text;
+use crate::common::{ServerConfig, TlsFiles, WatchMode};
+
+/// What the banner names as the token's file when `--token` was given (IX:1814).
+const TOKEN_FROM_COMMAND_LINE: &str = "(passed on the command line)";
+
+/// How long shutdown waits for `runtime.json` to finish being written before it
+/// removes it, so a server stopped at once does not leave the file behind.
+const RUNTIME_WRITE_WAIT: Duration = Duration::from_millis(500);
+
 /// Runs the program with `args` (after the program name) and returns the exit
 /// code. The sequence is cli.md §6:
 ///
@@ -18,6 +40,311 @@
 ///    error); then remove `runtime.json`, `RunningServer::shutdown()`, exit 0.
 ///    A second signal also exits 0 (quirk 7).
 pub(super) async fn run(args: Vec<String>) -> i32 {
-    let _ = args;
-    todo!("cli: cli.md §6, §10")
+    let options = match parse_args(&args) {
+        Ok(options) => options,
+        Err(message) => {
+            write_err(&format!("{message}\n\n{HELP}"));
+            return 1;
+        }
+    };
+    if options.help {
+        write_out(HELP);
+        return 0;
+    }
+
+    let paths = ConfigPaths::detect();
+    let accounts_file = options.accounts.clone().unwrap_or_else(|| path_text(&paths.accounts_file));
+    // Before anything reads it, whatever this run turns out to be: a file
+    // restored from a backup or unpacked without its modes stayed readable by
+    // every account on the machine until somebody signed in, and a server
+    // nobody signs in to never writes it at all.
+    if !accounts_file.is_empty() {
+        let file = PathBuf::from(&accounts_file);
+        let _ = blocking(move || tighten_mode(&file)).await;
+    }
+
+    let mut prompt = PasswordPrompt::new();
+    match run_account_command(&options, &accounts_file, &mut prompt).await {
+        Ok(Some(text)) => {
+            write_out(&text);
+            return 0;
+        }
+        Ok(None) => {}
+        Err(message) => {
+            write_err(&format!("\n  {message}\n\n"));
+            return 1;
+        }
+    }
+
+    // Read once before anything listens, so a path that cannot be read is said
+    // here, to the person who typed it, rather than to every device as a
+    // refused sign-in. A file that is simply not there is a server with no
+    // accounts, which is how most of them run.
+    if !accounts_file.is_empty() {
+        let file = PathBuf::from(&accounts_file);
+        if let Err(error) = blocking(move || crate::accounts::load_accounts(&file)).await {
+            write_err(&format!("\n  {}\n\n", error.message));
+            return 1;
+        }
+    }
+
+    let (token, token_file, token_created) = match &options.token {
+        Some(token) => (token.clone(), TOKEN_FROM_COMMAND_LINE.to_string(), false),
+        None => {
+            let for_token = paths.clone();
+            match blocking(move || load_or_create_token(&for_token)).await {
+                Ok(stored) => (stored.token, path_text(&stored.file), stored.created),
+                Err(error) => {
+                    return unhandled(&format!(
+                        "could not save a new token in {} ({error})",
+                        path_text(&paths.config_file)
+                    ));
+                }
+            }
+        }
+    };
+
+    // The signals and the leash are in place before the server starts, so a
+    // stop that arrives while it starts is not lost: it is acted on as soon as
+    // the server is up, which is what Node's handlers, installed as `listen`
+    // is called, amount to.
+    let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<()>();
+    watch_signals(&stop_tx);
+    if options.print_ready {
+        hold_the_leash(stop_tx.clone());
+    }
+
+    let server = match crate::start(server_config(&options, &accounts_file, &token)).await {
+        Ok(server) => server,
+        Err(error) => return unhandled(&error.message),
+    };
+    let port = server.local_addr().port();
+    let scheme = scheme_of(&options);
+    let vault = path_text(&options.vault);
+
+    let mut runtime_write = None;
+    if options.print_ready {
+        let info = ReadyInfo::new(scheme, port, &token, &vault);
+        // One write, flushed at once, before anything else on stdout: a launcher
+        // reads the first whole line that starts with `{`.
+        write_out(&ready_line(&info));
+        let file = paths.runtime_file.clone();
+        let pid = std::process::id();
+        // Discovery is a convenience; a server that cannot write it still runs.
+        runtime_write = Some(tokio::task::spawn_blocking(move || {
+            let _ = write_runtime_file(&file, &info, pid);
+        }));
+    }
+
+    let listens_everywhere = options.host == "0.0.0.0" || options.host == "::";
+    write_out(&banner(&BannerInfo {
+        scheme: scheme.to_string(),
+        host: options.host.clone(),
+        port,
+        vault,
+        token,
+        token_file,
+        token_created,
+        addresses: if listens_everywhere { local_ipv4_addresses() } else { Vec::new() },
+    }));
+
+    // `stop_tx` is still held here, so the channel never closes on its own:
+    // this waits for a real stop, and so does the second wait below.
+    let _ = stop_rx.recv().await;
+
+    if options.print_ready {
+        if let Some(write) = runtime_write {
+            let _ = tokio::time::timeout(RUNTIME_WRITE_WAIT, write).await;
+        }
+        remove_runtime_file(&paths.runtime_file, std::process::id());
+    }
+    // A second signal while the server winds down exits at once, still with 0,
+    // as Node's second `close` does (quirk 7).
+    tokio::select! {
+        _ = server.shutdown() => {}
+        _ = stop_rx.recv() => {}
+    }
+    drop(stop_tx);
+    0
+}
+
+/// The configuration `crate::start` gets from the flags.
+fn server_config(options: &Options, accounts_file: &str, token: &str) -> ServerConfig {
+    ServerConfig {
+        vault: options.vault.clone(),
+        token: token.to_string(),
+        accounts_file: if accounts_file.is_empty() { None } else { Some(PathBuf::from(accounts_file)) },
+        dist_dir: options.dist.clone().unwrap_or_else(default_dist_dir),
+        host: options.host.clone(),
+        port: options.port,
+        tls: tls_files(options),
+        watch_mode: WatchMode::platform_default(),
+    }
+}
+
+/// HTTPS only when both files are named and neither is empty: Node tests
+/// `options.tlsCert && options.tlsKey`, so `--tls-cert "" --tls-key ""` passes
+/// the pair check and serves plain HTTP.
+fn tls_files(options: &Options) -> Option<TlsFiles> {
+    match (&options.tls_cert, &options.tls_key) {
+        (Some(cert), Some(key)) if !is_empty(cert) && !is_empty(key) => {
+            Some(TlsFiles { cert: cert.clone(), key: key.clone() })
+        }
+        _ => None,
+    }
+}
+
+/// The scheme the ready line, `runtime.json` and the banner name. Node decides
+/// it from `--tls-cert` alone, separately from whether it serves HTTPS, and the
+/// port keeps that so a launcher sees the same line from either build.
+fn scheme_of(options: &Options) -> &'static str {
+    match &options.tls_cert {
+        Some(cert) if !is_empty(cert) => "https",
+        _ => "http",
+    }
+}
+
+fn is_empty(path: &Path) -> bool {
+    path.as_os_str().is_empty()
+}
+
+/// An error Node would leave unhandled (a stack trace and exit 1): one line on
+/// stderr instead, and the same exit code (cli.md §10.3).
+fn unhandled(message: &str) -> i32 {
+    let ending = if message.ends_with('.') { "" } else { "." };
+    write_err(&format!("SpaceLink: {message}{ending}\n"));
+    1
+}
+
+/// SIGINT and SIGTERM on Unix; Ctrl-C, Ctrl-Break, closing the console window
+/// and the system shutting down on Windows, which has no SIGTERM. Each one
+/// sends a stop. A signal that cannot be watched is left at its default.
+fn watch_signals(stop: &mpsc::UnboundedSender<()>) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        for kind in [SignalKind::interrupt(), SignalKind::terminate()] {
+            if let Ok(mut stream) = signal(kind) {
+                let stop = stop.clone();
+                tokio::spawn(async move {
+                    while stream.recv().await.is_some() {
+                        if stop.send(()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        macro_rules! forward {
+            ($make:path) => {
+                if let Ok(mut stream) = $make() {
+                    let stop = stop.clone();
+                    tokio::spawn(async move {
+                        while stream.recv().await.is_some() {
+                            if stop.send(()).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            };
+        }
+        forward!(windows::ctrl_c);
+        forward!(windows::ctrl_break);
+        forward!(windows::ctrl_close);
+        forward!(windows::ctrl_shutdown);
+    }
+}
+
+/// The stdin leash (cli.md §10.2): a server launched by another program, which
+/// `--print-ready` says it was, stops when that program's end of stdin closes,
+/// so a crashed launcher does not leave it sitting on a port. A plain thread,
+/// not the runtime's blocking pool, so a read that never returns cannot hold
+/// the runtime open at exit. What is read is thrown away. A stdin that is
+/// already closed stops the server almost at once (quirk 4).
+fn hold_the_leash(stop: mpsc::UnboundedSender<()>) {
+    let spawned = std::thread::Builder::new().name("stdin-leash".to_string()).spawn(move || {
+        let mut stdin = io::stdin().lock();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match stdin.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = stop.send(());
+    });
+    // Without a thread there is no leash to hold; the signals still stop it.
+    drop(spawned);
+}
+
+/// Writes to stdout in one go and flushes. A stdout nobody reads any more
+/// (a closed pipe) must not stop the server, so errors are ignored.
+fn write_out(text: &str) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
+
+/// The same for stderr.
+fn write_err(text: &str) {
+    let mut err = io::stderr().lock();
+    let _ = err.write_all(text.as_bytes());
+    let _ = err.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse_args_in;
+
+    fn options(args: &[&str]) -> Options {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        parse_args_in(&args, Path::new("/work")).unwrap()
+    }
+
+    #[test]
+    fn https_needs_both_files_and_neither_empty() {
+        let both = options(&["--tls-cert", "c.pem", "--tls-key", "k.pem"]);
+        assert_eq!(tls_files(&both), Some(TlsFiles { cert: "c.pem".into(), key: "k.pem".into() }));
+        assert_eq!(scheme_of(&both), "https");
+        assert_eq!(tls_files(&options(&[])), None);
+        assert_eq!(scheme_of(&options(&[])), "http");
+        let empty = options(&["--tls-cert", "", "--tls-key", ""]);
+        assert_eq!((tls_files(&empty), scheme_of(&empty)), (None, "http"));
+        // Node's own inconsistency, kept: the scheme follows the certificate alone.
+        let half = options(&["--tls-cert", "c.pem", "--tls-key", ""]);
+        assert_eq!((tls_files(&half), scheme_of(&half)), (None, "https"));
+    }
+
+    #[test]
+    fn the_server_config_follows_the_flags() {
+        let config = server_config(
+            &options(&["--vault", "Notes", "--port", "0", "--host", "::", "--dist", "web/"]),
+            "/home/me/.spacelink/accounts.json",
+            "tok",
+        );
+        assert_eq!(config.vault, PathBuf::from("/work/Notes"));
+        assert_eq!(config.dist_dir, PathBuf::from("/work/web"));
+        assert_eq!(config.accounts_file, Some(PathBuf::from("/home/me/.spacelink/accounts.json")));
+        assert_eq!((config.host.as_str(), config.port, config.token.as_str()), ("::", 0, "tok"));
+        assert_eq!(config.watch_mode, WatchMode::platform_default());
+        // `--accounts ""` turns accounts off.
+        assert_eq!(server_config(&options(&[]), "", "tok").accounts_file, None);
+        // Without --dist the binary picks a folder of its own, absolute.
+        assert!(server_config(&options(&[]), "", "tok").dist_dir.is_absolute());
+    }
+
+    #[tokio::test]
+    async fn help_and_parse_errors_exit_without_starting_anything() {
+        assert_eq!(run(vec!["--help".into()]).await, 0);
+        assert_eq!(run(vec!["--help".into(), "--bogus".into()]).await, 1);
+        assert_eq!(run(vec!["--port".into(), "abc".into()]).await, 1);
+    }
 }
