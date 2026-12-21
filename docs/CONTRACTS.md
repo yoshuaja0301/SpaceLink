@@ -392,6 +392,21 @@ export function createRemoteVault(options: RemoteVaultOptions): Promise<VaultAda
 `kind: 'remote'`. Every write is conditional on the hash the device believed it
 was editing; a refusal becomes a conflict copy rather than an overwrite.
 
+- A hash is learned only from something this device **has seen**: a listing, the
+  bundle, a read, or its own write. An `upsert` on the change stream does not
+  teach it — the store reads the note, which does, unless the note has unsaved
+  edits, and then the stale hash is what turns the next save into a conflict
+  copy instead of an overwrite of the other device's version.
+- After the change stream **drops and comes back**, the adapter lists the vault
+  once and announces the difference as `upsert` / `remove` events, because the
+  server keeps no backlog. Not on the first connection — only after a drop.
+- That catch-up skips a path whose hash moved while the listing was in flight
+  (its own save landing, or a read), so it never announces this device's own
+  change back to it or removes a note it has just written.
+- Attachments are compared listing-to-listing (the server hashes them from size
+  and mtime there, from their bytes elsewhere), and changed attachments are one
+  event, not one each: the store reloads the whole listing for any of them.
+
 Two credentials reach the same API and are not interchangeable in what they
 *mean*: an access token is the server's, a session belongs to one account and
 opens only that account's folder. `signIn` exchanges a password for a session

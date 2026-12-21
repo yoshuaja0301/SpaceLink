@@ -837,6 +837,196 @@ describe('the change stream, when the connection drops', () => {
   })
 })
 
+describe('catching up after the change stream was down', () => {
+  /** A stand-in for `EventSource`: just enough to open, drop and talk. */
+  function fakeStreams(): { open(index: number): void; fail(index: number): void; say(index: number, data: unknown): void; count(): number; restore(): void } {
+    class Fake {
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      constructor() {
+        instances.push(this)
+      }
+      close(): void {}
+    }
+    const instances: Fake[] = []
+    const before = (globalThis as { EventSource?: unknown }).EventSource
+    ;(globalThis as { EventSource?: unknown }).EventSource = Fake
+    return {
+      open: (index) => instances[index]?.onopen?.(),
+      fail: (index) => instances[index]?.onerror?.(),
+      say: (index, data) => instances[index]?.onmessage?.({ data: JSON.stringify(data) }),
+      count: () => instances.length,
+      restore: () => {
+        if (before === undefined) delete (globalThis as { EventSource?: unknown }).EventSource
+        else (globalThis as { EventSource?: unknown }).EventSource = before
+      },
+    }
+  }
+
+  const later = (ms: number) => new Promise((done) => setTimeout(done, ms))
+  async function until(check: () => boolean, ms = 3000): Promise<void> {
+    const deadline = Date.now() + ms
+    while (!check() && Date.now() < deadline) await later(20)
+  }
+
+  /** Watch, connect, drop the stream, let `whileAway` happen, then come back. */
+  async function dropAndReturn(whileAway: (remote: Awaited<ReturnType<typeof connect>>) => Promise<void>, settle = 400) {
+    const streams = fakeStreams()
+    const seen: string[] = []
+    try {
+      const remote = await connect()
+      await remote.list()
+      const stop = remote.watch!((change) => seen.push(`${change.type} ${change.path}`))
+      streams.open(0)
+      streams.fail(0)
+      await whileAway(remote)
+      await until(() => streams.count() > 1, 2500)
+      if (streams.count() < 2) throw new Error('the stream never came back')
+      streams.open(1)
+      await later(settle)
+      return { remote, seen, stop, streams }
+    } catch (error) {
+      streams.restore()
+      throw error
+    }
+  }
+
+  it('announces what changed, appeared and went while it was away', async () => {
+    const { remote, seen, stop, streams } = await dropAndReturn(async () => {
+      await writeFile(join(vault, 'Home.md'), '# Home\n\nedited on another computer\n')
+      await writeFile(join(vault, 'New.md'), '# New\n')
+      await rm(join(vault, 'Ideas/Seed.md'))
+    })
+    try {
+      await until(() => seen.length >= 3)
+      expect(seen.sort()).toEqual(['remove Ideas/Seed.md', 'upsert Home.md', 'upsert New.md'])
+      // Hearing about a change is not having seen it: until the note is read,
+      // a save from this device must still be refused rather than overwrite it.
+      await expect(remote.write('Home.md', '# mine\n')).rejects.toBeInstanceOf(RemoteConflict)
+      expect(await onDisk('Home.md')).toContain('edited on another computer')
+      stop()
+    } finally {
+      streams.restore()
+      await rm(join(vault, 'New.md'), { force: true })
+    }
+  })
+
+  it('says nothing when nothing changed while it was away', async () => {
+    const { seen, stop, streams } = await dropAndReturn(async () => {})
+    try {
+      expect(seen).toEqual([])
+      stop()
+    } finally {
+      streams.restore()
+    }
+  })
+
+  it('does not announce its own save, made while the stream was down, back to itself', async () => {
+    const { seen, stop, streams } = await dropAndReturn(async (remote) => {
+      await remote.write('Home.md', '# saved from this computer\n')
+    })
+    try {
+      expect(seen).toEqual([])
+      stop()
+    } finally {
+      streams.restore()
+    }
+  })
+
+  it('reloads for changed attachments once, not once per attachment', async () => {
+    await writeFile(join(vault, 'one.png'), 'first')
+    await writeFile(join(vault, 'two.png'), 'second')
+    try {
+      const { seen, stop, streams } = await dropAndReturn(async () => {
+        await later(20) // a different mtime, which is what an attachment listing hashes
+        await writeFile(join(vault, 'one.png'), 'first, changed')
+        await writeFile(join(vault, 'two.png'), 'second, changed')
+      })
+      try {
+        await until(() => seen.length >= 1)
+        expect(seen).toHaveLength(1)
+        expect(seen[0]).toMatch(/^upsert (one|two)\.png$/)
+        stop()
+      } finally {
+        streams.restore()
+      }
+    } finally {
+      await rm(join(vault, 'one.png'), { force: true })
+      await rm(join(vault, 'two.png'), { force: true })
+    }
+  })
+
+  it('leaves untouched attachments alone, whatever their hash looks like elsewhere', async () => {
+    await writeFile(join(vault, 'still.png'), 'unchanged')
+    try {
+      const { seen, stop, streams } = await dropAndReturn(async () => {})
+      try {
+        expect(seen).toEqual([])
+        stop()
+      } finally {
+        streams.restore()
+      }
+    } finally {
+      await rm(join(vault, 'still.png'), { force: true })
+    }
+  })
+
+  it('does not list the vault on the first connection, only after a drop', async () => {
+    const streams = fakeStreams()
+    const seen: string[] = []
+    try {
+      const remote = await connect()
+      await remote.list()
+      const stop = remote.watch!((change) => seen.push(String(change.path)))
+      await writeFile(join(vault, 'Home.md'), '# changed before the stream opened\n')
+      streams.open(0)
+      await later(400)
+      expect(seen).toEqual([])
+      stop()
+    } finally {
+      streams.restore()
+    }
+  })
+})
+
+describe('a change heard about while this device has unsaved edits', () => {
+  it('stays a conflict copy, and never writes over the other computer', async () => {
+    const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+      onopen = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror = null
+      constructor() {
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    try {
+      const remote = await connect()
+      await remote.list()
+      remote.watch!(() => {})
+      // The other computer saves Home.md, and the stream says so…
+      const saved = await fetch(`${origin}/api/file?path=Home.md`, {
+        method: 'PUT',
+        headers: { authorization: `Bearer ${TOKEN}`, 'x-spacelink-client': 'other' },
+        body: '# from the other computer\n',
+      })
+      expect(saved.status).toBe(200)
+      const hash = (saved.headers.get('etag') ?? '').replace(/"/g, '')
+      expect(hash).not.toBe('')
+      streams[0]?.onmessage?.({ data: JSON.stringify({ type: 'upsert', path: 'Home.md', hash, origin: 'other' }) })
+      // …while this one still holds an unsaved edit, which the store keeps and
+      // saves. Measured before: the save passed and the other version was gone.
+      await expect(remote.write('Home.md', '# my unsaved edit\n')).rejects.toBeInstanceOf(RemoteConflict)
+      expect(await onDisk('Home.md')).toBe('# from the other computer\n')
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
+      for (const name of await filesInVault()) if (name.includes('(conflict')) await rm(join(vault, name), { force: true })
+    }
+  })
+})
+
 describe('a server that never answers', () => {
   it('is given up on within ten seconds by the probe, the sign-in and the sign-out alike', async () => {
     // An address nothing is listening at does not fail quickly: the fetch

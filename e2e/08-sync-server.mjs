@@ -75,54 +75,64 @@ await new Promise((resolveAccount, rejectAccount) => {
   )
 })
 
-const server = spawn(
-  process.execPath,
-  [
-    join(HERE, '..', 'server', 'index.mjs'),
-    '--vault', vault,
-    '--port', String(process.env.SPACELINK_SYNC_PORT ?? 0),
-    '--token', TOKEN,
-    '--accounts', accountsFile,
-    '--print-ready',
-  ],
-  { stdio: ['pipe', 'pipe', 'pipe'] },
-)
+/**
+ * Start the server and wait for its ready line. A function because one step
+ * stops it and starts it again on the same port, the way a host that rebooted
+ * comes back, to cut every device's change stream for real.
+ */
+async function launch(port) {
+  const server = spawn(
+    process.execPath,
+    [
+      join(HERE, '..', 'server', 'index.mjs'),
+      '--vault', vault,
+      '--port', String(port),
+      '--token', TOKEN,
+      '--accounts', accountsFile,
+      '--print-ready',
+    ],
+    { stdio: ['pipe', 'pipe', 'pipe'] },
+  )
 
-/** The server's first line of stdout: where it ended up, and over what. */
-const ready = await new Promise((resolve, reject) => {
-  const timer = setTimeout(() => reject(new Error('the server never reported itself ready')), 30_000)
-  let buffered = ''
-  server.stdout.setEncoding('utf8')
-  server.stdout.on('data', (chunk) => {
-    buffered += chunk
-    const newline = buffered.indexOf('\n')
-    if (newline < 0) return
-    clearTimeout(timer)
-    try {
-      resolve(JSON.parse(buffered.slice(0, newline)))
-    } catch (error) {
-      reject(new Error(`the ready line was not JSON: ${buffered.slice(0, newline)} (${error.message})`))
-    }
-  })
-  // Kept so a server that dies on startup can say why. `EADDRINUSE` here means
-  // something is already on the port, which is the whole reason for `--port 0`.
-  let complaint = ''
-  server.stderr.setEncoding('utf8')
-  server.stderr.on('data', (chunk) => {
-    complaint += chunk
-    process.stderr.write(chunk)
-  })
+  /** The server's first line of stdout: where it ended up, and over what. */
+  const ready = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the server never reported itself ready')), 30_000)
+    let buffered = ''
+    server.stdout.setEncoding('utf8')
+    server.stdout.on('data', (chunk) => {
+      buffered += chunk
+      const newline = buffered.indexOf('\n')
+      if (newline < 0) return
+      clearTimeout(timer)
+      try {
+        resolve(JSON.parse(buffered.slice(0, newline)))
+      } catch (error) {
+        reject(new Error(`the ready line was not JSON: ${buffered.slice(0, newline)} (${error.message})`))
+      }
+    })
+    // Kept so a server that dies on startup can say why. `EADDRINUSE` here means
+    // something is already on the port, which is the whole reason for `--port 0`.
+    let complaint = ''
+    server.stderr.setEncoding('utf8')
+    server.stderr.on('data', (chunk) => {
+      complaint += chunk
+      process.stderr.write(chunk)
+    })
 
-  server.once('error', reject)
-  server.once('exit', (code) => {
-    clearTimeout(timer)
-    const why = /EADDRINUSE/.test(complaint)
-      ? `something else is already listening on port ${process.env.SPACELINK_SYNC_PORT}. ` +
-        'Leave SPACELINK_SYNC_PORT unset and the server will pick a free one.'
-      : complaint.trim().split('\n').slice(-3).join(' ') || 'it said nothing'
-    reject(new Error(`the server exited with ${code} before reporting ready: ${why}`))
+    server.once('error', reject)
+    server.once('exit', (code) => {
+      clearTimeout(timer)
+      const why = /EADDRINUSE/.test(complaint)
+        ? `something else is already listening on port ${process.env.SPACELINK_SYNC_PORT}. ` +
+          'Leave SPACELINK_SYNC_PORT unset and the server will pick a free one.'
+        : complaint.trim().split('\n').slice(-3).join(' ') || 'it said nothing'
+      reject(new Error(`the server exited with ${code} before reporting ready: ${why}`))
+    })
   })
-})
+  return { server, ready }
+}
+
+let { server, ready } = await launch(process.env.SPACELINK_SYNC_PORT ?? 0)
 
 // Whatever we are about to talk to must be serving the folder we just made.
 if (resolve(ready.vault) !== resolve(vault)) {
@@ -291,6 +301,34 @@ try {
       await waitForText(phone, 'Rewritten on the server by another program.'),
       'the second device kept its cached copy',
     )
+  })
+
+  await step('a device that was away catches up on what changed, without a reload', async () => {
+    // A host that rebooted, a laptop that slept: every change stream goes, and
+    // the server keeps no backlog. Before the catch-up, a device that came
+    // back went on showing the old note until somebody pressed reload.
+    //
+    // The file changes while no server is running at all, so no live event
+    // for it can ever exist: only catching up can bring it to the device.
+    // (Playwright's offline mode was tried first and does not do this — it
+    // leaves an open stream open, and the change simply arrived on it.)
+    const before = await onDisk('Ideas/Seed.md')
+    await openNote(phone, 'Seed')
+    try {
+      const stopped = new Promise((done) => server.once('exit', done))
+      server.kill('SIGTERM')
+      await stopped
+      await writeFile(join(vault, 'Ideas/Seed.md'), '# Seed\n\nChanged while the server was down.\n')
+      ;({ server } = await launch(ready.port))
+      must(
+        await waitForText(phone, 'Changed while the server was down.', 45_000),
+        'the device came back and still shows the old note',
+      )
+      return 'caught up'
+    } finally {
+      // Later steps read this note's earlier text.
+      await writeFile(join(vault, 'Ideas/Seed.md'), before)
+    }
   })
 
   await step('a note deleted on one device disappears from the other', async () => {
@@ -487,9 +525,11 @@ try {
 }
 
 // Two steps provoke a non-2xx on purpose — the conflict a 409, the wrong
-// password a 401 — and a browser logs every one of them. Those are the
-// mechanisms working, not defects; anything else still counts.
-const expectedConflictNoise = /409|Conflict|401|Unauthorized/
+// password a 401 — and a browser logs every one of them. A third stops the
+// server, and every device logs its stream being cut and its refused
+// reconnects until it is back.
+// Those are the mechanisms working, not defects; anything else still counts.
+const expectedConflictNoise = /409|Conflict|401|Unauthorized|ERR_CONNECTION_REFUSED|ERR_INCOMPLETE_CHUNKED_ENCODING/
 const noise = [...problems, ...phoneProblems].filter((entry) => !expectedConflictNoise.test(entry))
 
 process.exitCode = report(noise, 'sync server') > 0 ? 1 : 0

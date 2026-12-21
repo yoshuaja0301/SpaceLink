@@ -446,7 +446,12 @@ decide, and delete the copy. The app tells you when this happens; it does not
 happen silently.
 
 Notes edited on different devices, or the same note edited at different times,
-never produce a conflict — only genuinely simultaneous edits to the same note do.
+never produce a conflict. That includes a device that was asleep or offline: as
+soon as its connection comes back it catches up on everything that changed
+meanwhile, without a reload. A conflict copy appears only when two devices both
+changed the same note before either had seen the other's version — editing at
+the same moment, or editing a note on a device that was offline while somebody
+else changed it.
 
 ---
 
@@ -597,8 +602,10 @@ A file that is simply *not there* is not an error: that is a server with no
 accounts, which is how most of them run.
 
 **Changes are not appearing on the other device.** Each device holds an open
-connection for changes. Phones drop it when the screen is off and reconnect on
-wake, so give it a moment after unlocking. If it persists, reload the page.
+connection for changes. Phones and sleeping laptops drop it and reconnect on
+wake, then catch up on whatever changed while they were away — give it a few
+seconds after unlocking (the retry waits up to 30 seconds after a long outage).
+If it persists, reload the page.
 
 **The app will not load at all.** The server serves the build in `dist/`. Run
 `npm run build` and start it again.

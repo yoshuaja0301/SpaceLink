@@ -342,6 +342,16 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   /** Hash of what this device last saw for each path, for conditional writes. */
   const hashes = new Map<NotePath, string>()
 
+  /**
+   * The listing's hash for each attachment, kept apart from `hashes`.
+   *
+   * The server hashes an attachment from its size and mtime in a listing but
+   * from its bytes everywhere else, so the two never match for the same file.
+   * Catching up after a dropped stream compares listing with listing, or every
+   * attachment would look changed and each would reload the whole vault.
+   */
+  const listed = new Map<NotePath, string>()
+
   const headers = (extra: Record<string, string> = {}): Record<string, string> => ({
     authorization: `Bearer ${token}`,
     'x-spacelink-client': device,
@@ -369,6 +379,69 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   let reconnectDelay = RECONNECT_MIN_MS
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
+  /** A file is gone: nothing is known about it any more. */
+  function forget(path: NotePath): void {
+    hashes.delete(path)
+    listed.delete(path)
+  }
+
+  /** A file moved: what is known about it moves with it. */
+  function carry(from: NotePath, to: NotePath): void {
+    for (const known of [hashes, listed]) {
+      const value = known.get(from)
+      known.delete(from)
+      if (value !== undefined) known.set(to, value)
+    }
+  }
+
+  /** Set when a stream fails, so the next one to open knows to catch up. */
+  let dropped = false
+
+  /**
+   * Bring this device level with the server after the stream was down.
+   *
+   * One listing, compared with what this device last knew, announced as the
+   * changes the stream would have carried. It never learns a note's new hash
+   * itself — that is the store's read, as for a live change — and it skips any
+   * path whose hash moved while the listing was on its way: that is this
+   * device's own save landing, or a read, and the listing may predate it.
+   */
+  async function catchUp(): Promise<void> {
+    const before = new Map(hashes)
+    let files: RemoteFile[]
+    try {
+      const response = await request('/api/files')
+      if (!response.ok) return
+      files = ((await response.json()) as { files: RemoteFile[] }).files
+    } catch {
+      return // still away; the next reconnect tries again
+    }
+    if (listeners.size === 0) return
+
+    const present = new Set<NotePath>()
+    const notes: NotePath[] = []
+    let attachment: NotePath | null = null
+    for (const file of files) {
+      const path = normalizePath(file.path)
+      present.add(path)
+      if (file.isMarkdown) {
+        if (file.hash !== before.get(path) && hashes.get(path) === before.get(path)) notes.push(path)
+      } else if (file.hash !== listed.get(path)) {
+        listed.set(path, file.hash)
+        // One is enough: the store reloads the whole listing for any attachment.
+        attachment ??= path
+      }
+    }
+
+    for (const path of new Set([...before.keys(), ...listed.keys()])) {
+      if (present.has(path) || hashes.get(path) !== before.get(path)) continue
+      forget(path)
+      emit({ type: 'remove', path })
+    }
+    for (const path of notes) emit({ type: 'upsert', path })
+    if (attachment) emit({ type: 'upsert', path: attachment })
+  }
+
   function emit(change: VaultChange): void {
     for (const listener of listeners) listener(change)
   }
@@ -389,6 +462,14 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     stream = new EventSource(`${origin}/api/events?token=${encodeURIComponent(token)}`)
     stream.onopen = () => {
       reconnectDelay = RECONNECT_MIN_MS
+      // Back after a drop: whatever changed while the stream was down was
+      // announced to nobody here, and the server keeps no backlog to replay.
+      // A laptop that slept through another device's edit went on showing the
+      // old note until somebody reloaded the page.
+      if (dropped) {
+        dropped = false
+        void catchUp()
+      }
     }
     stream.onmessage = (event: MessageEvent<string>) => {
       let change: (VaultChange & { origin?: string; hash?: string }) | null = null
@@ -398,21 +479,23 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         return
       }
       if (!change || change.origin === device) return // our own save
-      if (change.type === 'upsert' && change.path && change.hash) hashes.set(change.path, change.hash)
-      if (change.type === 'remove' && change.path) hashes.delete(change.path)
+      // An upsert does NOT teach this device the new hash. Knowing a hash means
+      // "I have seen this version", and nothing has been seen yet: the store
+      // reads the note, which learns the hash, unless the note has unsaved
+      // edits — and then the stale hash is exactly what makes the next save a
+      // conflict copy. Learning it here let that save pass the check and write
+      // over the other device's version without a word.
+      if (change.type === 'remove' && change.path) forget(change.path)
       // A rename done elsewhere: the bytes, and so the hash, travel with the
       // file. Left filed under the old name, the next save of the new one
       // would carry no If-Match and write over whatever that device did next.
-      if (change.type === 'rename' && change.from && change.to) {
-        const moved = hashes.get(change.from)
-        hashes.delete(change.from)
-        if (moved !== undefined) hashes.set(change.to, moved)
-      }
+      if (change.type === 'rename' && change.from && change.to) carry(change.from, change.to)
       emit({ type: change.type, path: change.path, from: change.from, to: change.to })
     }
     stream.onerror = () => {
       stream?.close()
       stream = null
+      dropped = true
       if (listeners.size === 0) return
       // Back off, so a server that is down does not turn into a reconnect storm.
       reconnectTimer = setTimeout(() => {
@@ -437,10 +520,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (!response.ok) throw new Error(`The server could not list the vault (${response.status}).`)
       const body = (await response.json()) as { files: RemoteFile[] }
       hashes.clear()
+      listed.clear()
       return body.files
         .map((file) => {
           const path = normalizePath(file.path)
           hashes.set(path, file.hash)
+          if (!file.isMarkdown) listed.set(path, file.hash)
           return {
             path,
             name: file.isMarkdown ? stemOf(path) : path.slice(path.lastIndexOf('/') + 1),
@@ -590,7 +675,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // What every other adapter says for a file that is not there.
       if (response.status === 404) throw new Error(`File not found: ${target}`)
       if (!response.ok) throw new Error(`Could not delete "${target}" (${response.status}).`)
-      hashes.delete(target)
+      forget(target)
     },
 
     async rename(from: NotePath, to: NotePath): Promise<void> {
@@ -606,9 +691,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         const body = (await response.json().catch(() => ({}))) as { error?: string }
         throw new Error(body.error ?? `Could not rename "${source}" (${response.status}).`)
       }
-      const known = hashes.get(source)
-      hashes.delete(source)
-      if (known !== undefined) hashes.set(target, known)
+      carry(source, target)
     },
 
     async exists(path: NotePath): Promise<boolean> {
