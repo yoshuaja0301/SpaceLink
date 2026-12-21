@@ -179,18 +179,25 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 2010 unit and component tests
+npm test         # vitest — 2069 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs the same two commands on every pull request:
-`npm run build` (which typechecks first) with `npm test`, and the end-to-end
-suites in Chromium. Both on Linux.
+`.github/workflows/ci.yml` runs the same commands on every push and pull
+request, all on Linux:
 
-A third job typechecks the Swift half of the macOS wrapper, and runs **only when
-asked for** from the Actions tab. That is deliberate rather than an oversight:
+- `unit`: `npm run build` (which typechecks first) with `npm test`;
+- `e2e`: the end-to-end suites in Chromium;
+- `rust`: `cargo fmt --check`, `cargo clippy -- -D warnings` and
+  `cargo test --workspace` over the Rust server and the desktop app, a check of
+  each crate on the oldest Rust it claims (`rust-version`: 1.92 for the server,
+  1.94 for the desktop app), then a release build of `spacelink-server` and the
+  black-box server suite run against it.
+
+A fourth job, `macos`, typechecks the Swift half of the macOS wrapper, and runs
+**only when asked for** from the Actions tab. That is deliberate rather than an oversight:
 this repository is private, where GitHub bills a macOS runner at ten times the
 Linux rate, and the rest of the wrapper — the Xcode project, the resources it
 copies, the macOS versions its APIs need — is already checked by the unit suite
@@ -199,14 +206,20 @@ on Linux.
 `build/ci.test.mjs` checks the workflow against the project it is meant to
 check: that every `npm run` in it names a script that still exists, that the
 build comes before the suites that refuse a stale `dist/`, that it installs from
-the lockfile, that it asks for no write permission, and that the expensive job
-is still gated. A workflow is the one file nothing runs locally, so it is also
-the one that rots without anybody noticing.
+the lockfile, that it asks for no write permission, that the `rust` job runs the
+black-box suite against the program it just built, and that the expensive job
+is still gated. Installers come from a separate workflow,
+`.github/workflows/desktop.yml`, which runs only when started from the Actions
+tab or when a `v*` tag is pushed; `build/desktop-workflow.test.mjs` checks it the
+same way ([src-tauri/README.md](src-tauri/README.md) has the details). A
+workflow is the one file nothing runs locally, so it is also the one that rots
+without anybody noticing.
 
 ### End-to-end tests
 
 `npm run e2e` starts the preview server, opens a real browser and walks 159 real
-user flows — 127 of them in Chromium alone, the rest in the other two engines.
+user flows — 127 of them in desktop Chromium, 16 on two phone-sized screens
+(Pixel 7 in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
 palette, open the graph, rename a note and watch the links follow it, delete,

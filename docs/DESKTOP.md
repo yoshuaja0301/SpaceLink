@@ -23,10 +23,15 @@ a cloud service, and nothing leaves your network unless you add Tailscale, below
 
 ## Installing it
 
-The installers are built by the desktop workflow in GitHub Actions, or by you
-from source ([Building it yourself](#building-it-yourself)). They are not
-signed with a paid certificate yet, so each system asks you once whether you
-trust the download. That is expected; here is what to click.
+The installers are built by the *Desktop installers* workflow in GitHub
+Actions (`.github/workflows/desktop.yml`), or by you from source
+([Building it yourself](#building-it-yourself)). Start the workflow from the
+repository's Actions tab with **Run workflow** and download the installers from
+the finished run's artifacts; a pushed `v*` tag builds the same installers into
+a draft release.
+
+They are not signed with a paid certificate yet, so each system asks you once
+whether you trust the download. That is expected; here is what to click.
 
 ### Windows
 
@@ -276,9 +281,15 @@ same note edited at different times.
 
 A PC that loses the network — asleep, on a train, Wi-Fi down — catches up by
 itself when it is back: everything that changed meanwhile arrives without a
-reload. A save it tries while it cannot reach the sharing PC fails with a
-message, and the note stays marked **Unsaved changes** in the status bar with
-your text still in the editor. Once it is back on the network, press `Ctrl+S`
+reload. That includes a connection that dies without anything saying so (a
+laptop lid closed, Wi-Fi moving to another access point, a router forgetting
+the connection): the sharing PC sends a heartbeat every 25 seconds, and a PC
+that has heard nothing for about a minute reconnects and catches up. When the
+window is shown again or the network returns, it checks at once.
+
+A save it tries while it cannot reach the sharing PC fails with a message, and
+the note stays marked **Unsaved changes** in the status bar with your text
+still in the editor. Once it is back on the network, press `Ctrl+S`
 (`Cmd+S`) to save it. Do not close or reload SpaceLink while a note says
 *Unsaved changes*.
 
