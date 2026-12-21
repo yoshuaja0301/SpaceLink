@@ -494,8 +494,9 @@ attachments (remoteVault.ts:959).
 
 ### 6.12 `GET /api/events` (IX:966-1029). Auth by `?token=` or bearer.
 
-Head, then `: connected\n\n`, then `data: <json>\n\n` per event and `: ping\n\n` every 25 s;
-the credential is re-checked every 5 s. The full wire format and lifecycle are in feed.md §5.
+Head, then `: connected\n\n` and the heartbeat `event: ping\ndata: {}\n\n` at once, then
+`data: <json>\n\n` per event and the heartbeat again every 25 s; the credential is re-checked
+every 5 s. The full wire format and lifecycle are in feed.md §5.
 Head:
 
 ```
@@ -637,7 +638,7 @@ Query parameters read: `path` (file routes) and `token` (`/api/events` only).
 | `LOGIN_BODY_BYTES` | 4 096 | IX:72 |
 | `ECHO_WINDOW_MS` | 4 000 | IX:75 |
 | `REVOCATION_CHECK_MS` | 5 000 | IX:84 |
-| SSE keep-alive | 25 000 ms | IX:977 |
+| `SSE_PING_MS` (heartbeat) | 25 000 ms | IX:102 |
 | `WATCH_RETRY_MS` (also the folder look) | 5 000 | IX:96 |
 | CORS max-age | 600 s | IX:739 |
 | static immutable max-age | 31 536 000 s | IX:1541 |

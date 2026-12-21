@@ -40,7 +40,8 @@ pub use server::{Serving, bind, load_tls, serve};
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// The limit for a sign-in body (http.md §2.4).
 pub const LOGIN_BODY_BYTES: usize = 4 * 1024;
-/// A `: ping` comment on every open change stream this often (feed.md §5.2).
+/// An `event: ping` heartbeat on every open change stream this often, and once
+/// as it opens (feed.md §5.2).
 pub const SSE_PING_MS: u64 = 25_000;
 /// How often an open change stream's credential is checked again (feed.md §5.4).
 pub const REVOCATION_CHECK_MS: u64 = 5_000;

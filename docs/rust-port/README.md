@@ -115,7 +115,9 @@ honour (cli.md has the details):
 - `runCli` runs one command with stdin ignored (EOF at once) or piped, and collects the
   exit code, stdout and stderr. The CLI tests compare messages and exit codes.
 - `openStream` reads `/api/events?token=…`, splits on `\n\n`, trims each chunk, and keeps
-  chunks starting with `data: `.
+  chunks starting with `data: `. The heartbeat's chunk starts with `event: ping`, so it never
+  lands among the events; its exact bytes and its cadence are pinned by the tests under
+  "the change stream beats".
 - Tests that need the server's insides (monkey-patched store methods, `watcher.emit`,
   `parseArgs`, `takeKeys`, the raw-mode prompt) are marked in-process only and skipped
   when the harness is pointed at a program (`EXTERNAL`). The Rust crate needs its own unit

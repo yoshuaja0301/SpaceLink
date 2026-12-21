@@ -464,7 +464,8 @@ These belong to the server spec, but they come from the library research done he
     change stream").
 - **SSE headers:** Node writes `content-type: text/event-stream; charset=utf-8`,
   `cache-control: no-store`, `connection: keep-alive`, `x-accel-buffering: no`, then the
-  `: connected\n\n` comment, then `: ping\n\n` every 25 000 ms (server/index.mjs:967-977).
+  `: connected\n\n` comment, then the heartbeat `event: ping\ndata: {}\n\n` at once and every
+  25 000 ms (`SSE_PING_MS`; feed.md §5.2).
   **Port risk:** if the Rust listener ever speaks HTTP/2 (axum `serve` can, or TLS with
   ALPN h2), the `connection` header is illegal there (RFC 9113 §8.2.2); whether hyper
   rejects or strips it is unverified.

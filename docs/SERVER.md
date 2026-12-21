@@ -662,6 +662,17 @@ wake, then catch up on whatever changed while they were away — give it a few
 seconds after unlocking (the retry waits up to 30 seconds after a long outage).
 If it persists, reload the page.
 
+A connection can also die without either end being told: a laptop that slept,
+Wi-Fi that roamed to another access point, a router or NAT that forgot the
+connection, a Tailscale path that changed. Nothing reports an error, so the
+server sends a heartbeat on every stream — as it opens and every 25 seconds —
+and the app treats a stream it has not heard from for 62.5 seconds (two and a
+half beats) as dead: it closes it, reconnects, and catches up. When the page is
+shown again or the network comes back, a stream already past that is replaced
+at once, and a reconnect waiting out its back-off goes straight away. An older
+server without the heartbeat is left alone: its streams behave as they always
+did.
+
 **The app will not load at all.** The server serves the build in `dist/`. Run
 `npm run build` and start it again.
 
@@ -733,7 +744,7 @@ which vault the request reaches.
 | `PUT /api/file?path=…` | write it. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices |
 | `DELETE /api/file?path=…` | remove it. `If-Match: "<hash>"` makes it conditional exactly as for `PUT`: a file that no longer has that hash is left alone and the answer is `409` with the current hash. Without the header (or with `If-Match: *`) it removes whatever is there |
 | `POST /api/rename` | `{ from, to }` |
-| `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request |
+| `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request. The stream opens with the comment `: connected`, then carries one `data: <json>` message per change and a heartbeat, `event: ping` / `data: {}`, as it opens and every 25 seconds — a named event, so a client listening with `onmessage` never sees it, while one listening for `ping` can tell a quiet stream from a dead one (see "Changes are not appearing on the other device" above) |
 
 Writes are atomic: the file is written beside the target and moved into place, so
 an interrupted save leaves the previous version whole rather than a truncated

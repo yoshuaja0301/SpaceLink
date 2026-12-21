@@ -179,8 +179,8 @@ Calls only go downward:
   channel. The task runs `announce_change(rel)` strictly in order. That calls
   `store.resolve_on_disk`, reads the file, consults the echo filter, and broadcasts.
 - **A change stream**: `http::events` calls `context.subscribe()` and writes
-  `: connected`. Then it writes `data: <json>` for each `Subscription::next()`, and
-  `: ping` every 25 s. Every 5 s it calls `identify(credential)` again. The stream ends
+  `: connected` and the heartbeat `event: ping` / `data: {}`. Then it writes
+  `data: <json>` for each `Subscription::next()`, and the heartbeat every 25 s. Every 5 s it calls `identify(credential)` again. The stream ends
   cleanly when the subscription ends, when the check fails, or when `state.shutdown`
   fires.
 - **Shutdown**:

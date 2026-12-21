@@ -41,6 +41,27 @@ const RECONNECT_MIN_MS = 1000
 const RECONNECT_MAX_MS = 30_000
 
 /**
+ * How often the server says a change stream is still there: an `event: ping`
+ * as the stream opens and every 25 s after (server/index.mjs, SSE_PING_MS).
+ */
+export const HEARTBEAT_MS = 25_000
+
+/**
+ * How long a stream may go without a word — an event or a heartbeat — before
+ * it is taken for dead, closed and opened again.
+ *
+ * A connection can die without a goodbye: a laptop sleeps, Wi-Fi roams, a NAT
+ * forgets the mapping, a Tailscale path changes. Nothing reaches the browser,
+ * `EventSource` never reports an error, and the device simply stops hearing
+ * every other device's edits until something else reconnects it. With five
+ * PCs and laptops among them that is the ordinary case, not the odd one.
+ *
+ * Two and a half beats: one late heartbeat, or two, is a slow network rather
+ * than a dead one, and a stream is not torn down for it.
+ */
+export const STALE_AFTER_MS = HEARTBEAT_MS * 2.5
+
+/**
  * How long a pairing call — the probe, signing in, signing out — waits for a
  * server before giving up on it.
  *
@@ -510,6 +531,20 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   let refusedForGood = false
 
   /**
+   * Set once this server has been heard beating, on any stream. Only then is
+   * silence a sign of death: an older server sends no named heartbeat, and a
+   * quiet stream from it is not dead, only quiet. Against such a server the
+   * watchdog never arms, and the stream behaves exactly as it always did.
+   * Kept for the adapter's life: the server beats as soon as a stream opens,
+   * and a stream that comes back after a drop is watched from its first moment.
+   */
+  let heartbeats = false
+  /** When the open stream last said anything, by the wall clock (see `stale`). */
+  let lastHeard = 0
+  /** Fires when the open stream has been silent for `STALE_AFTER_MS`. */
+  let watchdog: ReturnType<typeof setTimeout> | null = null
+
+  /**
    * Bring this device level with the server: after the stream was down, and
    * when it first opens after a listing.
    *
@@ -619,11 +654,95 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (refusedForGood) return
     refusedForGood = true
     stopCatchingUp()
+    stopWatching()
     if (reconnectTimer !== null) clearTimeout(reconnectTimer)
     reconnectTimer = null
     stream?.close()
     stream = null
     emit({ type: 'refused', message })
+  }
+
+  /* ---- the watchdog ----------------------------------------------- */
+
+  function stopWatchdog(): void {
+    if (watchdog !== null) clearTimeout(watchdog)
+    watchdog = null
+  }
+
+  /**
+   * Whether the open stream has been silent too long to be alive.
+   *
+   * By the wall clock, not by a timer alone: a timer does not run while the
+   * machine sleeps — on some systems the clock it counts on stops too — so a
+   * laptop opened after an hour can find its watchdog still waiting out the
+   * thirty seconds it had left. `Date.now()` has moved on regardless.
+   */
+  function stale(): boolean {
+    return heartbeats && stream !== null && Date.now() - lastHeard >= STALE_AFTER_MS
+  }
+
+  /** (Re)arm the watchdog for whatever is left of the open stream's allowance. */
+  function armWatchdog(): void {
+    stopWatchdog()
+    if (!heartbeats || stream === null || refusedForGood) return
+    const opened = stream
+    const left = Math.max(0, lastHeard + STALE_AFTER_MS - Date.now())
+    watchdog = setTimeout(() => {
+      watchdog = null
+      if (stream !== opened) return
+      if (stale()) lose(opened)
+      else armWatchdog()
+    }, left)
+  }
+
+  /** `opened` said something — an event, a heartbeat, or opening at all. */
+  function heard(opened: EventSource): void {
+    if (stream !== opened) return
+    lastHeard = Date.now()
+    armWatchdog()
+  }
+
+  /**
+   * The page is back — shown again, or the network returned — which is
+   * exactly when a stream is most likely to have died unnoticed: the machine
+   * slept, or changed networks, while nothing was looking.
+   *
+   * A stale stream is dropped now rather than when its watchdog gets round to
+   * it. A reconnect waiting out its back-off is brought forward when the
+   * network comes back: the wait was for a network that was not there.
+   */
+  function wake(event: Event): void {
+    if (refusedForGood || listeners.size === 0) return
+    if (event.type === 'visibilitychange' && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return
+    }
+    if (stream !== null) {
+      if (stale()) lose(stream)
+      return
+    }
+    if (event.type === 'online' && reconnectTimer !== null) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+      reconnectDelay = RECONNECT_MIN_MS
+      connect()
+    }
+  }
+
+  let watchingPage = false
+  function watchPage(): void {
+    if (watchingPage) return
+    watchingPage = true
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', wake)
+    if (typeof window !== 'undefined') window.addEventListener('online', wake)
+  }
+
+  /** Everything the stream keeps running for its own sake, stopped. */
+  function stopWatching(): void {
+    stopWatchdog()
+    if (!watchingPage) return
+    watchingPage = false
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wake)
+    if (typeof window !== 'undefined') window.removeEventListener('online', wake)
   }
 
   /** One cheap request after a stream fails, to tell a refusal from an outage. */
@@ -662,7 +781,18 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // server treats both places the same.
     const opened = new EventSource(`${origin}/api/events?token=${encodeURIComponent(token)}`)
     stream = opened
+    watchPage()
+    // Watched from the start, once the server is known to beat: a connection
+    // that hangs before it opens is as dead as one that dies after.
+    heard(opened)
+    // The heartbeat. A named event, so `onmessage` never sees it — and nor
+    // does an older client, which listens with nothing else.
+    opened.addEventListener('ping', () => {
+      heartbeats = true
+      heard(opened)
+    })
     opened.onopen = () => {
+      heard(opened)
       reconnectDelay = RECONNECT_MIN_MS
       // Whatever changed while there was no stream — down after a drop, or not
       // yet open after the vault was listed — was announced to nobody here,
@@ -672,6 +802,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (baseline || dropped) startCatchUp(opened)
     }
     opened.onmessage = (event: MessageEvent<string>) => {
+      heard(opened)
       let change: (VaultChange & { origin?: string; hash?: string }) | null = null
       try {
         change = JSON.parse(event.data)
@@ -706,22 +837,32 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (change.type === 'rename' && from && to) carry(from, to)
       emit({ type: change.type, path, from, to })
     }
-    opened.onerror = () => {
-      stream?.close()
-      stream = null
-      dropped = true
-      stopCatchingUp()
-      if (listeners.size === 0) return
-      // Back off, so a server that is down does not turn into a reconnect storm.
-      reconnectTimer = setTimeout(() => {
-        // Cleared before connecting, not after: it is what marks "on the way
-        // back", and connect() refuses to run while it is set.
-        reconnectTimer = null
-        connect()
-      }, reconnectDelay)
-      reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS)
-      void checkCredential()
-    }
+    opened.onerror = () => lose(opened)
+  }
+
+  /**
+   * `opened` is gone — it said so, or the watchdog decided it had died
+   * without saying. Close it and come back the one way there is: after the
+   * back-off, through `connect`, whose `onopen` then catches up on whatever
+   * was announced while nobody here was listening.
+   */
+  function lose(opened: EventSource): void {
+    if (stream !== opened) return
+    opened.close()
+    stream = null
+    dropped = true
+    stopCatchingUp()
+    stopWatchdog()
+    if (listeners.size === 0) return
+    // Back off, so a server that is down does not turn into a reconnect storm.
+    reconnectTimer = setTimeout(() => {
+      // Cleared before connecting, not after: it is what marks "on the way
+      // back", and connect() refuses to run while it is set.
+      reconnectTimer = null
+      connect()
+    }, reconnectDelay)
+    reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS)
+    void checkCredential()
   }
 
   /**
@@ -1015,6 +1156,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           if (reconnectTimer !== null) clearTimeout(reconnectTimer)
           reconnectTimer = null
           stopCatchingUp()
+          stopWatching()
           stream?.close()
           stream = null
         }

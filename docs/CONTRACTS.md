@@ -392,6 +392,9 @@ export class RemoteConflict extends Error { readonly conflictPath: NotePath }
 /** A delete refused because the note changed elsewhere since this device saw it. */
 export class RemoteDeleteConflict extends Error { readonly path: NotePath }
 export function createRemoteVault(options: RemoteVaultOptions): Promise<VaultAdapter>
+/** The server's heartbeat interval, and the silence after which a stream is taken for dead. */
+export const HEARTBEAT_MS = 25_000
+export const STALE_AFTER_MS = HEARTBEAT_MS * 2.5
 ```
 `kind: 'remote'`. Every write is conditional on the hash the device believed it
 was editing; a refusal becomes a conflict copy rather than an overwrite.
@@ -437,6 +440,17 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
 - Attachments are compared listing-to-listing (the server hashes them from size
   and mtime there, from their bytes elsewhere), and each changed attachment is
   announced as an `upsert` or `remove` of its own path.
+- A stream that has gone silent is treated as failed. The server sends a named
+  `ping` event as a stream opens and every `HEARTBEAT_MS` (25 s); once one has
+  been heard, any stream that says nothing — no event, no heartbeat — for
+  `STALE_AFTER_MS` (62.5 s, two and a half beats) is closed and reconnected
+  through the same path as a failure, so the reopened stream catches up. It is
+  judged by the wall clock, since timers stop while a machine sleeps: when the
+  page becomes visible or the browser goes `online`, a stream past the limit is
+  dropped at once, and `online` also brings forward a reconnect waiting out its
+  back-off. A server that never sends the heartbeat (an older build) never arms
+  the watchdog. No timer or page listener outlives the last watcher, or a
+  refusal.
 - When a stream fails, the adapter checks its credential once
   (`GET /api/auth/me`). On a `401` it stops reconnecting and emits
   `{ type: 'refused', message }`; the store shows it as an error toast, worded as
