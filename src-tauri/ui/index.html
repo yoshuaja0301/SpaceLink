@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>SpaceLink settings</title>
+    <link rel="stylesheet" href="settings.css" />
+    <script src="settings.js" defer></script>
+  </head>
+  <body>
+    <main id="app" aria-live="polite">
+      <header>
+        <img src="icon.png" alt="" width="40" height="40" />
+        <div>
+          <h1 id="heading">SpaceLink settings</h1>
+          <p id="intro" class="muted"></p>
+        </div>
+      </header>
+
+      <p id="notice" class="banner warning" role="alert" hidden></p>
+      <p id="error" class="banner error" role="alert" hidden></p>
+
+      <section aria-labelledby="folder-heading">
+        <h2 id="folder-heading">Notes folder</h2>
+        <p class="muted" id="folder-help">Your notes are plain Markdown files in this folder.</p>
+        <div class="row">
+          <code id="folder" class="path"></code>
+          <button type="button" id="choose-folder">Choose…</button>
+        </div>
+      </section>
+
+      <section aria-labelledby="role-heading">
+        <h2 id="role-heading">This PC</h2>
+        <div class="choices" role="radiogroup" aria-labelledby="role-heading">
+          <label class="choice">
+            <input type="radio" name="role" value="host" />
+            <span>
+              <strong>This PC keeps the notes</strong>
+              <span class="muted">The notes live in the folder above. Your other PCs can connect to this one.</span>
+            </span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="role" value="client" />
+            <span>
+              <strong>This PC uses another PC's notes</strong>
+              <span class="muted">Another PC keeps the notes and shares them; this one connects to it.</span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section id="client-help" aria-labelledby="client-heading" hidden>
+        <h2 id="client-heading">Connecting to the PC that keeps the notes</h2>
+        <ol>
+          <li>On the PC that keeps the notes, open SpaceLink settings and turn on <em>Share with other PCs</em>.</li>
+          <li>In this PC's SpaceLink window, click the vault name in the bottom-left corner and choose <em>Connect to a server</em>.</li>
+          <li>Paste the address and the access token shown on the sharing PC.</li>
+        </ol>
+        <p class="muted">SpaceLink remembers the connection, so this is needed only once.</p>
+      </section>
+
+      <section id="share" aria-labelledby="share-heading" hidden>
+        <h2 id="share-heading">Share with other PCs</h2>
+        <div class="row">
+          <label class="switch">
+            <input type="checkbox" id="share-enabled" role="switch" />
+            <span>Share with other PCs</span>
+          </label>
+          <label class="port">
+            <span>Port</span>
+            <input type="number" id="share-port" min="1" max="65535" inputmode="numeric" />
+          </label>
+        </div>
+        <p id="share-status" class="muted"></p>
+        <div id="share-details" hidden>
+          <h3>Addresses other PCs can use</h3>
+          <ul id="addresses" class="addresses"></ul>
+          <p id="no-addresses" class="muted" hidden>This PC has no network address right now. Connect it to a network.</p>
+          <h3>Access token</h3>
+          <div class="row">
+            <code id="token" class="path secret"></code>
+            <button type="button" id="copy-token">Copy</button>
+          </div>
+          <p class="muted">
+            Anyone with this token can read and change your notes. Give it only to your own PCs.
+          </p>
+          <button type="button" id="new-token" class="danger">Make a new token</button>
+        </div>
+        <p class="muted small">
+          On other networks, use Tailscale: both PCs join your tailnet, and the Tailscale address works from anywhere.
+          Never forward this port on your router; that would open your notes to the internet.
+        </p>
+      </section>
+
+      <section id="startup" aria-labelledby="startup-heading" hidden>
+        <h2 id="startup-heading">Starting</h2>
+        <label class="check">
+          <input type="checkbox" id="start-at-login" />
+          <span>Start when I sign in</span>
+        </label>
+        <p id="tray-help" class="muted small"></p>
+      </section>
+
+      <footer>
+        <button type="button" id="finish" class="primary" hidden>Start SpaceLink</button>
+        <button type="button" id="open-main" hidden>Open SpaceLink</button>
+      </footer>
+    </main>
+  </body>
+</html>

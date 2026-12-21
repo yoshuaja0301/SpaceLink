@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The window loads the app from http://127.0.0.1, and other PCs are
+	     reached at plain-http network addresses: App Transport Security must
+	     allow local networking (docs/rust-port/tauri.md §4.3). -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>SpaceLink connects to the PC that shares your notes, and lets your other PCs connect to this one.</string>
+</dict>
+</plist>

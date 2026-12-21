@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SpaceLink",
+  "version": "0.1.0",
+  "identifier": "md.spacelink.desktop",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "beforeDevCommand": { "script": "npm run build", "wait": true },
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage", "nsis", "msi", "dmg", "app"],
+    "category": "Productivity",
+    "shortDescription": "Markdown notes that stay in sync between your PCs",
+    "longDescription": "SpaceLink keeps a folder of Markdown notes on this PC and, if you want, shares it with your other PCs on the same network or over Tailscale.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": { "../dist/": "dist/" },
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller" }
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    },
+    "linux": {
+      "deb": { "depends": [] }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+// The settings window's commands get permissions of their own (allow-<command>),
+// so a window can call them only when a capability grants them. Only
+// capabilities/settings.json does, for the "settings" window; the main window,
+// which shows the web app from http://127.0.0.1, gets no IPC at all.
+const COMMANDS: &[&str] = &[
+    "get_state",
+    "choose_folder",
+    "finish_setup",
+    "set_folder",
+    "set_role",
+    "set_share",
+    "set_start_at_login",
+    "new_token",
+    "open_main",
+];
+
+fn main() {
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+    )
+    .expect("tauri-build failed");
+}

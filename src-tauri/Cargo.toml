@@ -1,0 +1,45 @@
+[package]
+name = "spacelink-desktop"
+description = "The SpaceLink desktop app: the sync server in process, the web app in a window, and a switch to share this PC's notes with other PCs."
+version.workspace = true
+edition.workspace = true
+# 1.94, not the workspace's 1.92: tauri 2.13.1 links gtk 0.19, and the only
+# dialog plugin built on gtk 0.19 (through rfd 0.18) is 2.9.0, which declares
+# rust-version 1.94. 2.8.4 (MSRV 1.90) pulls gtk 0.18 and Cargo refuses two
+# crates that link gtk-3. The server crate keeps 1.92.
+rust-version = "1.94"
+publish.workspace = true
+
+# The library holds everything that can be tested without a window (settings
+# file, addresses, links, the server host); the binary is the Tauri glue.
+[lib]
+name = "spacelink_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spacelink-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+# The Tauri family is pinned exactly (docs/rust-port/tauri.md §2): the crates
+# and the npm CLI must stay on matching minor versions.
+[dependencies]
+tauri = { version = "=2.13.1", features = ["tray-icon"] }
+tauri-plugin-single-instance = "=2.5.5"
+tauri-plugin-autostart = "=2.7.0"
+tauri-plugin-dialog = "=2.9.0"
+tauri-plugin-opener = "=2.7.3"
+
+spacelink-server = { path = "../crates/spacelink-server" }
+
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "signal"] }
+tokio-util = "0.7.20"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+percent-encoding = "2.3.2"
+url = "2.5.9"
+
+[dev-dependencies]
+tempfile = "3.27.0"

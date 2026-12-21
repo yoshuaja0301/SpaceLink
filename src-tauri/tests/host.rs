@@ -1,0 +1,127 @@
+//! The host core end to end, with no window: start it on a temporary vault,
+//! share it, talk HTTP to the share listener the way another PC would, turn
+//! sharing off, and make a new token.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use spacelink_desktop::host::{Host, HostOptions};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+struct Reply {
+    status: u16,
+    body: String,
+}
+
+/// One HTTP/1.1 request on a fresh connection, read to the end.
+async fn request(addr: SocketAddr, method: &str, target: &str, token: &str, body: &str) -> std::io::Result<Reply> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let head = format!(
+        "{method} {target} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Type: text/markdown\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body.as_bytes()).await?;
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw)).await??;
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let status = text.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let body = text.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default();
+    Ok(Reply { status, body })
+}
+
+/// The share listener listens on every interface; this PC reaches it on loopback.
+fn reach(share: SocketAddr) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, share.port()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_serves_the_vault_to_other_pcs_and_can_be_turned_off() {
+    let folder = tempfile::tempdir().unwrap();
+    let vault = folder.path().join("Notes");
+    let token = spacelink_server::config::generate_token();
+    let mut host = Host::start(HostOptions {
+        vault: vault.clone(),
+        token: token.clone(),
+        dist_dir: folder.path().join("dist"),
+        port: 0,
+    })
+    .await
+    .unwrap();
+    assert!(vault.is_dir(), "the vault folder is made");
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, host.port()));
+    let health = request(loopback, "GET", "/api/health", "", "").await.unwrap();
+    assert_eq!(health.status, 200);
+    assert!(health.body.contains("\"service\":\"spacelink\""), "{}", health.body);
+
+    // Sharing on: the vault, through the share listener, with the token.
+    let share = host.share(0).await.unwrap();
+    assert!(share.ip().is_unspecified(), "{share}");
+    assert_eq!(host.share_addr(), Some(share));
+    let other_pc = reach(share);
+    let listing = request(other_pc, "GET", "/api/files", &token, "").await.unwrap();
+    assert_eq!(listing.status, 200, "{}", listing.body);
+    assert!(listing.body.contains("\"files\":[]"), "{}", listing.body);
+
+    let put = request(other_pc, "PUT", "/api/file?path=From%20another%20PC.md", &token, "# Hello\n").await.unwrap();
+    assert_eq!(put.status, 200, "{}", put.body);
+    assert_eq!(std::fs::read_to_string(vault.join("From another PC.md")).unwrap(), "# Hello\n");
+    let listing = request(other_pc, "GET", "/api/files", &token, "").await.unwrap();
+    assert!(listing.body.contains("From another PC.md"), "{}", listing.body);
+
+    let wrong = request(other_pc, "GET", "/api/files", "not-the-token-not-the-token-not-the-token", "").await.unwrap();
+    assert_eq!(wrong.status, 401, "{}", wrong.body);
+
+    // Sharing off: the share port refuses connections, this PC's window still works.
+    host.stop_sharing().await;
+    assert_eq!(host.share_addr(), None);
+    let refused = request(other_pc, "GET", "/api/files", &token, "").await;
+    assert_eq!(refused.err().map(|e| e.kind()), Some(std::io::ErrorKind::ConnectionRefused));
+    assert_eq!(request(loopback, "GET", "/api/files", &token, "").await.unwrap().status, 200);
+
+    // A new token, with sharing on: the old one is refused everywhere, the new
+    // one works, on the same ports.
+    let share = host.share(share.port()).await.unwrap();
+    let port = host.port();
+    let new_token = spacelink_server::config::generate_token();
+    let shared_again = host.restart(new_token.clone(), vault.clone()).await.unwrap();
+    assert_eq!(shared_again, Some(Ok(share)));
+    assert_eq!(host.port(), port, "the window's origin stays the same");
+    assert_eq!(host.token(), new_token);
+    for addr in [loopback, reach(share)] {
+        let old = request(addr, "GET", "/api/files", &token, "").await.unwrap();
+        assert_eq!(old.status, 401, "{addr}: {}", old.body);
+        let new = request(addr, "GET", "/api/files", &new_token, "").await.unwrap();
+        assert_eq!(new.status, 200, "{addr}: {}", new.body);
+        assert!(new.body.contains("From another PC.md"), "{}", new.body);
+    }
+
+    host.shutdown().await;
+    assert!(request(loopback, "GET", "/api/health", "", "").await.is_err(), "the server is stopped");
+    assert!(request(reach(share), "GET", "/api/health", "", "").await.is_err(), "sharing is stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_folder_that_cannot_be_made_keeps_the_old_server() {
+    let folder = tempfile::tempdir().unwrap();
+    let token = spacelink_server::config::generate_token();
+    let mut host = Host::start(HostOptions {
+        vault: folder.path().join("Notes"),
+        token: token.clone(),
+        dist_dir: folder.path().join("dist"),
+        port: 0,
+    })
+    .await
+    .unwrap();
+    let port = host.port();
+    let blocker = folder.path().join("a-file");
+    std::fs::write(&blocker, "").unwrap();
+    assert!(host.restart(token.clone(), blocker.join("Notes")).await.is_err());
+    assert_eq!(host.port(), port);
+    assert_eq!(host.vault(), folder.path().join("Notes"));
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    assert_eq!(request(loopback, "GET", "/api/files", &token, "").await.unwrap().status, 200);
+    host.shutdown().await;
+}

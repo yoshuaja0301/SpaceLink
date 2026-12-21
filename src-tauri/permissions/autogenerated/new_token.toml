@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-new-token"
+description = "Enables the new_token command without any pre-configured scope."
+commands.allow = ["new_token"]
+
+[[permission]]
+identifier = "deny-new-token"
+description = "Denies the new_token command without any pre-configured scope."
+commands.deny = ["new_token"]

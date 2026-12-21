@@ -1,0 +1,743 @@
+//! The Tauri glue: windows, menus, tray, plugins and the settings window's
+//! commands. Everything that can be tested without a window lives in
+//! [`crate::config`], [`crate::host`], [`crate::links`] and [`crate::net`];
+//! this file only wires them to Tauri.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::tray::TrayIconBuilder;
+use tauri::webview::{DownloadEvent, NewWindowResponse};
+use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_dialog::DialogExt as _;
+use tauri_plugin_opener::OpenerExt as _;
+use url::Url;
+
+use crate::config::{self, Config, Role};
+use crate::host::{Host, HostOptions};
+use crate::links;
+use crate::net::{self, ShareAddress};
+
+/// The window that shows the web app, from the loopback server.
+const MAIN: &str = "main";
+/// The bundled settings page (src-tauri/ui), the only window with IPC.
+const SETTINGS: &str = "settings";
+/// Given by the login item: start in the tray, without a window, when sharing.
+const HIDDEN_ARG: &str = "--hidden";
+/// Open the settings window (also forwarded from a second launch).
+const SETTINGS_ARG: &str = "--settings";
+/// The longest quitting waits for the server to stop.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
+
+/// What the app holds while it runs.
+struct AppState {
+    config_path: PathBuf,
+    dist_dir: PathBuf,
+    config: Mutex<Config>,
+    /// `None` before a folder is chosen, or when the server could not start.
+    host: tokio::sync::Mutex<Option<Host>>,
+    /// The loopback port, read by the main window's navigation policy.
+    port: Arc<AtomicU16>,
+    /// Whether the share listener is on right now.
+    sharing: AtomicBool,
+    /// Whether a tray icon was made (GNOME may still not show it).
+    tray: AtomicBool,
+    /// Why sharing is not on although it was asked for.
+    share_error: Mutex<Option<String>>,
+    /// Why the server is not running.
+    server_error: Mutex<Option<String>>,
+    /// Something to tell the reader once (a broken settings file).
+    notice: Mutex<Option<String>>,
+}
+
+impl AppState {
+    fn config(&self) -> Config {
+        self.config.lock().unwrap().clone()
+    }
+
+    /// Changes the settings and writes them to disk.
+    fn update(&self, change: impl FnOnce(&mut Config)) -> Result<Config, String> {
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        change(&mut next);
+        config::save(&self.config_path, &next).map_err(|error| {
+            format!("SpaceLink could not save its settings in {} ({error}).", self.config_path.display())
+        })?;
+        *config = next.clone();
+        Ok(next)
+    }
+
+    fn set_share_error(&self, error: Option<String>) {
+        *self.share_error.lock().unwrap() = error;
+    }
+}
+
+/// Starts the app. Never returns.
+pub fn run() {
+    let app = tauri::Builder::default()
+        // First, so a second launch is caught before anything binds a port or
+        // watches the folder (docs/rust-port/tauri.md §6.1).
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| second_launch(app, &argv)))
+        .plugin(tauri_plugin_autostart::Builder::new().args([HIDDEN_ARG]).build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            choose_folder,
+            finish_setup,
+            set_folder,
+            set_role,
+            set_share,
+            set_start_at_login,
+            new_token,
+            open_main,
+        ])
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main_or_settings(app),
+            "settings" => open_settings(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .setup(|app| {
+            setup(app.handle())?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("SpaceLink could not start");
+
+    app.run(|app, event| match event {
+        RunEvent::Exit => shutdown(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { has_visible_windows: false, .. } => show_main_or_settings(app),
+        _ => {}
+    });
+}
+
+fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let config_path = app.path().app_config_dir()?.join(config::FILE_NAME);
+    let loaded = config::load(&config_path);
+    if let Some(notice) = &loaded.notice {
+        eprintln!("SpaceLink: {notice}");
+    }
+    let dist_dir = app.path().resource_dir()?.join("dist");
+    app.manage(AppState {
+        config_path,
+        dist_dir,
+        config: Mutex::new(loaded.config),
+        host: tokio::sync::Mutex::new(None),
+        port: Arc::new(AtomicU16::new(0)),
+        sharing: AtomicBool::new(false),
+        tray: AtomicBool::new(false),
+        share_error: Mutex::new(None),
+        server_error: Mutex::new(None),
+        notice: Mutex::new(loaded.notice),
+    });
+    let state = app.state::<AppState>();
+
+    #[cfg(target_os = "macos")]
+    app.set_menu(app_menu(app)?)?;
+    match build_tray(app) {
+        Ok(()) => state.tray.store(true, Ordering::SeqCst),
+        Err(error) => eprintln!("SpaceLink: no tray icon ({error})."),
+    }
+
+    quit_on_signal(app);
+
+    let args: Vec<String> = std::env::args().collect();
+    let hidden = args.iter().any(|arg| arg == HIDDEN_ARG);
+    let wants_settings = args.iter().any(|arg| arg == SETTINGS_ARG);
+
+    if state.config().vault.is_none() {
+        // First run: the settings window is the welcome screen.
+        open_settings(app);
+        return Ok(());
+    }
+    tauri::async_runtime::block_on(start_host(app));
+    let running = state.server_error.lock().unwrap().is_none();
+    if running {
+        let in_tray = hidden && state.sharing.load(Ordering::SeqCst) && state.tray.load(Ordering::SeqCst);
+        show_main(app, !in_tray);
+    }
+    if wants_settings || !running || state.notice.lock().unwrap().is_some() {
+        open_settings(app);
+    }
+    Ok(())
+}
+
+/// Starts the server for the saved folder, saves the port if it had to
+/// change, and shares if sharing is on. Failures are kept for the settings
+/// window to show.
+async fn start_host(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let config = state.config();
+    let Some(vault) = config.vault.clone() else { return };
+    let mut slot = state.host.lock().await;
+    if let Some(mut old) = slot.take() {
+        old.shutdown().await;
+    }
+    state.sharing.store(false, Ordering::SeqCst);
+    let options =
+        HostOptions { vault, token: config.token.clone(), dist_dir: state.dist_dir.clone(), port: config.port };
+    let mut host = match Host::start(options).await {
+        Ok(host) => host,
+        Err(error) => {
+            *state.server_error.lock().unwrap() = Some(format!(
+                "SpaceLink could not open your notes folder: {}. Choose another folder, or check that this one can be written.",
+                error.message
+            ));
+            return;
+        }
+    };
+    *state.server_error.lock().unwrap() = None;
+    state.port.store(host.port(), Ordering::SeqCst);
+    if host.port() != config.port
+        && let Err(error) = state.update(|c| c.port = host.port())
+    {
+        eprintln!("SpaceLink: {error}");
+    }
+    if config.role == Role::Host && config.share.enabled {
+        apply_share(&state, &mut host, config.share.port).await;
+    }
+    *slot = Some(host);
+}
+
+async fn apply_share(state: &AppState, host: &mut Host, port: u16) {
+    match host.share(port).await {
+        Ok(_) => {
+            state.sharing.store(true, Ordering::SeqCst);
+            state.set_share_error(None);
+        }
+        Err(error) => {
+            state.sharing.store(false, Ordering::SeqCst);
+            state.set_share_error(Some(error.to_string()));
+        }
+    }
+}
+
+/// SIGTERM (a logout, `kill`) and SIGINT (Ctrl+C in a terminal) quit the way
+/// the Quit menu item does, so the server is stopped cleanly. Windows sends
+/// no such signals to a windowed app; it closes the windows instead.
+fn quit_on_signal(app: &AppHandle) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let (Ok(mut term), Ok(mut interrupt)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
+            else {
+                return;
+            };
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+            app.exit(0);
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = app;
+}
+
+/// Quitting: stop sharing, then the server, within a bound.
+fn shutdown(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    tauri::async_runtime::block_on(async {
+        let _ = tokio::time::timeout(EXIT_GRACE, async {
+            if let Some(host) = state.host.lock().await.as_mut() {
+                host.shutdown().await;
+            }
+        })
+        .await;
+    });
+}
+
+fn second_launch(app: &AppHandle, argv: &[String]) {
+    if argv.iter().any(|arg| arg == SETTINGS_ARG) {
+        open_settings(app);
+    } else {
+        show_main_or_settings(app);
+    }
+}
+
+// --- Windows -----------------------------------------------------------------
+
+fn main_url(state: &AppState) -> Option<Url> {
+    let config = state.config();
+    let port = state.port.load(Ordering::SeqCst);
+    if port == 0 {
+        return None;
+    }
+    Url::parse(&links::main_url(config.role, port, &config.token)).ok()
+}
+
+/// Shows the main window, making it if needed. `visible: false` makes it in
+/// the tray (loaded, not shown).
+fn show_main(app: &AppHandle, visible: bool) {
+    let state = app.state::<AppState>();
+    let Some(url) = main_url(&state) else { return };
+    if let Some(window) = app.get_webview_window(MAIN) {
+        if visible {
+            reveal(&window);
+        }
+        return;
+    }
+    match build_main(app, url, visible) {
+        Ok(window) => {
+            if visible {
+                reveal(&window);
+            }
+        }
+        Err(error) => eprintln!("SpaceLink: the window could not be opened ({error})."),
+    }
+}
+
+fn show_main_or_settings(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.port.load(Ordering::SeqCst) == 0 {
+        open_settings(app);
+    } else {
+        show_main(app, true);
+    }
+}
+
+/// Loads the main window's address again (after a new token, folder or
+/// role), so the web app starts over with it.
+fn reload_main(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(target) = main_url(&state) else { return };
+    let Some(window) = app.get_webview_window(MAIN) else {
+        show_main(app, true);
+        return;
+    };
+    let same = window.url().map(|current| links::same_document(&current, &target)).unwrap_or(false);
+    if same {
+        // Only the part after `#` differs: the browser would just scroll.
+        let target = serde_json::to_string(target.as_str()).unwrap_or_default();
+        let _ = window.eval(format!("location.replace({target}); location.reload();"));
+    } else {
+        let _ = window.navigate(target);
+    }
+}
+
+fn reveal<R: Runtime>(window: &WebviewWindow<R>) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+fn build_main(app: &AppHandle, url: Url, visible: bool) -> tauri::Result<WebviewWindow> {
+    let state = app.state::<AppState>();
+    let port = Arc::clone(&state.port);
+    let navigating = app.clone();
+    let opening = app.clone();
+    #[allow(unused_mut)]
+    let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(url))
+        .title("SpaceLink")
+        .inner_size(1200.0, 800.0)
+        .min_inner_size(480.0, 360.0)
+        .visible(visible)
+        .on_navigation(move |url| {
+            if links::stays_in_window(url, port.load(Ordering::SeqCst)) {
+                return true;
+            }
+            open_outside(&navigating, url);
+            false
+        })
+        .on_new_window(move |url, _features| {
+            open_outside(&opening, &url);
+            NewWindowResponse::Deny
+        })
+        .on_download(|webview, event| match event {
+            DownloadEvent::Requested { destination, .. } => {
+                if let Ok(downloads) = webview.path().download_dir() {
+                    let _ = std::fs::create_dir_all(&downloads);
+                    *destination = links::download_destination(&downloads, destination);
+                }
+                true
+            }
+            DownloadEvent::Finished { path, success, .. } => {
+                match (success, path) {
+                    (true, Some(path)) => eprintln!("SpaceLink: saved {}", path.display()),
+                    (true, None) => {}
+                    (false, _) => eprintln!("SpaceLink: a download failed."),
+                }
+                true
+            }
+            _ => true,
+        });
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.menu(window_menu(app)?);
+    }
+    let window = builder.build()?;
+    let closing = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let state = closing.state::<AppState>();
+            // Other PCs depend on this one while it shares: keep running in the
+            // tray, if there is one to come back from. Otherwise closing quits.
+            if state.sharing.load(Ordering::SeqCst) && state.tray.load(Ordering::SeqCst) {
+                api.prevent_close();
+                if let Some(window) = closing.get_webview_window(MAIN) {
+                    let _ = window.hide();
+                }
+            } else {
+                closing.exit(0);
+            }
+        }
+    });
+    Ok(window)
+}
+
+/// Opens `url` in the default browser, if it is a web or mail link.
+fn open_outside(app: &AppHandle, url: &Url) {
+    if links::may_open_outside(url)
+        && let Err(error) = app.opener().open_url(url.as_str(), None::<&str>)
+    {
+        eprintln!("SpaceLink: could not open {url} ({error}).");
+    }
+}
+
+fn open_settings(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        reveal(&window);
+        return;
+    }
+    let first_run = app.state::<AppState>().config().vault.is_none();
+    let title = if first_run { "Welcome to SpaceLink" } else { "SpaceLink settings" };
+    let built = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(600.0, 720.0)
+        .min_inner_size(420.0, 480.0)
+        .build();
+    match built {
+        Ok(window) => reveal(&window),
+        Err(error) => eprintln!("SpaceLink: the settings window could not be opened ({error})."),
+    }
+}
+
+// --- Menus and tray ----------------------------------------------------------
+
+fn settings_item(app: &AppHandle) -> tauri::Result<tauri::menu::MenuItem<tauri::Wry>> {
+    MenuItemBuilder::with_id("settings", "Settings…").accelerator("CmdOrCtrl+,").build(app)
+}
+
+/// The main window's menu on Windows and Linux: File → Settings…, Quit.
+#[cfg(not(target_os = "macos"))]
+fn window_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let quit = MenuItemBuilder::with_id("quit", "Quit").accelerator("CmdOrCtrl+Q").build(app)?;
+    let file = SubmenuBuilder::new(app, "File").item(&settings_item(app)?).separator().item(&quit).build()?;
+    MenuBuilder::new(app).item(&file).build()
+}
+
+/// The application menu on macOS: SpaceLink → Settings… (Cmd+,), and the Edit
+/// menu that makes Cmd+C, Cmd+V and friends work in the web view.
+#[cfg(target_os = "macos")]
+fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let spacelink = SubmenuBuilder::new(app, "SpaceLink")
+        .item(&PredefinedMenuItem::about(app, None, None)?)
+        .separator()
+        .item(&settings_item(app)?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, None)?)
+        .item(&PredefinedMenuItem::hide_others(app, None)?)
+        .item(&PredefinedMenuItem::show_all(app, None)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("quit", "Quit SpaceLink").accelerator("Cmd+Q").build(app)?)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::undo(app, None)?)
+        .item(&PredefinedMenuItem::redo(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .item(&PredefinedMenuItem::select_all(app, None)?)
+        .build()?;
+    let window = SubmenuBuilder::new(app, "Window")
+        .item(&PredefinedMenuItem::minimize(app, None)?)
+        .item(&PredefinedMenuItem::close_window(app, None)?)
+        .build()?;
+    MenuBuilder::new(app).items(&[&spacelink, &edit, &window]).build()
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = MenuBuilder::new(app)
+        .item(&MenuItemBuilder::with_id("open", "Open SpaceLink").build(app)?)
+        .item(&MenuItemBuilder::with_id("settings", "Settings…").build(app)?)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&MenuItemBuilder::with_id("quit", "Quit").build(app)?)
+        .build()?;
+    let mut tray = TrayIconBuilder::with_id("spacelink").tooltip("SpaceLink").menu(&menu);
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+// --- The settings window's commands -------------------------------------------
+
+/// What the settings window shows.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsView {
+    first_run: bool,
+    vault: Option<String>,
+    suggested_vault: String,
+    role: Role,
+    share: ShareView,
+    start_at_login: bool,
+    notice: Option<String>,
+    server_error: Option<String>,
+    tray: bool,
+    mac: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareView {
+    /// The switch.
+    enabled: bool,
+    port: u16,
+    /// Whether other PCs can connect right now.
+    active: bool,
+    error: Option<String>,
+    addresses: Vec<ShareAddress>,
+    /// Shown, with a Copy button, only while sharing is on.
+    token: Option<String>,
+}
+
+fn view(app: &AppHandle) -> SettingsView {
+    let state = app.state::<AppState>();
+    let config = state.config();
+    let active = state.sharing.load(Ordering::SeqCst);
+    let start_at_login = app.autolaunch().is_enabled().unwrap_or(config.start_at_login);
+    SettingsView {
+        first_run: config.vault.is_none(),
+        vault: config.vault.as_ref().map(|v| v.display().to_string()),
+        suggested_vault: suggested_vault(app).display().to_string(),
+        role: config.role,
+        share: ShareView {
+            enabled: config.share.enabled,
+            port: config.share.port,
+            active,
+            error: state.share_error.lock().unwrap().clone(),
+            addresses: if active { net::this_pc_addresses(config.share.port) } else { Vec::new() },
+            token: if config.role == Role::Host && config.share.enabled { Some(config.token.clone()) } else { None },
+        },
+        start_at_login,
+        notice: state.notice.lock().unwrap().clone(),
+        server_error: state.server_error.lock().unwrap().clone(),
+        tray: state.tray.load(Ordering::SeqCst),
+        mac: cfg!(target_os = "macos"),
+    }
+}
+
+/// Documents/SpaceLink, or ~/Documents/SpaceLink where the system names no
+/// documents folder.
+fn suggested_vault(app: &AppHandle) -> PathBuf {
+    let documents = app
+        .path()
+        .document_dir()
+        .ok()
+        .or_else(|| app.path().home_dir().ok().map(|home| home.join("Documents")))
+        .unwrap_or_else(|| PathBuf::from("Documents"));
+    documents.join("SpaceLink")
+}
+
+/// Makes `folder` if it is missing; it must be a full path to a folder.
+fn ready_folder(folder: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(folder.trim());
+    if !path.is_absolute() {
+        return Err("Choose a folder with its full path.".into());
+    }
+    std::fs::create_dir_all(&path)
+        .map_err(|error| format!("SpaceLink could not make {} ({error}).", path.display()))?;
+    if !path.is_dir() {
+        return Err(format!("{} is not a folder.", path.display()));
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+fn get_state(app: AppHandle) -> SettingsView {
+    view(&app)
+}
+
+/// The notice about a broken settings file stays until a folder is chosen.
+fn clear_notice(state: &AppState) {
+    *state.notice.lock().unwrap() = None;
+}
+
+#[tauri::command]
+async fn choose_folder(app: AppHandle) -> Option<String> {
+    let state = app.state::<AppState>();
+    let start = state.config().vault.unwrap_or_else(|| suggested_vault(&app));
+    let start = start.parent().filter(|p| p.is_dir()).map(Path::to_path_buf).unwrap_or(start);
+    let mut dialog = app.dialog().file().set_title("Choose your notes folder").set_directory(start);
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        dialog = dialog.set_parent(&window);
+    }
+    dialog.blocking_pick_folder().and_then(|picked| picked.into_path().ok()).map(|p| p.display().to_string())
+}
+
+#[tauri::command]
+async fn finish_setup(app: AppHandle, vault: String, role: Role) -> Result<SettingsView, String> {
+    let folder = ready_folder(&vault)?;
+    let state = app.state::<AppState>();
+    state.update(|c| {
+        c.vault = Some(folder);
+        c.role = role;
+    })?;
+    start_host(&app).await;
+    if let Some(error) = state.server_error.lock().unwrap().clone() {
+        return Err(error);
+    }
+    clear_notice(&state);
+    show_main(&app, true);
+    if role == Role::Host
+        && let Some(window) = app.get_webview_window(SETTINGS)
+    {
+        let _ = window.close();
+    }
+    Ok(view(&app))
+}
+
+#[tauri::command]
+async fn set_folder(app: AppHandle, vault: String) -> Result<SettingsView, String> {
+    let folder = ready_folder(&vault)?;
+    let state = app.state::<AppState>();
+    let before = state.update(|c| c.vault = Some(folder.clone()))?;
+    let restarted = {
+        let mut slot = state.host.lock().await;
+        match slot.as_mut() {
+            Some(host) => Some(host.restart(before.token.clone(), folder.clone()).await),
+            None => None,
+        }
+    };
+    match restarted {
+        Some(Err(error)) => {
+            // The old server is back; so are the old settings.
+            let _ = state.update(|c| c.vault = before.vault.clone());
+            return Err(format!("SpaceLink could not open {}: {}", folder.display(), error.message));
+        }
+        Some(Ok(share)) => after_restart(&state, share),
+        None => {
+            start_host(&app).await;
+            if let Some(error) = state.server_error.lock().unwrap().clone() {
+                return Err(error);
+            }
+        }
+    }
+    clear_notice(&state);
+    reload_main(&app);
+    Ok(view(&app))
+}
+
+fn after_restart(state: &AppState, share: Option<Result<std::net::SocketAddr, crate::host::ShareError>>) {
+    match share {
+        Some(Ok(_)) => {
+            state.sharing.store(true, Ordering::SeqCst);
+            state.set_share_error(None);
+        }
+        Some(Err(error)) => {
+            state.sharing.store(false, Ordering::SeqCst);
+            state.set_share_error(Some(error.to_string()));
+        }
+        None => {}
+    }
+}
+
+#[tauri::command]
+async fn set_role(app: AppHandle, role: Role) -> Result<SettingsView, String> {
+    let state = app.state::<AppState>();
+    state.update(|c| {
+        c.role = role;
+        if role == Role::Client {
+            c.share.enabled = false;
+        }
+    })?;
+    if role == Role::Client {
+        if let Some(host) = state.host.lock().await.as_mut() {
+            host.stop_sharing().await;
+        }
+        state.sharing.store(false, Ordering::SeqCst);
+        state.set_share_error(None);
+    }
+    reload_main(&app);
+    Ok(view(&app))
+}
+
+#[tauri::command]
+async fn set_share(app: AppHandle, enabled: bool, port: u16) -> Result<SettingsView, String> {
+    let state = app.state::<AppState>();
+    if port == 0 {
+        return Err("Choose a port from 1 to 65535.".into());
+    }
+    if enabled && state.config().role != Role::Host {
+        return Err("Only the PC that keeps the notes can share them.".into());
+    }
+    state.update(|c| c.share = config::Share { enabled, port })?;
+    let mut slot = state.host.lock().await;
+    let Some(host) = slot.as_mut() else {
+        return Ok(view(&app));
+    };
+    if enabled {
+        apply_share(&state, host, port).await;
+    } else {
+        host.stop_sharing().await;
+        state.sharing.store(false, Ordering::SeqCst);
+        state.set_share_error(None);
+    }
+    drop(slot);
+    Ok(view(&app))
+}
+
+#[tauri::command]
+async fn set_start_at_login(app: AppHandle, enabled: bool) -> Result<SettingsView, String> {
+    let autolaunch = app.autolaunch();
+    let result = if enabled { autolaunch.enable() } else { autolaunch.disable() };
+    result.map_err(|error| format!("SpaceLink could not change whether it starts when you sign in ({error})."))?;
+    app.state::<AppState>().update(|c| c.start_at_login = enabled)?;
+    Ok(view(&app))
+}
+
+/// A new token: every other PC is signed out and must be given the new one.
+/// The server restarts on the same port, and the main window is handed the
+/// new token.
+#[tauri::command]
+async fn new_token(app: AppHandle) -> Result<SettingsView, String> {
+    let state = app.state::<AppState>();
+    let token = config::new_token();
+    let before = state.update(|c| c.token = token.clone())?;
+    let restarted = {
+        let mut slot = state.host.lock().await;
+        match (slot.as_mut(), before.vault.clone()) {
+            (Some(host), Some(vault)) => Some(host.restart(token, vault).await),
+            _ => None,
+        }
+    };
+    match restarted {
+        Some(Err(error)) => {
+            let _ = state.update(|c| c.token = before.token.clone());
+            Err(format!("SpaceLink could not restart with the new token: {}", error.message))
+        }
+        Some(Ok(share)) => {
+            after_restart(&state, share);
+            reload_main(&app);
+            Ok(view(&app))
+        }
+        None => Ok(view(&app)),
+    }
+}
+
+#[tauri::command]
+fn open_main(app: AppHandle) {
+    show_main_or_settings(&app);
+}

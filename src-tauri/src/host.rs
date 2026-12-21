@@ -1,0 +1,281 @@
+//! The sync server inside the app, without any window: the loopback server the
+//! main window talks to, and the second listener that shares this PC's notes
+//! with other PCs. Plain tokio, so it is tested without Tauri (tests/host.rs).
+//!
+//! - The loopback server listens on `127.0.0.1:<port>`, the saved port. Only
+//!   when that port is taken does it fall back to one the system picks; the
+//!   caller then saves the new one (the web app's origin includes the port).
+//! - Sharing adds a listener on `0.0.0.0:<share port>` over the same server
+//!   state (the same vault, change streams and sign-in limits), with its own
+//!   stop token, so it can be turned off while the loopback server keeps
+//!   running (docs/rust-port/tauri.md §3.3).
+//! - A new token, or a new folder, restarts the server on the same port and
+//!   brings sharing back if it was on.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use spacelink_server::{RunningServer, ServerConfig, StartError, WatchMode, http};
+use tokio_util::sync::CancellationToken;
+
+/// The longest the share listener is given to close its connections.
+const SHARE_STOP_GRACE: Duration = Duration::from_millis(http::SHUTDOWN_GRACE_MS);
+
+/// What the host serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostOptions {
+    /// The notes folder. Made if it is missing.
+    pub vault: PathBuf,
+    /// The access token, for this PC's window and for other PCs.
+    pub token: String,
+    /// The built web app.
+    pub dist_dir: PathBuf,
+    /// The loopback port to ask for; 0 lets the system choose.
+    pub port: u16,
+}
+
+/// Why sharing could not be turned on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareError {
+    /// Another program (or another SpaceLink) already listens on that port.
+    InUse { port: u16 },
+    /// The port is the one this PC's own window uses.
+    OwnPort { port: u16 },
+    /// Anything else, as the system put it.
+    Other { port: u16, message: String },
+}
+
+impl fmt::Display for ShareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ShareError::InUse { port } => write!(
+                f,
+                "Port {port} is already in use by another program on this PC, so other PCs cannot connect. \
+                 Choose another port, or close the program that uses it."
+            ),
+            ShareError::OwnPort { port } => {
+                write!(f, "Port {port} is the one SpaceLink uses inside this PC. Choose another port for sharing.")
+            }
+            ShareError::Other { port, message } => {
+                write!(f, "SpaceLink could not open port {port} for other PCs ({message}).")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ShareError {}
+
+struct ShareListener {
+    addr: SocketAddr,
+    stop: CancellationToken,
+    serving: http::Serving,
+}
+
+/// The running server, and the share listener when sharing is on.
+pub struct Host {
+    options: HostOptions,
+    server: RunningServer,
+    share: Option<ShareListener>,
+}
+
+impl Host {
+    /// Starts the loopback server. Falls back to a port the system picks only
+    /// when `options.port` is taken; read the port actually used from
+    /// [`Host::port`].
+    pub async fn start(options: HostOptions) -> Result<Host, StartError> {
+        let server = start_server(&options).await?;
+        let options = HostOptions { port: server.local_addr().port(), ..options };
+        Ok(Host { options, server, share: None })
+    }
+
+    /// The loopback port.
+    pub fn port(&self) -> u16 {
+        self.options.port
+    }
+
+    /// The token the server accepts.
+    pub fn token(&self) -> &str {
+        &self.options.token
+    }
+
+    /// The notes folder.
+    pub fn vault(&self) -> &Path {
+        &self.options.vault
+    }
+
+    /// Where the share listener listens, while sharing is on.
+    pub fn share_addr(&self) -> Option<SocketAddr> {
+        self.share.as_ref().map(|share| share.addr)
+    }
+
+    /// Shares this PC's notes on `0.0.0.0:<port>` (0 lets the system choose).
+    /// Already sharing on that port does nothing; sharing on another port
+    /// moves the listener.
+    pub async fn share(&mut self, port: u16) -> Result<SocketAddr, ShareError> {
+        if let Some(share) = &self.share {
+            if port != 0 && share.addr.port() == port {
+                return Ok(share.addr);
+            }
+            self.stop_sharing().await;
+        }
+        if port != 0 && port == self.options.port {
+            return Err(ShareError::OwnPort { port });
+        }
+        let listener = http::bind("0.0.0.0", port).await.map_err(|error| match error.kind() {
+            std::io::ErrorKind::AddrInUse => ShareError::InUse { port },
+            _ => ShareError::Other { port, message: error.to_string() },
+        })?;
+        let addr = listener.local_addr().map_err(|error| ShareError::Other { port, message: error.to_string() })?;
+        let state = Arc::clone(self.server.state());
+        let stop = state.shutdown.child_token();
+        let serving = http::serve(listener, None, state, stop.clone());
+        self.share = Some(ShareListener { addr, stop, serving });
+        Ok(addr)
+    }
+
+    /// Stops sharing: the share listener stops accepting, its change streams
+    /// end, and its connections are given up to 2 s to finish. The loopback
+    /// server keeps running.
+    pub async fn stop_sharing(&mut self) {
+        if let Some(share) = self.share.take() {
+            share.stop.cancel();
+            let _ = tokio::time::timeout(SHARE_STOP_GRACE, share.serving.closed()).await;
+        }
+    }
+
+    /// Restarts the server with `token` and `vault` on the same port, and
+    /// shares again on the same port if sharing was on. Every client of the
+    /// old token is signed out. If the new server cannot start, the old one is
+    /// started again and the error is returned.
+    ///
+    /// The share result is returned separately: the server itself is up even
+    /// when the share port could not be opened again.
+    pub async fn restart(
+        &mut self,
+        token: String,
+        vault: PathBuf,
+    ) -> Result<Option<Result<SocketAddr, ShareError>>, StartError> {
+        let share_port = self.share_addr().map(|addr| addr.port());
+        self.stop_sharing().await;
+        self.server.shutdown().await;
+        let wanted = HostOptions { token, vault, ..self.options.clone() };
+        match start_server(&wanted).await {
+            Ok(server) => {
+                self.options = HostOptions { port: server.local_addr().port(), ..wanted };
+                self.server = server;
+            }
+            Err(error) => {
+                // Put the old server back, so the window keeps working.
+                if let Ok(server) = start_server(&self.options).await {
+                    self.options.port = server.local_addr().port();
+                    self.server = server;
+                    if let Some(port) = share_port {
+                        let _ = self.share(port).await;
+                    }
+                }
+                return Err(error);
+            }
+        }
+        Ok(match share_port {
+            Some(port) => Some(self.share(port).await),
+            None => None,
+        })
+    }
+
+    /// Stops everything: sharing, then the server (each bounded by 2 s).
+    pub async fn shutdown(&mut self) {
+        self.stop_sharing().await;
+        self.server.shutdown().await;
+    }
+}
+
+async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError> {
+    let config = |port| ServerConfig {
+        vault: options.vault.clone(),
+        token: options.token.clone(),
+        accounts_file: None,
+        dist_dir: options.dist_dir.clone(),
+        host: "127.0.0.1".into(),
+        port,
+        tls: None,
+        watch_mode: WatchMode::platform_default(),
+    };
+    match spacelink_server::start(config(options.port)).await {
+        Err(error) if error.is_addr_in_use() && options.port != 0 => spacelink_server::start(config(0)).await,
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(vault: &Path, port: u16) -> HostOptions {
+        HostOptions {
+            vault: vault.to_path_buf(),
+            token: spacelink_server::config::generate_token(),
+            dist_dir: vault.join("no-dist"),
+            port,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_falls_back_to_one_the_system_picks() {
+        let folder = tempfile::tempdir().unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let mut host = Host::start(options(folder.path(), port)).await.unwrap();
+        assert_ne!(host.port(), port);
+        assert_ne!(host.port(), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_free_saved_port_is_used_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut host = Host::start(options(folder.path(), port)).await.unwrap();
+        assert_eq!(host.port(), port);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn other_start_failures_do_not_move_the_port() {
+        let folder = tempfile::tempdir().unwrap();
+        // A file where the vault folder should be: the folder cannot be made.
+        let file = folder.path().join("not-a-folder");
+        std::fs::write(&file, "").unwrap();
+        let error = Host::start(options(&file.join("notes"), 0)).await.err().unwrap();
+        assert!(!error.is_addr_in_use(), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn sharing_on_a_taken_port_says_so_plainly() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut host = Host::start(options(folder.path(), 0)).await.unwrap();
+        let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let error = host.share(port).await.unwrap_err();
+        assert_eq!(error, ShareError::InUse { port });
+        assert!(error.to_string().starts_with(&format!("Port {port} is already in use")), "{error}");
+        assert_eq!(host.share_addr(), None);
+        let own = host.port();
+        assert_eq!(host.share(own).await.unwrap_err(), ShareError::OwnPort { port: own });
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sharing_twice_on_one_port_keeps_one_listener() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut host = Host::start(options(folder.path(), 0)).await.unwrap();
+        let addr = host.share(0).await.unwrap();
+        assert_eq!(host.share(addr.port()).await.unwrap(), addr);
+        assert_eq!(host.share_addr(), Some(addr));
+        host.stop_sharing().await;
+        assert_eq!(host.share_addr(), None);
+        host.shutdown().await;
+    }
+}

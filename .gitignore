@@ -11,5 +11,10 @@ macos/build/
 macos/DerivedData/
 xcuserdata/
 *.xcuserstate
-# Cargo's build output for the Rust workspace (crates/, and src-tauri/ later).
+# Cargo's build output for the Rust workspace (crates/ and src-tauri/ share the
+# root target/; the pattern also covers a stray src-tauri/target/ from running
+# cargo inside src-tauri). src-tauri/gen/schemas/ is committed on purpose, as
+# Tauri recommends: the capability files point their $schema at it, so editors
+# check capabilities without a build first, and a build rewrites it only when
+# a permission changes, which then shows up in review.
 target/
