@@ -1,9 +1,9 @@
 # What has to be true before a change lands.
 #
-# Two jobs rather than one, because they fail for different reasons and the
+# Separate jobs rather than one, because they fail for different reasons and the
 # check name alone should say which: `unit` means the code is wrong, `e2e` means
-# the app is wrong. They are independent, so one failing does not hide the
-# other.
+# the app is wrong, `rust` means the Rust server or the desktop app is. They are
+# independent, so one failing does not hide another.
 #
 # This repository is private, where GitHub bills macOS minutes at ten times the
 # Linux rate. So the macOS job below runs only when somebody asks for it, and
@@ -61,6 +61,60 @@ jobs:
       # flaky browser's.
       - run: npm run build
       - run: npm run e2e
+
+  rust:
+    name: Rust server and desktop app
+    # Linux, like every automatic job here. The desktop app compiles and is
+    # tested on Linux only; installers for Windows and macOS come from
+    # desktop.yml, which runs only when asked or on a release tag.
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      # What the desktop crate links on Linux, and nothing more: webkit2gtk-4.1
+      # (which brings gtk-3, libsoup-3 and javascriptcoregtk), and dbus, which
+      # tao links directly. ayatana-appindicator (the tray) and librsvg (SVG
+      # icons) are loaded at run time rather than linked, but Tauri's Linux
+      # prerequisites list them and they are small, so a test that ever builds
+      # a tray finds them. patchelf and xdg-utils are for bundling an
+      # AppImage, which this job does not do: see desktop.yml.
+      - name: Install the Linux libraries Tauri builds against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libdbus-1-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      # The oldest compilers the two crates say they build with (rust-version in
+      # Cargo.toml and src-tauri/Cargo.toml). Without a check, a newer language
+      # feature slips in and the claim quietly stops being true. `cargo +<ver>`
+      # picks them per command, so stable stays the default for everything else.
+      - name: Install the minimum supported Rust versions
+        run: rustup toolchain install 1.92 1.94 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      # Before any cargo command that compiles the desktop crate: its build
+      # script copies dist/ into the app as a resource, and fails with
+      # "resource path `../dist` doesn't exist" when there is none.
+      - run: npm run build
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo +1.92 check -p spacelink-server --all-targets --locked
+      - run: cargo +1.94 check -p spacelink-desktop --all-targets --locked
+      # The Rust server has to pass the same HTTP suite as the Node server it
+      # replaces, run against the built program from outside.
+      - run: cargo build --release -p spacelink-server --locked
+      - run: npm run test:server-black-box
+        env:
+          SPACELINK_SERVER_CMD: ${{ github.workspace }}/target/release/spacelink-server
 
   macos:
     name: The macOS app compiles
