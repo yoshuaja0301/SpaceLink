@@ -401,7 +401,11 @@ export class VaultStore {
    * @returns {Promise<T>}
    */
   serialized(keys, operation) {
-    const sorted = [...new Set(keys)].sort()
+    // One key for every spelling the disk may take for one file: letter case
+    // (APFS, NTFS) and composed or decomposed accents (APFS). Two files that
+    // differ only so on a disk that tells them apart share a lock, which costs
+    // nothing but a moment's wait.
+    const sorted = [...new Set(keys.map((key) => key.normalize('NFC').toLowerCase()))].sort()
     const earlier = Promise.all(sorted.map((key) => this.locks.get(key) ?? Promise.resolve()))
     const run = earlier.then(operation, operation)
     const settled = run.then(

@@ -192,6 +192,20 @@ function readBody(request, limit = MAX_BODY_BYTES, tooLarge = 'That file is too 
 }
 
 /**
+ * The device and inode of the folder `path` leads to, or null when it is not
+ * a folder that can be looked at.
+ * @param {string} path
+ */
+function folderIdentityOf(path) {
+  try {
+    const info = statSync(path, { bigint: true })
+    return info.isDirectory() && (info.dev !== 0n || info.ino !== 0n) ? { dev: info.dev, ino: info.ino } : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * The key an address is counted under, folded and bounded.
  *
  * The address comes from the request body, and the limiter holds ten thousand
@@ -661,10 +675,35 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     // account is already using: a folder is watched once and its changes are
     // announced once, to everyone reading it.
     if (existing) return existing
+    // A spelling not seen before that leads to a folder already open (through
+    // a link, in another letter case) shares that folder's context and is
+    // known by it from now on. Two contexts for one folder hold two sets of
+    // per-file locks, and two devices saving one note with the same If-Match
+    // through the two were both let through, the first edit lost without a
+    // conflict. Only a new spelling is looked up on disk.
+    const same = sameFolderAs(root)
+    if (same) {
+      byFolder.set(root, same)
+      return same
+    }
     const context = createVault(account.vault)
     byFolder.set(root, context)
     if (watchSignal && !watchSignal.aborted) context.startWatching(watchSignal)
     return context
+  }
+
+  /**
+   * The open context whose folder `root` leads to, if any.
+   * @param {string} root
+   */
+  function sameFolderAs(root) {
+    const identity = folderIdentityOf(root)
+    if (!identity) return null
+    for (const [other, context] of byFolder) {
+      const theirs = folderIdentityOf(other)
+      if (theirs && theirs.dev === identity.dev && theirs.ino === identity.ino) return context
+    }
+    return null
   }
 
   /**

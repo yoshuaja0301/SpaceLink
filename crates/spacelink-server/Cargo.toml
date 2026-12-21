@@ -63,6 +63,9 @@ percent-encoding = "2.3.2"
 # collation. Most of ICU4X is already here through url's idna.
 icu_collator = "2.4.1"
 
+# One lock per file whatever the composition of its name (APFS takes either).
+icu_normalizer = "2.4.0"
+
 # Folder watching: inotify, FSEvents, ReadDirectoryChangesW.
 notify = "9.0.1"
 

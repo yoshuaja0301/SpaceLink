@@ -395,8 +395,16 @@ impl Drop for Subscription {
     }
 }
 
-/// The folder registry (`byFolder`, feed.md §2.2): one context per lexically
-/// resolved folder, the command line's folder first. Contexts are never removed.
+/// Which folder `root` leads to, if it is a folder that can be told apart
+/// from others (Windows gives zeros for one it cannot open).
+fn folder_identity(root: &Path) -> Option<tree::Identity> {
+    let meta = std::fs::metadata(root).ok().filter(|meta| meta.is_dir())?;
+    Some(tree::Identity::of(root, &meta, true)).filter(|identity| identity.known())
+}
+
+/// The folder registry (`byFolder`, feed.md §2.2): one context per folder,
+/// found by its lexically resolved path or, for a new spelling, by what the
+/// disk says it is; the command line's folder first. Contexts are never removed.
 pub struct Vaults {
     primary: Arc<VaultContext>,
     by_folder: Mutex<HashMap<PathBuf, Arc<VaultContext>>>,
@@ -420,13 +428,41 @@ impl Vaults {
     /// `vaultFor(account)` (feed.md §2.2): the context of `folder` (an account's
     /// raw `vault` string, resolved here against the working directory),
     /// created, registered and watched on first use.
+    ///
+    /// A spelling not seen before that leads to a folder already open (through
+    /// a link, in another letter case, with `..` in it) shares that folder's
+    /// context, and from then on is known by that spelling too. Two contexts
+    /// for one folder would hold two sets of per-file locks, and two devices
+    /// saving one note with the same `If-Match` through the two would both be
+    /// let through, the first edit lost without a conflict.
     pub fn vault_for(&self, folder: &str) -> Arc<VaultContext> {
         let root = resolve_from_cwd(folder);
+        if let Some(existing) = self.by_folder.lock().unwrap_or_else(|e| e.into_inner()).get(&root) {
+            return Arc::clone(existing);
+        }
+        // Only a spelling never seen before gets here, so the disk is asked
+        // once per spelling, not once per request.
+        let identity = folder_identity(&root);
+        let others: Vec<(PathBuf, Arc<VaultContext>)> = match identity {
+            Some(_) => self
+                .by_folder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(path, context)| (path.clone(), Arc::clone(context)))
+                .collect(),
+            None => Vec::new(),
+        };
+        let same = others.into_iter().find(|(path, _)| identity.is_some() && folder_identity(path) == identity);
         let (context, created) = {
             let mut by_folder = self.by_folder.lock().unwrap_or_else(|e| e.into_inner());
-            match by_folder.get(&root) {
-                Some(existing) => (Arc::clone(existing), false),
-                None => {
+            match (by_folder.get(&root), same) {
+                (Some(existing), _) => (Arc::clone(existing), false),
+                (None, Some((_, context))) => {
+                    by_folder.insert(root, Arc::clone(&context));
+                    (context, false)
+                }
+                (None, None) => {
                     let context = VaultContext::new(root.clone());
                     by_folder.insert(root, Arc::clone(&context));
                     (context, true)
@@ -503,6 +539,22 @@ mod tests {
         let other = vaults.vault_for("/srv/other");
         assert!(Arc::ptr_eq(&other, &vaults.vault_for("/srv/./other")));
         assert!(!Arc::ptr_eq(&other, vaults.primary()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_folder_under_another_spelling_gets_the_same_context() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("Notes");
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, home.path().join("Linked")).unwrap();
+        std::fs::create_dir(home.path().join("Other")).unwrap();
+        let vaults = Vaults::new(home.path().join("Primary"));
+        let first = vaults.vault_for(&folder.to_string_lossy());
+        let linked = vaults.vault_for(&home.path().join("Linked").to_string_lossy());
+        assert!(Arc::ptr_eq(&first, &linked));
+        let other = vaults.vault_for(&home.path().join("Other").to_string_lossy());
+        assert!(!Arc::ptr_eq(&first, &other));
     }
 
     // ---- the echo filter (feed.md §4.3, one rule each) ----

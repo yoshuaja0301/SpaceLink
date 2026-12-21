@@ -1200,7 +1200,13 @@ impl VaultStore {
     /// harmless. They are taken in sorted order, which keeps two renames over the
     /// same pair from deadlocking, as the sort in Node does.
     async fn lock(&self, paths: &[&Path]) -> FileLocks {
-        let mut keys: Vec<String> = paths.iter().map(|path| path_text(path).to_lowercase()).collect();
+        // One key for every spelling the disk may take for one file: letter
+        // case (APFS, NTFS) and composed or decomposed accents (APFS). Two
+        // files that differ only so on a disk that tells them apart share a
+        // lock, which costs nothing but a moment's wait.
+        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+        let mut keys: Vec<String> =
+            paths.iter().map(|path| nfc.normalize(&path_text(path)).to_lowercase()).collect();
         keys.sort();
         keys.dedup();
         let mut locks = FileLocks { disk: Arc::clone(&self.disk), held: Vec::with_capacity(keys.len()) };

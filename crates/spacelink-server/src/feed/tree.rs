@@ -49,6 +49,12 @@ impl Identity {
         let (dev, ino) = file_id(path, meta, follow);
         Identity { dev, ino, born: meta.created().ok() }
     }
+
+    /// Whether the disk named the file at all: Windows gives zeros for a
+    /// folder it could not open, and two such are not one folder.
+    pub(super) fn known(&self) -> bool {
+        self.dev != 0 || self.ino != 0
+    }
 }
 
 #[cfg(unix)]

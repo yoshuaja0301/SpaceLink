@@ -4403,3 +4403,46 @@ describe('numbers JSON.parse reads that an f64 holds only roughly or not at all'
     }
   })
 })
+
+describe.skipIf(process.platform === 'win32')('one folder reached by two accounts under two spellings', { timeout: 60_000 }, () => {
+  // Each folder has one set of per-file locks, and the If-Match promise rests
+  // on them. Two accounts whose vault strings are a folder and a link to it
+  // must share that set, or two devices saving one note at the same moment
+  // with the same If-Match are both let through.
+  it('lets exactly one of two conditional writes through, whichever spelling each came by', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-spellings-'))
+    const file = join(home, 'accounts.json')
+    const folder = join(home, 'Notes')
+    const link = join(home, 'Linked')
+    await mkdir(folder)
+    await symlink(folder, link)
+    await addAccount({ file, email: 'a@example.com', password: 'a long enough password', vault: folder })
+    await addAccount({ file, email: 'b@example.com', password: 'a long enough password', vault: link })
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    try {
+      const signIn = async (email) => {
+        const response = await fetch(`${server.base}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email, password: 'a long enough password' }),
+        })
+        return (await response.json()).token
+      }
+      const [a, b] = [await signIn('a@example.com'), await signIn('b@example.com')]
+      const put = (token, body, etag) =>
+        fetch(`${server.base}/api/file?path=Race.md`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'if-match': etag }, body })
+      for (let round = 0; round < 40; round += 1) {
+        const start = await put(a, `round ${round}\n`, '*')
+        expect([200, 409]).toContain(start.status)
+        const etag = `"${hashOf(await readFile(join(folder, 'Race.md')))}"`
+        const statuses = (await Promise.all([put(a, `a ${round}\n`.repeat(2000), etag), put(b, `b ${round}\n`.repeat(2000), etag)])).map(
+          (response) => response.status,
+        )
+        expect({ round, statuses: statuses.sort() }).toEqual({ round, statuses: [200, 409] })
+      }
+    } finally {
+      await server.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+})

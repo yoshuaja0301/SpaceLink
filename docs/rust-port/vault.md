@@ -489,7 +489,11 @@ strings, not the raw JSON values)**. The event carries no hash.
 ## 10. Per-file serialisation (VS:378-391)
 
 `serialized(keys, operation)`:
-- `keys` are absolute lexical paths, de-duplicated and **sorted**.
+- `keys` are absolute lexical paths, NFC-normalised and lower-cased, then de-duplicated and
+  **sorted**. One file reached by two spellings (letter case on APFS and NTFS, composed or
+  decomposed accents on APFS) is one key; two files that differ only so on a disk that tells
+  them apart share a lock, which costs a moment's wait and nothing else. (Node keyed the raw
+  path, so the two spellings of one note were not serialised; both servers fold now.)
 - The operation waits until everything earlier on **any** of its keys has settled. A failed
   predecessor still releases it. It then becomes the latest entry on each key, and the entry is
   removed when it settles if it is still the latest.

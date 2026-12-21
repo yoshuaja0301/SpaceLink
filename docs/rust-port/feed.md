@@ -41,8 +41,12 @@ watch is taken again when the vault's folder is replaced.
   it, and start watching it if watching has started and was not aborted (IX:666). Two accounts
   naming the same folder, or an account naming the primary folder, share one context: one
   watcher, one echo window, one set of listeners.
-- The key is lexical. Two spellings of one real folder (through a link) get two contexts, two
-  watchers and two echo windows (quirk 6).
+- The key is lexical, and a spelling not seen before is looked up on disk once: when it leads to
+  a folder already open (through a link, in another letter case), it shares that folder's
+  context and is registered as a second key for it. Both servers do this. Before it, two
+  spellings got two contexts, and so two sets of per-file locks: two devices saving one note
+  with the same `If-Match`, one through each spelling, were both let through (quirk 6, fixed).
+  A folder that does not exist yet when first named is keyed by its spelling alone.
 - Contexts are never removed.
 
 ### 2.3 Starting and stopping
@@ -390,7 +394,9 @@ tests over the context, the echo maps and `announce_change`.
    reports only the folder). A folder moved in is ignored, and its files are not announced. The
    client tolerates a `remove` of a folder path. A port that uses one strategy everywhere (§3.3)
    is better; see fix 2.
-6. **Lexical context keys**: one real folder under two spellings is watched twice.
+6. **Lexical context keys** (fixed in both servers, §2.2): one real folder under two spellings
+   was watched twice and had two sets of per-file locks. A new spelling now joins the context
+   of the folder it leads to, if that folder is already open.
 7. **Changes while the root is away are not announced.**
 
 ## 8. Node bugs the port fixes (and the Node fix that should follow)
