@@ -94,7 +94,14 @@ await step('hover card appears over a resolved link', async () => {
   // card" when the note was scrolled.
   await link.scrollIntoViewIfNeeded()
   await page.waitForTimeout(200)
-  const b = await link.boundingBox()
+  // Aim at the link's first line box, not the middle of its bounding box. A
+  // link that wraps has a bounding box spanning both lines, and its middle can
+  // be plain paragraph text — which fonts decide, so it passed on one machine
+  // and read as "no hover card" on another.
+  const b = await link.evaluate((el) => {
+    const r = el.getClientRects()[0]
+    return { x: r.x, y: r.y, width: r.width, height: r.height }
+  })
   await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
   await page.waitForTimeout(1000)
   const card = await page.evaluate(() => {
