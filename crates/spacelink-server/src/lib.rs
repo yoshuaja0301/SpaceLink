@@ -37,17 +37,57 @@ pub async fn start(config: ServerConfig) -> Result<RunningServer, StartError> {
     primary.store().ensure_root().await.map_err(|error| {
         StartError::new(format!("could not make the vault folder {} ({error})", config.vault.display()))
     })?;
+    raise_open_file_limit();
     state.vaults.start_watching(state.shutdown.child_token(), config.watch_mode);
+    // A server that fails from here on stops its watcher before it says why,
+    // so the watcher has nothing to add.
+    let stop_watching = |error: StartError| {
+        state.shutdown.cancel();
+        error
+    };
     let tls = match &config.tls {
-        Some(files) => Some(http::load_tls(files)?),
+        Some(files) => Some(http::load_tls(files).map_err(stop_watching)?),
         None => None,
     };
-    let listener = http::bind(&config.host, config.port)
-        .await
-        .map_err(|error| StartError::new(format!("could not listen on {}:{} ({error})", config.host, config.port)))?;
+    let listener = http::bind(&config.host, config.port).await.map_err(|error| {
+        stop_watching(StartError::new(format!("could not listen on {}:{} ({error})", config.host, config.port)))
+    })?;
     let local_addr = listener.local_addr()?;
     let serving = http::serve(listener, tls, Arc::clone(&state), state.shutdown.clone());
     Ok(RunningServer { state, local_addr, serving })
+}
+
+/// Raises this process's open-file limit to its hard limit, as Node does at
+/// start (`PlatformInit` in node.cc), searching for the highest value the
+/// system takes when the hard limit is unlimited (macOS refuses more than
+/// `OPEN_MAX` there). Every connection, change stream and file being read
+/// holds a descriptor, and the usual soft limit of 256 (macOS) or 1024
+/// (Linux) is reached by a few hundred devices and browser tabs.
+pub fn raise_open_file_limit() {
+    #[cfg(unix)]
+    // SAFETY: getrlimit and setrlimit only read and write the struct passed.
+    unsafe {
+        let mut limit = std::mem::zeroed::<libc::rlimit>();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 || limit.rlim_cur == limit.rlim_max {
+            return;
+        }
+        let (mut low, mut high) = (limit.rlim_cur, 1 << 20);
+        if limit.rlim_max != libc::RLIM_INFINITY {
+            low = limit.rlim_max;
+            high = limit.rlim_max;
+        }
+        loop {
+            limit.rlim_cur = low + (high - low) / 2;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                high = limit.rlim_cur;
+            } else {
+                low = limit.rlim_cur;
+            }
+            if low + 1 >= high {
+                break;
+            }
+        }
+    }
 }
 
 /// A server that is listening.

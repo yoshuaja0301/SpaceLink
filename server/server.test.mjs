@@ -1819,6 +1819,29 @@ describe.skipIf(process.platform !== 'linux')('a note that the server is not all
   })
 })
 
+describe.skipIf(process.platform !== 'linux')('the number of files the server may hold open', { timeout: 30_000 }, () => {
+  const prlimit = ['/usr/bin/prlimit', '/bin/prlimit'].find((candidate) => existsSync(candidate))
+
+  // Every connection, change stream and file being read takes a descriptor,
+  // and a soft limit of 256 is reached by a few hundred devices and tabs.
+  // Node raises the soft limit to the hard one when it starts.
+  it.skipIf(!prlimit)('is raised from the soft limit to the hard one at start', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-files-'))
+    const child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      wrap: [prlimit, '--nofile=256:4096', '--'],
+    })
+    try {
+      await readReady(child)
+      const limits = await readFile(`/proc/${child.pid}/limits`, 'utf8')
+      expect(limits).toMatch(/^Max open files\s+4096\s+4096\s/m)
+    } finally {
+      child.kill('SIGKILL')
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('a device that goes away half-way through the bundle', () => {
   itInProcess('drives the handler with a stand-in response that never drains', 'releases the handler instead of waiting forever for a drain', async () => {
     // A response whose buffer is always full and whose socket then closes:

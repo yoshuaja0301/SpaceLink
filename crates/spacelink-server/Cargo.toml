@@ -70,6 +70,10 @@ if-addrs = "0.16.0"
 # Raw mode for the terminal password prompt. Only the terminal functions are used.
 crossterm = { version = "0.29.0", default-features = false, features = ["windows"] }
 
+[target.'cfg(unix)'.dependencies]
+# Raising the open-file limit at start, as Node does.
+libc = "0.2.177"
+
 [target.'cfg(windows)'.dependencies]
 # Folder identity (volume serial and file index) and reparse-point tags, which
 # std does not expose on Windows.

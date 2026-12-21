@@ -226,6 +226,11 @@ impl Supervisor {
         let (sink, reports) = mpsc::unbounded_channel();
         let (root, mode, cancel) = (self.root.clone(), self.mode, self.cancel.clone());
         let attached = tokio::task::spawn_blocking(move || attach_blocking(root, mode, cancel, sink)).await;
+        if self.cancel.is_cancelled() || attached.as_ref().is_err_and(|join| join.is_cancelled()) {
+            // The server is stopping, or never got as far as listening (the
+            // runtime is going away under the walk): nothing to tell anyone.
+            return;
+        }
         match attached {
             Ok(Ok((tree, identity, output))) => {
                 self.tree = Some(tree);
@@ -272,6 +277,8 @@ impl Supervisor {
                 self.tree = Some(tree);
                 output
             }
+            // A runtime going away cancels the work; that is not a failure.
+            Err(join) if join.is_cancelled() => return,
             Err(join) => Output { failed: Some(join.to_string()), ..Output::default() },
         };
         for line in output.said {

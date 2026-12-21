@@ -261,6 +261,12 @@ signal); use `crossterm` raw mode.
 13. Signal handlers (§10) and, with `--print-ready`, the stdin leash (§10.2), installed right after
     `listen` is called, before it completes (IX:1917-1928).
 
+Before all of it, Node raises the process's open-file soft limit to the hard limit (node.cc
+`PlatformInit`; with an unlimited hard limit, the highest value `setrlimit` takes up to 2^20).
+The port does the same in `crate::start` (`raise_open_file_limit`), so the Tauri app gets it
+too. A failure at step 10 or 11 stops the watcher started at step 9 before the error is
+written, so a walk still running then has nothing to add to the one line.
+
 `scheme = "https"` when `--tls-cert` was given, else `"http"`.
 
 ## 7. The ready line (IX:1845-1854)

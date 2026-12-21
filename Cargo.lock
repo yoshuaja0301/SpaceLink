@@ -1015,6 +1015,7 @@ dependencies = [
  "icu_collator",
  "if-addrs",
  "indexmap",
+ "libc",
  "notify",
  "percent-encoding",
  "rustls-pki-types",
