@@ -17,13 +17,11 @@
 //! driver; request handlers are async and never block (the vault and accounts
 //! modules do their own blocking work off the runtime).
 
-// The skeleton declares more than it uses yet. Remove this once the module is filled in.
-#![allow(dead_code)]
-
 mod api;
 mod auth;
 mod body;
 mod events;
+mod headers;
 mod response;
 mod router;
 mod server;
@@ -47,6 +45,15 @@ pub const SSE_PING_MS: u64 = 25_000;
 pub const REVOCATION_CHECK_MS: u64 = 5_000;
 /// The longest shutdown waits for open connections before giving up (cli.md §10.1).
 pub const SHUTDOWN_GRACE_MS: u64 = 2_000;
+/// How long a client may take to send a request's head, and how long an idle
+/// keep-alive connection is kept (http.md §1: Node's `headersTimeout`). hyper
+/// has one timer for both, so this is Node's longer one.
+pub const HEADER_TIMEOUT_MS: u64 = 60_000;
+/// The largest request head accepted; over it hyper answers 431, as Node does (http.md §1).
+pub const MAX_HEADER_BYTES: usize = 16 * 1024;
+/// After a request body was refused part-way, how long the unread rest is read
+/// and thrown away before the connection is closed (http.md §2.4).
+pub const DRAIN_MS: u64 = 2_000;
 
 /// Errors a response body can fail with. A body that fails part-way makes hyper
 /// abort the connection without a terminating chunk: the bundle relies on that
