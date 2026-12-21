@@ -155,6 +155,15 @@ export function parseArgs(argv) {
     listAccounts: false,
     /** @type {string | null} */
     password: null,
+    /**
+     * Where the web app's built files are. Left out, the `dist` folder beside
+     * `server/` is served, which is where `npm run build` puts it. Named for a
+     * launcher that keeps the two apart — the tests point it at a folder that
+     * is not there, so every server they start answers the same way whether it
+     * is this one or another build of it.
+     * @type {string | null}
+     */
+    dist: null,
     /** @type {string | null} */
     tlsCert: null,
     /** @type {string | null} */
@@ -198,6 +207,9 @@ export function parseArgs(argv) {
         break
       case '--password':
         options.password = value()
+        break
+      case '--dist':
+        options.dist = value()
         break
       case '--tls-cert':
         options.tlsCert = value()
@@ -243,6 +255,7 @@ export function parseArgs(argv) {
       throw new Error('--token was given nothing. Leave it out to use the stored token, or pass the token itself.')
     }
   }
+  if (options.dist !== null) options.dist = resolve(options.dist)
   options.vaultChosen = options.vault !== ''
   options.vault = options.vault ? resolve(options.vault) : resolve(process.cwd(), 'vault')
   return options
@@ -262,6 +275,8 @@ Options
   --token <value>   Access token. Defaults to one stored in ~/.spacelink/server.json.
                     Surrounding whitespace is trimmed; an empty value is
                     refused rather than quietly falling back to the stored one.
+  --dist <dir>      The built web app to serve (default: the dist folder beside
+                    server/, which npm run build fills).
   --tls-cert <file> Certificate for HTTPS. Usually unnecessary: a tunnel
   --tls-key <file>  (Tailscale, Cloudflare) terminates TLS for you.
   --print-ready     Print one line of JSON on stdout once the server is
@@ -283,6 +298,8 @@ Accounts — sign in from any device instead of pasting a token
                           script. It will be visible in your shell history;
                           piping it in, one line per prompt, is not.
   --accounts <file>       Where accounts live (default ~/.spacelink/accounts.json).
+                          An empty value (--accounts "") turns accounts off:
+                          the server is reached with the access token alone.
 
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.

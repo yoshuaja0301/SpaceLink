@@ -1813,7 +1813,12 @@ async function main() {
     options.token !== null
       ? { token: options.token, created: false, file: '(passed on the command line)' }
       : await loadOrCreateToken()
-  const server = createSyncServer({ vault: options.vault, token: stored.token, accountsFile })
+  const server = createSyncServer({
+    vault: options.vault,
+    token: stored.token,
+    accountsFile,
+    ...(options.dist !== null ? { distDir: options.dist } : {}),
+  })
   await server.store.ensureRoot()
 
   const controller = new AbortController()

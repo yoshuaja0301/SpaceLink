@@ -12,13 +12,18 @@
  * run here as a real child process before the server starts.
  *
  * Every claim about what is on disk is read back with `fs`, never from the app.
+ *
+ * The server is `node server/index.mjs` unless `SPACELINK_SERVER_CMD` names
+ * another build of it; either way it is started through the same harness the
+ * unit tests use, which also gives it a home folder of its own, so a run never
+ * touches the developer's `~/.spacelink`.
  */
-import { spawn } from 'node:child_process'
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { spawnServer } from '../server/testing/serverUnderTest.mjs'
 import { boot, must, openDevice, report, step } from './lib.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -55,10 +60,8 @@ const accountsFile = join(vault, '..', `spacelink-e2e-accounts-${process.pid}.js
  * so this is also the check that the command works from a cold start.
  */
 await new Promise((resolveAccount, rejectAccount) => {
-  const made = spawn(
-    process.execPath,
+  const made = spawnServer(
     [
-      join(HERE, '..', 'server', 'index.mjs'),
       '--vault', vault,
       '--accounts', accountsFile,
       '--add-account', ACCOUNT.email,
@@ -81,14 +84,15 @@ await new Promise((resolveAccount, rejectAccount) => {
  * comes back, to cut every device's change stream for real.
  */
 async function launch(port) {
-  const server = spawn(
-    process.execPath,
+  const server = spawnServer(
     [
-      join(HERE, '..', 'server', 'index.mjs'),
       '--vault', vault,
       '--port', String(port),
       '--token', TOKEN,
       '--accounts', accountsFile,
+      // Where the built app is. The Node server finds it beside itself
+      // anyway; another build of the server is told.
+      '--dist', join(HERE, '..', 'dist'),
       '--print-ready',
     ],
     { stdio: ['pipe', 'pipe', 'pipe'] },

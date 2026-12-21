@@ -12,6 +12,7 @@
     "server": "node server/index.mjs",
     "start": "npm run build && node server/index.mjs",
     "test": "vitest run",
+    "test:server-black-box": "node server/testing/blackBox.mjs",
     "test:watch": "vitest",
     "typecheck": "tsc -b"
   },

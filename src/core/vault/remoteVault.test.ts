@@ -10,17 +10,20 @@
  * folder, so every assertion here is about bytes that actually reached disk.
  * The change stream is the one thing not covered: jsdom has no `EventSource`,
  * so live updates are exercised by the browser suite instead.
+ *
+ * Every server comes from `server/testing/serverUnderTest.mjs`, so with
+ * `SPACELINK_SERVER_CMD` set these run against another build of the server
+ * as a program, rather than the Node one built in this process.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
-import type { Server } from 'node:http'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { Blob as NodeBlob } from 'node:buffer'
 import { join } from 'node:path'
 
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
-import { createSyncServer } from '../../../server/index.mjs'
+import { startServer } from '../../../server/testing/serverUnderTest.mjs'
 import { comparePaths } from './paths'
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { addAccount, setPassword } from '../../../server/accounts.mjs'
@@ -40,25 +43,21 @@ import {
 
 const TOKEN = 'b'.repeat(43)
 
+/** What the harness hands back for a server it started: where it is, and how to stop it. */
+type RunningServer = { base: string; stop: () => Promise<void> }
+
 let vault: string
-let listener: Server
+let shared: RunningServer
 let origin: string
-let stopWatching: AbortController
 
 beforeAll(async () => {
   vault = await mkdtemp(join(tmpdir(), 'spacelink-remote-'))
-  const sync = createSyncServer({ vault, token: TOKEN, distDir: join(vault, '__no_dist__') })
-  listener = createServer((request, response) => void sync.handle(request, response))
-  await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', () => resolve()))
-  const address = listener.address()
-  origin = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
-  stopWatching = new AbortController()
-  void sync.startWatching(stopWatching.signal)
+  shared = await startServer({ vault, token: TOKEN, distDir: join(vault, '__no_dist__') })
+  origin = shared.base
 })
 
 afterAll(async () => {
-  stopWatching.abort()
-  await new Promise<void>((resolve) => listener.close(() => resolve()))
+  await shared.stop()
   await rm(vault, { recursive: true, force: true })
 })
 
@@ -122,7 +121,7 @@ describe('signing in', () => {
 
   let home: string
   let accountVault: string
-  let accountsListener: Server
+  let accountsServer: RunningServer
   let accountOrigin: string
 
   beforeAll(async () => {
@@ -133,20 +132,18 @@ describe('signing in', () => {
     const accountsFile = join(home, 'accounts.json')
     await addAccount({ file: accountsFile, email: 'me@example.com', password: PASSWORD, vault: accountVault })
 
-    const sync = createSyncServer({
+    accountsServer = await startServer({
       vault: join(home, 'Unused'),
       token: 'c'.repeat(43),
       distDir: join(home, '__no_dist__'),
       accountsFile,
+      watch: false,
     })
-    accountsListener = createServer((request, response) => void sync.handle(request, response))
-    await new Promise<void>((resolve) => accountsListener.listen(0, '127.0.0.1', () => resolve()))
-    const address = accountsListener.address()
-    accountOrigin = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    accountOrigin = accountsServer.base
   }, 30_000)
 
   afterAll(async () => {
-    await new Promise<void>((resolve) => accountsListener.close(() => resolve()))
+    await accountsServer.stop()
     await rm(home, { recursive: true, force: true })
   })
 
@@ -171,16 +168,14 @@ describe('signing in', () => {
     // clearable only by changing the password. Three tries, three phantoms.
     const stray = join(home, 'strays.json')
     await addAccount({ file: stray, email: 'typo@example.com', password: PASSWORD, vault: join(home, 'NotThere') })
-    const sync = createSyncServer({
+    const server: RunningServer = await startServer({
       vault: join(home, 'Unused'),
       token: 'd'.repeat(43),
       distDir: join(home, '__no_dist__'),
       accountsFile: stray,
+      watch: false,
     })
-    const server = createServer((request, response) => void sync.handle(request, response))
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
-    const address = server.address()
-    const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    const url = server.base
     const sessions = async (): Promise<unknown[]> => JSON.parse(await readFile(stray, 'utf8')).sessions
 
     try {
@@ -189,7 +184,7 @@ describe('signing in', () => {
       }
       expect(await sessions(), 'a device that never got in is still signed in').toEqual([])
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await server.stop()
     }
   }, 30_000)
 
@@ -201,16 +196,14 @@ describe('signing in', () => {
     // back — which it already was, and reloading would never have helped.
     const revoked = join(home, 'revoked.json')
     await addAccount({ file: revoked, email: 'lost@example.com', password: PASSWORD, vault: accountVault })
-    const sync = createSyncServer({
+    const server: RunningServer = await startServer({
       vault: join(home, 'Unused'),
       token: 'f'.repeat(43),
       distDir: join(home, '__no_dist__'),
       accountsFile: revoked,
+      watch: false,
     })
-    const server = createServer((request, response) => void sync.handle(request, response))
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
-    const address = server.address()
-    const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    const url = server.base
     try {
       const session = await signIn(url, 'lost@example.com', PASSWORD)
       expect(session.ok).toBe(true)
@@ -225,7 +218,7 @@ describe('signing in', () => {
         createRemoteVault({ url, token: session.token, email: 'lost@example.com' }),
       ).rejects.toBeInstanceOf(RemoteRefused)
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await server.stop()
     }
   }, 30_000)
 
@@ -236,16 +229,14 @@ describe('signing in', () => {
     // a reader who never saves was never told.
     const revoked = join(home, 'revoked-while-watching.json')
     await addAccount({ file: revoked, email: 'watcher@example.com', password: PASSWORD, vault: accountVault })
-    const sync = createSyncServer({
+    const server: RunningServer = await startServer({
       vault: join(home, 'Unused'),
       token: 'h'.repeat(43),
       distDir: join(home, '__no_dist__'),
       accountsFile: revoked,
+      watch: false,
     })
-    const server = createServer((request, response) => void sync.handle(request, response))
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
-    const address = server.address()
-    const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    const url = server.base
 
     const instances: { onopen: (() => void) | null; onerror: (() => void) | null; closed: boolean }[] = []
     ;(globalThis as { EventSource?: unknown }).EventSource = class {
@@ -279,7 +270,7 @@ describe('signing in', () => {
       expect(instances.filter((instance) => !instance.closed)).toHaveLength(0)
     } finally {
       delete (globalThis as { EventSource?: unknown }).EventSource
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await server.stop()
     }
   }, 30_000)
 
@@ -300,16 +291,14 @@ describe('signing in', () => {
     // reconnects to.
     const stray = join(home, 'unreadable.json')
     await addAccount({ file: stray, email: 'gone@example.com', password: PASSWORD, vault: join(home, 'AlsoNotThere') })
-    const sync = createSyncServer({
+    const server: RunningServer = await startServer({
       vault: join(home, 'Unused'),
       token: 'e'.repeat(43),
       distDir: join(home, '__no_dist__'),
       accountsFile: stray,
+      watch: false,
     })
-    const server = createServer((request, response) => void sync.handle(request, response))
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
-    const address = server.address()
-    const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    const url = server.base
     try {
       const session = await signIn(url, 'gone@example.com', PASSWORD)
       expect(session.ok, 'the sign-in itself should still work').toBe(true)
@@ -322,7 +311,7 @@ describe('signing in', () => {
       if (!probe.ok) expect(probe.error).toMatch(/folder this vault lives in is not there/i)
       await signOut(url, session.token)
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await server.stop()
     }
   }, 30_000)
 

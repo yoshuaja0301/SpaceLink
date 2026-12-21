@@ -680,6 +680,37 @@ options, so every use of `--accounts`, `--add-account`, `--set-password`,
 
 The tests are not in that project. They are checked by being run.
 
+### Testing another build of the server
+
+The tests that reach the server over HTTP, or run its command line, get it
+from `server/testing/serverUnderTest.mjs`. Normally that builds the server in
+the test process, as it always has. With `SPACELINK_SERVER_CMD` set to a
+command line — `/path/to/spacelink-server`, or `node server/index.mjs` — every
+one of them starts that program instead and reads where it is from its
+`--print-ready` line, so a port of the server can be held to the same tests as
+the original:
+
+```
+SPACELINK_SERVER_CMD=/path/to/spacelink-server npm run test:server-black-box
+```
+
+Left unset, `npm run test:server-black-box` runs this repository's own server as
+a program, which is what any other build has to match. A JSON array of strings
+is taken in place of a command line, for a path a shell would need quoting for.
+The few tests that can only work in the test process — they call the store or
+the argument parser directly, or reach into the server's own objects — are
+skipped, each with the reason in its name. `e2e/08-sync-server.mjs` takes the
+same variable.
+
+Every server the harness starts gets a home folder of its own, so a test run
+never writes `~/.spacelink/runtime.json` or creates `~/.spacelink` on the
+machine running it. Two flags exist for it, and are ordinary flags besides:
+
+| | |
+| --- | --- |
+| `--dist <dir>` | the built web app to serve. The default is the `dist` folder beside `server/`, where `npm run build` puts it; the tests point it at a folder that is not there |
+| `--accounts ""` | an empty value turns accounts off: sign-in answers `404` and the server is reached with the access token alone, as one started before accounts existed |
+
 ---
 
 ## The API, briefly

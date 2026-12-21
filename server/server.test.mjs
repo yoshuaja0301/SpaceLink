@@ -5,6 +5,15 @@
  * Nothing here is mocked: a temporary directory stands in for the vault, the
  * server listens on a real port, and every assertion about what is on disk is
  * read straight back with `fs`.
+ *
+ * The server comes from `testing/serverUnderTest.mjs`: the one in this
+ * repository, built in this process, unless `SPACELINK_SERVER_CMD` names
+ * another program to run instead (`npm run test:server-black-box`). A test
+ * that can only work in this process — it calls the store or the parser
+ * directly, or reaches into the server's own objects — says so with
+ * `itInProcess`, and is skipped against a program with that reason in its
+ * name. Where what such a test checks can be seen from outside, a twin beside
+ * it checks the same over HTTP or the command line, for both.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -17,36 +26,60 @@ import { accountForSession, addAccount, loadAccounts, saveAccounts, sessionId, v
 import { createSyncServer, takeKeys } from './index.mjs'
 import { VaultConflictError, VaultStore, hashOf } from './vaultStore.mjs'
 import { generateToken, parseArgs, tokensMatch } from './config.mjs'
+import { EXTERNAL, exitOf, openStream, readReady, runCli, serverCommand, spawnServer, startServer } from './testing/serverUnderTest.mjs'
 
 const TOKEN = 'a'.repeat(43)
 
+/**
+ * A test that can only run against the server in this process. Against a
+ * server program it is skipped, and the reason goes into its name so the
+ * report says why rather than only that it did not run.
+ *
+ * @param {string} reason
+ * @param {string} name
+ * @param {(...args: any[]) => any} body
+ * @param {number} [timeout]
+ */
+function itInProcess(reason, name, body, timeout) {
+  it.skipIf(EXTERNAL)(EXTERNAL ? `${name} (in process only: ${reason})` : name, body, timeout)
+}
+
+/**
+ * `itInProcess` for a whole block.
+ *
+ * @param {string} reason
+ * @param {string} name
+ * @param {() => void} body
+ */
+function describeInProcess(reason, name, body) {
+  describe.skipIf(EXTERNAL)(EXTERNAL ? `${name} (in process only: ${reason})` : name, body)
+}
+
 /** @type {string} */
 let vault
-/** @type {import('node:http').Server} */
-let listener
+/** @type {import('./testing/serverUnderTest.mjs').RunningServer} */
+let shared
 /** @type {string} */
 let base
-/** @type {{ startWatching: Function, store: VaultStore }} */
+/**
+ * The server object, when the server runs in this process. Null against a
+ * server program, and only the `itInProcess` tests read it.
+ * @type {any}
+ */
 let sync
-/** @type {AbortController} */
-let watching
-/** @type {import('node:fs').FSWatcher | null} */
+/** @type {any} */
 let watcher
 
 beforeAll(async () => {
   vault = await mkdtemp(join(tmpdir(), 'spacelink-server-'))
-  sync = createSyncServer({ vault, token: TOKEN, distDir: join(vault, '__no_dist__') })
-  listener = createServer((request, response) => void sync.handle(request, response))
-  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve))
-  const address = listener.address()
-  base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
-  watching = new AbortController()
-  watcher = sync.startWatching(watching.signal)
+  shared = await startServer({ vault, token: TOKEN, distDir: join(vault, '__no_dist__') })
+  base = shared.base
+  sync = shared.inProcess
+  watcher = shared.watcher
 })
 
 afterAll(async () => {
-  watching.abort()
-  await new Promise((resolve) => listener.close(resolve))
+  await shared.stop()
   await rm(vault, { recursive: true, force: true })
 })
 
@@ -92,7 +125,7 @@ describe('access control', () => {
     }
   })
 
-  it('compares tokens without throwing on a length mismatch', () => {
+  itInProcess('calls tokensMatch directly', 'compares tokens without throwing on a length mismatch', () => {
     expect(tokensMatch('abc', 'abc')).toBe(true)
     expect(tokensMatch('abc', 'abcd')).toBe(false)
     expect(tokensMatch('abc', '')).toBe(false)
@@ -100,7 +133,7 @@ describe('access control', () => {
     expect(tokensMatch(null, undefined)).toBe(false)
   })
 
-  it('generates tokens with real entropy', () => {
+  itInProcess('calls generateToken directly; the command-line test of a fresh home covers it', 'generates tokens with real entropy', () => {
     const tokens = new Set(Array.from({ length: 50 }, () => generateToken()))
     expect(tokens.size).toBe(50)
     expect([...tokens][0].length).toBeGreaterThanOrEqual(43)
@@ -195,7 +228,7 @@ describe('the whole vault in one response', () => {
 })
 
 describe('hashes are not recomputed for files that did not change', () => {
-  it('reads each file once across repeated listings', async () => {
+  itInProcess('counts the reads of a VaultStore of its own', 'reads each file once across repeated listings', async () => {
     const store = new VaultStore(vault)
     const first = await store.list()
     expect(first.length).toBeGreaterThan(0)
@@ -215,19 +248,21 @@ describe('hashes are not recomputed for files that did not change', () => {
   })
 
   it('notices a file that actually changed', async () => {
-    const store = new VaultStore(vault)
-    const before = (await store.list()).find((f) => f.path === 'Home.md')
+    // Through the server's own listing, so the hashes it remembers are the
+    // ones being tested.
+    const listed = async () => (await (await call('/api/files')).json()).files.find((f) => f.path === 'Home.md')
+    const before = await listed()
 
     // A whole millisecond later, so the mtime genuinely differs.
     await new Promise((resolve) => setTimeout(resolve, 12))
     await writeFile(join(vault, 'Home.md'), '# Home\n\nrewritten by something else\n')
 
-    const after = (await store.list()).find((f) => f.path === 'Home.md')
+    const after = await listed()
     expect(after.hash).not.toBe(before.hash)
     expect(after.hash).toBe(hashOf(await onDisk('Home.md')))
   })
 
-  it('forgets a file it removed, and moves the hash with a rename', async () => {
+  itInProcess('reads the hash cache of a VaultStore of its own', 'forgets a file it removed, and moves the hash with a rename', async () => {
     const store = new VaultStore(vault)
     await store.list()
     const home = join(vault, 'Home.md')
@@ -627,7 +662,7 @@ describe('change events', () => {
     expect(events.filter((event) => event.path === 'Home.md'), `saw ${JSON.stringify(events)}`).toEqual([])
   })
 
-  it('knows a save is its own before the file lands, so a fast watcher never announces it anonymously', async () => {
+  itInProcess('slows the server\'s store down from inside to hold the race open', 'knows a save is its own before the file lands, so a fast watcher never announces it anonymously', async () => {
     // The watcher can see the renamed file before the request handler runs
     // again. A store that answers slowly after the rename stands in for a
     // server busy with a hundred devices.
@@ -675,29 +710,26 @@ describe('change events', () => {
 })
 
 describe('being launched by another program', () => {
-  it('lets the system pick a port, and says which one it picked', async () => {
-    const { spawn } = await import('node:child_process')
-    const { mkdtemp, rm } = await import('node:fs/promises')
-    const { tmpdir } = await import('node:os')
-    const { fileURLToPath } = await import('node:url')
+  /** Start the server program the way a launcher does, and wait for its ready line. */
+  async function launch(args, options = {}) {
+    const child = spawnServer(args, { stdio: ['pipe', 'pipe', 'pipe'], ...options })
+    try {
+      return { child, ...(await readReady(child)) }
+    } catch (error) {
+      child.kill('SIGKILL')
+      throw error
+    }
+  }
 
+  it('lets the system pick a port, and says which one it picked', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-ready-'))
-    const entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
-    const child = spawn(process.execPath, [entry, '--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN])
+    /** @type {import('node:child_process').ChildProcess | undefined} */
+    let child
 
     try {
-      const ready = await new Promise((resolvePromise, rejectPromise) => {
-        let buffered = ''
-        const timer = setTimeout(() => rejectPromise(new Error(`no ready line; stdout was:\n${buffered}`)), 15_000)
-        child.stdout.on('data', (chunk) => {
-          buffered += String(chunk)
-          const line = buffered.split('\n').find((candidate) => candidate.startsWith('{'))
-          if (!line) return
-          clearTimeout(timer)
-          resolvePromise(JSON.parse(line))
-        })
-        child.on('error', rejectPromise)
-      })
+      const launched = await launch(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN])
+      child = launched.child
+      const { ready } = launched
 
       expect(ready.spacelink).toBe('ready')
       expect(ready.token).toBe(TOKEN)
@@ -711,7 +743,8 @@ describe('being launched by another program', () => {
       expect(health.status).toBe(200)
       expect(await health.json()).toMatchObject({ ok: true, service: 'spacelink' })
     } finally {
-      child.kill('SIGTERM')
+      child?.kill('SIGTERM')
+      if (child) await exitOf(child)
       await rm(folder, { recursive: true, force: true })
     }
   }, 30_000)
@@ -722,116 +755,91 @@ describe('being launched by another program', () => {
     // guard that decides "am I the program?" used to compare import.meta.url
     // (percent-encoded) against a URL built from the raw argv path, which
     // never matched such a path: the server loaded, ran nothing, and exited.
-    const { spawn } = await import('node:child_process')
-    const { cp, mkdtemp, rm } = await import('node:fs/promises')
-    const { tmpdir } = await import('node:os')
-    const { fileURLToPath } = await import('node:url')
+    //
+    // A script is copied with its folder beside it, where the app keeps the
+    // Node server; a program is copied on its own, where an app keeps one.
+    const { cp } = await import('node:fs/promises')
+    const { basename, dirname } = await import('node:path')
 
     const root = await mkdtemp(join(tmpdir(), 'spacelink-spaced-'))
-    const copy = join(root, 'My Apps', 'SpaceLink.app', 'Contents', 'Resources', 'server')
-    await cp(fileURLToPath(new URL('./', import.meta.url)), copy, { recursive: true })
-    const child = spawn(process.execPath, [join(copy, 'index.mjs'), '--vault', join(root, 'vault'), '--port', '0', '--print-ready', '--token', TOKEN])
+    const contents = join(root, 'My Apps', 'SpaceLink.app', 'Contents')
+    const [program, ...rest] = serverCommand()
+    const script = rest.findIndex((word) => /\.[cm]?js$/.test(word) && existsSync(word))
+    let command
+    if (script !== -1) {
+      const copy = join(contents, 'Resources', 'server')
+      await cp(dirname(rest[script]), copy, { recursive: true })
+      command = [program, ...rest.map((word, index) => (index === script ? join(copy, basename(word)) : word))]
+    } else {
+      const copy = join(contents, 'MacOS', basename(program))
+      await cp(program, copy)
+      command = [copy, ...rest]
+    }
+    const child = spawnServer(['--vault', join(root, 'vault'), '--port', '0', '--print-ready', '--token', TOKEN], {
+      command,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
 
     try {
-      const ready = await new Promise((resolvePromise, rejectPromise) => {
-        let buffered = ''
-        const timer = setTimeout(() => rejectPromise(new Error(`no ready line; stdout was:\n${buffered}`)), 15_000)
-        child.stdout.on('data', (chunk) => {
-          buffered += String(chunk)
-          const line = buffered.split('\n').find((candidate) => candidate.startsWith('{'))
-          if (!line) return
-          clearTimeout(timer)
-          resolvePromise(JSON.parse(line))
-        })
-        child.on('exit', (code) => {
-          clearTimeout(timer)
-          rejectPromise(new Error(`exited with ${code} before reporting ready — the program guard did not recognise its own path`))
-        })
+      const { ready } = await readReady(child).catch((error) => {
+        throw new Error(`${error.message}\nthe program guard may not have recognised its own path`)
       })
       expect(ready.spacelink).toBe('ready')
       expect((await fetch(`${ready.url}api/health`)).status).toBe(200)
     } finally {
       child.kill('SIGTERM')
+      await exitOf(child)
       await rm(root, { recursive: true, force: true })
     }
   }, 30_000)
 
   it('stops by itself when whatever launched it goes away', async () => {
-    const { spawn } = await import('node:child_process')
-    const { mkdtemp, rm } = await import('node:fs/promises')
-    const { tmpdir } = await import('node:os')
-    const { fileURLToPath } = await import('node:url')
-
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-leash-'))
-    const entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
-    const child = spawn(process.execPath, [entry, '--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    /** @type {import('node:child_process').ChildProcess | undefined} */
+    let child
 
     try {
-      const ready = await new Promise((resolvePromise, rejectPromise) => {
-        const timer = setTimeout(() => rejectPromise(new Error('no ready line')), 15_000)
-        let buffered = ''
-        child.stdout.on('data', (chunk) => {
-          buffered += String(chunk)
-          const line = buffered.split('\n').find((candidate) => candidate.startsWith('{'))
-          if (!line) return
-          clearTimeout(timer)
-          resolvePromise(JSON.parse(line))
-        })
-      })
+      const launched = await launch(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN])
+      child = launched.child
+      const { ready } = launched
       expect((await fetch(`${ready.url}api/health`)).status).toBe(200)
 
       // The parent lets go of stdin — which is what happens when it quits or
       // crashes. Nothing is signalled; the server has to notice on its own.
-      child.stdin.end()
-
-      const code = await new Promise((resolvePromise, rejectPromise) => {
+      const exited = new Promise((resolvePromise, rejectPromise) => {
         const timer = setTimeout(() => rejectPromise(new Error('it was still running 10 s later')), 10_000)
-        child.on('exit', (value) => {
+        child?.on('exit', (value) => {
           clearTimeout(timer)
           resolvePromise(value)
         })
       })
+      child.stdin?.end()
+
+      const code = await exited
       expect(code).toBe(0)
 
       // …and it really let go of the port.
       await expect(fetch(`${ready.url}api/health`)).rejects.toThrow()
     } finally {
-      child.kill('SIGKILL')
+      child?.kill('SIGKILL')
       await rm(folder, { recursive: true, force: true })
     }
   }, 40_000)
 
   it('stops promptly on SIGTERM while a device has its change stream open', async () => {
-    const { spawn } = await import('node:child_process')
-    const { mkdtemp, rm } = await import('node:fs/promises')
-    const { tmpdir } = await import('node:os')
-    const { fileURLToPath } = await import('node:url')
-
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-stop-'))
-    const entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
-    const child = spawn(process.execPath, [entry, '--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
     const stream = new AbortController()
+    /** @type {import('node:child_process').ChildProcess | undefined} */
+    let child
     try {
-      const ready = await new Promise((resolvePromise, rejectPromise) => {
-        const timer = setTimeout(() => rejectPromise(new Error('no ready line')), 15_000)
-        let buffered = ''
-        child.stdout.on('data', (chunk) => {
-          buffered += String(chunk)
-          const line = buffered.split('\n').find((candidate) => candidate.startsWith('{'))
-          if (!line) return
-          clearTimeout(timer)
-          resolvePromise(JSON.parse(line))
-        })
-      })
+      const launched = await launch(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN])
+      child = launched.child
+      const { ready } = launched
       const events = await fetch(`${ready.url}api/events?token=${TOKEN}`, { signal: stream.signal })
       expect(events.status).toBe(200)
       await events.body.getReader().read() // the stream is really open
 
-      const exited = new Promise((resolvePromise) => child.on('exit', (code) => resolvePromise(code)))
+      const exited = new Promise((resolvePromise) => child?.on('exit', (code) => resolvePromise(code)))
       const asked = Date.now()
       child.kill('SIGTERM')
       const code = await exited
@@ -841,25 +849,19 @@ describe('being launched by another program', () => {
       expect(Date.now() - asked).toBeLessThan(1500)
     } finally {
       stream.abort()
-      child.kill('SIGKILL')
+      child?.kill('SIGKILL')
       await rm(folder, { recursive: true, force: true })
     }
   }, 30_000)
 
   it('keeps the token off stdout unless it was asked for', async () => {
-    const { spawn } = await import('node:child_process')
-    const { mkdtemp, rm } = await import('node:fs/promises')
-    const { tmpdir } = await import('node:os')
-    const { fileURLToPath } = await import('node:url')
-
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-quiet-'))
-    const entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
-    const child = spawn(process.execPath, [entry, '--vault', folder, '--port', '0', '--token', TOKEN])
+    const child = spawnServer(['--vault', folder, '--port', '0', '--token', TOKEN])
 
     try {
       const output = await new Promise((resolvePromise) => {
         let buffered = ''
-        child.stdout.on('data', (chunk) => {
+        child.stdout?.on('data', (chunk) => {
           buffered += String(chunk)
           if (buffered.includes('Reaching it from outside')) resolvePromise(buffered)
         })
@@ -870,12 +872,93 @@ describe('being launched by another program', () => {
       expect(output).not.toMatch(/"spacelink":"ready"/)
     } finally {
       child.kill('SIGTERM')
+      await exitOf(child)
       await rm(folder, { recursive: true, force: true })
     }
   }, 30_000)
 })
 
-describe('parseArgs', () => {
+/**
+ * What `parseArgs` is tested for below, asked of the program itself: these
+ * hold for any build of the server, and are what a launcher actually meets.
+ */
+describe('the command line, as a launcher meets it', { timeout: 30_000 }, () => {
+  /** Start the program, wait for its ready line and its banner, and stop it again. */
+  async function readyOf(args) {
+    const child = spawnServer(args, { stdio: ['pipe', 'pipe', 'pipe'] })
+    try {
+      const { ready, stdout } = await readReady(child)
+      const started = Date.now()
+      while (!stdout().includes('Reaching it from outside') && Date.now() - started < 5_000) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      return { ready, banner: stdout() }
+    } finally {
+      child.stdin?.end()
+      await exitOf(child)
+    }
+  }
+
+  it('refuses nonsense rather than starting wrong, and says what was wrong', async () => {
+    const cases = [
+      [['--port', 'abc'], /--port must be a number between 0 and 65535/],
+      [['--port', '99999'], /--port must be a number between 0 and 65535/],
+      [['--nope'], /Unknown option --nope\./],
+      [['--vault'], /--vault needs a value\./],
+      [['--token', '--print-ready'], /--token needs a value\./],
+      [['--tls-cert', 'c.pem'], /--tls-cert and --tls-key must be given together\./],
+      [['--token', ''], /--token was given nothing/],
+      [['--token', '   '], /--token was given nothing/],
+    ]
+    const results = await Promise.all(cases.map(([args]) => runCli(/** @type {string[]} */ (args))))
+    results.forEach((result, index) => {
+      const [args, said] = cases[index]
+      expect(result.code, `${JSON.stringify(args)}: ${result.err}`).toBe(1)
+      expect(result.err, JSON.stringify(args)).toMatch(/** @type {RegExp} */ (said))
+      expect(result.out, JSON.stringify(args)).not.toMatch(/"spacelink":"ready"/)
+    })
+  })
+
+  it('takes a token as it was pasted, padding and all', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-padded-'))
+    try {
+      for (const pasted of [' abc123 ', '\tabc123\n']) {
+        const { ready } = await readyOf(['--vault', folder, '--port', '0', '--print-ready', '--token', pasted])
+        expect(ready.token, JSON.stringify(pasted)).toBe('abc123')
+      }
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('takes the vault as a bare argument, and defaults to loopback', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-bare-'))
+    try {
+      const { ready, banner } = await readyOf([folder, '--port', '0', '--print-ready', '--token', TOKEN])
+      expect(ready.vault).toBe(folder)
+      expect(banner).toContain('(bound to loopback — pass --host 0.0.0.0 to reach it from other devices)')
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('mints a long, different token in each home that has none', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-fresh-'))
+    try {
+      // Each start gets a home folder of its own, so neither finds a token.
+      const first = await readyOf(['--vault', folder, '--port', '0', '--print-ready'])
+      const second = await readyOf(['--vault', folder, '--port', '0', '--print-ready'])
+      expect(first.ready.token).toMatch(/^[A-Za-z0-9_-]{43,}$/)
+      expect(second.ready.token).toMatch(/^[A-Za-z0-9_-]{43,}$/)
+      expect(first.ready.token).not.toBe(second.ready.token)
+      expect(first.banner).toContain('(a new token was generated and saved; it will be reused next time)')
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+})
+
+describeInProcess('calls parseArgs directly; the command-line tests above ask the same of the program', 'parseArgs', () => {
   it('reads the options a person would actually type', () => {
     const options = parseArgs(['--vault', '/tmp/notes', '--port', '5000', '--host', '0.0.0.0'])
     expect(options).toMatchObject({ vault: '/tmp/notes', port: 5000, host: '0.0.0.0' })
@@ -940,10 +1023,9 @@ describe('parseArgs', () => {
   })
 })
 
-describe('VaultStore', () => {
+describe('VaultStore, through the API', () => {
   it('writes atomically, leaving no temporary files behind', async () => {
-    const store = new VaultStore(vault)
-    await store.write('Atomic.md', Buffer.from('content'))
+    expect((await call('/api/file?path=Atomic.md', { method: 'PUT', body: 'content' })).status).toBe(200)
     const { files } = await (await call('/api/files')).json()
     expect(files.some((file) => file.path.endsWith('.tmp'))).toBe(false)
     expect(await onDisk('Atomic.md')).toBe('content')
@@ -951,11 +1033,11 @@ describe('VaultStore', () => {
   })
 
   it('does not touch the file when the content is unchanged', async () => {
-    const store = new VaultStore(vault)
-    const before = await store.write('Same.md', Buffer.from('same'))
+    expect((await call('/api/file?path=Same.md', { method: 'PUT', body: 'same' })).status).toBe(200)
+    const before = (await stat(join(vault, 'Same.md'))).mtimeMs
     await new Promise((resolve) => setTimeout(resolve, 20))
-    const after = await store.write('Same.md', Buffer.from('same'))
-    expect(after.mtime).toBe(before.mtime)
+    expect((await call('/api/file?path=Same.md', { method: 'PUT', body: 'same' })).status).toBe(200)
+    expect((await stat(join(vault, 'Same.md'))).mtimeMs).toBe(before)
     await rm(join(vault, 'Same.md'), { force: true })
   })
 })
@@ -997,7 +1079,7 @@ describe('the change stream accepts a query token', () => {
     controller.abort()
   })
 
-  it('is not opened by a credential that is nothing at all', async () => {
+  itInProcess('builds a server with an empty token, which the command line refuses (tested above)', 'is not opened by a credential that is nothing at all', async () => {
     // `tokensMatch` compares two strings, and two empty strings are equal. A
     // server built with an empty token therefore matched a caller who sent no
     // credential whatsoever, and served them every note in the vault.
@@ -1027,18 +1109,11 @@ describe('a vault with folders in it from the start', () => {
     await mkdir(join(root, 'Ideas/Deeper'), { recursive: true })
     await writeFile(join(root, 'Ideas/Seed.md'), '# Seed\n')
     await writeFile(join(root, 'Ideas/Deeper/Leaf.md'), '# Leaf\n')
-    const server = createSyncServer({ vault: root, token: TOKEN, distDir: join(root, '__no_dist__') })
-    const controller = new AbortController()
-    /** @type {any[]} */
-    const seen = []
-    server.listeners.add({
-      write: (chunk) => {
-        for (const line of String(chunk).split('\n')) if (line.startsWith('data: ')) seen.push(JSON.parse(line.slice(6)))
-      },
-    })
-    const watcher = server.startWatching(controller.signal)
+    const running = await startServer({ vault: root, token: TOKEN, distDir: join(root, '__no_dist__') })
+    const stream = await openStream(running.base, TOKEN)
+    const seen = stream.events
     try {
-      expect(watcher).not.toBeNull()
+      if (running.inProcess) expect(running.watcher).not.toBeNull()
       await new Promise((resolve) => setTimeout(resolve, 300)) // the walk
       await writeFile(join(root, 'Ideas/Seed.md'), '# Seed\n\nchanged in place\n')
       await writeFile(join(root, 'Ideas/Deeper/Leaf.md'), '# Leaf\n\nchanged too\n')
@@ -1047,7 +1122,8 @@ describe('a vault with folders in it from the start', () => {
       while (!wanted() && Date.now() - started < 8_000) await new Promise((resolve) => setTimeout(resolve, 25))
       expect(wanted(), `saw ${JSON.stringify(seen)}`).toBe(true)
     } finally {
-      controller.abort()
+      await stream.close()
+      await running.stop()
       await rm(root, { recursive: true, force: true })
     }
   })
@@ -1068,8 +1144,8 @@ describe('a vault whose folder has been moved away', () => {
   let home
   /** @type {string} */
   let notes
-  /** @type {import('node:http').Server} */
-  let listener
+  /** @type {import('./testing/serverUnderTest.mjs').RunningServer} */
+  let running
   /** @type {string} */
   let at
 
@@ -1080,15 +1156,12 @@ describe('a vault whose folder has been moved away', () => {
     await writeFile(join(notes, 'Home.md'), '# Home\n')
     await writeFile(join(notes, 'Ideas/Seed.md'), '# Seed\n')
 
-    const sync = createSyncServer({ vault: notes, token: TOKEN, distDir: join(home, '__no_dist__') })
-    listener = createServer((request, response) => void sync.handle(request, response))
-    await new Promise((done) => listener.listen(0, '127.0.0.1', done))
-    const address = listener.address()
-    at = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    running = await startServer({ vault: notes, token: TOKEN, distDir: join(home, '__no_dist__'), watch: false })
+    at = running.base
   })
 
   afterAll(async () => {
-    await new Promise((done) => listener.close(done))
+    await running.stop()
     await rm(home, { recursive: true, force: true })
   })
 
@@ -1172,7 +1245,7 @@ describe('a vault whose folder has been moved away', () => {
 
 })
 
-describe('a folder that vanishes while the watcher is scanning it', () => {
+describeInProcess('emits errors into the server\'s own watcher, and reads this process\'s stderr', 'a folder that vanishes while the watcher is scanning it', () => {
   /** A server of its own, so emitting an error here cannot disturb the rest. */
   async function watched() {
     const root = await mkdtemp(join(tmpdir(), 'spacelink-watch-'))
@@ -1356,20 +1429,11 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
     const root = join(home, 'Notes')
     await mkdir(root, { recursive: true })
     await prepare?.(root)
-    const server = createSyncServer({ vault: root, token: TOKEN, distDir: join(home, '__no_dist__') })
-    /** @type {any[]} */
-    const events = []
-    server.listeners.add({
-      writableEnded: false,
-      destroyed: false,
-      write: (chunk) => {
-        for (const line of String(chunk).split('\n')) {
-          if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6)))
-        }
-      },
-    })
-    const controller = new AbortController()
-    server.startWatching(controller.signal, 'folders')
+    // A server in this process is told to watch folder by folder, which is
+    // what it does on Linux anyway; a program watches however it watches.
+    const server = await startServer({ vault: root, token: TOKEN, distDir: join(home, '__no_dist__'), watchMode: 'folders' })
+    const stream = await openStream(server.base, TOKEN)
+    const events = stream.events
     await sleep(400) // the first walk, which announces nothing
     /** @param {(event: any) => boolean} condition */
     const until = async (condition, timeoutMs = 8_000) => {
@@ -1378,18 +1442,23 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
       return events.some(condition)
     }
     const stop = async () => {
-      controller.abort()
+      await stream.close()
+      await server.stop()
       await rm(home, { recursive: true, force: true })
     }
     return { home, root, server, events, until, stop }
   }
 
-  /** How many folders this process holds an inotify watch on. */
-  function inotifyWatches() {
+  /**
+   * How many folders the serving process holds an inotify watch on: this one,
+   * or the server program.
+   * @param {number | undefined} pid
+   */
+  function inotifyWatches(pid) {
     let count = 0
-    for (const fd of readdirSync('/proc/self/fdinfo')) {
+    for (const fd of readdirSync(`/proc/${pid}/fdinfo`)) {
       try {
-        count += (readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8').match(/^inotify wd:/gm) ?? []).length
+        count += (readFileSync(`/proc/${pid}/fdinfo/${fd}`, 'utf8').match(/^inotify wd:/gm) ?? []).length
       } catch {
         // an fd closed while it was being read
       }
@@ -1524,10 +1593,10 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
     for (let index = 0; index < 30; index += 1) await mkdir(join(target, `folder-${index}`))
     const vault = await watchedVault()
     try {
-      const before = inotifyWatches()
+      const before = inotifyWatches(vault.server.pid)
       await symlink(target, join(vault.root, 'Linked'))
       await sleep(1000)
-      expect(inotifyWatches() - before).toBeLessThan(5)
+      expect(inotifyWatches(vault.server.pid) - before).toBeLessThan(5)
     } finally {
       await vault.stop()
       await rm(target, { recursive: true, force: true })
@@ -1537,10 +1606,10 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
   it('does not watch inside a media library package, as the listing does not list it', async () => {
     const vault = await watchedVault()
     try {
-      const before = inotifyWatches()
+      const before = inotifyWatches(vault.server.pid)
       for (let index = 0; index < 30; index += 1) await mkdir(join(vault.root, `Pictures/Family.photoslibrary/folder-${index}`), { recursive: true })
       await sleep(1000)
-      expect(inotifyWatches() - before).toBeLessThan(5)
+      expect(inotifyWatches(vault.server.pid) - before).toBeLessThan(5)
     } finally {
       await vault.stop()
     }
@@ -1620,8 +1689,6 @@ describe.skipIf(process.platform !== 'linux')('a folder in the vault that the se
   const runnable = !asRoot || Boolean(setpriv)
 
   it.skipIf(!runnable)('skips that folder, says so once, keeps the rest of the vault watched, and stays up when another such folder appears', async () => {
-    const { spawn } = await import('node:child_process')
-    const { fileURLToPath } = await import('node:url')
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-unreadable-'))
@@ -1629,10 +1696,10 @@ describe.skipIf(process.platform !== 'linux')('a folder in the vault that the se
     // `lost+found` at the root of every ext4 drive: owned by root, mode 700.
     await mkdir(join(folder, 'lost+found'))
     await chmod(join(folder, 'lost+found'), 0o000)
-    const entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
-    const command = [process.execPath, entry, '--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN]
-    const wrapped = asRoot ? [setpriv, '--inh-caps=-all', '--bounding-set=-dac_override,-dac_read_search', ...command] : command
-    const child = spawn(wrapped[0], wrapped.slice(1), { stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      wrap: asRoot && setpriv ? [setpriv, '--inh-caps=-all', '--bounding-set=-dac_override,-dac_read_search'] : [],
+    })
     let stderr = ''
     child.stderr.on('data', (chunk) => {
       stderr += String(chunk)
@@ -1708,7 +1775,7 @@ describe.skipIf(process.platform !== 'linux')('a folder in the vault that the se
 })
 
 describe('a device that goes away half-way through the bundle', () => {
-  it('releases the handler instead of waiting forever for a drain', async () => {
+  itInProcess('drives the handler with a stand-in response that never drains', 'releases the handler instead of waiting forever for a drain', async () => {
     // A response whose buffer is always full and whose socket then closes:
     // the `drain` the handler used to wait for is never coming.
     const { EventEmitter } = await import('node:events')
@@ -1749,7 +1816,7 @@ describe('a request that is not an address', () => {
     expect((await fetch(`${base}/api/health`)).status).toBe(200)
   })
 
-  it('keeps the message of an error nobody planned for to itself — it names the vault on disk', async () => {
+  itInProcess('makes the server\'s store throw from inside', 'keeps the message of an error nobody planned for to itself — it names the vault on disk', async () => {
     const list = sync.store.list
     sync.store.list = async () => {
       throw new Error(`EACCES: permission denied, scandir '${vault}'`)
@@ -1801,7 +1868,7 @@ describe('a request path that begins with two slashes', () => {
 })
 
 describe('two devices saving the same note at the same moment', () => {
-  it('lets exactly one conditional write through at the store', async () => {
+  itInProcess('calls VaultStore directly; the HTTP test below covers it', 'lets exactly one conditional write through at the store', async () => {
     const store = new VaultStore(vault)
     const { hash } = await store.read('Home.md')
     const results = await Promise.allSettled([
@@ -1871,14 +1938,9 @@ describe('a link inside the vault', () => {
 
 describe('what the watcher tells the other devices', { timeout: 20_000 }, () => {
   /** @type {any[]} */
-  const captured = []
-  const tap = {
-    write: (chunk) => {
-      for (const line of String(chunk).split('\n')) {
-        if (line.startsWith('data: ')) captured.push(JSON.parse(line.slice(6)))
-      }
-    },
-  }
+  let captured = []
+  /** @type {Awaited<ReturnType<typeof openStream>>} */
+  let stream
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   /** @param {() => boolean} condition */
   async function until(condition, timeoutMs = 8_000) {
@@ -1887,11 +1949,13 @@ describe('what the watcher tells the other devices', { timeout: 20_000 }, () => 
     return condition()
   }
 
-  beforeAll(() => {
-    sync.listeners.add(tap)
+  // What a device hears is what its change stream carries, so that is the tap.
+  beforeAll(async () => {
+    stream = await openStream(base, TOKEN)
+    captured = stream.events
   })
-  afterAll(() => {
-    sync.listeners.delete(tap)
+  afterAll(async () => {
+    await stream.close()
   })
   beforeEach(() => {
     captured.length = 0
@@ -1904,9 +1968,10 @@ describe('what the watcher tells the other devices', { timeout: 20_000 }, () => 
     captured.length = 0
 
     // `git stash`, or an editor that saves by delete-and-create. The event is
-    // put through the watcher by hand as well: Node's emulated recursive watch
-    // on Linux loses a file after an atomic replace, and this test is about
-    // what the server says when told, not whether the emulation tells it.
+    // put through the watcher by hand as well, when the server is in this
+    // process: Node's emulated recursive watch on Linux loses a file after an
+    // atomic replace, and this test is about what the server says when told,
+    // not whether the emulation tells it. A server program has to hear it.
     await unlink(join(vault, 'Home.md'))
     watcher?.emit('change', 'rename', 'Home.md')
     expect(
@@ -2004,10 +2069,9 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
   /** @type {string} */ let myVault
   /** @type {string} */ let theirVault
   /** @type {string} */ let teamVault
-  /** @type {import('node:http').Server} */ let accountsListener
+  /** @type {import('./testing/serverUnderTest.mjs').RunningServer} */ let accounts
   /** @type {string} */ let at
-  /** @type {ReturnType<typeof createSyncServer>} */ let accountsSync
-  /** @type {AbortController} */ let accountsWatching
+  /** The server object when it runs in this process, else null. @type {any} */ let accountsSync
 
   beforeAll(async () => {
     home = await mkdtemp(join(tmpdir(), 'spacelink-accounts-'))
@@ -2040,23 +2104,18 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // file is unreadable, which is not a state to leave another test in.
     await addAccount({ file: accountsFile, email: 'fragile@example.com', password: MY_PASSWORD, vault: myVault })
 
-    accountsSync = createSyncServer({
+    accounts = await startServer({
       vault: primaryVault,
       token: TOKEN,
       distDir: join(home, '__no_dist__'),
       accountsFile,
     })
-    accountsListener = createServer((request, response) => void accountsSync.handle(request, response))
-    await new Promise((done) => accountsListener.listen(0, '127.0.0.1', done))
-    const address = accountsListener.address()
-    at = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
-    accountsWatching = new AbortController()
-    accountsSync.startWatching(accountsWatching.signal)
+    at = accounts.base
+    accountsSync = accounts.inProcess
   })
 
   afterAll(async () => {
-    accountsWatching.abort()
-    await new Promise((done) => accountsListener.close(done))
+    await accounts.stop()
     await rm(home, { recursive: true, force: true })
   })
 
@@ -2094,35 +2153,10 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
    * Deliberately not the outer `waitFor`: the interesting assertion here is
    * that something *never* arrives, which needs the events kept rather than a
    * promise that resolves on the first match.
+   *
+   * @param {string} token
    */
-  async function openStream(token) {
-    const controller = new AbortController()
-    const response = await fetch(`${at}/api/events?token=${encodeURIComponent(token)}`, { signal: controller.signal })
-    expect(response.status).toBe(200)
-    /** @type {any[]} */
-    const events = []
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    const state = { closed: false }
-    const pump = (async () => {
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const chunks = buffer.split('\n\n')
-        buffer = chunks.pop() ?? ''
-        for (const chunk of chunks) {
-          const line = chunk.trim()
-          if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6)))
-        }
-      }
-      state.closed = true
-    })().catch(() => {
-      state.closed = true
-    })
-    return { events, state, close: () => (controller.abort(), pump) }
-  }
+  const streamFor = (token) => openStream(at, token)
 
   const settle = (ms = 400) => new Promise((done) => setTimeout(done, ms))
 
@@ -2211,7 +2245,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // the *paths and hashes* of notes it can never open.
     const mine = await signIn('me@example.com', MY_PASSWORD)
     const theirs = await signIn('you@example.com', THEIR_PASSWORD)
-    const stream = await openStream(mine.token)
+    const stream = await streamFor(mine.token)
     try {
       await settle(100)
       expect((await as(theirs.token, '/api/file?path=Loud.md', { method: 'PUT', body: 'x' })).status).toBe(200)
@@ -2234,7 +2268,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // watching, must be watched too — otherwise editing a note in Finder would
     // reach every device except the ones that use an account.
     const mine = await signIn('me@example.com', MY_PASSWORD)
-    const stream = await openStream(mine.token)
+    const stream = await streamFor(mine.token)
     try {
       await settle(200)
       await writeFile(join(myVault, 'From Finder.md'), '# Written outside\n')
@@ -2271,7 +2305,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // that cannot tell an edit apart from its own save fights itself.
     const shared = await signIn('shared@example.com', MY_PASSWORD)
     expect(await notesFor(shared.token)).toEqual(['Shared.md'])
-    const stream = await openStream(shared.token)
+    const stream = await streamFor(shared.token)
     try {
       await settle(100)
       const written = await as(TOKEN, '/api/file?path=Both.md', {
@@ -2305,7 +2339,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     const budi = await signIn('budi@example.com', MY_PASSWORD)
     expect(await notesFor(ana.token)).toEqual(await notesFor(budi.token))
 
-    const stream = await openStream(budi.token)
+    const stream = await streamFor(budi.token)
     try {
       await settle(100)
       const written = await as(ana.token, '/api/file?path=Together.md', {
@@ -2377,9 +2411,12 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // counted anything, wrote a line to stderr per request for anyone on the
     // network, no token needed and no cost. Measured: 40 of them, one log line
     // each, and the limiter none the wiser.
+    // A server in this process writes to this process's stderr; a program to
+    // its own, which is kept.
     const said = []
     const write = process.stderr.write.bind(process.stderr)
     process.stderr.write = (text) => void said.push(String(text)) || true
+    const before = accounts.stderr().length
     try {
       for (const body of ['null', '[]', '"just a string"', '123', 'true']) {
         const response = await fetch(`${at}/api/auth/login`, {
@@ -2391,6 +2428,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
         expect(((await response.json()).error ?? '').toLowerCase(), `body ${body}`).toContain('json object')
       }
       expect(said, 'a body the caller controls wrote to the log').toEqual([])
+      expect(accounts.stderr().slice(before), 'a body the caller controls wrote to the log').toBe('')
     } finally {
       process.stderr.write = write
     }
@@ -2404,7 +2442,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // happened to last. Measured: a note written *after* the change arrived.
     const { setPassword } = await import('./accounts.mjs')
     const lost = await signIn('revoked@example.com', MY_PASSWORD)
-    const stream = await openStream(lost.token)
+    const stream = await streamFor(lost.token)
     try {
       await settle(200)
       expect((await as(TOKEN, '/api/file?path=Seen.md', { method: 'PUT', body: 'a' })).status).toBe(200)
@@ -2427,9 +2465,12 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
 
       // And the server is not left holding it: a dead response kept in the
       // listeners is written to on every change, once per revoked device, for
-      // as long as the server runs.
-      expect(accountsSync.listeners.has(undefined)).toBe(false)
-      expect(accountsSync.listeners.size, 'a revoked stream was left in the listeners').toBe(0)
+      // as long as the server runs. Only a server in this process can be
+      // looked inside; for a program, the two checks above are what shows.
+      if (accountsSync) {
+        expect(accountsSync.listeners.has(undefined)).toBe(false)
+        expect(accountsSync.listeners.size, 'a revoked stream was left in the listeners').toBe(0)
+      }
     } finally {
       await stream.close()
       await rm(join(primaryVault, 'Seen.md'), { force: true })
@@ -2443,7 +2484,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // stream on its next tick would look like the feature working right up
     // until somebody left the app open for a minute.
     const mine = await signIn('me@example.com', MY_PASSWORD)
-    const stream = await openStream(mine.token)
+    const stream = await streamFor(mine.token)
     try {
       // Comfortably longer than the interval that re-checks the credential.
       await settle(7000)
@@ -2473,7 +2514,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // restoring a snapshot taken before it would revoke the very stream under
     // test — the fix would then be indistinguishable from the bug.
     const original = await readFile(accountsFile, 'utf8')
-    const stream = await openStream(mine.token)
+    const stream = await streamFor(mine.token)
     try {
       await settle(200)
       await writeFile(accountsFile, '{ not JSON at all')
@@ -2481,6 +2522,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
       // Past the interval, several times over.
       await settle(7000)
       expect(escaped.map((error) => String(error?.message ?? error)), 'the re-check threw where nothing catches').toEqual([])
+      expect(accounts.alive(), `the server stopped; it said ${accounts.stderr()}`).toBe(true)
       expect(stream.state.closed, 'an unreadable file signed a device out').toBe(false)
       // And the server is still serving: the plain token never needed the file.
       expect((await as(TOKEN, '/api/files')).status).toBe(200)
@@ -2500,7 +2542,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     }
   }, 60_000)
 
-  it('survives a change landing on a stream it has just ended itself', async () => {
+  itInProcess('puts a stand-in into the server\'s own set of listeners', 'survives a change landing on a stream it has just ended itself', async () => {
     // The window the revocation check opens: `response.end()` returns, and the
     // connection's `close` — which is what takes the listener out of the set —
     // is a later tick. A note saved in between is broadcast to a response that
@@ -2535,7 +2577,7 @@ describe('signing in with an account', { timeout: 40_000 }, () => {
     // An account on the folder the server was started on, so its stream shares
     // the listeners this test reaches into.
     const mine = await signIn('shared@example.com', MY_PASSWORD)
-    const stream = await openStream(mine.token)
+    const stream = await streamFor(mine.token)
     try {
       await settle(200)
       expect(accountsSync.listeners.size, 'the stream never reached the server').toBe(1)
@@ -2773,7 +2815,7 @@ describe('a page served from somewhere else', () => {
 })
 
 describe('a vault pointed at something that is not a folder', () => {
-  it('says so, rather than saying the folder is missing', async () => {
+  itInProcess('calls VaultStore directly; the HTTP test below covers it', 'says so, rather than saying the folder is missing', async () => {
     // Two different sentences, because they call for two different things.
     // A folder that is not there may come back — put it back, plug the drive
     // in. A path that is a file will never become a folder by waiting, and
@@ -2793,7 +2835,7 @@ describe('a vault pointed at something that is not a folder', () => {
     }
   })
 
-  it('says so for a note read through it, too, not only for a listing', async () => {
+  itInProcess('calls VaultStore directly; the HTTP test below covers it', 'says so for a note read through it, too, not only for a listing', async () => {
     const home = await mkdtemp(join(tmpdir(), 'spacelink-shape-'))
     try {
       const file = join(home, 'notes.txt')
@@ -2804,18 +2846,52 @@ describe('a vault pointed at something that is not a folder', () => {
       await rm(home, { recursive: true, force: true })
     }
   })
+
+  it('says each of the two to a device, in its own words', async () => {
+    // The command line will not make an account on a file, so the accounts
+    // file is written here, which is how a hand edit would have it.
+    const PASSWORD = 'a long enough password'
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-shape-'))
+    const file = join(home, 'notes.txt')
+    await writeFile(file, 'a file, not a folder\n')
+    const accountsFile = join(home, 'accounts.json')
+    await addAccount({ file: accountsFile, email: 'file@example.com', password: PASSWORD, vault: file })
+    await addAccount({ file: accountsFile, email: 'through@example.com', password: PASSWORD, vault: join(file, 'inside') })
+    await addAccount({ file: accountsFile, email: 'gone@example.com', password: PASSWORD, vault: join(home, 'Gone') })
+    await mkdir(join(home, 'Primary'))
+    const running = await startServer({ vault: join(home, 'Primary'), token: TOKEN, distDir: join(home, '__no_dist__'), accountsFile, watch: false })
+    /** @param {string} email @param {string} path */
+    const errorFor = async (email, path) => {
+      const login = await fetch(`${running.base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password: PASSWORD }),
+      })
+      expect(login.status, email).toBe(200)
+      const { token } = await login.json()
+      const response = await fetch(`${running.base}${path}`, { headers: { authorization: `Bearer ${token}` } })
+      expect(response.status, `${email} ${path}`).toBe(503)
+      return (await response.json()).error
+    }
+    try {
+      const listing = await errorFor('file@example.com', '/api/files')
+      expect(listing).toMatch(/not a folder/i)
+      expect(listing).not.toMatch(/moved or renamed/i)
+      expect(await errorFor('through@example.com', '/api/file?path=Home.md')).toMatch(/not a folder/i)
+      expect(await errorFor('gone@example.com', '/api/files')).toMatch(/moved or renamed/i)
+    } finally {
+      await running.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('the account commands', { timeout: 60_000 }, () => {
   /** @type {string} */
   let home
-  /** @type {string} */
-  let entry
 
   beforeAll(async () => {
     home = await mkdtemp(join(tmpdir(), 'spacelink-cli-'))
-    const { fileURLToPath } = await import('node:url')
-    entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
     await mkdir(join(home, 'Notes'), { recursive: true })
   })
 
@@ -2824,29 +2900,10 @@ describe('the account commands', { timeout: 60_000 }, () => {
   })
 
   /** Run the server's CLI and collect what a person would see. */
-  async function run(...args) {
-    const { spawn } = await import('node:child_process')
-    const child = spawn(process.execPath, [entry, ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', (chunk) => (out += String(chunk)))
-    child.stderr.on('data', (chunk) => (err += String(chunk)))
-    const code = await new Promise((done) => child.on('close', done))
-    return { code, out, err }
-  }
+  const run = (...args) => runCli(args)
 
   /** Run the CLI with something piped into it, the way a script would. */
-  async function runWithInput(input, ...args) {
-    const { spawn } = await import('node:child_process')
-    const child = spawn(process.execPath, [entry, ...args], { stdio: ['pipe', 'pipe', 'pipe'] })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', (chunk) => (out += String(chunk)))
-    child.stderr.on('data', (chunk) => (err += String(chunk)))
-    child.stdin.end(input)
-    const code = await new Promise((done) => child.on('close', done))
-    return { code, out, err }
-  }
+  const runWithInput = (input, ...args) => runCli(args, { input })
 
   const accountsFile = () => join(home, 'accounts.json')
   const PASSWORD = 'a long enough password'
@@ -3057,10 +3114,8 @@ describe('the account commands', { timeout: 60_000 }, () => {
     const clean = await loadAccounts(built)
     await saveAccounts(built, { accounts: [null, ...clean.accounts], sessions: [null, ...clean.sessions] })
 
-    const sync = createSyncServer({ vault: notes, token: TOKEN, distDir: join(home, '__no_dist__'), accountsFile: built })
-    const listener = createServer((request, response) => void sync.handle(request, response))
-    await new Promise((done) => listener.listen(0, '127.0.0.1', done))
-    const at = `http://127.0.0.1:${listener.address().port}`
+    const running = await startServer({ vault: notes, token: TOKEN, distDir: join(home, '__no_dist__'), accountsFile: built, watch: false })
+    const at = running.base
     try {
       const paired = await fetch(`${at}/api/files`, { headers: { authorization: `Bearer ${session}` } })
       expect(paired.status, 'a signed-in device was cut off by an entry that is not a record').toBe(200)
@@ -3071,7 +3126,7 @@ describe('the account commands', { timeout: 60_000 }, () => {
       })
       expect(signedIn.status, 'signing in was broken by an entry that is not a record').toBe(200)
     } finally {
-      await new Promise((done) => listener.close(done))
+      await running.stop()
     }
   })
 
@@ -3189,8 +3244,8 @@ describe('a caller leaning on the sign-in endpoint', { timeout: 60_000 }, () => 
   const PASSWORD = 'a long enough password'
   /** @type {string} */
   let home
-  /** @type {import('node:http').Server} */
-  let listener
+  /** @type {import('./testing/serverUnderTest.mjs').RunningServer} */
+  let running
   /** @type {string} */
   let at
 
@@ -3201,15 +3256,12 @@ describe('a caller leaning on the sign-in endpoint', { timeout: 60_000 }, () => 
     const accountsFile = join(home, 'accounts.json')
     await addAccount({ file: accountsFile, email: 'burst@example.com', password: PASSWORD, vault: notes })
 
-    const sync = createSyncServer({ vault: notes, token: TOKEN, distDir: join(home, '__no_dist__'), accountsFile })
-    listener = createServer((request, response) => void sync.handle(request, response))
-    await new Promise((done) => listener.listen(0, '127.0.0.1', done))
-    const address = listener.address()
-    at = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    running = await startServer({ vault: notes, token: TOKEN, distDir: join(home, '__no_dist__'), accountsFile, watch: false })
+    at = running.base
   })
 
   afterAll(async () => {
-    await new Promise((done) => listener.close(done))
+    await running.stop()
     await rm(home, { recursive: true, force: true })
   })
 
@@ -3253,12 +3305,9 @@ describe('a caller leaning on the sign-in endpoint', { timeout: 60_000 }, () => 
     const quiet = await mkdtemp(join(tmpdir(), 'spacelink-keys-'))
     const notes = join(quiet, 'Notes')
     await mkdir(notes, { recursive: true })
-    const sync = createSyncServer({ vault: notes, token: TOKEN, distDir: join(quiet, '__no_dist__'), accountsFile: join(quiet, 'a.json') })
+    const server = await startServer({ vault: notes, token: TOKEN, distDir: join(quiet, '__no_dist__'), accountsFile: join(quiet, 'a.json'), watch: false })
     await addAccount({ file: join(quiet, 'a.json'), email: 'real@example.com', password: PASSWORD, vault: notes })
-    const server = createServer((request, response) => void sync.handle(request, response))
-    await new Promise((done) => server.listen(0, '127.0.0.1', done))
-    const address = server.address()
-    const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    const url = server.base
     const guess = (email) =>
       fetch(`${url}/api/auth/login`, {
         method: 'POST',
@@ -3281,7 +3330,7 @@ describe('a caller leaning on the sign-in endpoint', { timeout: 60_000 }, () => 
       const other = await guess(`${nearly}two@example.com`)
       expect(other.status, 'ordinary addresses were conflated into one key').toBe(401)
     } finally {
-      await new Promise((done) => server.close(done))
+      await server.stop()
       await rm(quiet, { recursive: true, force: true })
     }
   })
@@ -3293,12 +3342,9 @@ describe('a caller leaning on the sign-in endpoint', { timeout: 60_000 }, () => 
     const quiet = await mkdtemp(join(tmpdir(), 'spacelink-case-'))
     const notes = join(quiet, 'Notes')
     await mkdir(notes, { recursive: true })
-    const sync = createSyncServer({ vault: notes, token: TOKEN, distDir: join(quiet, '__no_dist__'), accountsFile: join(quiet, 'a.json') })
+    const server = await startServer({ vault: notes, token: TOKEN, distDir: join(quiet, '__no_dist__'), accountsFile: join(quiet, 'a.json'), watch: false })
     await addAccount({ file: join(quiet, 'a.json'), email: 'Cased@Example.com', password: PASSWORD, vault: notes })
-    const server = createServer((request, response) => void sync.handle(request, response))
-    await new Promise((done) => server.listen(0, '127.0.0.1', done))
-    const address = server.address()
-    const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+    const url = server.base
     const guess = (email) =>
       fetch(`${url}/api/auth/login`, {
         method: 'POST',
@@ -3311,7 +3357,7 @@ describe('a caller leaning on the sign-in endpoint', { timeout: 60_000 }, () => 
       const shifted = await guess('CASED@EXAMPLE.COM')
       expect(shifted.status, 'a different capitalisation bought a fresh budget').toBe(429)
     } finally {
-      await new Promise((done) => server.close(done))
+      await server.stop()
       await rm(quiet, { recursive: true, force: true })
     }
   })
@@ -3341,46 +3387,33 @@ describe('a caller leaning on the sign-in endpoint', { timeout: 60_000 }, () => 
 })
 
 describe('the folder the server keeps its token in', { timeout: 60_000 }, () => {
-  /** @type {string} */
-  let entry
-
-  beforeAll(async () => {
-    const { fileURLToPath } = await import('node:url')
-    entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
-  })
+  /** `HOME` pointed somewhere of our choosing, on every platform. */
+  const homeAt = (home) => ({ ...process.env, HOME: home, USERPROFILE: home })
 
   /** Run the CLI with `HOME` pointed somewhere of our choosing. */
-  async function runAt(home, ...args) {
-    const { spawn } = await import('node:child_process')
-    const child = spawn(process.execPath, [entry, ...args], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, HOME: home },
-    })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', (chunk) => (out += String(chunk)))
-    child.stderr.on('data', (chunk) => (err += String(chunk)))
-    const code = await new Promise((done) => child.on('close', done))
-    return { code, out, err }
-  }
+  const runAt = (home, ...args) => runCli(args, { env: homeAt(home) })
 
-  /** Ask the token module, with `HOME` pointed somewhere of our choosing. */
+  /**
+   * The token a server started without `--token` serves under, with `HOME`
+   * pointed somewhere of our choosing, and whether it says it made one.
+   */
   async function tokenAt(home) {
-    const { spawn } = await import('node:child_process')
-    const { fileURLToPath } = await import('node:url')
-    const config = fileURLToPath(new URL('./config.mjs', import.meta.url))
-    const script = `import(${JSON.stringify(config)}).then((m) => m.loadOrCreateToken()).then((r) => console.log(JSON.stringify(r)))`
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, HOME: home },
+    await mkdir(join(home, 'Notes'), { recursive: true })
+    const child = spawnServer(['--vault', join(home, 'Notes'), '--port', '0', '--print-ready'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: homeAt(home),
     })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', (chunk) => (out += String(chunk)))
-    child.stderr.on('data', (chunk) => (err += String(chunk)))
-    const code = await new Promise((done) => child.on('close', done))
-    if (code !== 0) throw new Error(err)
-    return JSON.parse(out)
+    try {
+      const { ready, stdout } = await readReady(child)
+      const started = Date.now()
+      while (!stdout().includes('Reaching it from outside') && Date.now() - started < 5_000) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      return { token: ready.token, created: stdout().includes('(a new token was generated and saved') }
+    } finally {
+      child.stdin?.end()
+      await exitOf(child)
+    }
   }
 
   const modeOf = async (file) => ((await stat(file)).mode & 0o777).toString(8)
@@ -3559,7 +3592,7 @@ describe('a server started without accounts', () => {
   })
 })
 
-describe('typing a password at the terminal', () => {
+describeInProcess('calls takeKeys directly; a program would need a terminal of its own', 'typing a password at the terminal', () => {
   // `takeKeys` is what the raw-mode prompt folds each chunk of input through.
   // A chunk is a keystroke when typing and the whole clipboard when pasting.
   const type = (...chunks) => {
@@ -3639,13 +3672,11 @@ describe('an accounts path that cannot be looked at', { timeout: 40_000 }, () =>
 
   /** A server pointed at `accountsFile`, and a way to call it. */
   async function serving(accountsFile) {
-    const sync = createSyncServer({ vault: notes, token: TOKEN, distDir: join(home, '__no_dist__'), accountsFile })
-    const listener = createServer((request, response) => void sync.handle(request, response))
-    await new Promise((done) => listener.listen(0, '127.0.0.1', done))
-    const at = `http://127.0.0.1:${listener.address().port}`
+    const running = await startServer({ vault: notes, token: TOKEN, distDir: join(home, '__no_dist__'), accountsFile, watch: false })
+    const at = running.base
     return {
       at,
-      close: () => new Promise((done) => listener.close(done)),
+      close: () => running.stop(),
       files: (token) => fetch(`${at}/api/files`, { headers: { authorization: `Bearer ${token}` } }),
       login: () =>
         fetch(`${at}/api/auth/login`, {
@@ -3656,7 +3687,7 @@ describe('an accounts path that cannot be looked at', { timeout: 40_000 }, () =>
     }
   }
 
-  it('does not sign every device out because it could not look at the file', async () => {
+  itInProcess('starts a server on an accounts path the command line refuses to start with; the next test breaks the path while it runs', 'does not sign every device out because it could not look at the file', async () => {
     // Both halves, because the bug is the difference between them: the same
     // session, the same password, against the file itself and against a path
     // that cannot be reached. An empty store made the second answer 401 — a
@@ -3679,6 +3710,29 @@ describe('an accounts path that cannot be looked at', { timeout: 40_000 }, () =>
       expect((await refused.json()).error).not.toContain('do not match an account')
     } finally {
       await broken.close()
+    }
+  })
+
+  it('does not sign every device out when the path goes bad while it runs', async () => {
+    // The same two halves on one server: the path works when it starts, and a
+    // folder on it turns into a file while it is running.
+    const inner = join(home, 'goes-bad')
+    await mkdir(inner, { recursive: true })
+    await writeFile(join(inner, 'accounts.json'), await readFile(join(home, 'accounts.json')))
+    const server = await serving(join(inner, 'accounts.json'))
+    try {
+      expect((await server.files(session)).status).toBe(200)
+      expect((await server.login()).status).toBe(200)
+
+      await rm(inner, { recursive: true, force: true })
+      await writeFile(inner, 'x')
+      expect((await server.files(session)).status, 'a device was signed out by an unreadable file').toBe(500)
+      const refused = await server.login()
+      expect(refused.status, 'the owner was told their own password was wrong').toBe(500)
+      expect((await refused.json()).error).not.toContain('do not match an account')
+    } finally {
+      await server.close()
+      await rm(inner, { recursive: true, force: true })
     }
   })
 
@@ -3713,10 +3767,8 @@ describe('an accounts path that cannot be looked at', { timeout: 40_000 }, () =>
     const { createSession } = await import('./accounts.mjs')
     const held_session = (await createSession({ file: accountsFile, account, device: 'a Mac' })).token
 
-    const sync = createSyncServer({ vault: held, token: TOKEN, distDir: join(alone, '__no_dist__'), accountsFile })
-    const listener = createServer((request, response) => void sync.handle(request, response))
-    await new Promise((done) => listener.listen(0, '127.0.0.1', done))
-    const at = `http://127.0.0.1:${listener.address().port}`
+    const running = await startServer({ vault: held, token: TOKEN, distDir: join(alone, '__no_dist__'), accountsFile, watch: false })
+    const at = running.base
 
     const controller = new AbortController()
     try {
@@ -3749,7 +3801,7 @@ describe('an accounts path that cannot be looked at', { timeout: 40_000 }, () =>
       expect(closed, 'a stream was closed by a check that could not be made').toBe(false)
     } finally {
       controller.abort()
-      await new Promise((done) => listener.close(done))
+      await running.stop()
       await rm(alone, { recursive: true, force: true })
     }
   }, 30_000)
@@ -3758,23 +3810,17 @@ describe('an accounts path that cannot be looked at', { timeout: 40_000 }, () =>
     // With the person standing right there, rather than to every device as
     // "that email and password do not match an account". A path that is not
     // there yet is not an error — that is a server with no accounts.
-    const { spawn } = await import('node:child_process')
-    const { fileURLToPath } = await import('node:url')
-    const entry = fileURLToPath(new URL('./index.mjs', import.meta.url))
-
     /** @param {string} accountsFile @returns {Promise<{ code: number, said: string }>} */
     const start = (accountsFile) =>
       new Promise((done) => {
-        const child = spawn(
-          process.execPath,
-          [entry, '--vault', notes, '--port', '0', '--token', TOKEN, '--print-ready', '--accounts', accountsFile],
-          { stdio: ['ignore', 'pipe', 'pipe'] },
-        )
+        const child = spawnServer(['--vault', notes, '--port', '0', '--token', TOKEN, '--print-ready', '--accounts', accountsFile], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
         let said = ''
-        child.stderr.on('data', (chunk) => (said += String(chunk)))
+        child.stderr?.on('data', (chunk) => (said += String(chunk)))
         // A server that does start never exits on its own; the ready line is
         // how we know it got that far.
-        child.stdout.on('data', (chunk) => {
+        child.stdout?.on('data', (chunk) => {
           if (String(chunk).includes('"ready"')) child.kill('SIGTERM')
         })
         child.on('exit', (code) => done({ code: code ?? 0, said }))
@@ -3792,7 +3838,7 @@ describe('an accounts path that cannot be looked at', { timeout: 40_000 }, () =>
 })
 
 describe('every hash the server hands out is the hash of the bytes beside it', () => {
-  it('pairs each bundle line with the hash of that line, even for a note saved while the bundle is being read', async () => {
+  itInProcess('steps a VaultStore\'s bundle by hand to save in the middle of it', 'pairs each bundle line with the hash of that line, even for a note saved while the bundle is being read', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-bundle-race-'))
     try {
       await writeFile(join(folder, 'A.md'), '# A\n')
@@ -3813,7 +3859,7 @@ describe('every hash the server hands out is the hash of the bytes beside it', (
     }
   })
 
-  it('lists the vault once to send the whole of it', async () => {
+  itInProcess('counts the listings of the server\'s own store', 'lists the vault once to send the whole of it', async () => {
     const realList = sync.store.list
     let listings = 0
     sync.store.list = async (...args) => {
@@ -3831,7 +3877,7 @@ describe('every hash the server hands out is the hash of the bytes beside it', (
     }
   })
 
-  it('never files a hash under the size and mtime of other bytes', async () => {
+  itInProcess('hands a VaultStore a stale stat directly', 'never files a hash under the size and mtime of other bytes', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-hash-cache-'))
     try {
       const file = join(folder, 'Note.md')
@@ -3851,7 +3897,7 @@ describe('every hash the server hands out is the hash of the bytes beside it', (
     }
   })
 
-  it('keeps the listing true when a note is read while it is being saved', async () => {
+  itInProcess('calls VaultStore directly; the HTTP test below asks the same of the server', 'keeps the listing true when a note is read while it is being saved', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-read-race-'))
     try {
       const store = new VaultStore(folder)
@@ -3869,6 +3915,31 @@ describe('every hash the server hands out is the hash of the bytes beside it', (
       expect(wrong).toBe(0)
     } finally {
       await rm(folder, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('keeps the listing true when a note is read over HTTP while it is being saved', async () => {
+    // The same race through the API, fewer rounds: each is a dozen requests.
+    let wrong = 0
+    try {
+      for (let round = 0; round < 150; round++) {
+        const body = `v${round} ${'z'.repeat(100 + (round % 5))}`
+        const operations = [call('/api/file?path=Hot.md', { method: 'PUT', body }).then((response) => response.text())]
+        for (let reader = 0; reader < 6; reader++) {
+          operations.push(
+            new Promise((resolve) => setTimeout(resolve, reader % 3))
+              .then(() => call('/api/file?path=Hot.md'))
+              .then((response) => response.text())
+              .catch(() => ''),
+          )
+        }
+        await Promise.all(operations)
+        const listed = (await (await call('/api/files')).json()).files.find((entry) => entry.path === 'Hot.md')
+        if (listed?.hash !== hashOf(await readFile(join(vault, 'Hot.md')))) wrong += 1
+      }
+      expect(wrong).toBe(0)
+    } finally {
+      await rm(join(vault, 'Hot.md'), { force: true })
     }
   }, 60_000)
 })
