@@ -8,8 +8,10 @@
  *
  * The server is started for real on a random port and given a real temporary
  * folder, so every assertion here is about bytes that actually reached disk.
- * The change stream is the one thing not covered: jsdom has no `EventSource`,
- * so live updates are exercised by the browser suite instead.
+ * The change stream is mostly driven by stand-ins, because jsdom has no
+ * `EventSource`; live updates are exercised by the browser suite. One test
+ * reads the real stream, through an `EventSource` built on `fetch`, to show
+ * the heartbeat watchdog recovering a connection that froze.
  *
  * Every server comes from `server/testing/serverUnderTest.mjs`, so with
  * `SPACELINK_SERVER_CMD` set these run against another build of the server
@@ -17,6 +19,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
+import { connect as connectSocket, createServer as createSocketServer, type Socket } from 'node:net'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { Blob as NodeBlob } from 'node:buffer'
@@ -31,6 +34,7 @@ import {
   clientId,
   createRemoteVault,
   describeDevice,
+  HEARTBEAT_MS,
   normalizeServerUrl,
   openWithAccount,
   probeServer,
@@ -39,6 +43,7 @@ import {
   RemoteRefused,
   signIn,
   signOut,
+  STALE_AFTER_MS,
 } from './remoteVault'
 
 const TOKEN = 'b'.repeat(43)
@@ -239,12 +244,13 @@ describe('signing in', () => {
     const url = server.base
 
     const instances: { onopen: (() => void) | null; onerror: (() => void) | null; closed: boolean }[] = []
-    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
       onopen: (() => void) | null = null
       onmessage = null
       onerror: (() => void) | null = null
       closed = false
       constructor() {
+        super()
         instances.push(this)
       }
       close(): void {
@@ -663,11 +669,12 @@ describe('a conflict copy that cannot be written the usual way', () => {
 describe('a rename announced by the change stream', () => {
   it('moves the known hash with it, so the next save of the new name is still conditional', async () => {
     const streams: FakeEventSource[] = []
-    class FakeEventSource {
+    class FakeEventSource extends EventTarget {
       onopen: (() => void) | null = null
       onmessage: ((event: { data: string }) => void) | null = null
       onerror: (() => void) | null = null
       constructor(_url: string) {
+        super()
         streams.push(this)
       }
       close(): void {}
@@ -726,12 +733,13 @@ describe('the change stream, when the connection drops', () => {
     live(): number
     restore(): void
   } {
-    class Fake {
+    class Fake extends EventTarget {
       closed = false
       onopen: (() => void) | null = null
       onmessage: ((event: { data: string }) => void) | null = null
       onerror: (() => void) | null = null
       constructor(public url: string) {
+        super()
         instances.push(this)
       }
       close(): void {
@@ -890,11 +898,12 @@ describe('the change stream, when the connection drops', () => {
 describe('catching up after the change stream was down', () => {
   /** A stand-in for `EventSource`: just enough to open, drop and talk. */
   function fakeStreams(): { open(index: number): void; fail(index: number): void; say(index: number, data: unknown): void; count(): number; restore(): void } {
-    class Fake {
+    class Fake extends EventTarget {
       onopen: (() => void) | null = null
       onmessage: ((event: { data: string }) => void) | null = null
       onerror: (() => void) | null = null
       constructor() {
+        super()
         instances.push(this)
       }
       close(): void {}
@@ -1128,11 +1137,12 @@ describe('catching up after the change stream was down', () => {
 describe('a change heard about while this device has unsaved edits', () => {
   it('stays a conflict copy, and never writes over the other computer', async () => {
     const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
-    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
       onopen = null
       onmessage: ((event: { data: string }) => void) | null = null
       onerror = null
       constructor() {
+        super()
         streams.push(this)
       }
       close(): void {}
@@ -1294,11 +1304,12 @@ describe('several devices saving against the same note', () => {
     // device, still holding an edit of the old one, knew no hash for the
     // path any more, and its save went out unconditional.
     const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
-    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
       onopen = null
       onmessage: ((event: { data: string }) => void) | null = null
       onerror = null
       constructor() {
+        super()
         streams.push(this)
       }
       close(): void {}
@@ -1399,11 +1410,12 @@ describe('two copies of the app open in one browser', () => {
       return realFetch(input, init)
     }
     const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
-    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
       onopen = null
       onmessage: ((event: { data: string }) => void) | null = null
       onerror = null
       constructor() {
+        super()
         streams.push(this)
       }
       close(): void {}
@@ -1444,11 +1456,12 @@ describe('a folder whose name starts with a space', () => {
     await mkdir(join(vault, ' Inbox'), { recursive: true })
     await writeFile(join(vault, ' Inbox', 'todo.md'), '- [ ] milk\n')
     const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
-    ;(globalThis as { EventSource?: unknown }).EventSource = class {
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
       onopen = null
       onmessage: ((event: { data: string }) => void) | null = null
       onerror = null
       constructor() {
+        super()
         streams.push(this)
       }
       close(): void {}
@@ -1472,4 +1485,526 @@ describe('a folder whose name starts with a space', () => {
       delete (globalThis as { EventSource?: unknown }).EventSource
     }
   })
+})
+
+/**
+ * Wait in real time for the network, with or without a faked clock. A faked
+ * clock is kept moving at the real one's pace meanwhile: the HTTP client's own
+ * timers are on it too, and a request stalls until they move.
+ */
+/**
+ * Count the vault listings answered from here on, read to the end — so a test
+ * can wait for a catch-up to have had its answer rather than guess how long
+ * that takes on a busy machine.
+ */
+function countListings(): { readonly answered: number; restore(): void } {
+  const realFetch = globalThis.fetch
+  const counter = { answered: 0, restore: () => void (globalThis.fetch = realFetch) }
+  globalThis.fetch = async (input, init) => {
+    const response = await realFetch(input, init)
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (new URL(url).pathname !== '/api/files') return response
+    const body = await response.text()
+    counter.answered += 1
+    return new Response(body, { status: response.status, headers: response.headers })
+  }
+  return counter
+}
+
+async function untilReal(check: () => boolean, ms = 5000): Promise<void> {
+  const started = performance.now()
+  let moved = 0
+  while (!check() && performance.now() - started < ms) {
+    const behind = Math.floor(performance.now() - started) - moved
+    if (vi.isFakeTimers() && behind > 0) {
+      moved += behind
+      await vi.advanceTimersByTimeAsync(behind)
+    }
+    await new Promise((done) => setImmediate(done))
+  }
+}
+
+describe('the change stream, when it goes quiet', () => {
+  /*
+   * A connection can die without a goodbye — a laptop asleep, Wi-Fi roaming, a
+   * NAT that forgot the mapping — and `EventSource` then reports nothing at
+   * all. The server beats (`event: ping`, at once and every 25 s), so silence
+   * is the sign. These run on fake timers and a fake clock, against the real
+   * server for the listings a catch-up makes.
+   */
+
+  /** A stand-in for `EventSource` that can beat, talk, fail and be counted. */
+  function quietStreams() {
+    class Fake extends EventTarget {
+      closed = false
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(public url: string) {
+        super()
+        instances.push(this)
+      }
+      close(): void {
+        this.closed = true
+      }
+    }
+    const instances: Fake[] = []
+    const before = (globalThis as { EventSource?: unknown }).EventSource
+    ;(globalThis as { EventSource?: unknown }).EventSource = Fake
+    // A closed EventSource delivers nothing more, and neither does this.
+    const live = (index: number) => {
+      const instance = instances[index]
+      if (!instance) throw new Error(`there is no stream ${index}`)
+      return instance.closed ? null : instance
+    }
+    return {
+      open: (index: number) => void live(index)?.onopen?.(),
+      ping: (index: number) => void live(index)?.dispatchEvent(new Event('ping')),
+      say: (index: number, data: unknown) => void live(index)?.onmessage?.({ data: JSON.stringify(data) }),
+      fail: (index: number) => void live(index)?.onerror?.(),
+      closed: (index: number) => instances[index]?.closed ?? false,
+      count: () => instances.length,
+      live: () => instances.filter((instance) => !instance.closed).length,
+      restore: () => {
+        if (before === undefined) delete (globalThis as { EventSource?: unknown }).EventSource
+        else (globalThis as { EventSource?: unknown }).EventSource = before
+      },
+    }
+  }
+
+
+  /** The machine sleeps: the clock moves on, and no timer runs. */
+  const sleep = (ms: number) => vi.setSystemTime(Date.now() + ms)
+
+  function pageShown(state: 'visible' | 'hidden'): void {
+    Object.defineProperty(document, 'visibilityState', { value: state, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  let streams: ReturnType<typeof quietStreams>
+  let realFetch: typeof fetch
+
+  beforeEach(() => {
+    streams = quietStreams()
+    realFetch = globalThis.fetch
+  })
+
+  /** Watchers still held when a test ends early, let go so they cannot act in the next. */
+  const held: (() => void)[] = []
+
+  afterEach(() => {
+    for (const stop of held.splice(0)) stop()
+    vi.useRealTimers()
+    streams.restore()
+    globalThis.fetch = realFetch
+    delete (document as { visibilityState?: unknown }).visibilityState
+  })
+
+  /** Connect for real, then hand the clock to the test and start watching. */
+  async function watching() {
+    const remote = await connect()
+    await remote.list()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const listings = countListings()
+    const seen: string[] = []
+    const stop = remote.watch!((change) => seen.push(`${change.type} ${change.path ?? ''}`.trim()))
+    held.push(stop)
+    /** Open the stream, hear the server beat, and let the opening catch-up have its answer. */
+    const opened = async (index = 0) => {
+      const before = listings.answered
+      streams.open(index)
+      streams.ping(index)
+      await untilReal(() => listings.answered > before)
+      await untilReal(() => false, 20)
+    }
+    return { remote, seen, stop, opened }
+  }
+
+  it('gives up on a stream that has gone silent, reconnects, and catches up on what it missed', async () => {
+    const { seen, stop, opened } = await watching()
+    await opened()
+    expect(seen, 'the opening catch-up found something').toEqual([])
+
+    // Another computer saves, and the announcement is lost with the connection.
+    await writeFile(join(vault, 'Home.md'), '# Home\n\nedited while this laptop slept\n')
+    streams.ping(0) // the last word it hears
+
+    await vi.advanceTimersByTimeAsync(STALE_AFTER_MS - 1)
+    expect(streams.closed(0), 'given up before the allowance was spent').toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(streams.closed(0), 'a silent stream was kept open').toBe(true)
+
+    // The ordinary reconnect, after the ordinary first back-off.
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(streams.count(), 'it never reconnected').toBe(2)
+    streams.open(1)
+    await untilReal(() => seen.includes('upsert Home.md'))
+    expect(seen).toEqual(['upsert Home.md'])
+    stop()
+  })
+
+  it('keeps a stream that beats, however long nothing else happens', async () => {
+    const { stop } = await watching()
+    streams.open(0)
+    streams.ping(0)
+    streams.say(0, { type: 'upsert', path: 'First.md', hash: 'x', origin: 'other' })
+    for (let beat = 0; beat < 24; beat += 1) {
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS)
+      streams.ping(0)
+    }
+    // Ten minutes of nothing but heartbeats: still the one stream.
+    expect(streams.count()).toBe(1)
+    expect(streams.closed(0)).toBe(false)
+
+    // An event is as good a sign of life as a heartbeat.
+    for (let change = 0; change < 6; change += 1) {
+      await vi.advanceTimersByTimeAsync(STALE_AFTER_MS - 1000)
+      streams.say(0, { type: 'upsert', path: `Live ${change}.md`, hash: 'x', origin: 'other' })
+    }
+    expect(streams.count()).toBe(1)
+    expect(streams.closed(0)).toBe(false)
+
+    // And it was the beats and the events that kept it: once they stop, it goes.
+    await vi.advanceTimersByTimeAsync(STALE_AFTER_MS)
+    expect(streams.closed(0)).toBe(true)
+    stop()
+  })
+
+  it('watches a stream that comes back from its first moment, so one that hangs while connecting is retried', async () => {
+    const { stop } = await watching()
+    streams.open(0)
+    streams.ping(0)
+    streams.fail(0)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(streams.count()).toBe(2)
+    // Stream 1 never opens and never says a word.
+    await vi.advanceTimersByTimeAsync(STALE_AFTER_MS)
+    expect(streams.closed(1), 'a connection that never opened was waited on for good').toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(streams.count()).toBe(3)
+    stop()
+  })
+
+  it('leaves no timer running and no page listener behind once the last watcher goes', async () => {
+    const { stop, opened } = await watching()
+    await opened()
+    // Long enough for the HTTP client's own timers, from the catch-up's
+    // listing, to run out: the count below is then this adapter's alone.
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_MS)
+    streams.ping(0)
+    expect(vi.getTimerCount(), 'the watchdog is not armed').toBeGreaterThan(0)
+    stop()
+    expect(vi.getTimerCount(), 'a timer outlived the vault').toBe(0)
+
+    sleep(10 * 60_000)
+    pageShown('visible')
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(streams.count(), 'something reconnected a closed vault').toBe(1)
+    expect(streams.live()).toBe(0)
+  })
+
+  it('leaves no timer behind when the last watcher goes while it is reconnecting', async () => {
+    const { stop, opened } = await watching()
+    await opened()
+    // The credential check a drop makes is answered here, without the network,
+    // so the HTTP client starts no timers of its own; the ones the catch-up's
+    // listing started run out within the first beat.
+    const answering = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (new URL(url).pathname === '/api/auth/me') return new Response('{}', { status: 200 })
+      return answering(input, init)
+    }
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_MS)
+    streams.ping(0)
+    await vi.advanceTimersByTimeAsync(STALE_AFTER_MS)
+    expect(streams.closed(0)).toBe(true)
+    expect(vi.getTimerCount(), 'no reconnect is waiting').toBeGreaterThan(0)
+    stop()
+    expect(vi.getTimerCount(), 'a timer outlived the vault').toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(streams.count()).toBe(1)
+  })
+
+  it('leaves a stream from an older server alone: it never beats, so its silence is only quiet', async () => {
+    // Decided: against a server without the named heartbeat the stream
+    // behaves exactly as it always did. Reconnecting it every minute would
+    // cost a listing a minute for every device, for a server that is fine.
+    const { stop } = await watching()
+    streams.open(0)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    sleep(10 * 60_000)
+    pageShown('visible')
+    expect(streams.count(), 'a quiet stream from an older server was torn down').toBe(1)
+    expect(streams.closed(0)).toBe(false)
+
+    // And it still comes back from a drop it is told about.
+    streams.fail(0)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(streams.count()).toBe(2)
+    stop()
+  })
+
+  it('drops a stale stream the moment the page is shown again after a sleep', async () => {
+    // A timer does not run while the machine sleeps, so the watchdog alone
+    // would wait out whatever it had left after the lid opens. The wall clock
+    // has moved on, and showing the page is when it is checked.
+    const { stop } = await watching()
+    streams.open(0)
+    streams.ping(0)
+
+    sleep(30_000)
+    pageShown('visible')
+    expect(streams.closed(0), 'a stream heard from 30 s ago was dropped').toBe(false)
+
+    sleep(STALE_AFTER_MS)
+    pageShown('hidden')
+    expect(streams.closed(0), 'dropped while still hidden').toBe(false)
+    pageShown('visible')
+    expect(streams.closed(0), 'the page came back to a stale stream and kept it').toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(streams.count()).toBe(2)
+    stop()
+  })
+
+  it('drops a stale stream when the network comes back', async () => {
+    const { stop } = await watching()
+    streams.open(0)
+    streams.ping(0)
+    window.dispatchEvent(new Event('online'))
+    expect(streams.closed(0), 'a fresh stream was dropped').toBe(false)
+    sleep(STALE_AFTER_MS + 1)
+    window.dispatchEvent(new Event('online'))
+    expect(streams.closed(0)).toBe(true)
+    stop()
+  })
+
+  it('brings a reconnect forward when the network comes back, rather than waiting out the back-off', async () => {
+    const { stop } = await watching()
+    streams.open(0)
+    streams.ping(0)
+    streams.fail(0) // back in 1 s
+    await vi.advanceTimersByTimeAsync(1000)
+    streams.fail(1) // 2 s
+    await vi.advanceTimersByTimeAsync(2000)
+    streams.fail(2) // 4 s, and the Wi-Fi comes back now
+    expect(streams.count()).toBe(3)
+    window.dispatchEvent(new Event('online'))
+    expect(streams.count(), 'the network came back and it still waited').toBe(4)
+    // One stream, not two: the pending reconnect was the one brought forward.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(streams.count()).toBe(4)
+    expect(streams.live()).toBe(1)
+    stop()
+  })
+
+  it('stops for good, and says so, when the stream it gave up on had been signed out', async () => {
+    const { seen, stop, opened } = await watching()
+    const answering = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (new URL(url).pathname === '/api/auth/me') {
+        return new Response(JSON.stringify({ error: 'A valid access token is required.' }), { status: 401 })
+      }
+      return answering(input, init)
+    }
+    await opened()
+    await vi.advanceTimersByTimeAsync(STALE_AFTER_MS)
+    expect(streams.closed(0)).toBe(true)
+    await untilReal(() => seen.some((line) => line.startsWith('refused')))
+    expect(seen).toEqual(['refused'])
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(streams.count(), 'a refused device kept reconnecting').toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+    stop()
+  })
+})
+
+describe('a connection that freezes without a word, against the real server', () => {
+  /*
+   * The whole of it, end to end: the real server's bytes, read by an
+   * `EventSource` built on `fetch` (jsdom has none), through a TCP proxy that
+   * can stop forwarding a connection without closing it — which is what a
+   * sleeping laptop or a NAT that forgot the mapping looks like from both
+   * ends. Only the watchdog's clock is faked; the heartbeat that tells the
+   * client this server beats is the one the server really sends.
+   */
+
+  /** Just enough of `EventSource`, on `fetch`, to read the real stream. */
+  function fetchEventSources() {
+    class FetchEventSource extends EventTarget {
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      closed = false
+      pings = 0
+      private readonly controller = new AbortController()
+      constructor(public url: string) {
+        super()
+        sources.push(this)
+        void this.run()
+      }
+      private async run(): Promise<void> {
+        try {
+          const response = await fetch(this.url, { signal: this.controller.signal })
+          if (response.status !== 200 || !response.body) throw new Error(`answered ${response.status}`)
+          if (this.closed) return
+          this.onopen?.()
+          const reader = response.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          for (;;) {
+            const { value, done } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            for (let end = buffer.indexOf('\n\n'); end !== -1; end = buffer.indexOf('\n\n')) {
+              const block = buffer.slice(0, end)
+              buffer = buffer.slice(end + 2)
+              let type = 'message'
+              let data: string | null = null
+              for (const line of block.split('\n')) {
+                if (line.startsWith(':')) continue
+                const colon = line.indexOf(':')
+                const field = colon === -1 ? line : line.slice(0, colon)
+                const text = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '')
+                if (field === 'event') type = text || 'message'
+                if (field === 'data') data = data === null ? text : `${data}\n${text}`
+              }
+              if (data === null || this.closed) continue
+              if (type === 'message') this.onmessage?.({ data })
+              else {
+                if (type === 'ping') this.pings += 1
+                this.dispatchEvent(new MessageEvent(type, { data }))
+              }
+            }
+          }
+          throw new Error('the stream ended')
+        } catch {
+          if (!this.closed) this.onerror?.()
+        }
+      }
+      close(): void {
+        this.closed = true
+        this.controller.abort()
+      }
+    }
+    const sources: FetchEventSource[] = []
+    const before = (globalThis as { EventSource?: unknown }).EventSource
+    ;(globalThis as { EventSource?: unknown }).EventSource = FetchEventSource
+    return {
+      sources,
+      restore: () => {
+        for (const source of sources) source.close()
+        if (before === undefined) delete (globalThis as { EventSource?: unknown }).EventSource
+        else (globalThis as { EventSource?: unknown }).EventSource = before
+      },
+    }
+  }
+
+  /**
+   * A TCP proxy to `target`. `freeze()` stops it forwarding, either way, on
+   * every change-stream connection open at that moment — bytes are read and
+   * dropped, nothing is closed — while every other connection, and every one
+   * made afterwards, carries on.
+   */
+  async function freezingProxy(target: string) {
+    const { hostname, port } = new URL(target)
+    const pairs: { client: Socket; server: Socket; events: boolean; frozen: boolean }[] = []
+    const proxy = createSocketServer((client) => {
+      const server = connectSocket(Number(port), hostname)
+      const pair = { client, server, events: false, frozen: false }
+      pairs.push(pair)
+      client.on('data', (chunk: Buffer) => {
+        // A kept-alive connection can carry a listing first and the stream
+        // after it, so any request on it can make it the stream's.
+        if (chunk.toString('latin1').startsWith('GET /api/events')) pair.events = true
+        if (!pair.frozen) server.write(chunk)
+      })
+      server.on('data', (chunk: Buffer) => {
+        if (!pair.frozen) client.write(chunk)
+      })
+      client.on('close', () => pair.frozen || server.destroy())
+      server.on('close', () => pair.frozen || client.destroy())
+      client.on('error', () => {})
+      server.on('error', () => {})
+    })
+    await new Promise<void>((done) => proxy.listen(0, '127.0.0.1', done))
+    const address = proxy.address() as { port: number }
+    return {
+      url: `http://127.0.0.1:${address.port}`,
+      freeze: () => {
+        let frozen = 0
+        for (const pair of pairs) {
+          if (pair.events && !pair.client.destroyed) {
+            pair.frozen = true
+            frozen += 1
+          }
+        }
+        return frozen
+      },
+      close: async () => {
+        for (const { client, server } of pairs) {
+          client.destroy()
+          server.destroy()
+        }
+        await new Promise((done) => proxy.close(done))
+      },
+    }
+  }
+
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('hears another device’s edit once the watchdog has given up on the frozen stream', async () => {
+    const proxy = await freezingProxy(origin)
+    const { sources, restore } = fetchEventSources()
+    let listings: ReturnType<typeof countListings> | null = null
+    try {
+      const laptop = await createRemoteVault({ url: proxy.url, token: TOKEN })
+      await laptop.list()
+      // The adapter's timers on the test's clock from here; the network on its own.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      listings = countListings()
+      const seen: string[] = []
+      const stop = laptop.watch!((change) => seen.push(`${change.type} ${change.path ?? ''}`.trim()))
+      // The real server's first heartbeat, which tells the client it beats.
+      await untilReal(() => (sources[0]?.pings ?? 0) > 0)
+      expect(sources[0]?.pings, 'the server never sent a heartbeat').toBeGreaterThan(0)
+      await untilReal(() => listings!.answered > 0) // the opening catch-up
+      await untilReal(() => false, 20)
+      expect(seen, 'the opening catch-up found something').toEqual([])
+
+      // The lid closes, or the NAT forgets: nothing more gets through, and
+      // nothing says so to either end.
+      expect(proxy.freeze(), 'no change stream to freeze').toBe(1)
+
+      // Another computer saves; the server announces it into the void.
+      const saved = await fetch(`${origin}/api/file?path=Home.md`, {
+        method: 'PUT',
+        headers: { authorization: `Bearer ${TOKEN}`, 'x-spacelink-client': 'the-desktop' },
+        body: '# Home\n\nsaved on the desktop while the laptop was away\n',
+      })
+      expect(saved.status).toBe(200)
+      await untilReal(() => false, 500)
+      expect(seen, 'the frozen stream delivered after all').toEqual([])
+
+      // Two and a half beats of silence later the watchdog gives up on it,
+      // the stream comes back through a fresh connection, and the catch-up
+      // finds what was missed.
+      await vi.advanceTimersByTimeAsync(STALE_AFTER_MS + 1000)
+      await untilReal(() => seen.includes('upsert Home.md'))
+      expect(seen).toEqual(['upsert Home.md'])
+      expect(sources.length).toBe(2)
+      expect(sources[0]?.closed).toBe(true)
+      stop()
+    } finally {
+      vi.useRealTimers()
+      listings?.restore()
+      restore()
+      await proxy.close()
+    }
+  }, 20_000)
 })

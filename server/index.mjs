@@ -84,6 +84,25 @@ const ECHO_WINDOW_MS = 4000
 const REVOCATION_CHECK_MS = 5000
 
 /**
+ * How often an open change stream says it is still there.
+ *
+ * The heartbeat is a named event, not a comment. A comment kept proxies and
+ * phone radios from closing an idle stream, but `EventSource` never shows one
+ * to script, so a client could not tell a quiet stream from one whose
+ * connection died without a word — a laptop that slept, Wi-Fi that roamed, a
+ * NAT that forgot the mapping — and such a device stopped hearing every other
+ * device's edits until something else reconnected it. A named event reaches
+ * `addEventListener('ping')` and nothing else: a client that only listens with
+ * `onmessage`, as every earlier one does, never sees it.
+ *
+ * One goes out the moment the stream opens, too, so a client knows from the
+ * start that this server beats, and can tell silence from an older server
+ * that never does.
+ */
+const SSE_PING_MS = 25_000
+const SSE_PING = 'event: ping\ndata: {}\n\n'
+
+/**
  * How long to wait before trying again to watch a folder that is not there.
  *
  * A vault folder can be missing when the watch is first set up: an account
@@ -1010,10 +1029,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         'x-accel-buffering': 'no',
       })
       response.write(': connected\n\n')
+      response.write(SSE_PING)
       context.listeners.add(response)
-      // A comment every 25s keeps proxies and phone radios from closing an idle
-      // stream, which would otherwise look like the server going away.
-      const keepAlive = setInterval(() => response.write(': ping\n\n'), 25_000)
+      // A heartbeat every 25s keeps proxies and phone radios from closing an
+      // idle stream, and lets the client notice one that died (SSE_PING_MS).
+      const keepAlive = setInterval(() => response.write(SSE_PING), SSE_PING_MS)
 
       /*
        * A stream is authorised when it opens, and it can stay open for days.

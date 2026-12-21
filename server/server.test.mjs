@@ -1126,6 +1126,120 @@ describe('the change stream accepts a query token', () => {
 })
 
 
+describe('the change stream beats', () => {
+  // A server of its own, over a folder nobody touches and with no watcher, so
+  // the only things on its streams are the ones these tests are about.
+  /** @type {import('./testing/serverUnderTest.mjs').RunningServer} */
+  let quiet
+  /** @type {string} */
+  let quietVault
+  /** @type {string} */
+  let at
+
+  beforeAll(async () => {
+    quietVault = await mkdtemp(join(tmpdir(), 'spacelink-beat-'))
+    quiet = await startServer({ vault: quietVault, token: TOKEN, distDir: join(quietVault, '__no_dist__'), watch: false })
+    at = quiet.base
+  })
+
+  afterAll(async () => {
+    await quiet.stop()
+    await rm(quietVault, { recursive: true, force: true })
+  })
+
+  /**
+   * Read the raw stream, recording when each byte arrived, until `enough`
+   * says so or the wait runs out.
+   *
+   * @param {(text: string) => boolean} enough
+   * @param {number} timeoutMs
+   */
+  async function readRaw(enough, timeoutMs) {
+    const controller = new AbortController()
+    const opened = Date.now()
+    const response = await fetch(`${at}/api/events?token=${encodeURIComponent(TOKEN)}`, { signal: controller.signal })
+    expect(response.status).toBe(200)
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let text = ''
+    /** @type {{ at: number, length: number }[]} */
+    const arrivals = []
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      while (!enough(text)) {
+        const { value, done } = await reader.read()
+        if (done) break
+        text += decoder.decode(value, { stream: true })
+        arrivals.push({ at: Date.now() - opened, length: text.length })
+      }
+    } catch {
+      // The wait ran out; the assertions say what was missing.
+    } finally {
+      clearTimeout(timer)
+      controller.abort()
+    }
+    return { text, arrivals }
+  }
+
+  /**
+   * What an `EventSource` makes of a stream, by the rules browsers follow:
+   * comments dropped, one event per blank-line-terminated block, the type
+   * from `event:` or else "message", and nothing dispatched without `data:`.
+   *
+   * @param {string} text
+   */
+  function dispatched(text) {
+    /** @type {{ type: string, data: string }[]} */
+    const events = []
+    for (const block of text.split('\n\n').slice(0, -1)) {
+      let type = ''
+      let data = null
+      for (const line of block.split('\n')) {
+        if (line.startsWith(':')) continue
+        const colon = line.indexOf(':')
+        const field = colon === -1 ? line : line.slice(0, colon)
+        const value = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '')
+        if (field === 'event') type = value
+        if (field === 'data') data = data === null ? value : `${data}\n${value}`
+      }
+      if (data !== null) events.push({ type: type || 'message', data })
+    }
+    return events
+  }
+
+  it('beats the moment it opens, as a named event that onmessage never sees', async () => {
+    // `EventSource` hides comments from script, so a `: ping` comment let no
+    // client tell a quiet stream from one whose connection had died without a
+    // word — a laptop asleep, Wi-Fi roaming — and such a device stopped hearing
+    // other devices' edits. The heartbeat is an `event: ping`: seen by
+    // `addEventListener('ping')`, never by `onmessage`, which is all an older
+    // client listens with. One comes at once, so a client can tell from the
+    // start that this server beats.
+    const { text, arrivals } = await readRaw((sofar) => sofar.includes('event: ping'), 5_000)
+    expect(text).toBe(': connected\n\nevent: ping\ndata: {}\n\n')
+    expect(arrivals.at(-1)?.at, 'the first heartbeat waited for the timer').toBeLessThan(2_000)
+    expect(dispatched(text)).toEqual([{ type: 'ping', data: '{}' }])
+
+    // The data-only reader every earlier client and the harness use: nothing.
+    const stream = await openStream(at, TOKEN)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(stream.events, 'a heartbeat reached a reader of data lines').toEqual([])
+    await stream.close()
+  })
+
+  it('beats again every 25 seconds', async () => {
+    // The client gives up on a stream after two and a half beats of silence,
+    // so the interval is part of the contract, not a detail.
+    const count = (sofar) => sofar.split('event: ping\n').length - 1
+    const { text, arrivals } = await readRaw((sofar) => count(sofar) >= 2, 40_000)
+    expect(count(text), 'the second heartbeat never came').toBe(2)
+    const second = arrivals.find((arrival) => count(text.slice(0, arrival.length)) >= 2)
+    expect(second?.at).toBeGreaterThanOrEqual(24_500)
+    expect(second?.at).toBeLessThan(30_000)
+    expect(text).toBe(': connected\n\nevent: ping\ndata: {}\n\nevent: ping\ndata: {}\n\n')
+  }, 45_000)
+})
+
 describe('a vault with folders in it from the start', () => {
   it('notices a note inside one of them changing in place', async () => {
     // The root is watched before the tree is walked; the walk must still

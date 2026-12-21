@@ -1,7 +1,7 @@
 //! `GET /api/events` as a client sees it (feed.md §5.1-§5.3, §5.5; http.md
 //! §6.12): the head, `: connected\n\n` at once, `data: <json>\n\n` per event
-//! from the context's [`crate::feed::Subscription`], `: ping\n\n` every 25 s,
-//! and the 5 s credential re-check that ends the stream cleanly when the
+//! from the context's [`crate::feed::Subscription`], the `event: ping` heartbeat
+//! at once and every 25 s, and the 5 s credential re-check that ends the stream cleanly when the
 //! credential stops identifying anyone. The stream also ends cleanly when the
 //! subscription ends (shutdown's `end_streams`, a full queue) and when the
 //! server shuts down; the timers stop in the same step (feed.md §8 fix 3).
@@ -28,12 +28,17 @@ use crate::feed::{Subscription, VaultContext};
 const STREAM_QUEUE: usize = 16;
 
 const CONNECTED: &[u8] = b": connected\n\n";
-const PING: &[u8] = b": ping\n\n";
+/// The heartbeat (feed.md §5.2). A named event, not a comment: `EventSource`
+/// hides comments from script, so a client could not tell a quiet stream from
+/// a dead one, while a named event reaches `addEventListener('ping')` and is
+/// never seen by a client that listens only with `onmessage`.
+const PING: &[u8] = b"event: ping\ndata: {}\n\n";
 
 /// Opens a change stream on `context` for `credential`. The `: connected`
-/// comment is queued before the stream joins the listener list, so it is the
-/// first thing the client reads and no event broadcast after this call is
-/// missed. `stop` is the listener's own cancellation (the server's shutdown
+/// comment and the first heartbeat are queued before the stream joins the
+/// listener list, so they are the first things the client reads (the
+/// heartbeat at once tells it this server beats) and no event broadcast after
+/// this call is missed. `stop` is the listener's own cancellation (the server's shutdown
 /// for the main listener); the stream also ends on `state.shutdown`.
 pub(super) fn open(
     state: Arc<ServerState>,
@@ -66,6 +71,7 @@ fn open_with(
 ) -> Response<ResponseBody> {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, BoxError>>(STREAM_QUEUE);
     let _ = sender.try_send(Ok(Bytes::from_static(CONNECTED)));
+    let _ = sender.try_send(Ok(Bytes::from_static(PING)));
     let subscription = context.subscribe();
     tokio::spawn(run(state, subscription, credential, sender, stop, timing));
     respond(
@@ -181,8 +187,9 @@ mod tests {
         let response = open_with(Arc::clone(&state), &context, "wrong".into(), CancellationToken::new(), FAST);
         let mut body = response.into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
+        assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         // The credential identifies nobody, so the first re-check ends the
-        // stream cleanly; no ping was due before it.
+        // stream cleanly; no timed ping was due before it.
         assert_eq!(next_chunk(&mut body).await, None);
         assert!(started.elapsed() >= FAST.recheck);
         assert_eq!(context.listener_count(), 0);
@@ -196,6 +203,9 @@ mod tests {
         let started = Instant::now();
         let mut body = open_with(Arc::clone(&state), &context, token, CancellationToken::new(), FAST).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
+        // The first heartbeat comes at once, before any timer has run.
+        assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
+        assert!(started.elapsed() < FAST.ping);
         assert_eq!(context.listener_count(), 1);
         context.broadcast(&ChangeEvent::Upsert { path: "a.md".into(), hash: "h".into(), origin: Some(String::new()) });
         assert_eq!(
@@ -216,11 +226,13 @@ mod tests {
         let stop = CancellationToken::new();
         let mut body = open(Arc::clone(&state), &context, state.token.clone(), stop.clone()).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
+        assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         stop.cancel();
         assert_eq!(next_chunk(&mut body).await, None);
 
         let mut body = open(Arc::clone(&state), &context, state.token.clone(), CancellationToken::new()).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
+        assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         state.shutdown.cancel();
         assert_eq!(next_chunk(&mut body).await, None);
     }

@@ -19,7 +19,7 @@ watch is taken again when the vault's folder is replaced.
 | `ECHO_WINDOW_MS` | 4 000 | IX:75 |
 | `REVOCATION_CHECK_MS` | 5 000 | IX:84 |
 | `WATCH_RETRY_MS` (retry and the folder look) | 5 000 | IX:96 |
-| SSE keep-alive | 25 000 ms | IX:977 |
+| `SSE_PING_MS` (heartbeat) | 25 000 | IX:102 |
 | `TEMP_PREFIX` | `.spacelink-tmp-` | VS:17 |
 
 ---
@@ -291,9 +291,17 @@ HTTP layer. Body, UTF-8, each item flushed at once:
 
 1. `: connected\n\n` immediately (IX:973). The headers and this comment must reach the client
    right away: `EventSource.onopen` fires on them and starts the client's catch-up.
-2. Each event: `data: <compact JSON>\n\n`. One `data:` line, one space, never `event:`, `id:` or
+2. The heartbeat, `event: ping\ndata: {}\n\n`, immediately after it and before the stream joins
+   the listeners, then every 25 s from the open (`SSE_PING_MS`). Byte for byte: a named event
+   with the data `{}`. It replaced a `: ping\n\n` comment, which `EventSource` never shows to
+   script, so a client could not tell a quiet stream from a connection that had died without a
+   FIN (sleep, roaming, a NAT that forgot the mapping). A named event reaches
+   `addEventListener('ping')` only; `onmessage`, all an older client listens with, never sees
+   it. The `data:` line is what makes a browser dispatch it at all (an event with no data is
+   dropped), and `{}` keeps a naive line-by-line reader that parses every `data:` as JSON from
+   choking on it. The one at the open tells a client from the start that this server beats.
+3. Each change: `data: <compact JSON>\n\n`. One `data:` line, one space, never `event:`, `id:` or
    `retry:`. The client listens with `onmessage`, which drops named events.
-3. `: ping\n\n` every 25 s from the open (IX:977).
 4. No backlog, no replay, no `Last-Event-ID`.
 
 No compression and no timeout on this response.
@@ -344,10 +352,19 @@ No compression and no timeout on this response.
 - `onerror` closes the stream (the browser's own retry is never used, so `retry:` is pointless),
   reconnects after 1 s doubling to 30 s (RV:40-41), and calls `GET /api/auth/me` once to tell a
   drop from a refusal; a 401 there stops reconnecting and emits `refused` (RV:619-637).
-- Comments (`: connected`, `: ping`) are ignored.
+- Comments (`: connected`) are ignored.
+- **Watchdog** (RV `HEARTBEAT_MS`, `STALE_AFTER_MS`): once the server has been heard sending a
+  `ping` event, on any stream, a stream that says nothing (no event, no heartbeat, not even
+  opening) for 62 500 ms (2.5 heartbeats) is taken for dead and goes through the `onerror`
+  path: closed, reconnected after the back-off, credential checked, and the reopened stream
+  catches up. Staleness is judged by `Date.now()`, because timers do not run while a machine
+  sleeps. On `visibilitychange` to visible and on `online`, a stale stream is dropped at once;
+  on `online`, a reconnect waiting out its back-off is made now. A server that never sends the
+  named heartbeat never arms it. Every timer and page listener stops with the last watcher and
+  on a refusal.
 - The black-box harness's reader (`server/testing/serverUnderTest.mjs`, `openStream`) splits on
   `\n\n`, trims each chunk and keeps those starting with `data: `. Comments must never start with
-  `data:`.
+  `data:`, and the heartbeat's chunk starts with `event:`, so it is skipped there too.
 
 ### 5.6 Shutdown (IX:1188-1199)
 

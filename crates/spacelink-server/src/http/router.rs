@@ -448,6 +448,8 @@ mod tests {
         let mut body = response.into_body();
         let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
         assert_eq!(&first[..], b": connected\n\n");
+        let heartbeat = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(&heartbeat[..], b"event: ping\ndata: {}\n\n");
         assert_eq!(state.vaults.primary().listener_count(), 1);
         state.vaults.end_streams();
         assert!(body.frame().await.is_none());
