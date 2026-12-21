@@ -230,7 +230,7 @@ fn strictly_equal(a: Option<&Value>, b: Option<&Value>) -> bool {
         (Some(Value::Null), Some(Value::Null)) => true,
         (Some(Value::Bool(x)), Some(Value::Bool(y))) => x == y,
         (Some(Value::String(x)), Some(Value::String(y))) => x == y,
-        (Some(Value::Number(x)), Some(Value::Number(y))) => x.as_f64() == y.as_f64(),
+        (Some(Value::Number(x)), Some(Value::Number(y))) => js::number(x) == js::number(y),
         _ => false,
     }
 }
@@ -242,7 +242,7 @@ fn to_number(value: &Value) -> f64 {
     match value {
         Value::Null => 0.0,
         Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        Value::Number(n) => js::number(n),
         Value::String(s) => super::js_number(s),
         Value::Array(_) => super::js_number(&js::js_string(value)),
         Value::Object(_) => f64::NAN,
@@ -252,7 +252,7 @@ fn to_number(value: &Value) -> f64 {
 /// `createdAt` when it is a number a JavaScript `Date` can hold, else `None`.
 fn created_at(session: &Record) -> Option<f64> {
     match session.get("createdAt") {
-        Some(Value::Number(n)) => n.as_f64().filter(|ms| ms.abs() <= MAX_DATE_MS),
+        Some(Value::Number(n)) => Some(js::number(n)).filter(|ms| ms.abs() <= MAX_DATE_MS),
         _ => None,
     }
 }

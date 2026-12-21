@@ -59,6 +59,13 @@ pub fn number_to_string(x: f64) -> String {
     ryu_js::Buffer::new().format(x).to_string()
 }
 
+/// A parsed JSON number as JavaScript holds it: the nearest `f64`, and
+/// `Infinity` or `-Infinity` for one too large for an `f64` (`1e400`), which
+/// `JSON.parse` gives and `Number::as_f64` refuses.
+pub fn number(n: &serde_json::Number) -> f64 {
+    n.as_f64().unwrap_or_else(|| n.as_str().parse().unwrap_or(f64::NAN))
+}
+
 /// `String(x)` for a parsed JSON value: a string stays itself, a number becomes
 /// its JS text, `null` becomes `"null"`, an array its elements joined with `,`
 /// (null elements empty), an object `"[object Object]"`.
@@ -66,7 +73,7 @@ pub fn js_string(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(b) => b.to_string(),
-        Value::Number(n) => number_to_string(n.as_f64().unwrap_or(f64::NAN)),
+        Value::Number(n) => number_to_string(number(n)),
         Value::String(s) => s.clone(),
         Value::Array(items) => items
             .iter()
@@ -98,9 +105,16 @@ pub struct JsonError(pub String);
 /// same text Node ends up with wherever it matters: Node encodes a lone
 /// surrogate as the UTF-8 of U+FFFD when it hashes a password or names a file.
 ///
-/// Known differences, all out of reach of a real client: a number too large for
-/// an `f64` (`1e400`) is an error here and `Infinity` in Node, and nesting deeper
-/// than 128 levels is an error here.
+/// Numbers keep their text (serde_json's `arbitrary_precision`), so one too
+/// large for an `f64` (`1e400`) is read, and [`number`] gives `Infinity` for it
+/// as `JSON.parse` does; [`stringify`] writes it as `null`, as `JSON.stringify`
+/// does. A 21-digit integer is rounded once, by Rust's correctly rounded parse.
+///
+/// One known difference, out of reach of a real client or of any file either
+/// server writes: nesting deeper than 128 levels is an error here. V8's parser
+/// is iterative and takes any depth; serde_json recurses, and its limit is what
+/// keeps a request body from overflowing the stack (as dropping such a value
+/// would, too).
 pub fn parse_json(text: &str) -> Result<Value, JsonError> {
     match serde_json::from_str(text) {
         Ok(value) => Ok(value),
@@ -211,7 +225,7 @@ fn write_value(out: &mut String, value: &Value, indent: Option<&str>, depth: usi
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Number(n) => {
-            let x = n.as_f64().unwrap_or(f64::NAN);
+            let x = number(n);
             if x.is_finite() {
                 out.push_str(&number_to_string(x));
             } else {
@@ -290,6 +304,14 @@ fn array_index(key: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn reads_numbers_as_json_parse_reads_them() {
+        let parsed = parse_json(r#"[1e400, -1e400, 1e-400, 123456789012345678901, 0.1]"#).unwrap();
+        let texts: Vec<String> = parsed.as_array().unwrap().iter().map(js_string).collect();
+        assert_eq!(texts, ["Infinity", "-Infinity", "0", "123456789012345680000", "0.1"]);
+        assert_eq!(stringify(&parsed), "[null,null,0,123456789012345680000,0.1]");
+    }
     use super::*;
     use serde_json::json;
 

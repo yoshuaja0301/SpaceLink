@@ -249,7 +249,7 @@ committed.
 | bytes | 1.12.2 | http, vault | bodies |
 | tokio-rustls | 0.26.6 (`ring`, `tls12`) | http | `--tls-cert/--tls-key` |
 | rustls-pki-types | 1.16.0 (`std`) | http | PEM parsing (`PemObject`); rustls-pemfile is unmaintained |
-| serde / serde_json | 1.0.230 / 1.0.157 (`preserve_order`) | all | JSON with insertion-ordered keys |
+| serde / serde_json | 1.0.230 / 1.0.157 (`preserve_order`, `arbitrary_precision`) | all | JSON with insertion-ordered keys, numbers kept as their text |
 | ryu-js | 1.0.4 | common | JS `Number#toString` |
 | indexmap | 2.15.0 | accounts | the limiter's insertion-ordered map |
 | sha2, hex | 0.11.3, 0.4.3 | common, vault, accounts | SHA-256 hex; sha2 0.11 is the one scrypt 0.12 uses |
@@ -334,6 +334,16 @@ Two notes for the feed owner:
 `serde_json` with `preserve_order` keeps keys in insertion order, as JavaScript objects
 do. Every request body and every `accounts.json` is parsed with `common::js::parse_json`
 and never with `serde_json::from_str`, so lone surrogates parse as they do in Node.
+
+With `arbitrary_precision` a number keeps its text, so `1e400` parses as it does with
+`JSON.parse` (which gives `Infinity`), and a 21-digit integer is rounded once, by Rust's
+correctly rounded parse, where serde_json's own fast path was off in the last digit. Read a
+number with `common::js::number` (which gives the infinities that `Number::as_f64` refuses)
+and write values with `js::stringify`, which writes a non-finite number as `null` as
+`JSON.stringify` does. The feature changes how `Number` goes through serde, so a crate that
+joins the workspace and serialises a `serde_json::Value` with another format inherits it;
+the Tauri app only speaks JSON. Nesting deeper than 128 levels is still refused: serde_json
+recurses, and V8's iterative parser has no counterpart here.
 
 A lone surrogate becomes U+FFFD. That gives the same bytes Node uses wherever bytes
 matter (password hashing, file names). The one visible difference: a path or label

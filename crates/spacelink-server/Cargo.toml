@@ -37,8 +37,11 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 
 # JSON. preserve_order keeps keys in insertion order, as JavaScript objects do.
+# arbitrary_precision keeps each number's text, so `1e400` parses (JSON.parse
+# gives Infinity) and a 21-digit integer is rounded once, correctly; read
+# numbers through `common::js::number`, and write them with `js::stringify`.
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
 # JavaScript's Number-to-string, for numbers read from accounts.json and written back.
 ryu-js = "1.0.4"
 # The sign-in limiter's insertion-ordered map.

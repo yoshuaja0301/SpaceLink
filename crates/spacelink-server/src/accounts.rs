@@ -963,10 +963,9 @@ fn js_strict_equal(a: Option<&Value>, b: Option<&Value>) -> bool {
         (Some(Value::Null), Some(Value::Null)) => true,
         (Some(Value::Bool(x)), Some(Value::Bool(y))) => x == y,
         (Some(Value::String(x)), Some(Value::String(y))) => x == y,
-        (Some(Value::Number(x)), Some(Value::Number(y))) => match (x.as_f64(), y.as_f64()) {
-            (Some(x), Some(y)) => x == y,
-            _ => false,
-        },
+        (Some(Value::Number(x)), Some(Value::Number(y))) => {
+            crate::common::js::number(x) == crate::common::js::number(y)
+        }
         _ => false,
     }
 }
@@ -979,7 +978,7 @@ fn js_to_number(value: Option<&Value>) -> f64 {
         None => f64::NAN,
         Some(Value::Null) => 0.0,
         Some(Value::Bool(b)) => f64::from(u8::from(*b)),
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(f64::NAN),
+        Some(Value::Number(n)) => crate::common::js::number(n),
         Some(Value::String(s)) => string_to_number(s),
         Some(array @ Value::Array(_)) => string_to_number(&crate::common::js::js_string(array)),
         Some(Value::Object(_)) => f64::NAN,

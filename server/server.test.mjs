@@ -4364,3 +4364,42 @@ describe('requests as Node\'s own parser reads them', { timeout: 30_000 }, () =>
     socket.destroy()
   })
 })
+
+describe('numbers JSON.parse reads that an f64 holds only roughly or not at all', { timeout: 30_000 }, () => {
+  it('takes a body with a number too large for a double, as JSON.parse does', async () => {
+    const response = await call('/api/rename', {
+      method: 'POST',
+      body: '{"from":"Home.md","to":"Moved.md","sent":1e400}',
+    })
+    expect(response.status).toBe(200)
+    expect(await onDisk('Moved.md')).toContain('# Home')
+    await rm(join(vault, 'Moved.md'), { force: true })
+  })
+
+  it('reads such numbers in the accounts file, and writes them back as JSON.stringify does', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-numbers-'))
+    const file = join(home, 'accounts.json')
+    const folder = join(home, 'Notes')
+    await mkdir(folder)
+    await addAccount({ file, email: 'me@example.com', password: 'a long enough password', vault: folder })
+    // A hand-edited file: Infinity is no JSON, but 1e400 is, and so is an
+    // integer of 21 digits, which JavaScript rounds to 123456789012345680000.
+    const raw = (await readFile(file, 'utf8')).replace('"createdAt":', '"big": 123456789012345678901, "huge": 1e400, "createdAt":')
+    await writeFile(file, raw)
+    const server = await startServer({ vault: folder, token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    try {
+      const login = await fetch(`${server.base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'me@example.com', password: 'a long enough password' }),
+      })
+      expect(login.status).toBe(200)
+      const written = await readFile(file, 'utf8')
+      expect(written).toContain('"big": 123456789012345680000,')
+      expect(written).toContain('"huge": null,')
+    } finally {
+      await server.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+})
