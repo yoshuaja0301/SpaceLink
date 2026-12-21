@@ -1205,8 +1205,7 @@ impl VaultStore {
         // files that differ only so on a disk that tells them apart share a
         // lock, which costs nothing but a moment's wait.
         let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
-        let mut keys: Vec<String> =
-            paths.iter().map(|path| nfc.normalize(&path_text(path)).to_lowercase()).collect();
+        let mut keys: Vec<String> = paths.iter().map(|path| nfc.normalize(&path_text(path)).to_lowercase()).collect();
         keys.sort();
         keys.dedup();
         let mut locks = FileLocks { disk: Arc::clone(&self.disk), held: Vec::with_capacity(keys.len()) };
