@@ -9,27 +9,46 @@
 //! (`crate::http`); this module hands it a [`Subscription`] that yields each
 //! event's JSON and ends when the stream must end.
 //!
-//! Threading: `notify` delivers events on its own thread; forward them into an
-//! mpsc channel and run `announce_change` from one tokio task per context,
-//! strictly in arrival order (feed.md §3.7). Disk reads go through
-//! `spawn_blocking` or `tokio::fs`. The listener list and the echo maps sit
-//! behind `std::sync::Mutex`es that are never held across an `.await`.
+//! Layout:
+//! - this file: the contexts and their registry, the echo filter,
+//!   `announce_change`, and the listener lists;
+//! - `watch`: one task per context that takes the platform's watch through
+//!   `notify`, waits for a missing folder, takes the watch again when the
+//!   folder is replaced, and stops when the server does (feed.md §3.2);
+//! - `tree`: the folder bookkeeping on top of that watch (feed.md §3.3), plain
+//!   synchronous code over `std::fs`, tested with a fake watch.
 //!
-//! The listener registry, [`Vaults`] and the constructors are written already
-//! (they are small, and the http owner needs them to test the change stream);
-//! the feed owner may rework them as long as the public signatures hold.
+//! Threading: `notify` calls back on its own thread, and the callback only
+//! forwards into an unbounded mpsc channel. The context's watch task drains it
+//! and runs the tree on a blocking thread, one batch at a time; the paths the
+//! tree passes on go, in order, to the context's announcer task, which runs
+//! `announce_change` strictly one at a time (feed.md §3.7). The listener list
+//! and the echo maps sit behind `std::sync::Mutex`es that are never held across
+//! an `.await`.
+//!
+//! Two deliberate differences from Node, both fixes the spec asks for or allows:
+//! `WatchMode::Recursive` keeps the same per-folder file sets as folders mode,
+//! so a folder that goes or arrives is announced file by file on every platform
+//! (feed.md §8, fix 2); and a slow change stream is ended rather than buffered
+//! without limit (fix 1). A name that is not valid Unicode is never watched or
+//! announced, since no device could address it.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::common::util::resolve_from_cwd;
-use crate::common::{ChangeEvent, WatchMode};
-use crate::vault::VaultStore;
+use crate::common::util::{resolve_from_cwd, sha256_hex};
+use crate::common::{ChangeEvent, VaultError, WatchMode};
+use crate::vault::{ResolvedPath, VaultStore};
+
+mod tree;
+mod watch;
 
 /// The echo window: an event the server itself caused, seen again by the watcher
 /// within this long, is dropped (feed.md §1, §4).
@@ -50,8 +69,6 @@ pub struct EchoFilter {
     state: Mutex<EchoState>,
 }
 
-// Read by the methods above once they are written; remove the allow then.
-#[allow(dead_code)]
 #[derive(Debug, Default)]
 struct EchoState {
     /// `recentWrites`: every hash noted per path in the last 4 s, oldest first.
@@ -72,8 +89,15 @@ impl EchoFilter {
     }
 
     pub fn note_own_write_at(&self, path: &str, hash: &str, now: i64) {
-        let _ = (path, hash, now, &self.state);
-        todo!("feed: feed.md §4.1 noteOwnWrite")
+        let mut state = self.lock();
+        state.recent_writes.entry(path.to_string()).or_default().push((hash.to_string(), now));
+        state.recent_writes.retain(|_, writes| {
+            writes.retain(|(_, at)| now - *at <= ECHO_WINDOW_MS);
+            !writes.is_empty()
+        });
+        if !hash.is_empty() {
+            state.recent_removes.remove(path);
+        }
     }
 
     /// `isOwnEcho(path, hash)`: whether this report is one the server caused.
@@ -82,8 +106,16 @@ impl EchoFilter {
     }
 
     pub fn is_own_echo_at(&self, path: &str, hash: &str, now: i64) -> bool {
-        let _ = (path, hash, now);
-        todo!("feed: feed.md §4.1 isOwnEcho")
+        let mut state = self.lock();
+        let Some(writes) = state.recent_writes.get_mut(path) else { return false };
+        let current: Vec<&(String, i64)> = writes.iter().filter(|(_, at)| now - *at <= ECHO_WINDOW_MS).collect();
+        let Some(index) = current.iter().rposition(|(noted, _)| noted == hash) else { return false };
+        // The file holds this write now, so everything noted before it has
+        // already been replaced on disk. Forgotten, so that a later change which
+        // happens to repeat one of them is announced rather than excused.
+        let kept: Vec<(String, i64)> = current[index..].iter().map(|entry| (*entry).clone()).collect();
+        *writes = kept;
+        true
     }
 
     /// `alreadyAnnouncedGone(path)`: true if `path` was announced gone in the
@@ -93,14 +125,24 @@ impl EchoFilter {
     }
 
     pub fn already_announced_gone_at(&self, path: &str, now: i64) -> bool {
-        let _ = (path, now);
-        todo!("feed: feed.md §4.1 alreadyAnnouncedGone")
+        let mut state = self.lock();
+        state.recent_removes.retain(|_, at| now - *at <= ECHO_WINDOW_MS);
+        if state.recent_removes.contains_key(path) {
+            return true;
+        }
+        state.recent_removes.insert(path.to_string(), now);
+        false
     }
 
-    /// `recentWrites.delete(path)`, done when the watcher announces a remove.
+    /// `recentWrites.delete(path)`, done when the watcher announces a remove:
+    /// the file is gone, and with it what was last written there, so a file that
+    /// comes back with the same bytes is news, not an echo of that write.
     pub fn forget_writes(&self, path: &str) {
-        let _ = path;
-        todo!("feed: feed.md §3.5 step 7")
+        self.lock().recent_writes.remove(path);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, EchoState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -112,8 +154,23 @@ pub struct VaultContext {
     echo: Arc<EchoFilter>,
     listeners: Mutex<Vec<(u64, mpsc::Sender<Arc<str>>)>>,
     next_listener: AtomicU64,
-    // The feed owner adds the watcher's state here (its task, its cancellation,
-    // the retry and the 5 s look of feed.md §3.2).
+    /// The cancellation of the watch in progress, if one was started. A context
+    /// is watched once at a time: a second start while the first still runs
+    /// would put two watches, and two of every announcement, on one folder.
+    watch: Mutex<Option<CancellationToken>>,
+    /// What the watch said on stderr, kept for the tests to read.
+    #[cfg(test)]
+    said: Mutex<Vec<String>>,
+}
+
+/// What `announce_change` found at a path.
+enum Found {
+    /// Nothing there, or nothing that could be read.
+    Absent,
+    /// A folder, or anything else that is not a file.
+    NotAFile,
+    /// A file, by the SHA-256 of its bytes.
+    File(String),
 }
 
 impl VaultContext {
@@ -132,6 +189,9 @@ impl VaultContext {
             echo,
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(0),
+            watch: Mutex::new(None),
+            #[cfg(test)]
+            said: Mutex::new(Vec::new()),
         })
     }
 
@@ -183,17 +243,131 @@ impl VaultContext {
     /// `announceChange(filename)` (feed.md §3.5): the single decision point for a
     /// watcher report. `filename` is relative to the root, with `/` or `\`.
     pub async fn announce_change(&self, filename: &str) {
-        let _ = filename;
-        todo!("feed: feed.md §3.5")
+        let resolve = |relative: String| async move { self.store.resolve_on_disk(&relative).await };
+        if let Err(message) = self.announce_with(filename, resolve).await {
+            self.say(format!("SpaceLink: could not announce a change ({message})."));
+        }
+    }
+
+    /// [`Self::announce_change`] with the store's `resolve_on_disk` passed in, so
+    /// the decision can be tested over a folder without the store. The error is
+    /// a failure of the blocking read itself; every ordinary failure (a path that
+    /// is not ours, a file that cannot be read) is a decision, not an error.
+    async fn announce_with<F, Fut>(&self, filename: &str, resolve: F) -> Result<(), String>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<ResolvedPath, VaultError>>,
+    {
+        if filename.is_empty() {
+            return Ok(());
+        }
+        let relative = filename.split(['/', '\\']).collect::<Vec<_>>().join("/");
+        // Dot-files are not part of the vault, and the scratch file an atomic
+        // write moves into place (`.spacelink-tmp-…`) must never be announced.
+        let leaf = relative.rsplit('/').next().unwrap_or_default();
+        if leaf.starts_with('.') {
+            return Ok(());
+        }
+        // Hidden, inside a skipped folder, through a link, outside the root, or
+        // the root missing: not ours to announce.
+        let Ok(entry) = resolve(relative).await else { return Ok(()) };
+        let absolute = entry.absolute;
+        let found = tokio::task::spawn_blocking(move || match std::fs::metadata(&absolute) {
+            Err(_) => Found::Absent,
+            Ok(info) if !info.is_file() => Found::NotAFile,
+            Ok(_) => match std::fs::read(&absolute) {
+                Ok(body) => Found::File(sha256_hex(&body)),
+                Err(_) => Found::Absent,
+            },
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        let path = entry.relative;
+        match found {
+            // A folder appearing is not a note going away.
+            Found::NotAFile => {}
+            Found::Absent => {
+                if self.echo.is_own_echo(&path, "") || self.echo.already_announced_gone(&path) {
+                    return Ok(());
+                }
+                self.echo.forget_writes(&path);
+                self.broadcast(&ChangeEvent::Remove { path, origin: None });
+            }
+            Found::File(hash) => {
+                if self.echo.is_own_echo(&path, &hash) {
+                    return Ok(());
+                }
+                self.echo.note_own_write(&path, &hash);
+                self.broadcast(&ChangeEvent::Upsert { path, hash, origin: None });
+            }
+        }
+        Ok(())
     }
 
     /// `startWatching(signal, mode)` for this folder (feed.md §3.2-§3.4): attach,
     /// retry while the folder is missing, re-arm when it is replaced, and stop
     /// for good when `cancel` fires. Returns at once; the work runs on tasks of
-    /// the current tokio runtime. Does nothing if `cancel` is already cancelled.
+    /// the current tokio runtime. Does nothing if `cancel` is already cancelled,
+    /// or while an earlier watch of this folder is still running.
+    ///
+    /// `WatchMode::Folders` keeps one plain watch per folder. `WatchMode::Recursive`
+    /// keeps the platform's one recursive watch, with the same file sets and walks
+    /// on top, so a folder that goes or arrives is announced file by file there
+    /// too (feed.md §8, fix 2).
     pub fn start_watching(self: &Arc<Self>, cancel: CancellationToken, mode: WatchMode) {
-        let _ = (cancel, mode);
-        todo!("feed: feed.md §3.2-§3.4")
+        let timing =
+            watch::Timing { retry: Duration::from_millis(WATCH_RETRY_MS), look: Duration::from_millis(WATCH_RETRY_MS) };
+        let Some(changes) = self.spawn_watch(cancel.clone(), mode, timing) else { return };
+        tokio::spawn(announce_in_order(Arc::clone(self), changes, cancel));
+    }
+
+    /// Starts the watch and hands back the paths it passes on, in order, or
+    /// `None` when nothing was started.
+    fn spawn_watch(
+        self: &Arc<Self>,
+        cancel: CancellationToken,
+        mode: WatchMode,
+        timing: watch::Timing,
+    ) -> Option<mpsc::UnboundedReceiver<String>> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        {
+            let mut current = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+            if current.as_ref().is_some_and(|running| !running.is_cancelled()) {
+                return None;
+            }
+            *current = Some(cancel.clone());
+        }
+        let (sender, changes) = mpsc::unbounded_channel();
+        watch::spawn(Arc::clone(self), cancel, mode, sender, timing);
+        Some(changes)
+    }
+
+    /// One line on stderr, newline added.
+    fn say(&self, line: String) {
+        eprintln!("{line}");
+        #[cfg(test)]
+        self.said.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+    }
+}
+
+/// The announcer of one context: `announce_change` for each path the watch
+/// passes on, strictly one at a time and in arrival order, since two reports
+/// about one file handled together would race over the echo filter (IX:484-491).
+async fn announce_in_order(
+    context: Arc<VaultContext>,
+    mut changes: mpsc::UnboundedReceiver<String>,
+    cancel: CancellationToken,
+) {
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            next = changes.recv() => next,
+        };
+        let Some(path) = next else { return };
+        context.announce_change(&path).await;
     }
 }
 
@@ -329,5 +503,690 @@ mod tests {
         let other = vaults.vault_for("/srv/other");
         assert!(Arc::ptr_eq(&other, &vaults.vault_for("/srv/./other")));
         assert!(!Arc::ptr_eq(&other, vaults.primary()));
+    }
+
+    // ---- the echo filter (feed.md §4.3, one rule each) ----
+
+    const T: i64 = 1_000_000;
+
+    #[test]
+    fn an_api_save_noted_before_the_watcher_sees_it_is_an_echo() {
+        let echo = EchoFilter::new();
+        echo.note_own_write_at("a.md", "h1", T);
+        assert!(echo.is_own_echo_at("a.md", "h1", T + 10));
+        assert!(!echo.is_own_echo_at("b.md", "h1", T + 10), "another path is not excused");
+        assert!(!echo.is_own_echo_at("a.md", "other", T + 10), "other bytes are not excused");
+    }
+
+    #[test]
+    fn two_quick_saves_are_both_noted_and_only_the_later_one_kept_once_it_is_seen() {
+        let echo = EchoFilter::new();
+        echo.note_own_write_at("a.md", "A", T);
+        echo.note_own_write_at("a.md", "B", T + 5);
+        // The watcher reads A after B was noted: still an echo.
+        assert!(echo.is_own_echo_at("a.md", "A", T + 10));
+        assert!(echo.is_own_echo_at("a.md", "A", T + 11), "A is still the oldest kept");
+        assert!(echo.is_own_echo_at("a.md", "B", T + 12));
+        // B is on disk now, so A was replaced: seeing A again is news.
+        assert!(!echo.is_own_echo_at("a.md", "A", T + 13));
+        assert!(echo.is_own_echo_at("a.md", "B", T + 14));
+    }
+
+    #[test]
+    fn a_later_change_repeating_an_earlier_hash_is_announced() {
+        let echo = EchoFilter::new();
+        echo.note_own_write_at("a.md", "A", T);
+        echo.note_own_write_at("a.md", "B", T + 1);
+        assert!(echo.is_own_echo_at("a.md", "B", T + 2));
+        assert!(!echo.is_own_echo_at("a.md", "A", T + 3), "an editor restoring the earlier text was excused");
+    }
+
+    #[test]
+    fn the_window_is_four_seconds_and_a_suppressed_event_does_not_extend_it() {
+        let echo = EchoFilter::new();
+        echo.note_own_write_at("a.md", "A", T);
+        assert!(echo.is_own_echo_at("a.md", "A", T + 3_000));
+        assert!(echo.is_own_echo_at("a.md", "A", T + ECHO_WINDOW_MS));
+        assert!(!echo.is_own_echo_at("a.md", "A", T + ECHO_WINDOW_MS + 1));
+    }
+
+    #[test]
+    fn noting_a_write_prunes_every_path_past_the_window() {
+        let echo = EchoFilter::new();
+        echo.note_own_write_at("old.md", "A", T);
+        echo.note_own_write_at("new.md", "B", T + ECHO_WINDOW_MS + 1);
+        let state = echo.lock();
+        assert!(!state.recent_writes.contains_key("old.md"));
+        assert_eq!(state.recent_writes["new.md"], vec![("B".to_string(), T + ECHO_WINDOW_MS + 1)]);
+    }
+
+    #[test]
+    fn an_outside_delete_reported_several_times_goes_out_once() {
+        let echo = EchoFilter::new();
+        assert!(!echo.already_announced_gone_at("a.md", T));
+        assert!(echo.already_announced_gone_at("a.md", T + 100));
+        assert!(echo.already_announced_gone_at("a.md", T + 200));
+        assert!(!echo.already_announced_gone_at("b.md", T + 200));
+        // Past the window, measured from the first report.
+        assert!(!echo.already_announced_gone_at("a.md", T + ECHO_WINDOW_MS + 1));
+    }
+
+    #[test]
+    fn a_write_since_a_remove_clears_it_but_a_noted_delete_does_not() {
+        let echo = EchoFilter::new();
+        assert!(!echo.already_announced_gone_at("a.md", T));
+        echo.note_own_write_at("a.md", "", T + 1);
+        assert!(echo.already_announced_gone_at("a.md", T + 2), "a noted delete cleared the remove");
+        echo.note_own_write_at("a.md", "back", T + 3);
+        assert!(!echo.already_announced_gone_at("a.md", T + 4), "delete, restore, delete went out once");
+    }
+
+    #[test]
+    fn forgetting_writes_drops_only_that_path() {
+        let echo = EchoFilter::new();
+        echo.note_own_write_at("a.md", "A", T);
+        echo.note_own_write_at("b.md", "B", T);
+        echo.forget_writes("a.md");
+        assert!(!echo.is_own_echo_at("a.md", "A", T + 1));
+        assert!(echo.is_own_echo_at("b.md", "B", T + 1));
+    }
+
+    #[test]
+    fn the_stores_hook_is_the_echo_filter() {
+        let context = VaultContext::new(PathBuf::from("/nowhere/vault"));
+        context.echo().note_own_write("a.md", "h");
+        assert!(context.echo().is_own_echo("a.md", "h"));
+    }
+
+    // ---- announce_change, over a folder, with the store's resolver faked ----
+
+    /// What `resolve_on_disk` does for these tests: refuse hidden and skipped
+    /// segments, and give the canonical path (one `./` dropped, to tell it from
+    /// what was asked).
+    fn resolve_in(root: &Path) -> impl FnOnce(String) -> std::future::Ready<Result<ResolvedPath, VaultError>> + use<> {
+        let root = root.to_path_buf();
+        move |asked: String| {
+            let relative = asked.strip_prefix("./").unwrap_or(&asked).to_string();
+            let segments: Vec<&str> = relative.split('/').collect();
+            let refused = segments.iter().enumerate().any(|(index, segment)| {
+                segment.is_empty()
+                    || crate::common::rules::is_hidden(segment)
+                    || crate::common::rules::is_skipped(segment, index == 0)
+            });
+            std::future::ready(if refused {
+                Err(VaultError::Path("not a vault path".into()))
+            } else {
+                let absolute = segments.iter().fold(root.clone(), |path, segment| path.join(segment));
+                Ok(ResolvedPath { relative, absolute })
+            })
+        }
+    }
+
+    struct Announcing {
+        _home: tempfile::TempDir,
+        root: PathBuf,
+        context: Arc<VaultContext>,
+        events: Subscription,
+    }
+
+    impl Announcing {
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().join("Notes");
+            std::fs::create_dir_all(&root).unwrap();
+            let context = VaultContext::new(root.clone());
+            let events = context.subscribe();
+            Announcing { _home: home, root, context, events }
+        }
+        async fn announce(&self, filename: &str) {
+            self.context.announce_with(filename, resolve_in(&self.root)).await.unwrap();
+        }
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        fn remove(&self, relative: &str) {
+            std::fs::remove_file(self.root.join(relative)).unwrap();
+        }
+        /// Every event broadcast so far.
+        fn drain(&mut self) -> Vec<String> {
+            let mut out = Vec::new();
+            while let Ok(json) = self.events.receiver.try_recv() {
+                out.push(json.to_string());
+            }
+            out
+        }
+    }
+
+    fn upsert(path: &str, text: &str) -> String {
+        ChangeEvent::Upsert { path: path.into(), hash: sha256_hex(text.as_bytes()), origin: None }.to_json()
+    }
+
+    fn remove(path: &str) -> String {
+        ChangeEvent::Remove { path: path.into(), origin: None }.to_json()
+    }
+
+    #[tokio::test]
+    async fn a_change_seen_by_the_watcher_is_announced_once_without_an_origin() {
+        let mut at = Announcing::new();
+        at.write("Ideas/Seed.md", "# Seed\n");
+        at.announce("Ideas/Seed.md").await;
+        assert_eq!(at.drain(), vec![upsert("Ideas/Seed.md", "# Seed\n")]);
+        assert!(!at.drain().iter().any(|event| event.contains("origin")));
+        // The same bytes reported again (the second event of one save) are an echo.
+        at.announce("Ideas/Seed.md").await;
+        assert_eq!(at.drain(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn what_is_not_a_note_is_never_announced() {
+        let mut at = Announcing::new();
+        at.write(".spacelink-tmp-1234", "x");
+        at.write(".hidden.md", "x");
+        at.write("node_modules/x.md", "x");
+        at.write("Library/x.md", "x");
+        std::fs::create_dir_all(at.root.join("Folder")).unwrap();
+        for name in ["", ".spacelink-tmp-1234", ".hidden.md", "node_modules/x.md", "Library/x.md", "Folder", "A/.git"] {
+            at.announce(name).await;
+        }
+        assert_eq!(at.drain(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn paths_are_split_on_either_slash_and_announced_canonically() {
+        let mut at = Announcing::new();
+        at.write("Ideas/Seed.md", "s");
+        at.announce("Ideas\\Seed.md").await;
+        at.write("Home.md", "h");
+        at.announce("./Home.md").await;
+        assert_eq!(at.drain(), vec![upsert("Ideas/Seed.md", "s"), upsert("Home.md", "h")]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_went_away_is_announced_gone_once() {
+        let mut at = Announcing::new();
+        at.announce("Never.md").await;
+        assert_eq!(at.drain(), vec![remove("Never.md")]);
+        at.announce("Never.md").await;
+        at.announce("Never.md").await;
+        assert_eq!(at.drain(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_note_deleted_again_after_it_came_back_is_announced_again() {
+        let mut at = Announcing::new();
+        at.write("Flip.md", "# Flip\n");
+        at.announce("Flip.md").await;
+        at.remove("Flip.md");
+        at.announce("Flip.md").await;
+        at.write("Flip.md", "# Flip\n");
+        at.announce("Flip.md").await;
+        at.remove("Flip.md");
+        at.announce("Flip.md").await;
+        assert_eq!(
+            at.drain(),
+            vec![upsert("Flip.md", "# Flip\n"), remove("Flip.md"), upsert("Flip.md", "# Flip\n"), remove("Flip.md")]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_api_save_is_not_announced_again_by_the_watcher() {
+        let mut at = Announcing::new();
+        // The store notes the hash before the rename lands, then the watcher sees it.
+        at.context.echo().note_own_write("a.md", &sha256_hex(b"api"));
+        at.write("a.md", "api");
+        at.announce("a.md").await;
+        assert_eq!(at.drain(), Vec::<String>::new());
+        // An outside edit after it is news.
+        at.write("a.md", "outside");
+        at.announce("a.md").await;
+        assert_eq!(at.drain(), vec![upsert("a.md", "outside")]);
+    }
+
+    #[tokio::test]
+    async fn an_api_delete_is_not_announced_again_by_the_watcher() {
+        let mut at = Announcing::new();
+        at.write("a.md", "x");
+        at.context.echo().note_own_write("a.md", "");
+        at.remove("a.md");
+        at.announce("a.md").await;
+        assert_eq!(at.drain(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn deleted_and_put_back_with_the_same_bytes_after_an_api_write_is_remove_then_upsert() {
+        let mut at = Announcing::new();
+        at.context.echo().note_own_write("a.md", &sha256_hex(b"same"));
+        at.write("a.md", "same");
+        at.announce("a.md").await;
+        at.remove("a.md");
+        at.announce("a.md").await;
+        at.write("a.md", "same");
+        at.announce("a.md").await;
+        assert_eq!(at.drain(), vec![remove("a.md"), upsert("a.md", "same")]);
+    }
+
+    #[tokio::test]
+    async fn a_rename_gives_no_watcher_event_for_either_side() {
+        let mut at = Announcing::new();
+        at.write("from.md", "moved");
+        // What the store notes before the move (VS:700-701).
+        at.context.echo().note_own_write("from.md", "");
+        at.context.echo().note_own_write("to.md", &sha256_hex(b"moved"));
+        std::fs::rename(at.root.join("from.md"), at.root.join("to.md")).unwrap();
+        at.announce("from.md").await;
+        at.announce("to.md").await;
+        assert_eq!(at.drain(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_file_counts_as_gone() {
+        let mut at = Announcing::new();
+        // A path that resolves but cannot be stat'ed (a file used as a folder).
+        at.write("plain.md", "x");
+        at.context
+            .announce_with("plain.md/inner.md", |_| {
+                std::future::ready(Ok(ResolvedPath {
+                    relative: "plain.md/inner.md".into(),
+                    absolute: at.root.join("plain.md/inner.md"),
+                }))
+            })
+            .await
+            .unwrap();
+        assert_eq!(at.drain(), vec![remove("plain.md/inner.md")]);
+    }
+
+    // ---- the watch itself, over a real folder ----
+
+    #[test]
+    fn a_watch_is_not_started_on_a_cancelled_token_nor_twice() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let home = tempfile::tempdir().unwrap();
+            let context = VaultContext::new(home.path().to_path_buf());
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            assert!(context.spawn_watch(cancelled, WatchMode::Folders, FAST).is_none());
+            let cancel = CancellationToken::new();
+            assert!(context.spawn_watch(cancel.clone(), WatchMode::Folders, FAST).is_some());
+            assert!(context.spawn_watch(CancellationToken::new(), WatchMode::Folders, FAST).is_none());
+            cancel.cancel();
+            // Once stopped, it can be started again.
+            let again = CancellationToken::new();
+            assert!(context.spawn_watch(again.clone(), WatchMode::Folders, FAST).is_some());
+            again.cancel();
+        });
+    }
+
+    const FAST: watch::Timing = watch::Timing { retry: Duration::from_millis(300), look: Duration::from_millis(300) };
+
+    /// A vault being watched, with every announcement collected.
+    struct Watching {
+        home: tempfile::TempDir,
+        root: PathBuf,
+        context: Arc<VaultContext>,
+        events: Arc<Mutex<Vec<String>>>,
+        cancel: CancellationToken,
+    }
+
+    impl Watching {
+        async fn start(mode: WatchMode, prepare: impl FnOnce(&Path)) -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().join("Notes");
+            std::fs::create_dir_all(&root).unwrap();
+            prepare(&root);
+            Self::start_at(home, root, mode, Duration::from_millis(400)).await
+        }
+
+        async fn start_at(home: tempfile::TempDir, root: PathBuf, mode: WatchMode, settle: Duration) -> Self {
+            let context = VaultContext::new(root.clone());
+            let mut subscription = context.subscribe();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            {
+                let events = Arc::clone(&events);
+                tokio::spawn(async move {
+                    while let Some(json) = subscription.next().await {
+                        events.lock().unwrap().push(json.to_string());
+                    }
+                });
+            }
+            let cancel = CancellationToken::new();
+            let mut changes = context.spawn_watch(cancel.clone(), mode, FAST).unwrap();
+            {
+                let (context, root, cancel) = (Arc::clone(&context), root.clone(), cancel.clone());
+                tokio::spawn(async move {
+                    loop {
+                        let next = tokio::select! {
+                            () = cancel.cancelled() => None,
+                            next = changes.recv() => next,
+                        };
+                        let Some(path) = next else { return };
+                        context.announce_with(&path, resolve_in(&root)).await.unwrap();
+                    }
+                });
+            }
+            tokio::time::sleep(settle).await; // the first walk, which announces nothing
+            Watching { home, root, context, events, cancel }
+        }
+
+        fn events(&self) -> Vec<String> {
+            self.events.lock().unwrap().clone()
+        }
+
+        fn said(&self) -> String {
+            self.context.said.lock().unwrap().join("\n")
+        }
+
+        async fn until(&self, wanted: &str) -> bool {
+            self.until_with(|events| events.iter().any(|event| event == wanted)).await
+        }
+
+        async fn until_with(&self, condition: impl Fn(&[String]) -> bool) -> bool {
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(8) {
+                if condition(&self.events()) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            condition(&self.events())
+        }
+
+        fn count(&self, wanted: &str) -> usize {
+            self.events().iter().filter(|event| *event == wanted).count()
+        }
+
+        fn mentioning(&self, path: &str) -> Vec<String> {
+            let quoted = format!("\"path\":{}", serde_json::to_string(path).unwrap());
+            self.events().into_iter().filter(|event| event.contains(&quoted)).collect()
+        }
+    }
+
+    impl Drop for Watching {
+        fn drop(&mut self) {
+            self.cancel.cancel();
+        }
+    }
+
+    fn write(path: PathBuf, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    async fn sleep(ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_change_in_an_existing_subfolder_is_announced_and_an_api_save_is_not() {
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Ideas/Seed.md"), "# Seed\n")).await;
+        write(at.root.join("Ideas/Seed.md"), "# Seed\n\nedited\n");
+        assert!(at.until(&upsert("Ideas/Seed.md", "# Seed\n\nedited\n")).await, "{:?}", at.events());
+        // An API save, noted by the store before it lands.
+        at.context.echo().note_own_write("Ideas/Api.md", &sha256_hex(b"api"));
+        write(at.root.join("Ideas/Api.md"), "api");
+        sleep(500).await;
+        assert_eq!(at.mentioning("Ideas/Api.md"), Vec::<String>::new());
+        // The server's own temp files are never announced.
+        write(at.root.join(".spacelink-tmp-0000"), "x");
+        std::fs::rename(at.root.join(".spacelink-tmp-0000"), at.root.join("Atomic.md")).unwrap();
+        assert!(at.until(&upsert("Atomic.md", "x")).await, "{:?}", at.events());
+        assert!(!at.events().iter().any(|event| event.contains("spacelink-tmp")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_deleted_and_made_anew_in_one_go_is_watched_again() {
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Journal/Old.md"), "# Old\n")).await;
+        std::fs::remove_dir_all(at.root.join("Journal")).unwrap();
+        std::fs::create_dir(at.root.join("Journal")).unwrap();
+        write(at.root.join("Journal/New.md"), "# New\n");
+        assert!(at.until(&upsert("Journal/New.md", "# New\n")).await, "{:?}", at.events());
+        write(at.root.join("Journal/Later.md"), "# Later\n");
+        assert!(at.until(&upsert("Journal/Later.md", "# Later\n")).await, "{:?}", at.events());
+        sleep(300).await;
+        assert_eq!(at.mentioning("Journal/Old.md"), vec![remove("Journal/Old.md")]);
+        assert_eq!(at.mentioning("Journal/Journal"), Vec::<String>::new());
+        assert_eq!(at.mentioning("Journal"), Vec::<String>::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_file_of_a_folder_moved_out_is_announced_gone_attachments_included() {
+        let at = Watching::start(WatchMode::Folders, |root| {
+            write(root.join("Trip/Plan.md"), "# Plan\n");
+            write(root.join("Trip/map.png"), "not really a png");
+        })
+        .await;
+        std::fs::rename(at.root.join("Trip"), at.home.path().join("Trip")).unwrap();
+        assert!(at.until(&remove("Trip/map.png")).await, "{:?}", at.events());
+        assert!(at.until(&remove("Trip/Plan.md")).await, "{:?}", at.events());
+        sleep(300).await;
+        assert_eq!(at.mentioning("Trip"), Vec::<String>::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_folder_under_the_name_of_one_moved_away_is_watched_and_the_moved_one_reports_under_its_new_name() {
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Inbox/x.md"), "# x\n")).await;
+        std::fs::rename(at.root.join("Inbox"), at.root.join("Inbox-2026-12")).unwrap();
+        std::fs::create_dir(at.root.join("Inbox")).unwrap();
+        assert!(at.until(&upsert("Inbox-2026-12/x.md", "# x\n")).await, "{:?}", at.events());
+        assert!(at.until(&remove("Inbox/x.md")).await, "{:?}", at.events());
+        write(at.root.join("Inbox/new.md"), "# new\n");
+        assert!(at.until(&upsert("Inbox/new.md", "# new\n")).await, "{:?}", at.events());
+        write(at.root.join("Inbox-2026-12/x.md"), "# x, edited after the move\n");
+        assert!(at.until(&upsert("Inbox-2026-12/x.md", "# x, edited after the move\n")).await, "{:?}", at.events());
+        sleep(300).await;
+        assert_eq!(at.mentioning("Inbox/x.md"), vec![remove("Inbox/x.md")]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_watch_is_taken_again_when_the_vault_folder_itself_is_replaced() {
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Home.md"), "# Home\n")).await;
+        std::fs::rename(&at.root, at.home.path().join("Notes.old")).unwrap();
+        std::fs::create_dir(&at.root).unwrap();
+        write(at.root.join("Home.md"), "# Home\n");
+        sleep(1000).await;
+        write(at.root.join("Home.md"), "# Home\n\nedited in the restored folder\n");
+        assert!(at.until(&upsert("Home.md", "# Home\n\nedited in the restored folder\n")).await, "{:?}", at.events());
+        write(at.home.path().join("Notes.old/Home.md"), "# Home\n\nin the old copy\n");
+        sleep(500).await;
+        assert!(!at.events().iter().any(|event| event.contains(&sha256_hex(b"# Home\n\nin the old copy\n"))));
+        assert_eq!(at.mentioning("Notes"), Vec::<String>::new());
+        assert_eq!(at.mentioning(""), Vec::<String>::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_watch_is_taken_again_when_the_vault_folder_comes_back_after_a_while_away() {
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Home.md"), "# Home\n")).await;
+        std::fs::rename(&at.root, at.home.path().join("Away")).unwrap();
+        sleep(800).await;
+        assert!(at.said().contains("has gone; watching for it to come back"), "{}", at.said());
+        std::fs::rename(at.home.path().join("Away"), at.home.path().join("Copy")).unwrap();
+        std::fs::create_dir(&at.root).unwrap();
+        sleep(800).await; // past the retry
+        write(at.root.join("Back.md"), "# Back\n");
+        assert!(at.until(&upsert("Back.md", "# Back\n")).await, "{:?}", at.events());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_that_went_away_is_announced_once_not_once_per_event() {
+        let at = Watching::start(WatchMode::Folders, |root| {
+            write(root.join("Old/c.md"), "# c\n");
+            write(root.join("Old/d.png"), "png");
+        })
+        .await;
+        // `sed -i`: a scratch file, written twice and moved over the note.
+        write(at.root.join("sedA1b2C3"), "# note\n");
+        write(at.root.join("sedA1b2C3"), "# note\n\nedited\n");
+        std::fs::rename(at.root.join("sedA1b2C3"), at.root.join("note.md")).unwrap();
+        assert!(at.until(&upsert("note.md", "# note\n\nedited\n")).await, "{:?}", at.events());
+        std::fs::remove_dir_all(at.root.join("Old")).unwrap();
+        assert!(at.until(&remove("Old/d.png")).await, "{:?}", at.events());
+        sleep(600).await;
+        assert!(at.count(&remove("sedA1b2C3")) <= 1, "{:?}", at.events());
+        assert_eq!(at.mentioning("Old/c.md"), vec![remove("Old/c.md")]);
+        assert_eq!(at.mentioning("Old/Old"), Vec::<String>::new());
+        assert_eq!(at.mentioning("Old"), Vec::<String>::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_to_a_folder_itself_is_not_a_note_that_went_away() {
+        use std::os::unix::fs::PermissionsExt;
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Projects/Plan.md"), "# Plan\n")).await;
+        std::fs::set_permissions(at.root.join("Projects"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&at.root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sleep(800).await; // past a look, too
+        assert_eq!(at.events(), Vec::<String>::new());
+        assert!(!at.said().contains("has gone"), "{}", at.said());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_note_deleted_again_after_it_came_back_is_announced_again_by_the_watch() {
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Flip.md"), "# Flip\n")).await;
+        std::fs::remove_file(at.root.join("Flip.md")).unwrap();
+        assert!(at.until_with(|events| events.iter().filter(|e| **e == remove("Flip.md")).count() == 1).await);
+        write(at.root.join("Flip.md"), "# Flip\n");
+        assert!(at.until(&upsert("Flip.md", "# Flip\n")).await, "{:?}", at.events());
+        std::fs::remove_file(at.root.join("Flip.md")).unwrap();
+        assert!(
+            at.until_with(|events| events.iter().filter(|e| **e == remove("Flip.md")).count() == 2).await,
+            "{:?}",
+            at.events()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_moved_away_and_straight_back_is_still_watched() {
+        // The parent reports the folder moving out and then in again, and by
+        // then it is the same folder at the same name. `notify` drops its watch
+        // on a path its parent reports moved away, so the watch is asked for
+        // again rather than assumed.
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Box/a.md"), "a")).await;
+        std::fs::rename(at.root.join("Box"), at.home.path().join("Box")).unwrap();
+        std::fs::rename(at.home.path().join("Box"), at.root.join("Box")).unwrap();
+        sleep(300).await;
+        write(at.root.join("Box/b.md"), "b");
+        assert!(at.until(&upsert("Box/b.md", "b")).await, "{:?}", at.events());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_moved_in_has_its_files_announced() {
+        let at = Watching::start(WatchMode::Folders, |_| {}).await;
+        write(at.home.path().join("Incoming/a.md"), "a");
+        write(at.home.path().join("Incoming/Sub/b.md"), "b");
+        std::fs::rename(at.home.path().join("Incoming"), at.root.join("Incoming")).unwrap();
+        assert!(at.until(&upsert("Incoming/a.md", "a")).await, "{:?}", at.events());
+        assert!(at.until(&upsert("Incoming/Sub/b.md", "b")).await, "{:?}", at.events());
+        write(at.root.join("Incoming/Sub/c.md"), "c");
+        assert!(at.until(&upsert("Incoming/Sub/c.md", "c")).await, "{:?}", at.events());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vault_folder_that_is_not_there_yet_is_waited_for_and_then_watched() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("NotYet");
+        let at = Watching::start_at(home, root.clone(), WatchMode::Folders, Duration::from_millis(100)).await;
+        assert!(at.said().contains("is not there yet; watching for it"), "{}", at.said());
+        std::fs::create_dir_all(&root).unwrap();
+        write(root.join("Arrived.md"), "# Arrived\n");
+        sleep(800).await; // past the retry
+        write(root.join("Typed.md"), "# Typed\n");
+        assert!(at.until(&upsert("Typed.md", "# Typed\n")).await, "{:?} {}", at.events(), at.said());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_watch_stops_waiting_for_its_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("NeverMade");
+        let at = Watching::start_at(home, root.clone(), WatchMode::Folders, Duration::from_millis(100)).await;
+        at.cancel.cancel();
+        std::fs::create_dir_all(&root).unwrap();
+        sleep(800).await;
+        write(root.join("TooLate.md"), "# Too late\n");
+        sleep(500).await;
+        assert_eq!(at.events(), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vault_that_could_never_be_watched_is_said_once_and_not_waited_for() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path().join("notafolder"), "this is a file\n");
+        let root = home.path().join("notafolder/inside");
+        let at = Watching::start_at(home, root, WatchMode::Folders, Duration::from_millis(300)).await;
+        assert!(at.said().contains("could not watch the vault"), "{}", at.said());
+        assert!(!at.said().contains("is not there yet"), "{}", at.said());
+        sleep(700).await;
+        assert_eq!(at.said().matches("could not watch the vault").count(), 1, "{}", at.said());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_watch_announces_nothing_more() {
+        let at = Watching::start(WatchMode::Folders, |_| {}).await;
+        at.cancel.cancel();
+        sleep(100).await;
+        write(at.root.join("After.md"), "after");
+        sleep(500).await;
+        assert_eq!(at.events(), Vec::<String>::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn with_one_recursive_watch_folders_that_go_and_come_are_still_announced_file_by_file() {
+        let at = Watching::start(WatchMode::Recursive, |root| {
+            write(root.join("Trip/Plan.md"), "# Plan\n");
+            write(root.join("Trip/Days/One.md"), "1");
+        })
+        .await;
+        write(at.root.join("Trip/Days/Two.md"), "2");
+        assert!(at.until(&upsert("Trip/Days/Two.md", "2")).await, "{:?}", at.events());
+        std::fs::rename(at.root.join("Trip"), at.home.path().join("Trip")).unwrap();
+        assert!(at.until(&remove("Trip/Plan.md")).await, "{:?}", at.events());
+        assert!(at.until(&remove("Trip/Days/One.md")).await, "{:?}", at.events());
+        assert!(at.until(&remove("Trip/Days/Two.md")).await, "{:?}", at.events());
+        std::fs::rename(at.home.path().join("Trip"), at.root.join("Back")).unwrap();
+        assert!(at.until(&upsert("Back/Plan.md", "# Plan\n")).await, "{:?}", at.events());
+        sleep(300).await;
+        assert_eq!(at.mentioning("Trip"), Vec::<String>::new());
+        assert_eq!(at.mentioning("Back"), Vec::<String>::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_public_start_announces_through_the_store() {
+        // `start_watching` itself, as `Vaults` calls it: the watch runs, and a
+        // start on a cancelled token starts nothing.
+        let home = tempfile::tempdir().unwrap();
+        let vaults = Vaults::new(home.path().to_path_buf());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        vaults.start_watching(cancel, WatchMode::Folders);
+        assert!(vaults.primary().watch.lock().unwrap().is_none());
+        let cancel = CancellationToken::new();
+        vaults.start_watching(cancel.clone(), WatchMode::Folders);
+        assert!(vaults.primary().watch.lock().unwrap().is_some());
+        // A folder opened later is watched with the same token.
+        let other = tempfile::tempdir().unwrap();
+        let context = vaults.vault_for(&other.path().to_string_lossy());
+        assert!(context.watch.lock().unwrap().as_ref().is_some_and(|token| !token.is_cancelled()));
+        cancel.cancel();
+        // After the stop, a folder opened later is not watched.
+        let third = tempfile::tempdir().unwrap();
+        let late = vaults.vault_for(&third.path().to_string_lossy());
+        assert!(late.watch.lock().unwrap().is_none());
     }
 }
