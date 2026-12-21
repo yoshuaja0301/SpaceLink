@@ -1,5 +1,16 @@
 # Porting the sync server to Rust
 
+> **Status (December 2026): the port is done.** `crates/spacelink-server` builds the
+> `spacelink-server` binary (`cargo build --release -p spacelink-server`), and it passes
+> the black-box suite run against it:
+> `SPACELINK_SERVER_CMD=$PWD/target/release/spacelink-server npm run test:server-black-box`.
+> Its `--help` is the Node server's word for word, so it takes the same flags
+> (docs/SERVER.md). The Tauri app this port was for exists: `src-tauri` runs the crate
+> inside the app, with no sidecar and no Node ([src-tauri/README.md](../../src-tauri/README.md),
+> [docs/DESKTOP.md](../DESKTOP.md)). The rest of this file, and the spec files beside it,
+> are kept as they were written for the port; where they say "the port must", read it as
+> what the port does and what a change to either server must keep true.
+
 The SpaceLink sync server (`server/*.mjs`) is being rewritten in Rust so that it
 can be embedded in a Tauri app for Windows, macOS and Linux. The Rust server must
 be a drop-in replacement. A browser, the macOS app, the MCP server and the test
