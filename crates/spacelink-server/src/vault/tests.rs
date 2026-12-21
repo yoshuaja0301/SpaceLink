@@ -357,6 +357,32 @@ async fn a_link_inside_the_vault_is_never_followed() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_link_to_nothing_is_a_missing_name() {
+    use std::os::unix::fs::symlink;
+    let (dir, store) = vault();
+    let nowhere = dir.path().join("nowhere");
+    symlink(nowhere.join("missing.md"), store.root().join("dangling.md")).unwrap();
+    symlink(&nowhere, store.root().join("DanglingDir")).unwrap();
+
+    // As Node: nothing to read or delete, and a save replaces the link itself.
+    assert_eq!(message(store.read("dangling.md").await), (404, "\"dangling.md\" is not in the vault.".into()));
+    assert_eq!(message(store.remove("dangling.md", None).await).0, 404);
+    store.write("dangling.md", Bytes::from("x"), None).await.unwrap();
+    assert!(fs::symlink_metadata(store.root().join("dangling.md")).unwrap().is_file());
+    assert_eq!(on_disk(&store, "dangling.md"), "x");
+    assert!(!nowhere.exists());
+
+    // A folder that is a link to nothing cannot hold a new note. Node fails
+    // there with a 500 (mkdir finds the link); this says why instead.
+    let (status, text) = message(store.write("DanglingDir/x.md", Bytes::from("x"), None).await);
+    assert_eq!(status, 400);
+    assert!(text.contains("cannot be created"), "{text}");
+    assert_eq!(message(store.read("DanglingDir/x.md").await).0, 404);
+    assert!(!nowhere.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_symlinked_root_is_allowed() {
     let (dir, store) = vault();
     let alias = dir.path().join("Alias");

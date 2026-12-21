@@ -562,7 +562,12 @@ strings, not the raw JSON values)**. The event carries no hash.
    - Port: do not compare strings. Walk the components from the root with `symlink_metadata`;
      refuse with the same 400 if any existing component is a symlink (on Windows, any
      name-surrogate reparse point, junctions included); stop at the first missing component.
-     Linux behaviour is unchanged.
+     A link whose target is not there counts as a missing component, as Node's realpath makes
+     of it: a read or delete of `dangling.md` is a 404 and a save replaces the link itself with
+     the note. On Linux the answers are Node's, with two exceptions: a symlink loop is refused
+     as a link (400) where Node answers 500 (§12 quirk 9), and a save or rename into a folder
+     that is a link to nothing (`DanglingDir/x.md`) answers 400 ‹… cannot be created: a file
+     sits where one of its folders would be.› where Node's `mkdir` fails with a 500.
    - Node fix: the same `lstat` walk in `resolveOnDisk`.
 3. **Windows names Node does not check.** An alternate data stream (`Home.md:x`), a reserved
    device name (`CON`, `nul.md`, `COM1`), and trailing dots or spaces (`Home.md.` is `Home.md`)

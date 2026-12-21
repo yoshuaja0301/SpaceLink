@@ -1934,6 +1934,27 @@ describe('a link inside the vault', () => {
     expect(paths.some((path) => path.startsWith('Alias/') || path.startsWith('link/'))).toBe(false)
     expect((await call(`/api/file?path=${encodeURIComponent('Alias/Seed.md')}`)).status).toBe(400)
   })
+
+  // A link to nothing leads nowhere, so there is nothing to read through: it
+  // answers as a missing file does, and a save replaces the link itself with
+  // the note (a rename over a link moves onto the link, never its target).
+  it('that points at nothing counts as a missing file', async () => {
+    await symlink(join(outside, 'not-there.md'), join(vault, 'dangling.md'))
+    try {
+      const read = await call(`/api/file?path=dangling.md`)
+      expect(read.status).toBe(404)
+      expect((await read.json()).error).toBe('"dangling.md" is not in the vault.')
+      expect((await call(`/api/file?path=dangling.md`, { method: 'DELETE' })).status).toBe(404)
+
+      const write = await call(`/api/file?path=dangling.md`, { method: 'PUT', body: 'x' })
+      expect(write.status).toBe(200)
+      expect((await stat(join(vault, 'dangling.md'))).isFile()).toBe(true)
+      expect(await onDisk('dangling.md')).toBe('x')
+      await expect(readFile(join(outside, 'not-there.md'), 'utf8')).rejects.toThrow()
+    } finally {
+      await rm(join(vault, 'dangling.md'), { force: true })
+    }
+  })
 })
 
 describe('what the watcher tells the other devices', { timeout: 20_000 }, () => {

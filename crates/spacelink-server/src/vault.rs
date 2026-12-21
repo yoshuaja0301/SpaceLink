@@ -608,9 +608,20 @@ impl Disk {
             probe.push(segment);
             match fs::symlink_metadata(&probe) {
                 Ok(info) if info.file_type().is_symlink() => {
-                    return Err(VaultError::Path(format!(
-                        "\"{input}\" goes through a link, and the vault does not follow links."
-                    )));
+                    // A link to nothing leads nowhere, so it is judged as a name
+                    // that is not there, which is what Node's realpath makes of
+                    // it: a read or delete finds nothing (404) and a save renames
+                    // onto the link itself, never its target.
+                    match fs::metadata(&probe) {
+                        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                            return Ok(());
+                        }
+                        _ => {
+                            return Err(VaultError::Path(format!(
+                                "\"{input}\" goes through a link, and the vault does not follow links."
+                            )));
+                        }
+                    }
                 }
                 Ok(_) => {}
                 Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
