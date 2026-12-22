@@ -650,8 +650,18 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    * texts never came (`readAll` cut off) left this device taking notes and
    * attachments for known that it had never shown, and no later listing had
    * anything new to say of them.
+   *
+   * A note read meanwhile by itself is shown, texts or no texts, so what that
+   * read said goes in here (see `read`). Forgotten along with the listing, it
+   * stayed on the screen when it was then renamed or deleted elsewhere.
    */
-  let unread: { hashes: Map<NotePath, string>; listed: Map<NotePath, string>; written: Map<NotePath, number> } | null = null
+  let unread: {
+    hashes: Map<NotePath, string>
+    listed: Map<NotePath, string>
+    written: Map<NotePath, number>
+    learned: Map<NotePath, number>
+    listedAt: number
+  } | null = null
 
   /** The vault was listed and not read: only what was learned since counts. */
   function unlist(): void {
@@ -663,6 +673,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     back(hashes, unread.hashes)
     back(listed, unread.listed)
     back(written, unread.written)
+    for (const [path, at] of unread.learned) if (!learned.has(path)) learned.set(path, at)
+    listedAt = unread.listedAt
     unread = null
     owe()
   }
@@ -1687,7 +1699,13 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       const response = await request('/api/files')
       if (!response.ok) throw new Error(`The server could not list the vault (${response.status}).`)
       const body = (await response.json()) as { files: RemoteFile[] }
-      unread ??= { hashes: new Map(hashes), listed: new Map(listed), written: new Map(written) }
+      unread ??= {
+        hashes: new Map(hashes),
+        listed: new Map(listed),
+        written: new Map(written),
+        learned: new Map(learned),
+        listedAt,
+      }
       hashes.clear()
       written.clear()
       listed.clear()
@@ -1755,7 +1773,17 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (!etag) return text
       const hash = etag.replace(/^"|"$/g, '')
       if ((learned.get(target) ?? listedAt) < sent) know(target, text, hash, writtenAt(response), sent)
-      else versions.set(fingerprint(text), hash)
+      else {
+        versions.set(fingerprint(text), hash)
+        // Older than the listing, but newer than what was known before it.
+        if (unread && !learned.has(target) && (unread.learned.get(target) ?? unread.listedAt) < sent) {
+          const mtime = writtenAt(response)
+          unread.hashes.set(target, hash)
+          if (mtime === undefined) unread.written.delete(target)
+          else unread.written.set(target, mtime)
+          unread.learned.set(target, sent)
+        }
+      }
       return text
     },
 

@@ -1852,6 +1852,30 @@ describe('a reload that lists the vault and cannot read it', () => {
   }, 15_000)
 })
 
+describe('a note read while the vault is listed again, and then not read', () => {
+  it.each([
+    ['before', 400, 900],
+    ['after', 900, 400],
+  ])('goes when it is renamed elsewhere, its text there %s the reload failed', async (_, read, bundle) => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [
+      { match: (method, address) => method === 'GET' && address.endsWith('path=C.md'), after: read },
+      { match: (_method, address) => address.endsWith('/api/bundle'), after: bundle, lose: true },
+    ]
+    await elsewhere.save('C.md', 'theirs\n')
+    await vi.waitFor(() => expect(troubles[0]!.times).toBe(0))
+    const reload = S().openVault(S().adapter!).catch(() => {})
+    await vi.waitFor(() => expect(troubles[1]!.times).toBe(0))
+    goOffline()
+    await reload
+    await vi.waitFor(() => expect(Object.keys(shown())).toEqual(['A.md', 'C.md']))
+    await elsewhere.rename('C.md', 'D.md')
+    await elsewhere.save('D.md', 'theirs, and more\n')
+    offline = false
+    await vi.waitFor(() => expect(shown()).toEqual({ 'A.md': 'base\n', 'D.md': 'theirs, and more\n' }), { timeout: 8000 })
+  }, 15_000)
+})
+
 describe('a rename refused after another note was given the old name', () => {
   it.each([
     ['typed in since', 'base\ntyped\n'],
