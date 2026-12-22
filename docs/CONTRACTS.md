@@ -416,8 +416,12 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   a copy. `RemoteConflict` is raised only once the copy is written.
 - A path the adapter knows is **gone** — deleted or renamed away, here or on the
   stream — is saved create-only until it is seen again, so a note made there by
-  somebody else since becomes a conflict copy rather than being overwritten. A
-  path never heard of is written unconditionally, as every adapter does.
+  somebody else since becomes a conflict copy rather than being overwritten. So
+  is a path never heard of once the vault has been listed (the listing named
+  every note there was, so one unseen since was made elsewhere): a note created
+  while the server was out of reach never replaces the same note made on
+  another device meanwhile. Before any listing a path never heard of is written
+  unconditionally, as every adapter does.
 - `remove` of a note sends `If-Match` with the known hash; a `409` raises
   `RemoteDeleteConflict` and deletes nothing (no copy: nothing of this device's
   is lost). Attachments are deleted unconditionally — their known hash is the

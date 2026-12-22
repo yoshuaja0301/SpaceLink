@@ -2191,6 +2191,31 @@ describe('two devices on a real sync server', () => {
       copies: ['line one\nTYPED HERE\n'],
     })
   })
+
+  it('a note created while the server is out of reach does not later replace the same note made on another device', async () => {
+    await openAsThisDevice()
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    const realFetch = globalThis.fetch
+    globalThis.fetch = () => Promise.reject(new TypeError('network is down'))
+    try {
+      await useAppStore.getState().createNote('2026-12-22.md', '# 2026-12-22\n\n')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(useAppStore.getState().dirty.has('2026-12-22.md')).toBe(true)
+    await other.write('2026-12-22.md', '# 2026-12-22\n\nstand-up notes typed on the desktop\n')
+
+    useAppStore.getState().setNoteContent('2026-12-22.md', '# 2026-12-22\n\nlaptop line\n')
+    await useAppStore.getState().saveAll()
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+
+    const disk = await onDisk()
+    const copies = Object.keys(disk).filter((name) => name.startsWith('2026-12-22 (conflict '))
+    expect({ note: disk['2026-12-22.md'], copies: copies.map((name) => disk[name]) }).toEqual({
+      note: '# 2026-12-22\n\nstand-up notes typed on the desktop\n',
+      copies: ['# 2026-12-22\n\nlaptop line\n'],
+    })
+  })
 })
 
 describe('a toast that is already on screen', () => {

@@ -910,9 +910,17 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   async function writeNote(target: NotePath, content: string): Promise<void> {
     const known = hashes.get(target)
     // The version this save is based on: the one this device saw; or, for a
-    // path it knows was deleted, none at all — create-only, `*`. A path it
-    // has never heard of is written as asked, as every other adapter does.
-    const precondition = known !== undefined ? `"${known}"` : gone.has(target) ? '*' : undefined
+    // path it knows was deleted, none at all — create-only, `*`.
+    //
+    // So is a path it has never heard of, once it has listed the vault: the
+    // listing named every note there was, so a note this device has not seen
+    // since was made elsewhere after it, and is not this device's to replace.
+    // A note created while the server was out of reach — today's daily note,
+    // on a laptop that woke before its network — used to be saved over the
+    // same note another device had made meanwhile, with no copy of either.
+    // Before any listing (an adapter used on its own), a path never heard of
+    // is written as asked, as every other adapter does.
+    const precondition = known !== undefined ? `"${known}"` : gone.has(target) || baseline ? '*' : undefined
     const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
       method: 'PUT',
       headers: {

@@ -1331,6 +1331,41 @@ describe('several devices saving against the same note', () => {
     }
   })
 
+  it('does not write over a note another device made under a name this one never heard of', async () => {
+    // A laptop wakes before its network is back and the reader starts today's
+    // daily note. The name looks free (the check could not reach the server),
+    // the create fails and is kept to be saved later. Meanwhile the desktop
+    // makes the same note. The laptop had never seen that path, so its later
+    // save went out unconditional and replaced the desktop's note.
+    const laptop = await connect()
+    await laptop.list()
+    const realFetch = globalThis.fetch
+    globalThis.fetch = () => Promise.reject(new TypeError('network is down'))
+    try {
+      expect(await laptop.exists('2026-12-22.md')).toBe(false)
+      await expect(laptop.write('2026-12-22.md', '# 2026-12-22\n\n')).rejects.toThrow(/could not reach/i)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect((await saveElsewhere('2026-12-22.md', '# 2026-12-22\n\nstand-up notes typed on the desktop\n')).status).toBe(200)
+
+    await expect(laptop.write('2026-12-22.md', '# 2026-12-22\n\nlaptop line\n')).rejects.toBeInstanceOf(RemoteConflict)
+    expect(await onDisk('2026-12-22.md')).toBe('# 2026-12-22\n\nstand-up notes typed on the desktop\n')
+    const texts = await Promise.all((await conflictCopies()).map((name) => onDisk(name)))
+    expect(texts).toEqual(['# 2026-12-22\n\nlaptop line\n'])
+    await rm(join(vault, '2026-12-22.md'), { force: true })
+  })
+
+  it('still creates a note under a name nobody has, once it has listed the vault', async () => {
+    const laptop = await connect()
+    await laptop.list()
+    await laptop.write('Fresh.md', '# Fresh\n')
+    await laptop.write('Fresh.md', '# Fresh\n\nand a second save\n')
+    expect(await onDisk('Fresh.md')).toBe('# Fresh\n\nand a second save\n')
+    expect(await conflictCopies()).toEqual([])
+    await rm(join(vault, 'Fresh.md'), { force: true })
+  })
+
   it('still puts back a note deleted elsewhere when nobody has made a new one there', async () => {
     const remote = await connect()
     await remote.list()
