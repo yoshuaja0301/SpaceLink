@@ -5,6 +5,7 @@
  * the store subscription — match the window event contract and never fight the
  * person typing.
  */
+import { undo } from '@codemirror/commands'
 import { foldCode, foldedRanges, unfoldCode } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
 import { cleanup, render } from '@testing-library/react'
@@ -378,6 +379,53 @@ describe('Editor — buffer ownership', () => {
 
     expect(cm.state.doc.toString()).toBe('short')
     expect(cm.state.selection.main.head).toBe(5)
+  })
+
+  it('does not let undo take back a change made on another device', () => {
+    // Undo after another device's paragraph arrived took that paragraph back
+    // out, and the autosave then wrote the older text over it — passing the
+    // version check, since this device had just read the newer one.
+    const path = freshPath()
+    seed({ [path]: 'one\n' })
+    const { container } = render(<Editor path={path} paneId={PANE_ID} />)
+    const cm = view(container)
+    act(() => {
+      cm.dispatch({ changes: { from: 0, insert: 'mine ' }, selection: { anchor: 5 }, userEvent: 'input.type' })
+    })
+    // Saved, then another device adds a paragraph and this one reads it.
+    act(() => {
+      const notes = new Map(useAppStore.getState().notes)
+      notes.set(path, makeNote(path, 'mine one\nTWO from other PC\n', 2))
+      useAppStore.setState({ notes, dirty: new Set() })
+    })
+    expect(cm.state.doc.toString()).toBe('mine one\nTWO from other PC\n')
+
+    act(() => {
+      undo(cm)
+    })
+    // The reader's own last change is what undo takes back; the paragraph stays.
+    expect(cm.state.doc.toString()).toBe('one\nTWO from other PC\n')
+    act(() => {
+      undo(cm)
+    })
+    expect(cm.state.doc.toString()).toBe('one\nTWO from other PC\n')
+  })
+
+  it('keeps the caret on the same text when another device inserts above it', () => {
+    const path = freshPath()
+    seed({ [path]: 'line one\nline two\n' })
+    const { container } = render(<Editor path={path} paneId={PANE_ID} />)
+    const cm = view(container)
+    act(() => {
+      cm.dispatch({ selection: { anchor: 15 } }) // line t|wo
+    })
+    act(() => {
+      const notes = new Map(useAppStore.getState().notes)
+      notes.set(path, makeNote(path, 'a new first line\nline one\nline two\n', 2))
+      useAppStore.setState({ notes })
+    })
+    // Still between "line t" and "wo", seventeen characters further on.
+    expect(cm.state.selection.main.head).toBe(15 + 'a new first line\n'.length)
   })
 
   it('writes keystrokes to the note it switched to, not the one it left', () => {
