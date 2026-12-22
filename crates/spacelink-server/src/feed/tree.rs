@@ -217,8 +217,9 @@ pub(super) trait Native: Send {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Report {
     /// Something happened at `path` (absolute, as the platform spells it).
-    /// `tag` names the watch that saw it, when the platform says.
-    Path { tag: Option<u64>, path: PathBuf },
+    /// `tag` names the watch that saw it, when the platform says; `renamed`
+    /// says that it was moved, away or to there.
+    Path { tag: Option<u64>, path: PathBuf, renamed: bool },
     /// The platform dropped events (inotify's queue overflowed).
     Overflow,
     /// A watch failed.
@@ -330,7 +331,7 @@ impl<N: Native> Tree<N> {
             return;
         }
         match report {
-            Report::Path { tag, path } => self.on_path(tag, &path),
+            Report::Path { tag, path, renamed } => self.on_path(tag, &path, renamed),
             Report::Overflow => {
                 if !self.overflowed {
                     self.overflowed = true;
@@ -346,7 +347,7 @@ impl<N: Native> Tree<N> {
         }
     }
 
-    fn on_path(&mut self, tag: Option<u64>, path: &Path) {
+    fn on_path(&mut self, tag: Option<u64>, path: &Path, renamed: bool) {
         let Some(path) = self.in_root_space(path) else { return };
         if self.by_tag
             && let Some(tag) = tag
@@ -363,7 +364,7 @@ impl<N: Native> Tree<N> {
                 && parent == folder
             {
                 let name = name.to_os_string();
-                self.on_entry(&folder, &name);
+                self.on_entry(&folder, &name, renamed);
             }
             return;
         }
@@ -377,7 +378,7 @@ impl<N: Native> Tree<N> {
             return; // inside a folder that is skipped, refused, or already gone
         }
         let (parent, name) = (parent.to_path_buf(), name.to_os_string());
-        self.on_entry(&parent, &name);
+        self.on_entry(&parent, &name, renamed);
     }
 
     fn on_failure(&mut self, tag: Option<u64>, failure: WatchFailure) {
@@ -486,16 +487,6 @@ impl<N: Native> Tree<N> {
         self.watchers.insert(folder.to_path_buf(), Watched { tag, identity, files: BTreeSet::new() });
         self.tags.insert(tag, folder.to_path_buf());
         Ok(true)
-    }
-
-    /// Asks the platform again for the watch on a folder already watched. A
-    /// watch it still holds is kept as it is; one it dropped is taken again.
-    fn rewatch(&mut self, folder: &Path) {
-        let Some(tag) = self.watchers.get(folder).map(|entry| entry.tag) else { return };
-        if let Err(failure) = self.native.watch(folder, tag, false) {
-            self.refuse(folder, &failure);
-            self.forget(folder);
-        }
     }
 
     /// `walk(folder, announce)` (IX:1391-1419): watch `folder` and every folder
@@ -633,7 +624,7 @@ impl<N: Native> Tree<N> {
     /// folder never get here: the platform names them by the folder's own path,
     /// which `on_path` sends to `folder_gone`, so Node's first step (telling such
     /// a report from an entry named like its folder) has nothing to do.
-    fn on_entry(&mut self, folder: &Path, name: &OsStr) {
+    fn on_entry(&mut self, folder: &Path, name: &OsStr, renamed: bool) {
         let absolute = folder.join(name);
         if !self.skipped(name, folder) {
             // `lstat`: a link made while the server runs is not followed, any
@@ -646,16 +637,15 @@ impl<N: Native> Tree<N> {
                 }
                 // A folder deleted and made again under the same name before
                 // this was handled: the watch kept under the name is on the old one.
-                if let Some(identity) = watched {
-                    if Identity::of(&absolute, info, false) != identity {
-                        self.forget(&absolute);
-                    } else {
-                        // The same folder, reported by its parent: perhaps moved
-                        // away and straight back. `notify` drops its watch on a
-                        // path the parent reports moved away, where Node's watch
-                        // follows the folder, so the watch is asked for again.
-                        self.rewatch(&absolute);
-                    }
+                // So is one moved away and straight back, though it is the same
+                // folder: `notify` drops its watches on a path the parent reports
+                // moved away and on everything under it, where Node's follow the
+                // folder. What changed in it since has not been heard, so its
+                // files are announced as those of any folder that went and came.
+                if let Some(identity) = watched
+                    && (renamed && self.by_tag || Identity::of(&absolute, info, false) != identity)
+                {
+                    self.forget(&absolute);
                 }
                 if !self.watchers.contains_key(&absolute) {
                     self.walk(absolute, true);
@@ -797,14 +787,14 @@ mod tests {
         fn entry(&mut self, folder: &str, name: &str) -> Output {
             let tag = self.tree.tag_of(folder);
             let base = if folder.is_empty() { self.root.clone() } else { self.root.join(folder) };
-            self.tree.handle(Report::Path { tag, path: base.join(name) });
+            self.tree.handle(Report::Path { tag, path: base.join(name), renamed: false });
             self.tree.take_output()
         }
         /// What the watch on `folder` would report about the folder itself.
         fn itself(&mut self, folder: &str) -> Output {
             let tag = self.tree.tag_of(folder);
             let path = if folder.is_empty() { self.root.clone() } else { self.root.join(folder) };
-            self.tree.handle(Report::Path { tag, path });
+            self.tree.handle(Report::Path { tag, path, renamed: false });
             self.tree.take_output()
         }
     }
@@ -902,7 +892,7 @@ mod tests {
         assert_eq!(setup.fake.watching(), 1);
         // The moved folder's own watch saying it went, after it was forgotten:
         // a replaced watch has nothing more to say.
-        setup.tree.handle(Report::Path { tag: Some(trip_tag), path: setup.root.join("Trip") });
+        setup.tree.handle(Report::Path { tag: Some(trip_tag), path: setup.root.join("Trip"), renamed: false });
         assert_eq!(setup.tree.take_output(), Output::default());
         // And the parent's second report of it is the folder going, already dealt with.
         assert_eq!(setup.entry("", "Trip"), Output::default());
@@ -917,10 +907,10 @@ mod tests {
         write(&setup.root, "Journal/New.md", "# New\n");
         // inotify's order: the file's deletion, the folder's own watch saying it
         // went, then the parent's reports.
-        setup.tree.handle(Report::Path { tag: Some(old_tag), path: setup.root.join("Journal/Old.md") });
+        setup.tree.handle(Report::Path { tag: Some(old_tag), path: setup.root.join("Journal/Old.md"), renamed: false });
         let first = setup.tree.take_output();
         assert_eq!(first.changes, vec!["Journal/Old.md"]);
-        setup.tree.handle(Report::Path { tag: Some(old_tag), path: setup.root.join("Journal") });
+        setup.tree.handle(Report::Path { tag: Some(old_tag), path: setup.root.join("Journal"), renamed: false });
         let second = setup.tree.take_output();
         assert_eq!(second.changes, vec!["Journal/New.md"]);
         assert_ne!(setup.tree.tag_of("Journal"), Some(old_tag));
@@ -1007,7 +997,7 @@ mod tests {
         assert_eq!(out.changes, vec!["Inbox-2026-12/x.md"]);
         // The old watch went with the folder and reports under the old name.
         fs::write(setup.root.join("Inbox-2026-12/x.md"), "edited").unwrap();
-        setup.tree.handle(Report::Path { tag: Some(old), path: setup.root.join("Inbox/x.md") });
+        setup.tree.handle(Report::Path { tag: Some(old), path: setup.root.join("Inbox/x.md"), renamed: false });
         assert_eq!(setup.tree.take_output(), Output::default());
         assert_eq!(setup.entry("Inbox-2026-12", "x.md").changes, vec!["Inbox-2026-12/x.md"]);
         assert!(setup.fake.unwatched().contains(&setup.root.join("Inbox")));
@@ -1094,12 +1084,39 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_reported_moved_is_watched_anew_with_all_under_it_and_its_files_announced() {
+        let mut setup = setup(|root| {
+            write(root, "Box/a.md", "a");
+            write(root, "Box/Sub/b.md", "b");
+        });
+        // What `notify` does when the folder moves away; by now it is back.
+        setup.fake.state.lock().unwrap().watching.retain(|folder| *folder == setup.root);
+        setup.tree.handle(Report::Path { tag: setup.tree.tag_of(""), path: setup.root.join("Box"), renamed: true });
+        assert_eq!(setup.fake.watching(), 3);
+        let mut out = sorted(setup.tree.take_output().changes);
+        out.dedup();
+        assert_eq!(out, vec!["Box/Sub/b.md", "Box/a.md"]);
+        // Only its details changed: nothing to say, and every watch as it was.
+        let tag = setup.tree.tag_of("Box");
+        assert_eq!(setup.entry("", "Box"), Output::default());
+        assert_eq!(setup.tree.tag_of("Box"), tag);
+    }
+
+    #[test]
+    fn a_folder_moved_away_and_back_under_one_recursive_watch_is_no_news() {
+        // That watch covers whatever is in the vault, and has missed nothing.
+        let mut setup = setup_with(|root| write(root, "Box/a.md", "a"), |_, _| {}, false);
+        setup.tree.handle(Report::Path { tag: None, path: setup.root.join("Box"), renamed: true });
+        assert_eq!(setup.tree.take_output(), Output::default());
+    }
+
+    #[test]
     fn a_closed_tree_ignores_reports() {
         let mut setup = setup(|root| write(root, "A/b.md", "b"));
         setup.tree.close();
         assert!(setup.tree.watched_folders().is_empty());
         write(&setup.root, "c.md", "c");
-        setup.tree.handle(Report::Path { tag: Some(1), path: setup.root.join("c.md") });
+        setup.tree.handle(Report::Path { tag: Some(1), path: setup.root.join("c.md"), renamed: false });
         assert_eq!(setup.tree.take_output(), Output::default());
     }
 
@@ -1134,18 +1151,18 @@ mod tests {
         // Every report carries the root's tag; the parent says which folder.
         let tag = setup.tree.tag_of("");
         fs::write(setup.root.join("Trip/New.md"), "n").unwrap();
-        setup.tree.handle(Report::Path { tag, path: setup.root.join("Trip/New.md") });
+        setup.tree.handle(Report::Path { tag, path: setup.root.join("Trip/New.md"), renamed: false });
         assert_eq!(setup.tree.take_output().changes, vec!["Trip/New.md"]);
         // Inside a skipped folder: dropped.
-        setup.tree.handle(Report::Path { tag, path: setup.root.join("node_modules/x.md") });
+        setup.tree.handle(Report::Path { tag, path: setup.root.join("node_modules/x.md"), renamed: false });
         assert_eq!(setup.tree.take_output(), Output::default());
         // A folder that goes has its files announced, which a recursive watch
         // alone would not do (feed.md quirk 5).
         fs::remove_dir_all(setup.root.join("Trip")).unwrap();
-        setup.tree.handle(Report::Path { tag, path: setup.root.join("Trip") });
+        setup.tree.handle(Report::Path { tag, path: setup.root.join("Trip"), renamed: false });
         assert_eq!(sorted(setup.tree.take_output().changes), vec!["Trip/New.md", "Trip/Plan.md"]);
         // The root itself.
-        setup.tree.handle(Report::Path { tag, path: setup.root.clone() });
+        setup.tree.handle(Report::Path { tag, path: setup.root.clone(), renamed: false });
         assert_eq!(setup.tree.take_output(), Output::default());
     }
 
@@ -1162,9 +1179,9 @@ mod tests {
         assert_eq!(tree.watched_folders(), vec!["", "Sub"]);
         fs::write(real.join("Sub/a.md"), "a").unwrap();
         let canonical = fs::canonicalize(&real).unwrap();
-        tree.handle(Report::Path { tag: None, path: canonical.join("Sub/a.md") });
+        tree.handle(Report::Path { tag: None, path: canonical.join("Sub/a.md"), renamed: false });
         assert_eq!(tree.take_output().changes, vec!["Sub/a.md"]);
-        tree.handle(Report::Path { tag: None, path: PathBuf::from("/elsewhere/a.md") });
+        tree.handle(Report::Path { tag: None, path: PathBuf::from("/elsewhere/a.md"), renamed: false });
         assert_eq!(tree.take_output(), Output::default());
     }
 

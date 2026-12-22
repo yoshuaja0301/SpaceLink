@@ -117,7 +117,8 @@ fn reports_of(result: notify::Result<notify::Event>, into: &mut Vec<Report>) {
                 _ => {}
             }
             let tag = event.user_data();
-            into.extend(event.paths.into_iter().map(|path| Report::Path { tag, path }));
+            let renamed = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
+            into.extend(event.paths.into_iter().map(|path| Report::Path { tag, path, renamed }));
         }
         Err(error) => into.push(Report::Failed { tag: error.user_data(), failure: failure_of(&error) }),
     }
@@ -598,12 +599,15 @@ mod tests {
         reports_of(Ok(changed), &mut reports);
         let removed = notify::Event::new(EventKind::Remove(RemoveKind::Folder)).add_path("/v/c".into());
         reports_of(Ok(removed), &mut reports);
+        let half = notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::From))).add_path("/v/d.md".into());
+        reports_of(Ok(half), &mut reports);
         assert_eq!(
             reports,
             vec![
-                Report::Path { tag: Some(7), path: "/v/a.md".into() },
-                Report::Path { tag: None, path: "/v/b.md".into() },
-                Report::Path { tag: None, path: "/v/c".into() },
+                Report::Path { tag: Some(7), path: "/v/a.md".into(), renamed: false },
+                Report::Path { tag: None, path: "/v/b.md".into(), renamed: false },
+                Report::Path { tag: None, path: "/v/c".into(), renamed: false },
+                Report::Path { tag: None, path: "/v/d.md".into(), renamed: true },
             ]
         );
     }

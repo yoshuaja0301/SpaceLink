@@ -1493,15 +1493,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_folder_moved_away_and_straight_back_is_still_watched() {
         // The parent reports the folder moving out and then in again, and by
-        // then it is the same folder at the same name. `notify` drops its watch
-        // on a path its parent reports moved away, so the watch is asked for
-        // again rather than assumed.
-        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Box/a.md"), "a")).await;
+        // then it is the same folder at the same name. `notify` drops its
+        // watches on a path its parent reports moved away and on all under it,
+        // so they are asked for again rather than assumed.
+        let at = Watching::start(WatchMode::Folders, |root| write(root.join("Box/Sub/Deep/a.md"), "a")).await;
         std::fs::rename(at.root.join("Box"), at.home.path().join("Box")).unwrap();
         std::fs::rename(at.home.path().join("Box"), at.root.join("Box")).unwrap();
         sleep(300).await;
-        write(at.root.join("Box/b.md"), "b");
-        assert!(at.until(&upsert("Box/b.md", "b")).await, "{:?}", at.events());
+        for note in ["Box/b.md", "Box/Sub/b.md", "Box/Sub/Deep/b.md"] {
+            write(at.root.join(note), "b");
+            assert!(at.until(&upsert(note, "b")).await, "{note}: {:?}", at.events());
+        }
     }
 
     #[cfg(target_os = "linux")]

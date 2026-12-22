@@ -2055,6 +2055,25 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
     }
   })
 
+  it('still hears of a folder, and of those in it, that was moved away and straight back', async () => {
+    const vault = await watchedVault(async (root) => {
+      await mkdir(join(root, 'Box/Sub/Deep'), { recursive: true })
+    })
+    try {
+      renameSync(join(vault.root, 'Box'), join(vault.home, 'Box'))
+      renameSync(join(vault.home, 'Box'), join(vault.root, 'Box'))
+      writeFileSync(join(vault.root, 'Box/Sub/at once.md'), 'new\n')
+      expect(await vault.until((event) => event.path === 'Box/Sub/at once.md', 4_000), JSON.stringify(vault.events)).toBe(true)
+      await sleep(300)
+      for (const path of ['Box/a.md', 'Box/Sub/b.md', 'Box/Sub/Deep/c.md']) {
+        await writeFile(join(vault.root, path), 'new\n')
+        expect(await vault.until((event) => event.type === 'upsert' && event.path === path, 4_000), `${path}: ${JSON.stringify(vault.events)}`).toBe(true)
+      }
+    } finally {
+      await vault.stop()
+    }
+  })
+
   it('takes the watch again when the vault folder itself is replaced', async () => {
     // A restore from a copy (`mv Notes Notes.old && cp -a Notes.old Notes`):
     // reads find the new folder at once, and so must the watch.

@@ -236,6 +236,11 @@ Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`)
   step for folders that go: `notify` synthesises neither.
 - `notify` yields absolute paths. Make them relative to both `root` and its canonical form
   (FSEvents reports `/private/var/…` for `/var/…`), and drop anything under neither.
+- A folder moved away and straight back is the same folder at the same name by the time its parent's
+  reports are handled. `notify` drops its watches on a path reported moved away and on every folder
+  under it, where Node's follow the folder. So with one watch per folder, a rename report for a
+  watched folder counts as its going and coming back: its files are announced, and it is walked and
+  watched anew. Any other report of a folder that is still the same one is no news.
 - Queue overflow (`IN_Q_OVERFLOW`, notify's `Rescan` flag): log once
   `SpaceLink: may have missed some changes under ${root} (too many at once); devices were told to catch up.\n`,
   look through the folders without announcing (end the watch of every folder that went or is not
