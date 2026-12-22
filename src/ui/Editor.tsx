@@ -43,6 +43,7 @@ import {
   spellcheckExtension,
 } from './editor/setup'
 import { editorAppearance } from './editor/editorTheme'
+import { textChanges } from './editor/textChanges'
 
 /** Where the user was in each note, so switching tabs is not a trip to line 1. */
 interface EditorMemory {
@@ -94,22 +95,6 @@ function restore(view: EditorView, path: NotePath): void {
 
 /** How long the revealed line stays lit. Long enough to find, short enough not to nag. */
 const FLASH_MS = 1200
-
-const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff
-const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
-
-/** The one change that turns `from` into `to`: everything between their common start and end. */
-function changedStretch(from: string, to: string): { from: number; to: number; insert: string } {
-  const most = Math.min(from.length, to.length)
-  let start = 0
-  while (start < most && from.charCodeAt(start) === to.charCodeAt(start)) start += 1
-  // Never between the two halves of an emoji or any other surrogate pair.
-  if (start > 0 && isHighSurrogate(from.charCodeAt(start - 1))) start -= 1
-  let end = 0
-  while (end < most - start && from.charCodeAt(from.length - 1 - end) === to.charCodeAt(to.length - 1 - end)) end += 1
-  if (end > 0 && isLowSurrogate(from.charCodeAt(from.length - end))) end -= 1
-  return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) }
-}
 
 /**
  * Run `fn` on the next frame, or on a short timer where the browser has no
@@ -269,7 +254,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
       const shown = view.state.doc.toString()
       const content = notes.get(path)?.content
       if (content !== undefined && content !== shown) {
-        view.dispatch({ changes: changedStretch(shown, content), annotations: Transaction.addToHistory.of(false) })
+        view.dispatch({ changes: textChanges(shown, content), annotations: Transaction.addToHistory.of(false) })
       }
       return
     }
@@ -316,16 +301,17 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
         const shown = view.state.doc.toString()
         // Our own keystrokes arrive here first, already in agreement.
         if (content === shown) return
-        // Only the stretch that differs is replaced, so the caret and the
-        // selection keep to the same words when lines arrive above them,
-        // rather than staying at the same offset in shifted text. And none of
+        // Only what differs is replaced, so the caret and the selection keep
+        // to the same words when lines arrive above them, rather than staying
+        // at the same offset in shifted text, and undo still knows what the
+        // reader typed in between. And none of
         // it goes into the undo history: undo is for what the reader did.
         // Recorded, undo after another device's paragraph arrived took that
         // paragraph back out, and the autosave then wrote the older text over
         // it — passing the version check, since this device had read the
         // newer one.
         view.dispatch({
-          changes: changedStretch(shown, content),
+          changes: textChanges(shown, content),
           annotations: Transaction.addToHistory.of(false),
         })
       }),

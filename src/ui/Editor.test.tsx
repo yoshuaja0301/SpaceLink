@@ -428,6 +428,29 @@ describe('Editor — buffer ownership', () => {
     expect(cm.state.selection.main.head).toBe(15 + 'a new first line\n'.length)
   })
 
+  it('keeps the caret and what undo knows when a note changes elsewhere above and below it', () => {
+    const path = freshPath()
+    seed({ [path]: 'see [[Old]] first\n\nmy sentence here\n\nand [[Old]] again\n' })
+    const { container } = render(<Editor path={path} paneId={PANE_ID} />)
+    const cm = view(container)
+    const at = cm.state.doc.toString().indexOf('sentence')
+    act(() => {
+      cm.dispatch({ changes: { from: at, insert: 'typed ' }, userEvent: 'input.type', selection: { anchor: at + 6 } })
+    })
+    act(() => {
+      const notes = new Map(useAppStore.getState().notes)
+      const text = 'see [[Brand New]] first\n\nmy typed sentence here\n\nand [[Brand New]] again\n'
+      notes.set(path, makeNote(path, text, 2))
+      useAppStore.setState({ notes })
+    })
+    const text = cm.state.doc.toString()
+    expect(cm.state.selection.main.head).toBe(text.indexOf('sentence'))
+    act(() => {
+      undo(cm)
+    })
+    expect(cm.state.doc.toString()).toBe('see [[Brand New]] first\n\nmy sentence here\n\nand [[Brand New]] again\n')
+  })
+
   it('writes keystrokes to the note it switched to, not the one it left', () => {
     const first = freshPath()
     const second = freshPath()
