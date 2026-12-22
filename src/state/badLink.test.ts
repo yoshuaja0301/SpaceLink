@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { startServer } from '../../server/testing/serverUnderTest.mjs'
 import { createRemoteVault } from '../core/vault/remoteVault'
 import type { RemoteVaultOptions } from '../core/vault/remoteVault'
+import { createMemoryVault } from '../core/vault/memoryVault'
 import { useAppStore } from './store'
 
 const TOKEN = 'd'.repeat(43)
@@ -363,4 +364,45 @@ describe('saves waiting behind one that is refused', () => {
       sentAfterTheFirst: 1,
     })
   })
+})
+
+describe('a save that is never answered', () => {
+  it('is given up on, and the newest text goes out after it', async () => {
+    await open({ 'A.md': 'base\n' }, { answerMs: 600 })
+    troubles = [{ match: saveOf('A.md'), hang: true }]
+    type('A.md', 'base\none\n')
+    await later(400)
+    type('A.md', 'base\none\ntwo\n')
+    await later(400)
+    type('A.md', 'base\none\ntwo\nthree\n')
+    await settled()
+    expect(await disk()).toEqual({ 'A.md': 'base\none\ntwo\nthree\n' })
+  })
+
+  it('does not keep the note from being renamed or deleted', async () => {
+    await open({ 'A.md': 'base\n', 'D.md': 'd\n' }, { answerMs: 600 })
+    troubles = [{ match: (method) => method === 'PUT', hang: true, times: 2 }]
+    type('A.md', 'base\none\n')
+    type('D.md', 'd\nmore\n')
+    void S().saveAll()
+    await Promise.all([S().renameNote('A.md', 'B.md'), S().deleteNote('D.md')])
+    await settled()
+    expect(await disk()).toEqual({ 'B.md': 'base\none\n' })
+  })
+
+  it('does not keep another vault from opening, and when it lands after all takes nothing away', async () => {
+    await open({ 'A.md': 'base\n' })
+    // Opening another vault waits five seconds, and one more for what was typed
+    // meanwhile; this one lands after both.
+    troubles = [{ match: saveOf('A.md'), after: 7500 }]
+    type('A.md', 'base\none\n')
+    void S().saveNote('A.md')
+    const started = Date.now()
+    await S().openVault(createMemoryVault({ 'Z.md': 'z' }, { name: 'Other' }))
+    expect(S().vaultName).toBe('Other')
+    expect(Date.now() - started).toBeLessThan(7300)
+    expect([...S().saving]).toEqual([])
+    await later(2000)
+    expect({ disk: await disk(), notes: [...S().notes.keys()] }).toEqual({ disk: { 'A.md': 'base\none\n' }, notes: ['Z.md'] })
+  }, 20_000)
 })

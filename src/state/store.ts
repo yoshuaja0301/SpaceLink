@@ -368,6 +368,28 @@ let reloadingVault: VaultAdapter | null = null
  */
 let reloadsReading = 0
 
+/**
+ * How long opening another vault waits for what is unsaved in this one.
+ *
+ * A save over a connection that has died is only given up on after a while,
+ * and the reader who opens another vault is often doing it for that very
+ * reason. What is not saved by then is dealt with as an edit the outgoing
+ * vault could not take.
+ */
+const FLUSH_MS = 5_000
+
+/** Save everything, waiting at most `ms`. */
+async function flush(ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    useAppStore.getState().saveAll(),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms)
+    }),
+  ])
+  clearTimeout(timer)
+}
+
 /** Trailing debounce before a typing burst is reflected in the link index. */
 const INDEX_REBUILD_MS = 150
 
@@ -740,6 +762,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // is gone. Their content is flushed here instead — to the adapter that is
     // still installed, which is the one that owns it.
     clearSaveTimers()
+    const flushBy = Date.now() + FLUSH_MS
     set({ loading: true, error: null })
     // Saves held for a reload of the outgoing vault are flushed to it now,
     // like every other save, before it goes.
@@ -748,7 +771,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       reloadsReading = 0
     }
     if (get().adapter) {
-      await get().saveAll()
+      await flush(FLUSH_MS)
       // A reload keeps what is unsaved and saves it once published; another
       // vault takes what it can of it (see below) and names the rest then.
       const unsaved = [...get().dirty]
@@ -793,7 +816,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // drop those keystrokes without a word. (A reload keeps them instead,
       // and saves them once it is published.)
       // (A write that fails here raises saveNote's own error toast.)
-      if (!reloading && get().adapter && get().dirty.size > 0) await get().saveAll()
+      if (!reloading && get().adapter && get().dirty.size > 0) await flush(Math.max(1000, flushBy - Date.now()))
       const notes = new Map<NotePath, Note>()
       const attachments: VaultFile[] = []
       const mtimes = new Map<NotePath, number>()
@@ -944,6 +967,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         loading: false,
         loadingProgress: null,
         dirty: kept,
+        // A save the outgoing vault has still not answered is no longer this
+        // store's business (see saveNote).
+        saving: reloading ? s.saving : new Set<NotePath>(),
         // A tab left on a note this vault does not have keeps rendering the
         // previous vault's text and silently swallows every keystroke, so it
         // goes back to being an empty tab.
@@ -1319,6 +1345,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Restored to the file's own line endings on the way out; the app works
       // in `\n` everywhere inside.
       await adapter.write(path, toFileText(note))
+      // Another vault was opened while this was on its way: what happened to
+      // it says nothing about the notes on screen now, and the note not being
+      // among them does not mean it was deleted.
+      if (get().adapter !== adapter) return
       // The note was deleted while this write was in flight: the write has
       // just put the file back. Take it away again rather than resurrect it.
       if (!get().notes.has(path)) {
@@ -1349,6 +1379,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // newest text back on its own.
       if (landedLate) void get().saveNote(path)
     } catch (error) {
+      if (get().adapter !== adapter) return
       set((s) => {
         const saving = new Set(s.saving)
         saving.delete(path)

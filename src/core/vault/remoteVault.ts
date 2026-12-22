@@ -25,6 +25,8 @@ export interface RemoteVaultOptions {
   name?: string
   /** Set when `token` came from signing in, so a refusal can say the right thing. */
   email?: string
+  /** How long a change waits for its answer, before what its size adds. For tests; see `ANSWER_MS`. */
+  answerMs?: number
 }
 
 /** What the server returns for one file. */
@@ -71,16 +73,32 @@ export const STALE_AFTER_MS = HEARTBEAT_MS * 2.5
  * both still pending after fifteen seconds, and the picker's Connect button
  * sat on "Opening…" for all of it. Ten seconds is longer than any server that
  * is actually there takes to say hello, and short enough that a mistyped
- * address is an error rather than a wait. Saving a note is not bounded by
- * this: a large note over a slow link is meant to take as long as it takes.
+ * address is an error rather than a wait. Saving a note is bounded more
+ * loosely, by its size (`ANSWER_MS`).
  */
 const REACH_MS = 10_000
 
-/** A signal that gives up after `REACH_MS`, where the runtime can make one. */
-function withinReach(): { signal?: AbortSignal } {
+/**
+ * How long a save, a delete or a rename waits for its answer, before one more
+ * second for every `BYTES_PER_SECOND` it carries.
+ *
+ * Changes to one note go out one at a time, so one that is never answered — a
+ * laptop that changed networks with the request on its way leaves a
+ * connection nobody will ever close — held back every later save, rename and
+ * delete of the note, and opening another vault, for as long as the page was
+ * open. Given up on, it counts as a save without an answer: the next one goes
+ * out, and finds out whether this one had landed.
+ */
+const ANSWER_MS = 20_000
+const BYTES_PER_SECOND = 32 * 1024
+
+/** A signal that gives up after `ms`, where the runtime can make one. */
+function giveUpAfter(ms: number): { signal?: AbortSignal } {
   const timeout = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout
-  return typeof timeout === 'function' ? { signal: timeout.call(AbortSignal, REACH_MS) } : {}
+  return typeof timeout === 'function' ? { signal: timeout.call(AbortSignal, ms) } : {}
 }
+
+const withinReach = (): { signal?: AbortSignal } => giveUpAfter(REACH_MS)
 
 /**
  * How many notes `readAll` hands over at a time. Large enough that the yield
@@ -560,6 +578,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     ...extra,
   })
 
+  /** How long a change carrying `bytes` may wait for its answer; see `ANSWER_MS`. */
+  const answered = (bytes = 0): { signal?: AbortSignal } =>
+    giveUpAfter((options.answerMs ?? ANSWER_MS) + Math.ceil((bytes / BYTES_PER_SECOND) * 1000))
+
   async function request(path: string, init: RequestInit = {}): Promise<Response> {
     let response: Response
     try {
@@ -1027,6 +1049,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         method: 'PUT',
         headers: { 'content-type': 'text/markdown; charset=utf-8', 'if-match': '*' },
         body: content,
+        ...answered(utf8Length(content)),
       })
       status = copy.status
       if (status === 409) continue
@@ -1056,7 +1079,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (sent === undefined) return null
     // Asked once: kept until there is an answer, so a check the network cuts
     // off is made again on the next save rather than lost.
-    const response = await request(`/api/file?path=${encodeURIComponent(target)}`)
+    const response = await request(`/api/file?path=${encodeURIComponent(target)}`, answered(utf8Length(sent)))
     unanswered.delete(target)
     if (!response.ok) return null
     const text = await response.text()
@@ -1086,6 +1109,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           ...(known === undefined ? {} : { 'if-match': `"${known}"` }),
         },
         body: newer,
+        ...answered(utf8Length(newer)),
       })
       if (!response.ok) {
         throw new Error(`Could not save "${target}": it changed on another device, and the copy of this version could not be brought up to date (${response.status}).`)
@@ -1136,6 +1160,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           ...(match === undefined ? {} : { 'if-match': match }),
         },
         body: content,
+        ...answered(utf8Length(content)),
       })
     } catch (error) {
       // No answer: the server may or may not hold this text now.
@@ -1179,6 +1204,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (saved.hash) {
       know(target, saved.hash)
       if (save.next) save.next.base = { match: `"${saved.hash}"` }
+    } else {
+      // Saved, but the connection went before it said as what: the next save
+      // is told apart from another device's the same way.
+      unanswered.set(target, content)
     }
   }
 
@@ -1197,6 +1226,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
       method: 'DELETE',
       ...(known === undefined ? {} : { headers: { 'if-match': `"${known}"` } }),
+      ...answered(),
     })
     // What every other adapter says for a file that is not there — and,
     // since it is not, nothing about it is known any more.
@@ -1217,6 +1247,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ from: source, to: target }),
+      ...answered(),
     })
     if (!response.ok) {
       const body = (await response.json().catch(() => ({}))) as { error?: string }
@@ -1381,6 +1412,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         method: 'PUT',
         headers: { 'content-type': data.type || 'application/octet-stream', ...(createOnly ? { 'if-match': '*' } : {}) },
         body: data,
+        ...answered(data.size),
       })
       if (response.status === 409 && createOnly) {
         await response.text().catch(() => '')
