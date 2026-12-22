@@ -183,8 +183,8 @@ everywhere)**. Use a single `is_skipped(name, top_level)` in Rust.
 - Success is cached for the life of the process (see quirk 4).
 - `root = path.resolve(vault)`: lexical, relative to the working directory, links not followed.
 
-`GET /api/vault` calls it, then answers `{"name": <last segment of root, or "vault">, "writable": true}`
-(IX:835-844).
+`GET /api/vault` calls it, then answers `{"name": <last segment of root, or "vault">, "writable": true, "id": …}`
+(IX:835-844; http.md §6.5 for `id`).
 
 ---
 

@@ -686,3 +686,37 @@ describe('a save the server could not take', () => {
     expect(await disk()).toEqual({ 'Renamed.md': 'start\ntyped offline\n' })
   }, 15_000)
 })
+
+describe('opening a different vault with something unsaved', () => {
+  it('puts none of it there, and offers it as a file', async () => {
+    await open({ 'README.md': '# Work\n', 'Welcome.md': '# Welcome\n' })
+    goOffline()
+    type('README.md', '# Work\n\nfor work only\n')
+    type('Welcome.md', '# Welcome\n\nfor work only too\n')
+    await S().saveAll()
+    const files = { 'README.md': '# Family\n', 'Welcome.md': '# Welcome\n' }
+    const family = createMemoryVault(files, { name: 'Family' })
+    const downloads: Blob[] = []
+    const create = URL.createObjectURL
+    URL.createObjectURL = (blob) => downloads.push(blob as Blob).toString()
+    try {
+      await S().openVault(family)
+      await S().saveAll()
+      const inFamily = await Promise.all((await family.list()).map(async ({ path }) => [path, await family.read(path)]))
+      expect(Object.fromEntries(inFamily)).toEqual(files)
+      expect([...S().dirty]).toEqual([])
+      expect(S().dialog?.message).toContain('README.md, Welcome.md')
+      S().resolveDialog(true)
+      await vi.waitFor(() => expect(downloads).toHaveLength(1))
+      const text = await new Promise((resolve) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result)
+        reader.readAsText(downloads[0]!)
+      })
+      expect(text).toContain('<!-- README.md -->\n\n# Work\n\nfor work only\n')
+      expect(text).toContain('<!-- Welcome.md -->\n\n# Welcome\n\nfor work only too\n')
+    } finally {
+      URL.createObjectURL = create
+    }
+  }, 15_000)
+})

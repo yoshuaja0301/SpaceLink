@@ -58,7 +58,7 @@ impl Identity {
 }
 
 #[cfg(unix)]
-fn file_id(_path: &Path, meta: &Metadata, _follow: bool) -> (u64, u64) {
+pub(crate) fn file_id(_path: &Path, meta: &Metadata, _follow: bool) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino())
 }
@@ -69,7 +69,7 @@ fn file_id(_path: &Path, meta: &Metadata, _follow: bool) -> (u64, u64) {
 /// A folder that cannot be opened gets zeros, which only means a replacement
 /// is noticed by its birth time alone.
 #[cfg(windows)]
-fn file_id(path: &Path, _meta: &Metadata, follow: bool) -> (u64, u64) {
+pub(crate) fn file_id(path: &Path, _meta: &Metadata, follow: bool) -> (u64, u64) {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -97,7 +97,7 @@ fn file_id(path: &Path, _meta: &Metadata, follow: bool) -> (u64, u64) {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn file_id(_path: &Path, _meta: &Metadata, _follow: bool) -> (u64, u64) {
+pub(crate) fn file_id(_path: &Path, _meta: &Metadata, _follow: bool) -> (u64, u64) {
     (0, 0)
 }
 

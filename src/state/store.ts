@@ -27,6 +27,7 @@ import type {
 import { parseNote } from '../core/markdown/parse'
 import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget } from '../core/graph/index'
 import { toVaultFile } from '../core/vault/paths'
+import { downloadFile } from '../core/download'
 import { reconnectFailure } from '../core/vault/remoteConnection'
 import { RemoteRefused } from '../core/vault/remoteVault'
 import {
@@ -394,6 +395,28 @@ async function flush(ms: number): Promise<void> {
     }),
   ])
   clearTimeout(timer)
+}
+
+/** Text a vault was left with and no other can take: the reader may keep it as a file. */
+async function offerDownload(names: string, lost: { path: NotePath; text: string }[]): Promise<void> {
+  const { askConfirm, pushToast } = useAppStore.getState()
+  const wanted = await askConfirm('Unsaved changes', {
+    message:
+      `The changes in ${names} could not be saved to the vault they were made in, ` +
+      'and are not put into this one. Download them, or they are lost.',
+    confirmLabel: 'Download',
+  })
+  if (!wanted) return
+  const [only] = lost
+  const saved =
+    lost.length === 1
+      ? downloadFile(only!.path.slice(only!.path.lastIndexOf('/') + 1), only!.text, 'text/markdown')
+      : downloadFile(
+          'Unsaved changes.md',
+          lost.map(({ path, text }) => `<!-- ${path} -->\n\n${text.replace(/\s*$/, '')}\n`).join('\n---\n\n'),
+          'text/markdown',
+        )
+  if (!saved) pushToast('Downloads are not available in this browser', 'error')
 }
 
 /** Trailing debounce before a typing burst is reflected in the link index. */
@@ -880,8 +903,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       let kept = new Set<NotePath>()
       const diverged: { path: NotePath; vault: string; local: string }[] = []
       /** Unsaved edits from the outgoing vault that this one cannot take. */
-      const lost: NotePath[] = []
+      const lost: { path: NotePath; text: string }[] = []
       let carried = false
+      // Asked before the store is looked at, so nothing below waits.
+      const outgoing = get().adapter
+      const same = !reloading && outgoing !== null && (await adapter.sameVault?.(outgoing).catch(() => false)) === true
       if (reloading && get().adapter === adapter) {
         const live = get()
         const changed = new Set<NotePath>(live.dirty)
@@ -924,7 +950,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Most often this is the same vault reached another way: the PC's LAN
         // address after its Tailscale one dropped, or a sign-in made again.
         // Publishing the new vault with nothing unsaved threw them away after
-        // the reader had been told their notes were safe.
+        // the reader had been told their notes were safe. Into any other
+        // vault none of them goes: it may be somebody else's to read, and a
+        // `README.md` in both is no reason to think they are one.
         const live = get()
         const stranded = live.adapter
           ? [...live.dirty].flatMap((path) => {
@@ -936,10 +964,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         discardedCopies.clear()
         for (const { path, note, base } of stranded) {
           const vault = notes.get(path)?.content
-          // A note this vault does not have is another vault's; it is named
-          // below rather than written into this one.
-          if (vault === undefined) {
-            lost.push(path)
+          // Another vault's, or gone from this one: it is offered as a
+          // download below rather than written into this vault.
+          if (!same || get().adapter !== outgoing || vault === undefined) {
+            lost.push({ path, text: toFileText(note) })
             continue
           }
           if (vault === note.content) continue
@@ -1009,7 +1037,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       for (const { path, vault, local } of diverged) keepAsCopy(path, local, { server: vault })
       if ((released || carried) && get().dirty.size > 0) void get().saveAll()
       if (lost.length > 0) {
-        get().pushToast(`Unsaved changes in ${lost.join(', ')} could not be saved before loading the vault`, 'error')
+        const names = lost.map(({ path }) => path).join(', ')
+        get().pushToast(`Unsaved changes in ${names} could not be saved before loading the vault`, 'error')
+        void offerDownload(names, lost)
       }
 
       // Land on a sensible first note when nothing is open yet.

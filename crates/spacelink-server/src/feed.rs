@@ -50,6 +50,8 @@ use crate::vault::{ResolvedPath, VaultStore};
 mod tree;
 mod watch;
 
+pub(crate) use tree::file_id;
+
 /// The echo window: an event the server itself caused, seen again by the watcher
 /// within this long, is dropped (feed.md §1, §4).
 pub const ECHO_WINDOW_MS: i64 = 4_000;

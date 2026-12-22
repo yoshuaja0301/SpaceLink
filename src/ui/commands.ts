@@ -25,6 +25,7 @@ import { useEffect, useMemo } from 'react'
 import type { Command, NotePath, ThemeName } from '../types'
 import type { AppState } from '../state/store'
 import { buildExport } from '../core/vault/transfer'
+import { downloadFile } from '../core/download'
 import { basename, dirname, joinPath, sanitizeFileName, useAppStore } from '../state/store'
 import { openRightSidebarTab } from './RightSidebar'
 import { isReopenable, reopenClosedTab } from './TabBar'
@@ -130,31 +131,6 @@ export function resetNavigationHistory(): void {
 /* ------------------------------------------------------------------ *
  * Browser odds and ends (all feature detected — the tests run in jsdom)
  * ------------------------------------------------------------------ */
-
-function downloadFile(fileName: string, content: string, mime: string): boolean {
-  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    return false
-  }
-  let url = ''
-  try {
-    url = URL.createObjectURL(new Blob([content], { type: `${mime};charset=utf-8` }))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = fileName
-    anchor.rel = 'noopener'
-    anchor.style.display = 'none'
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-  } catch {
-    // Blob URLs can be refused outright (sandboxed frames, hardened browsers).
-    return false
-  } finally {
-    // Revoking synchronously can cancel the download in some browsers.
-    if (url && typeof URL.revokeObjectURL === 'function') setTimeout(() => URL.revokeObjectURL(url), 0)
-  }
-  return true
-}
 
 async function copyText(text: string): Promise<boolean> {
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard

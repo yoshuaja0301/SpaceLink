@@ -388,7 +388,11 @@ export function signIn(
 ): Promise<{ ok: true; token: string; email: string; name: string } | { ok: false; error: string }>
 export function signOut(url: string, token: string): Promise<void>
 export class RemoteRefused extends Error {}
-export class RemoteConflict extends Error { readonly conflictPath: NotePath }
+export class RemoteConflict extends Error {
+  readonly conflictPath: NotePath
+  /** The text the copy holds: the newest that was waiting when it was written. */
+  readonly kept: string
+}
 /** A delete refused because the note changed elsewhere since this device saw it. */
 export class RemoteDeleteConflict extends Error { readonly path: NotePath }
 /** An attachment not written because another device has a file under that name this one never saw. */
@@ -419,7 +423,20 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   uploaded by it) as asked. Once the vault has been listed, one it has never
   seen is written create-only, and a taken name rejects with
   `RemoteFileExists`; `attachFile` then tries the next free name and lists the
-  other device's file.
+  other device's file. An attachment named on the change stream counts as known.
+- Changes to one path go out one at a time, in the order they were asked for;
+  saves waiting behind another one of the same note become one save of the newest
+  text, checked against the version its oldest part was typed on.
+- A save, a delete or a rename waits 20 seconds for its answer, plus one for
+  every 32 KB it carries, and is then taken for unanswered.
+- A **rename** that got no answer is looked up in a listing, up to three times:
+  the old name gone and the new one there means it happened. Otherwise it is
+  sent again. Only a refusal, or no answer to any of that, rejects. A catch-up
+  meanwhile leaves both names alone.
+- After a save that got no answer or a `503`, the adapter emits
+  `{ type: 'reachable' }` once: after the next catch-up that succeeds or, while
+  the stream never dropped, after a back-off of 2 to 30 seconds. The store then
+  saves everything unsaved.
 - A save that got **no answer** (the request failed on the way) is remembered.
   If the next save of that note is refused, the note is read once: when it
   holds exactly the unanswered text, that version is taken as seen and the
@@ -459,7 +476,8 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   to compare with — the first connection included — it lists the vault once and
   announces the difference as `upsert` / `remove` events, because the server
   keeps no backlog. A note that went and one that appeared with the same hash
-  (one of each) are announced as a `rename`, and its known hash moves with it. A catch-up that fails is tried again, with the stream's
+  and the same `mtime` (one of each) are announced as a `rename`, and its known
+  hash moves with it. A catch-up that fails is tried again, with the stream's
   back-off, for as long as that stream stays open.
 - That catch-up skips a path whose hash moved while the listing was in flight
   (its own save landing, or a read), so it never announces this device's own
@@ -498,11 +516,13 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   tabs on the note move to the copy, and the note shows the version read. A read
   answered `File not found` removes the note, unless it changed here meanwhile.
   Reads of one note are numbered, and one that lands after a newer one is
-  dropped.
+  dropped. One that lands after a save of the note did is read again.
 - A note `rename` moves the note, with anything unsaved in it, to the new name.
   A note without unsaved edits is then read under the new name, so an edit
   saved just before the rename (whose read of the old name finds nothing) and a
-  note this device never got both show what the other device renamed.
+  note this device never got both show what the other device renamed. Unsaved
+  text in a note that already has the new name here becomes a conflict copy
+  first; a rename of this device's own to that name is settled before.
 - `RemoteConflict` on a save: if nothing was typed since the write went out, the
   note loses its unsaved mark and is read again. If the reader kept typing, the
   latest text is written to `conflictPath` (it is what the copy is for), the tabs
@@ -513,11 +533,13 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
 - `RemoteDeleteConflict`: the note stays, the reader is told, and the note is
   read again unless it has unsaved edits.
 - `openVault` with another adapter first saves what is unsaved to the outgoing
-  one. An edit that could not be saved there is carried into the new vault,
-  unsaved, when the new vault holds the very version the edit was made on (the
-  same vault reached at another address, or after signing in again), and is
-  saved there; when the new vault holds a different version the edit becomes a
-  conflict copy; a note the new vault does not have is named in an error toast.
+  one, waiting about five seconds at most. An edit that could not be saved there
+  is carried over only when the new adapter says it is the same vault
+  (`sameVault`: the server's `id` for the folder, or the same picked folder):
+  unsaved, and saved there, when the vault still holds the version the edit was
+  made on; as a conflict copy when it holds another. Any other vault gets none
+  of it: the notes are named in an error toast, and their text is offered as a
+  download. A save the outgoing vault answers later changes nothing in the store.
 - `reloadVault` (`openVault` with the adapter already open) keeps the change feed
   subscribed, holds saves until it publishes (until the last of them does, when
   a second reload starts before the first is published), and publishes what

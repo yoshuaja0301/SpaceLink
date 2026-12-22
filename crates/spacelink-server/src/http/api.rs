@@ -100,7 +100,8 @@ where
         ("/api/vault", &Method::GET) => {
             store.real_root().await?;
             let name = last_segment(&path_text(store.root()));
-            send_json(200, format!("{{\"name\":{},\"writable\":true}}", quote(&name)), &[])
+            let id = store.id().await.map(|id| format!(",\"id\":\"{id}\"")).unwrap_or_default();
+            send_json(200, format!("{{\"name\":{},\"writable\":true{id}}}", quote(&name)), &[])
         }
 
         ("/api/files", &Method::GET) => {

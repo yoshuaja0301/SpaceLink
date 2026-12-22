@@ -363,8 +363,12 @@ a revoked sign-in. A 401 makes it stop reconnecting (remoteVault.ts:635-637).
    is not there. It may have been moved or renamed, or its drive may not be mounted.›. ENOTDIR:
    `503` ‹The path this vault points at is not a folder.›. Any other error: 500. A failure is
    not cached.
-2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true}`.
+2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true, "id": <id>}`.
    `writable` is always `true`.
+3. `id` is the lowercase hex SHA-256 of the text `<inode>:<birth time>`, both in decimal, of the
+   folder the root leads to (`stat`, links followed): the birth time in whole milliseconds since
+   1970, rounded down. Left out when the inode or the birth time is 0 or not known. Node and Rust
+   must agree on it: a device that finds the same `id` takes the vault for the one it had open.
 
 The client uses this as its credential probe: 401 means refused; any other non-2xx shows
 `error` (remoteVault.ts:146-152).

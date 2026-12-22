@@ -260,6 +260,13 @@ export interface VaultAdapter {
    * at a time, which is the right thing for local storage.
    */
   readAll?(): AsyncIterable<ReadonlyMap<NotePath, string>>
+  /**
+   * Optional. Whether `other`, opened separately, is this very vault: the same
+   * folder at another address, or picked again. Asked before text that could
+   * not be saved to one is saved to the other. False when it cannot be told,
+   * and a backend without it is never the same vault as another adapter.
+   */
+  sameVault?(other: VaultAdapter): Promise<boolean>
 }
 
 /* ------------------------------------------------------------------ *

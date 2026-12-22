@@ -284,6 +284,29 @@ function folderIdentityOf(path) {
 }
 
 /**
+ * `{ id }`: which folder a vault is, whatever address or sign-in it is reached
+ * by. A device with text it could not save asks, before saving that text into
+ * the vault it reached next: two vaults can both have a `README.md`.
+ *
+ * The folder's inode and the time it was made, hashed so that neither is told
+ * to anyone. A disk that keeps no such time could give a new folder the old
+ * one's inode, so there the vault has no id, `{}`, and the device treats it as
+ * another vault.
+ * @param {string} root
+ * @returns {Promise<{ id?: string }>}
+ */
+async function vaultId(root) {
+  try {
+    const info = await stat(root, { bigint: true })
+    const born = info.birthtimeNs / 1_000_000n
+    if (info.ino === 0n || born <= 0n) return {}
+    return { id: createHash('sha256').update(`${info.ino}:${born}`).digest('hex') }
+  } catch {
+    return {}
+  }
+}
+
+/**
  * The key an address is counted under, folded and bounded.
  *
  * The address comes from the request body, and the limiter holds ten thousand
@@ -1125,7 +1148,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // device saved the pairing, opened, failed on its first listing, and
       // reconnected to the same unreadable vault on every launch afterwards.
       await context.store.realRootPath()
-      sendJson(response, 200, { name: context.store.root.split(/[\\/]/).pop() || 'vault', writable: true })
+      sendJson(response, 200, {
+        name: context.store.root.split(/[\\/]/).pop() || 'vault',
+        writable: true,
+        ...(await vaultId(context.store.root)),
+      })
       return
     }
 

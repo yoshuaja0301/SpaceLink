@@ -166,7 +166,7 @@ export async function probeServer(
   url: string,
   token: string,
   credential: Credential = 'token',
-): Promise<{ ok: true; name: string } | { ok: false; error: string; refused?: true }> {
+): Promise<{ ok: true; name: string; id?: string } | { ok: false; error: string; refused?: true }> {
   let origin: string
   try {
     origin = normalizeServerUrl(url)
@@ -188,13 +188,17 @@ export async function probeServer(
 
   const vault = await fetch(`${origin}/api/vault`, { headers: { authorization: `Bearer ${token}` }, ...withinReach() })
   if (vault.status === 401) return { ok: false, error: refused(credential), refused: true }
-  const info = (await vault.json().catch(() => null)) as { name?: string; error?: string } | null
+  const info = (await vault.json().catch(() => null)) as { name?: string; id?: string; error?: string } | null
   // The server's own words when it has any: "the folder this vault lives in is
   // not there" tells the reader what to do about it, and a bare status code
   // does not.
   if (!vault.ok) return { ok: false, error: info?.error ?? `The server answered ${vault.status}.` }
-  return { ok: true, name: info?.name ?? 'Sync server' }
+  const id = typeof info?.id === 'string' && info.id ? { id: info.id } : {}
+  return { ok: true, name: info?.name ?? 'Sync server', ...id }
 }
+
+/** The server's own id for the folder behind each adapter, where it gave one (`sameVault`). */
+const vaultIds = new WeakMap<VaultAdapter, string>()
 
 /* ------------------------------------------------------------------ *
  * Signing in
@@ -1411,6 +1415,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     name: options.name ?? probe.name,
     writable: true,
 
+    async sameVault(other: VaultAdapter): Promise<boolean> {
+      return probe.id !== undefined && vaultIds.get(other) === probe.id
+    },
+
     async list(): Promise<VaultFile[]> {
       const response = await request('/api/files')
       if (!response.ok) throw new Error(`The server could not list the vault (${response.status}).`)
@@ -1629,5 +1637,6 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     },
   }
 
+  if (probe.id !== undefined) vaultIds.set(adapter, probe.id)
   return adapter
 }

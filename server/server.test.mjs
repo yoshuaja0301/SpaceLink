@@ -19,6 +19,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
+import { createHash } from 'node:crypto'
 import { chmod, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1280,6 +1281,41 @@ describe('the change stream beats', () => {
     expect(second?.at).toBeLessThan(30_000)
     expect(text).toBe(': connected\n\nevent: ping\ndata: {}\n\nevent: ping\ndata: {}\n\n')
   }, 45_000)
+})
+
+describe('the id a vault goes by', () => {
+  it('is the same at every address, and another for every other folder', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-id-'))
+    await mkdir(join(home, 'One'))
+    await mkdir(join(home, 'Two'))
+    const running = []
+    const start = async (folder) => {
+      const server = await startServer({ vault: join(home, folder), token: TOKEN, distDir: join(home, '__no_dist__'), watch: false })
+      running.push(server)
+      return (await fetch(`${server.base}/api/vault`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()
+    }
+    try {
+      const [first, again, other] = [await start('One'), await start('One'), await start('Two')]
+      // The folder, hashed: Node and Rust have to agree on it, or a device
+      // that moves from one to the other would not know its own vault.
+      const info = await stat(join(home, 'One'), { bigint: true })
+      const id = createHash('sha256').update(`${info.ino}:${info.birthtimeNs / 1_000_000n}`).digest('hex')
+      expect({ first, again }).toEqual({
+        first: { name: 'One', writable: true, id },
+        again: { name: 'One', writable: true, id },
+      })
+      expect(other.id).toMatch(/^[0-9a-f]{64}$/)
+      expect(other.id).not.toBe(id)
+      // A folder made anew under the same name is not the vault it was.
+      await rm(join(home, 'One'), { recursive: true })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      await mkdir(join(home, 'One'))
+      expect((await start('One')).id).not.toBe(id)
+    } finally {
+      for (const server of running) await server.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('a vault with folders in it from the start', () => {

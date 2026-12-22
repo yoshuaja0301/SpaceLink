@@ -799,3 +799,20 @@ describe('remembering the picked folder — with IndexedDB', () => {
     expect(await restoreVaultHandle()).toBe(asHandle(root))
   })
 })
+
+describe('sameVault', () => {
+  it('knows the folder picked again, and no other', async () => {
+    const root = buildDirectory('Notes', { 'A.md': 'a' })
+    const other = buildDirectory('Notes', { 'A.md': 'a' })
+    // The picker gives a new handle for a folder already open.
+    const again = Object.assign(Object.create(root), {
+      isSameEntry: (theirs: unknown) => Promise.resolve(theirs === root),
+    }) as typeof root
+    const open = (handle: unknown) => createDirectoryVault(handle as FileSystemDirectoryHandle)
+    const second = open(again)
+    expect(await second.sameVault!(open(root))).toBe(true)
+    expect(await second.sameVault!(open(other))).toBe(false)
+    // A browser that cannot compare them cannot tell.
+    expect(await open(root).sameVault!(open(root))).toBe(false)
+  })
+})

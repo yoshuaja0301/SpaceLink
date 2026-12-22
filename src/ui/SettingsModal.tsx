@@ -13,6 +13,7 @@ import type { ChangeEvent, JSX, ReactNode } from 'react'
 import type { NotePath, ThemeName } from '../types'
 import { dirname, formatDate, joinPath, sanitizeFileName, useAppStore } from '../state/store'
 import { buildExport, parseImport } from '../core/vault/transfer'
+import { downloadFile } from '../core/download'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 import { formatShortcut } from './useHotkeys'
@@ -106,37 +107,6 @@ function readFileText(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error('Could not read the file.'))
     reader.readAsText(file)
   })
-}
-
-/** Trigger a browser download. Returns false when the browser refuses. */
-function downloadFile(fileName: string, content: string, mime: string): boolean {
-  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    return false
-  }
-  let url = ''
-  try {
-    url = URL.createObjectURL(new Blob([content], { type: `${mime};charset=utf-8` }))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = fileName
-    anchor.rel = 'noopener'
-    anchor.style.display = 'none'
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-  } catch {
-    return false
-  } finally {
-    // Revoking synchronously can cancel the download in some browsers, so it
-    // waits a tick — and the check for the method belongs on the tick that
-    // calls it, not on the one that schedules it.
-    if (url) {
-      setTimeout(() => {
-        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
-      }, 0)
-    }
-  }
-  return true
 }
 
 function describeError(error: unknown): string {

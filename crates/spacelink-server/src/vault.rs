@@ -1093,6 +1093,23 @@ impl VaultStore {
         blocking(move || disk.real_root()).await
     }
 
+    /// `vaultId` (http.md §6.5): which folder this vault is, whatever address
+    /// or sign-in it is reached by: its inode and the time it was made, hashed.
+    /// `None` where the disk keeps no such time, since a new folder there could
+    /// have the old one's inode.
+    pub async fn id(&self) -> Option<String> {
+        let root = self.root().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let meta = fs::metadata(&root).ok()?;
+            let (_, ino) = crate::feed::file_id(&root, &meta, true);
+            let born = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+            (ino != 0 && born != 0).then(|| sha256_hex(format!("{ino}:{born}").as_bytes()))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// `list`: every synced file, hashed (vault.md §3). 503 when the root cannot
     /// be read.
     pub async fn list(&self) -> Result<Vec<VaultEntry>, VaultError> {

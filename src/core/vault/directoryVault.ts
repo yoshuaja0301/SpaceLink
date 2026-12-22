@@ -98,6 +98,9 @@ export async function pickDirectoryVault(): Promise<VaultAdapter | null> {
   return createDirectoryVault(handle)
 }
 
+/** The folder behind each adapter, to tell one folder picked twice from two (`sameVault`). */
+const opened = new WeakMap<VaultAdapter, FileSystemDirectoryHandle>()
+
 export function createDirectoryVault(handle: FileSystemDirectoryHandle, name: string = handle.name): VaultAdapter {
   let tree: Promise<HandleTree> | null = null
 
@@ -187,10 +190,16 @@ export function createDirectoryVault(handle: FileSystemDirectoryHandle, name: st
     }
   }
 
-  return {
+  const adapter: VaultAdapter = {
     kind: 'directory',
     name,
     writable: true,
+
+    async sameVault(other: VaultAdapter): Promise<boolean> {
+      const theirs = opened.get(other)
+      if (!theirs || typeof handle.isSameEntry !== 'function') return false
+      return handle.isSameEntry(theirs).catch(() => false)
+    },
 
     async list(): Promise<VaultFile[]> {
       return [...(await ensureTree()).entries]
@@ -267,6 +276,8 @@ export function createDirectoryVault(handle: FileSystemDirectoryHandle, name: st
       }
     },
   }
+  opened.set(adapter, handle)
+  return adapter
 }
 
 /**
