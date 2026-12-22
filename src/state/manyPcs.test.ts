@@ -230,6 +230,18 @@ const REDUCED: Record<string, Omit<Plan, 'seed'>> = {
       { at: 2300, pc: 1, do: 'type', note: 'A.md', follow: false, place: 1 },
     ],
   },
+  'a delete asked for during a reload does not take a version not yet shown': {
+    trips: [5, 300],
+    autosave: 200,
+    patience: 5000,
+    notes: ['A.md'],
+    steps: [
+      { at: 990, pc: 2, do: 'stall stream', ms: 2500 },
+      { at: 1000, pc: 1, do: 'type', note: 'A.md', follow: false, place: 1 },
+      { at: 1400, pc: 2, do: 'reload' },
+      { at: 1800, pc: 2, do: 'delete', note: 'A.md', follow: false },
+    ],
+  },
   'a conflict copy that did not get through is sent again': {
     trips: [300, 5],
     autosave: 200,
