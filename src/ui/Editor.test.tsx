@@ -5,6 +5,7 @@
  * the store subscription — match the window event contract and never fight the
  * person typing.
  */
+import { undo } from '@codemirror/commands'
 import { foldCode, foldedRanges, unfoldCode } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
 import { cleanup, render } from '@testing-library/react'
@@ -14,7 +15,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import { buildIndex, emptyIndex } from '../core/graph/index'
 import type { AppState } from '../state/store'
 import { makeNote, useAppStore } from '../state/store'
-import type { Note, NotePath } from '../types'
+import type { Note, NotePath, Tab, VaultAdapter } from '../types'
 import { Editor } from './Editor'
 
 /**
@@ -380,6 +381,53 @@ describe('Editor — buffer ownership', () => {
     expect(cm.state.selection.main.head).toBe(5)
   })
 
+  it('does not let undo take back a change made on another device', () => {
+    // Undo after another device's paragraph arrived took that paragraph back
+    // out, and the autosave then wrote the older text over it — passing the
+    // version check, since this device had just read the newer one.
+    const path = freshPath()
+    seed({ [path]: 'one\n' })
+    const { container } = render(<Editor path={path} paneId={PANE_ID} />)
+    const cm = view(container)
+    act(() => {
+      cm.dispatch({ changes: { from: 0, insert: 'mine ' }, selection: { anchor: 5 }, userEvent: 'input.type' })
+    })
+    // Saved, then another device adds a paragraph and this one reads it.
+    act(() => {
+      const notes = new Map(useAppStore.getState().notes)
+      notes.set(path, makeNote(path, 'mine one\nTWO from other PC\n', 2))
+      useAppStore.setState({ notes, dirty: new Set() })
+    })
+    expect(cm.state.doc.toString()).toBe('mine one\nTWO from other PC\n')
+
+    act(() => {
+      undo(cm)
+    })
+    // The reader's own last change is what undo takes back; the paragraph stays.
+    expect(cm.state.doc.toString()).toBe('one\nTWO from other PC\n')
+    act(() => {
+      undo(cm)
+    })
+    expect(cm.state.doc.toString()).toBe('one\nTWO from other PC\n')
+  })
+
+  it('keeps the caret on the same text when another device inserts above it', () => {
+    const path = freshPath()
+    seed({ [path]: 'line one\nline two\n' })
+    const { container } = render(<Editor path={path} paneId={PANE_ID} />)
+    const cm = view(container)
+    act(() => {
+      cm.dispatch({ selection: { anchor: 15 } }) // line t|wo
+    })
+    act(() => {
+      const notes = new Map(useAppStore.getState().notes)
+      notes.set(path, makeNote(path, 'a new first line\nline one\nline two\n', 2))
+      useAppStore.setState({ notes })
+    })
+    // Still between "line t" and "wo", seventeen characters further on.
+    expect(cm.state.selection.main.head).toBe(15 + 'a new first line\n'.length)
+  })
+
   it('writes keystrokes to the note it switched to, not the one it left', () => {
     const first = freshPath()
     const second = freshPath()
@@ -496,5 +544,101 @@ describe('Editor — folding a heading', () => {
       cm.dispatch({ selection: { anchor: 0 } })
     })
     expect(foldCode(cm)).toBe(false)
+  })
+})
+
+describe('Editor — the note it shows moves to another name', () => {
+  /** Shows the editor for whatever the pane's first tab points at, as the workspace does. */
+  function Host(): React.JSX.Element {
+    const path = useAppStore((s) => s.panes.find((pane) => pane.id === PANE_ID)?.tabs[0]?.path ?? '')
+    return <Editor path={path} paneId={PANE_ID} />
+  }
+
+  /** A vault whose reads answer from `files`, each held until `hold` lets it go. */
+  function fakeVault(files: Map<NotePath, string>, hold: () => Promise<void> = () => Promise.resolve()): VaultAdapter {
+    return {
+      kind: 'remote',
+      name: 'Shared',
+      writable: true,
+      list: async () => [],
+      read: async (path) => {
+        await hold()
+        const text = files.get(path)
+        if (text === undefined) throw new Error(`File not found: ${path}`)
+        return text
+      },
+      readBinary: async () => new Blob(),
+      write: async (path, text) => {
+        files.set(path, text)
+      },
+      writeBinary: async () => {},
+      remove: async () => {},
+      rename: async () => {},
+      exists: async () => false,
+    }
+  }
+
+  function openIn(path: NotePath, text: string, adapter: VaultAdapter): void {
+    seed(
+      { [path]: text },
+      {
+        adapter,
+        panes: [{ id: PANE_ID, tabs: [{ id: 'tab-1', kind: 'note', path, mode: 'edit' } as Tab], activeTabId: 'tab-1' }],
+      },
+    )
+  }
+
+  it('keeps the caret and the undo history when another device renames it', async () => {
+    // The tab follows the rename, and the editor used to start the note
+    // afresh: the caret went to the top, where the next keystrokes landed,
+    // and nothing typed before could be undone.
+    const text = 'line one\nline two\nline three here\n'
+    const files = new Map([['b.md', text]])
+    openIn('b.md', text, fakeVault(files))
+    const { container } = render(<Host />)
+    const cm = view(container)
+    act(() => {
+      cm.dispatch({ changes: { from: 30, insert: 'X' }, selection: { anchor: 31 }, userEvent: 'input.type' })
+    })
+    files.delete('b.md')
+    files.set('c.md', 'line one\nline two\nline three hXere\n')
+
+    await act(async () => {
+      await useAppStore.getState().applyVaultChange({ type: 'rename', from: 'b.md', to: 'c.md' })
+    })
+
+    expect(useAppStore.getState().panes[0]?.tabs[0]?.path).toBe('c.md')
+    expect(view(container).state.selection.main.head).toBe(31)
+    act(() => {
+      undo(view(container))
+    })
+    expect(view(container).state.doc.toString()).toBe(text)
+  })
+
+  it('keeps the caret where the reader was typing when their text moves to a conflict copy', async () => {
+    let release: () => void = () => {}
+    const files = new Map([['n.md', 'para one\npara two\n']])
+    openIn('n.md', 'para one\npara two\n', fakeVault(files, () => new Promise<void>((resolve) => (release = resolve))))
+    const { container } = render(<Host />)
+    const cm = view(container)
+
+    // Another device's save is being read when the reader types.
+    files.set('n.md', 'para one\npara two\nfrom the other device\n')
+    let applying: Promise<void> = Promise.resolve()
+    act(() => {
+      applying = useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'n.md' })
+    })
+    act(() => {
+      cm.dispatch({ changes: { from: 4, insert: 'C' }, selection: { anchor: 5 }, userEvent: 'input.type' })
+    })
+    await act(async () => {
+      release()
+      await applying
+    })
+
+    const tab = useAppStore.getState().panes[0]?.tabs[0]?.path ?? ''
+    expect(tab).toMatch(/^n \(conflict .+\)\.md$/)
+    expect(view(container).state.doc.toString()).toBe('paraC one\npara two\n')
+    expect(view(container).state.selection.main.head).toBe(5)
   })
 })

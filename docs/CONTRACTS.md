@@ -391,6 +391,8 @@ export class RemoteRefused extends Error {}
 export class RemoteConflict extends Error { readonly conflictPath: NotePath }
 /** A delete refused because the note changed elsewhere since this device saw it. */
 export class RemoteDeleteConflict extends Error { readonly path: NotePath }
+/** An attachment not written because another device has a file under that name this one never saw. */
+export class RemoteFileExists extends Error { readonly path: NotePath }
 export function createRemoteVault(options: RemoteVaultOptions): Promise<VaultAdapter>
 /** The server's heartbeat interval, and the silence after which a stream is taken for dead. */
 export const HEARTBEAT_MS = 25_000
@@ -406,9 +408,23 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   copy instead of an overwrite of the other device's version. Nor does a `409`:
   the hash it carries is of a version this device has not seen, so every save
   stays refused (each its own copy) until the store reads the note.
+- A `read` teaches its hash only when nothing newer has been learned about the
+  path since it was sent (a later read that landed first, this device's own
+  save, a delete or a rename), so reads that come back out of order never leave
+  the older hash behind.
 - `read` of a file that is not there rejects with `File not found: <path>`, as
   every adapter does; the store takes that, for an announced note, as the note
   having been deleted since.
+- `writeBinary` replaces an attachment the adapter knows of (listed, or
+  uploaded by it) as asked. Once the vault has been listed, one it has never
+  seen is written create-only, and a taken name rejects with
+  `RemoteFileExists`; `attachFile` then tries the next free name and lists the
+  other device's file.
+- A save that got **no answer** (the request failed on the way) is remembered.
+  If the next save of that note is refused, the note is read once: when it
+  holds exactly the unanswered text, that version is taken as seen and the
+  save is sent again on top of it, so a save whose answer was lost never makes
+  a conflict copy of this device's own text.
 - A **conflict copy** is named `<stem> (conflict <date> <time> <tag>).<ext>`,
   `<tag>` being four characters of this adapter's `clientId`, and is written
   create-only (`If-Match: *`); a name that is taken moves on to
@@ -416,14 +432,25 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   a copy. `RemoteConflict` is raised only once the copy is written.
 - A path the adapter knows is **gone** — deleted or renamed away, here or on the
   stream — is saved create-only until it is seen again, so a note made there by
-  somebody else since becomes a conflict copy rather than being overwritten. A
-  path never heard of is written unconditionally, as every adapter does.
+  somebody else since becomes a conflict copy rather than being overwritten. So
+  is a path never heard of once the vault has been listed (the listing named
+  every note there was, so one unseen since was made elsewhere): a note created
+  while the server was out of reach never replaces the same note made on
+  another device meanwhile. Before any listing a path never heard of is written
+  unconditionally, as every adapter does.
 - `remove` of a note sends `If-Match` with the known hash; a `409` raises
   `RemoteDeleteConflict` and deletes nothing (no copy: nothing of this device's
   is lost). Attachments are deleted unconditionally — their known hash is the
   listing's, which the server never matches. A `remove` waits for this
   adapter's own save of the same note to be answered first, so it carries the
-  hash of that save rather than being refused over it.
+  hash of that save rather than being refused over it. A save waits the same
+  way for the previous save of the same note, so two autosaves in flight at
+  once never conflict with each other, and so does a `rename` for the save of
+  the note it moves, so the hash that save leaves behind moves with it. A
+  `remove` of a name a rename is moving away from waits for that rename. A
+  `remove` of a path the adapter knows is gone rejects with
+  `File not found: <path>` without asking the server, and a `404` from the
+  server makes the path gone.
 - Paths from the server are kept exactly (`canonicalPath`, not
   `normalizePath`): a folder named ` Inbox` stays ` Inbox`.
 - Events tagged with this adapter's own `clientId` are dropped. The id is new
@@ -431,7 +458,8 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
 - Whenever a change stream **opens** and the adapter has a listing or the bundle
   to compare with — the first connection included — it lists the vault once and
   announces the difference as `upsert` / `remove` events, because the server
-  keeps no backlog. A catch-up that fails is tried again, with the stream's
+  keeps no backlog. A note that went and one that appeared with the same hash
+  (one of each) are announced as a `rename`, and its known hash moves with it. A catch-up that fails is tried again, with the stream's
   back-off, for as long as that stream stays open.
 - That catch-up skips a path whose hash moved while the listing was in flight
   (its own save landing, or a read), so it never announces this device's own
@@ -469,6 +497,12 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   `<stem> (conflict <date> <time> <tag>).md`, with a tag of its own window), the
   tabs on the note move to the copy, and the note shows the version read. A read
   answered `File not found` removes the note, unless it changed here meanwhile.
+  Reads of one note are numbered, and one that lands after a newer one is
+  dropped.
+- A note `rename` moves the note, with anything unsaved in it, to the new name.
+  A note without unsaved edits is then read under the new name, so an edit
+  saved just before the rename (whose read of the old name finds nothing) and a
+  note this device never got both show what the other device renamed.
 - `RemoteConflict` on a save: if nothing was typed since the write went out, the
   note loses its unsaved mark and is read again. If the reader kept typing, the
   latest text is written to `conflictPath` (it is what the copy is for), the tabs
@@ -478,6 +512,12 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   conflict is reported.
 - `RemoteDeleteConflict`: the note stays, the reader is told, and the note is
   read again unless it has unsaved edits.
+- `openVault` with another adapter first saves what is unsaved to the outgoing
+  one. An edit that could not be saved there is carried into the new vault,
+  unsaved, when the new vault holds the very version the edit was made on (the
+  same vault reached at another address, or after signing in again), and is
+  saved there; when the new vault holds a different version the edit becomes a
+  conflict copy; a note the new vault does not have is named in an error toast.
 - `reloadVault` (`openVault` with the adapter already open) keeps the change feed
   subscribed, holds saves until it publishes (until the last of them does, when
   a second reload starts before the first is published), and publishes what

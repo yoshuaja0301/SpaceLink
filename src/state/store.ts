@@ -38,6 +38,9 @@ import {
 
 const AUTOSAVE_MS_MIN = 200
 
+/** How many names an attachment tries when each turns out taken on another device. */
+const ATTACH_ATTEMPTS = 20
+
 /** How many notes a local backend reads and parses between yields. */
 const LOAD_BATCH = 250
 
@@ -229,6 +232,12 @@ export interface AppState {
    * navigation, and only the store knows which it was.
    */
   renamed: { from: NotePath; to: NotePath; seq: number } | null
+  /**
+   * The last time the reader's tabs were moved off a note onto a copy of their
+   * own text (a conflict), numbered. The editor carries on in the same
+   * document, caret and undo history included, rather than starting afresh.
+   */
+  retargeted: { from: NotePath; to: NotePath; seq: number } | null
 
   /* actions: vault --------------------------------------------------- */
   /**
@@ -307,6 +316,16 @@ const saveTimers = new Map<NotePath, ReturnType<typeof setTimeout>>()
 /** The number of the latest save started per note, and the latest to land. */
 const saveSequence = new Map<NotePath, number>()
 const saveLanded = new Map<NotePath, number>()
+
+/**
+ * The same for the reads of another device's change: which read of a note
+ * was sent, and which has landed, so one that comes back after a newer one
+ * is dropped. Each upsert starts a read, and while another device types they
+ * overlap; over a connection whose paths differ in speed the older one could
+ * land last, and this device went on showing the older text for good.
+ */
+const readSequence = new Map<NotePath, number>()
+const readLanded = new Map<NotePath, number>()
 
 /** Unsubscribes the current vault's change feed; replaced when another vault opens. */
 let detachVaultWatch: (() => void) | null = null
@@ -434,6 +453,7 @@ function moveToCopy(
         ...pane,
         tabs: pane.tabs.map((tab) => (tab.kind === 'note' && tab.path === path ? { ...tab, path: target } : tab)),
       })),
+      retargeted: { from: path, to: target, seq: (s.retargeted?.seq ?? 0) + 1 },
       revision: s.revision + 1,
     },
   }
@@ -472,6 +492,82 @@ function keepAsCopy(
     .pushToast(options.message ?? `"${basename(path)}" was edited on another device. Your version was kept as "${basename(copy)}".`, 'info')
   void useAppStore.getState().saveNote(copy)
   return copy
+}
+
+/**
+ * Put a note back under its old name after the vault refused to rename it.
+ *
+ * `moved` is the text the rename gave the note under its new name (its links
+ * to itself rewritten); if the reader has typed since, their text is kept and
+ * stays unsaved, so it goes to the old name rather than being lost.
+ */
+function undoRename(rename: { from: NotePath; target: NotePath; moved: string; original: string; wasDirty: boolean }): void {
+  const { from, target, moved, original, wasDirty } = rename
+  const timer = saveTimers.get(target)
+  if (timer) {
+    clearTimeout(timer)
+    saveTimers.delete(target)
+  }
+  const base = editBase.get(target)
+  editBase.delete(target)
+  let unsaved = false
+  useAppStore.setState((s) => {
+    const current = s.notes.get(target)
+    if (!current || s.notes.has(from)) return {}
+    const typed = current.content !== moved
+    unsaved = wasDirty || typed
+    const notes = new Map(s.notes)
+    notes.delete(target)
+    notes.set(from, makeNote(from, typed ? current.content : original, current.mtime, current.lineEnding))
+    const dirty = new Set(s.dirty)
+    dirty.delete(target)
+    if (unsaved) dirty.add(from)
+    const starred = s.starred.map((p) => (p === target ? from : p))
+    saveJSON(STARRED_KEY, starred)
+    return {
+      notes,
+      index: buildIndex(notes),
+      dirty,
+      starred,
+      recent: s.recent.map((p) => (p === target ? from : p)),
+      panes: s.panes.map((pane) => ({
+        ...pane,
+        tabs: pane.tabs.map((tab) => (tab.path === target ? { ...tab, path: from } : tab)),
+      })),
+      renamed: { from: target, to: from, seq: (s.renamed?.seq ?? 0) + 1 },
+      revision: s.revision + 1,
+    }
+  })
+  if (unsaved && base !== undefined) editBase.set(from, base)
+  if (unsaved) void useAppStore.getState().saveNote(from)
+}
+
+/**
+ * Give back the links a refused rename rewrote, in every note nobody has
+ * touched since. `rewrote` holds the text each was given, `original` the text
+ * before, and `wasDirty` which of them had unsaved edits already.
+ */
+function undoRewrites(
+  paths: readonly NotePath[],
+  rewrote: ReadonlyMap<NotePath, Note>,
+  original: ReadonlyMap<NotePath, Note>,
+  wasDirty: ReadonlySet<NotePath>,
+): void {
+  if (paths.length === 0) return
+  useAppStore.setState((s) => {
+    const notes = new Map(s.notes)
+    const dirty = new Set(s.dirty)
+    for (const path of paths) {
+      const before = original.get(path)
+      if (!before || notes.get(path)?.content !== rewrote.get(path)?.content) continue
+      notes.set(path, before)
+      if (!wasDirty.has(path)) {
+        dirty.delete(path)
+        editBase.delete(path)
+      }
+    }
+    return { notes, index: buildIndex(notes), dirty, revision: s.revision + 1 }
+  })
 }
 
 /** Disarm every autosave debounce — used when the vault underneath them goes away. */
@@ -635,6 +731,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   hoveredPath: null,
   revision: 0,
   renamed: null,
+  retargeted: null,
 
   /* ------------------------------------------------------------------ */
 
@@ -652,8 +749,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (get().adapter) {
       await get().saveAll()
+      // A reload keeps what is unsaved and saves it once published; another
+      // vault takes what it can of it (see below) and names the rest then.
       const unsaved = [...get().dirty]
-      if (unsaved.length > 0) {
+      if (unsaved.length > 0 && get().adapter === adapter) {
         get().pushToast(`Unsaved changes in ${unsaved.join(', ')} could not be saved before loading the vault`, 'error')
       }
     }
@@ -751,6 +850,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       // had seen, so the next save wrote over the other device's text.
       let kept = new Set<NotePath>()
       const diverged: { path: NotePath; vault: string; local: string }[] = []
+      /** Unsaved edits from the outgoing vault that this one cannot take. */
+      const lost: NotePath[] = []
+      let carried = false
       if (reloading && get().adapter === adapter) {
         const live = get()
         const changed = new Set<NotePath>(live.dirty)
@@ -788,8 +890,42 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         attachments.splice(0, attachments.length, ...[...listing.values()].sort((a, b) => a.path.localeCompare(b.path)))
       } else {
+        // Edits the outgoing vault could not take — it is out of reach, or
+        // has stopped accepting this device — are all that is left of them.
+        // Most often this is the same vault reached another way: the PC's LAN
+        // address after its Tailscale one dropped, or a sign-in made again.
+        // Publishing the new vault with nothing unsaved threw them away after
+        // the reader had been told their notes were safe.
+        const live = get()
+        const stranded = live.adapter
+          ? [...live.dirty].flatMap((path) => {
+              const note = live.notes.get(path)
+              return note ? [{ path, note, base: editBase.get(path) }] : []
+            })
+          : []
         editBase.clear()
         discardedCopies.clear()
+        for (const { path, note, base } of stranded) {
+          const vault = notes.get(path)?.content
+          // A note this vault does not have is another vault's; it is named
+          // below rather than written into this one.
+          if (vault === undefined) {
+            lost.push(path)
+            continue
+          }
+          if (vault === note.content) continue
+          if (base !== undefined && vault === base) {
+            // The very version the edit was made on: the same note, untouched
+            // since. The edit carries on, unsaved, and is saved to this vault.
+            notes.set(path, note)
+            kept.add(path)
+            editBase.set(path, base)
+            carried = true
+          } else {
+            // Changed since: the edit becomes a copy once this is published.
+            diverged.push({ path, vault, local: note.content })
+          }
+        }
       }
 
       const index = buildIndex(notes)
@@ -839,7 +975,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       // is published; the copies are made now either way.
       const released = letGo()
       for (const { path, vault, local } of diverged) keepAsCopy(path, local, { server: vault })
-      if (released && get().dirty.size > 0) void get().saveAll()
+      if ((released || carried) && get().dirty.size > 0) void get().saveAll()
+      if (lost.length > 0) {
+        get().pushToast(`Unsaved changes in ${lost.join(', ')} could not be saved before loading the vault`, 'error')
+      }
 
       // Land on a sensible first note when nothing is open yet.
       const state = get()
@@ -948,6 +1087,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       })
       if (get().dirty.has(to)) void get().saveNote(to)
+      // Otherwise the new name is read. The text moved here is what this
+      // device last had, and that may not be what was renamed: an edit saved
+      // just before the rename, whose read was still on its way, finds the
+      // old name empty and is dropped, and nothing else would read the new
+      // name again. And a note this device never got at all — its read failed,
+      // or it was made and renamed before that read landed — has nothing to
+      // move and only appears by being read.
+      else void get().applyVaultChange({ type: 'upsert', path: to })
       return
     }
 
@@ -1013,6 +1160,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     // What the note was before the read, to tell afterwards whether anything
     // here changed it while the read was on its way.
     const before = get().notes.get(path)
+    const sequence = (readSequence.get(path) ?? 0) + 1
+    readSequence.set(path, sequence)
     let content: string
     try {
       content = await adapter.read(path)
@@ -1030,6 +1179,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     // A copy this device made and has taken back again; see saveNote.
     if (discardedCopies.delete(path)) return
     if (get().adapter !== adapter) return
+    // A newer read of the note has already landed: this one is older news.
+    if ((readLanded.get(path) ?? 0) > sequence) return
+    readLanded.set(path, sequence)
     const current = get().notes.get(path)
     // Deleted or renamed away here while it was read: not to be brought back.
     if (before && !current) return
@@ -1362,18 +1514,39 @@ export const useAppStore = create<AppState>((set, get) => ({
     // resolved by name across the whole vault, so a second file with that name
     // anywhere would make which one you get a matter of sort order.
     const taken = [...state.notes.keys(), ...state.attachments.map((entry) => entry.path)]
-    const path = uniqueAttachmentPath(
-      // `??`, not `||`: an empty folder is a real choice — the vault root —
-      // and the settings field says as much in its placeholder. Only a
-      // settings object saved before this existed has no answer at all.
-      state.settings.attachmentFolder ?? DEFAULT_ATTACHMENT_FOLDER,
-      attachmentName(file),
-      taken,
-    )
-
-    const written = await get().restoreAttachments([[path, file]])
-    if (written === 0) return null
-    return { path, embed: embedTextFor(path, file) }
+    // A name can look free here and be taken on another device this one has
+    // not heard from yet; the sync backend then refuses to write over that
+    // file, and the next free name is tried.
+    for (let attempt = 0; attempt < ATTACH_ATTEMPTS; attempt += 1) {
+      const path = uniqueAttachmentPath(
+        // `??`, not `||`: an empty folder is a real choice — the vault root —
+        // and the settings field says as much in its placeholder. Only a
+        // settings object saved before this existed has no answer at all.
+        state.settings.attachmentFolder ?? DEFAULT_ATTACHMENT_FOLDER,
+        attachmentName(file),
+        taken,
+      )
+      try {
+        await state.adapter.writeBinary(path, file)
+      } catch (error) {
+        if (error instanceof Error && error.name === 'RemoteFileExists') {
+          taken.push(path)
+          // It is a file in the vault, so the listing shows it.
+          void get().applyVaultChange({ type: 'upsert', path })
+          continue
+        }
+        get().pushToast(`Could not write ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        return null
+      }
+      set((s) => ({
+        attachments: [...s.attachments.filter((entry) => entry.path !== path), toVaultFile(path, file.size, Date.now())].sort(
+          (a, b) => a.path.localeCompare(b.path),
+        ),
+      }))
+      return { path, embed: embedTextFor(path, file) }
+    }
+    get().pushToast(`Could not attach ${attachmentName(file)}: every name tried is taken`, 'error')
+    return null
   },
 
   async deleteNote(path) {
@@ -1513,10 +1686,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (adapter?.writable) {
       try {
         await adapter.rename(from, target)
-        await Promise.all([target, ...rewritten].map((p) => get().saveNote(p)))
       } catch (error) {
+        // The vault kept the old name — most often because the new one was
+        // taken on another device this one has not heard from yet. Left as
+        // it was, the store showed the note under a name that belongs to
+        // somebody else's note, unsaved, with every link rewritten to it, and
+        // the next save went to that other note.
+        undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
+        undoRewrites(rewritten, next, settled, state.dirty)
         get().pushToast(`Could not rename: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        return
       }
+      await Promise.all([target, ...rewritten].map((p) => get().saveNote(p)))
     }
     if (rewritten.length > 0) {
       get().pushToast(`Updated ${rewritten.length} link${rewritten.length === 1 ? '' : 's'} to ${newName}`, 'success')

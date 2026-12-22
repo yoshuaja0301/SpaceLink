@@ -13,6 +13,7 @@ import type { Server } from 'node:http'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Blob as NodeBlob } from 'node:buffer'
 
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { createSyncServer } from '../../server/index.mjs'
@@ -2189,6 +2190,305 @@ describe('two devices on a real sync server', () => {
     expect({ home: disk['Home.md'], copies: copies.map((name) => disk[name]) }).toEqual({
       home: 'line one\nB LINE\n',
       copies: ['line one\nTYPED HERE\n'],
+    })
+  })
+
+  it('a rename refused because another device took the name puts the note back, and never writes over that device’s note', async () => {
+    await writeFile(join(vault, 'Untitled.md'), '# Untitled\n\nmy draft\n')
+    await writeFile(join(vault, 'Index.md'), 'See [[Untitled]].\n')
+    await openAsThisDevice()
+    useAppStore.getState().openPath('Untitled.md')
+    // Made on another device a moment ago; this one has not heard yet.
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    await other.write('Budget.md', '# Budget\n\nan hour of work on another PC\n')
+
+    await useAppStore.getState().renameNote('Untitled.md', 'Budget.md')
+    const after = useAppStore.getState()
+    expect({
+      notes: [...after.notes.keys()].sort(),
+      dirty: [...after.dirty],
+      tab: after.activeTab()?.path,
+      index: after.notes.get('Index.md')?.content,
+      toast: after.toasts.some((toast) => /could not rename/i.test(toast.message)),
+    }).toEqual({
+      notes: ['Home.md', 'Index.md', 'Untitled.md'],
+      dirty: [],
+      tab: 'Untitled.md',
+      index: 'See [[Untitled]].\n',
+      toast: true,
+    })
+
+    // The reader types on, in the note they still have.
+    useAppStore.getState().setNoteContent('Untitled.md', '# Untitled\n\nmy draft\nmore\n')
+    await useAppStore.getState().saveAll()
+    expect(await onDisk()).toEqual({
+      'Budget.md': '# Budget\n\nan hour of work on another PC\n',
+      'Home.md': 'line one\n',
+      'Index.md': 'See [[Untitled]].\n',
+      'Untitled.md': '# Untitled\n\nmy draft\nmore\n',
+    })
+  })
+
+  it('a rename made while the note’s save is still on its way neither makes a copy nor blocks a new note under the old name', async () => {
+    await writeFile(join(vault, 'Draft.md'), '# Draft\n')
+    await openAsThisDevice()
+    const realFetch = globalThis.fetch
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let puts = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT' && ++puts === 1) await held
+      return response
+    }
+    try {
+      useAppStore.getState().setNoteContent('Draft.md', '# Draft\n\ntyped\n')
+      const saving = useAppStore.getState().saveNote('Draft.md')
+      // The save has landed; only its answer is held back. The reader types
+      // on, then renames the note.
+      await vi.waitFor(async () => expect(await readFile(join(vault, 'Draft.md'), 'utf8')).toBe('# Draft\n\ntyped\n'))
+      useAppStore.getState().setNoteContent('Draft.md', '# Draft\n\ntyped\nand more\n')
+      const renaming = useAppStore.getState().renameNote('Draft.md', 'Plan.md')
+      setTimeout(release, 50)
+      await saving
+      await renaming
+    } finally {
+      release()
+      globalThis.fetch = realFetch
+    }
+    await vi.waitFor(() => expect(useAppStore.getState().saving.size).toBe(0))
+    await useAppStore.getState().createNote('Draft.md', '# Draft\n\nbrand new note\n')
+    await useAppStore.getState().saveAll()
+
+    const state = useAppStore.getState()
+    expect({ disk: await onDisk(), dirty: [...state.dirty], tab: state.activeTab()?.path }).toEqual({
+      disk: {
+        'Draft.md': '# Draft\n\nbrand new note\n',
+        'Home.md': 'line one\n',
+        'Plan.md': '# Draft\n\ntyped\nand more\n',
+      },
+      dirty: [],
+      tab: 'Home.md',
+    })
+  })
+
+  it('two reads of one note that come back out of order leave the newer version shown, and the next edit is saved on it', async () => {
+    await openAsThisDevice()
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    await other.list()
+    const realFetch = globalThis.fetch
+    let reads = 0
+    let releaseFirst: () => void = () => {}
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if ((init?.method ?? 'GET') === 'GET' && String(input).includes('/api/file?') && ++reads === 1) await firstHeld
+      return response
+    }
+    try {
+      await other.write('Home.md', 'line one\nv1\n')
+      const first = useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'Home.md' })
+      await vi.waitFor(() => expect(reads).toBe(1))
+      await other.write('Home.md', 'line one\nv1\nv2\n')
+      await useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'Home.md' })
+      expect(useAppStore.getState().notes.get('Home.md')?.content).toBe('line one\nv1\nv2\n')
+      // The first read's answer comes back last, on a slower connection.
+      releaseFirst()
+      await first
+    } finally {
+      releaseFirst()
+      globalThis.fetch = realFetch
+    }
+    expect(useAppStore.getState().notes.get('Home.md')?.content).toBe('line one\nv1\nv2\n')
+
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nv1\nv2\ntyped here\n')
+    await useAppStore.getState().saveAll()
+    expect({ disk: await onDisk(), toasts: useAppStore.getState().toasts.map((toast) => toast.message) }).toEqual({
+      disk: { 'Home.md': 'line one\nv1\nv2\ntyped here\n' },
+      toasts: [],
+    })
+  })
+
+  it('an edit and a rename made back to back on another device leave the new name showing the edited text', async () => {
+    // PC A saves an edit to Draft and renames it to Final. This device starts
+    // reading Draft for the edit, the rename arrives before the read is back,
+    // and the read of Draft then finds nothing. The store moved its older text
+    // to Final and nothing read Final again: it showed the old text for good,
+    // and the reader's next edit became a conflict copy.
+    await writeFile(join(vault, 'Draft.md'), 'v1\n')
+    const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
+      onopen = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror = null
+      constructor() {
+        super()
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    try {
+      await openAsThisDevice()
+      const other = await createRemoteVault({ url: origin, token: TOKEN })
+      await other.list()
+      await other.write('Draft.md', 'v1\nv2 paragraph written on PC A\n')
+      await other.rename('Draft.md', 'Final.md')
+      const say = (change: object): void =>
+        streams[0]?.onmessage?.({ data: JSON.stringify({ ...change, origin: 'pc-a' }) })
+      say({ type: 'upsert', path: 'Draft.md' })
+      say({ type: 'rename', from: 'Draft.md', to: 'Final.md' })
+      await vi.waitFor(() =>
+        expect(useAppStore.getState().notes.get('Final.md')?.content).toBe('v1\nv2 paragraph written on PC A\n'),
+      )
+
+      useAppStore.getState().setNoteContent('Final.md', 'v1\nv2 paragraph written on PC A\ntyped here\n')
+      await useAppStore.getState().saveAll()
+      expect({ disk: await onDisk(), notes: [...useAppStore.getState().notes.keys()].sort() }).toEqual({
+        disk: { 'Final.md': 'v1\nv2 paragraph written on PC A\ntyped here\n', 'Home.md': 'line one\n' },
+        notes: ['Final.md', 'Home.md'],
+      })
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
+  })
+
+  it('a rename from another device of a note this one never got still brings the note in under its new name', async () => {
+    const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
+      onopen = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror = null
+      constructor() {
+        super()
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    try {
+      await openAsThisDevice()
+      const other = await createRemoteVault({ url: origin, token: TOKEN })
+      await other.list()
+      await other.write('Scratch.md', 'made and renamed at once\n')
+      await other.rename('Scratch.md', 'Kept.md')
+      // The upsert for Scratch was missed (its read failed); only the rename
+      // arrives.
+      streams[0]?.onmessage?.({ data: JSON.stringify({ type: 'rename', from: 'Scratch.md', to: 'Kept.md', origin: 'pc-a' }) })
+      await vi.waitFor(() => expect(useAppStore.getState().notes.get('Kept.md')?.content).toBe('made and renamed at once\n'))
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
+  })
+
+  it('an attachment named like one another device added a moment ago gets a name of its own, and the other is kept', async () => {
+    await openAsThisDevice()
+    useAppStore.setState({ settings: { ...useAppStore.getState().settings, attachmentFolder: 'attachments' } })
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    await other.list()
+    await other.writeBinary('attachments/IMG_0001.jpg', new NodeBlob(['photo from PC A']) as unknown as Blob)
+
+    const photo = Object.assign(new NodeBlob(['photo from PC B'], { type: 'image/jpeg' }), { name: 'IMG_0001.jpg' })
+    const attached = await useAppStore.getState().attachFile(photo as unknown as File)
+
+    expect(attached?.path).toBeDefined()
+    expect(attached?.path).not.toBe('attachments/IMG_0001.jpg')
+    expect({
+      theirs: await readFile(join(vault, 'attachments', 'IMG_0001.jpg'), 'utf8'),
+      mine: await readFile(join(vault, attached!.path), 'utf8'),
+      listed: useAppStore.getState().attachments.map((file) => file.path).sort(),
+    }).toEqual({
+      theirs: 'photo from PC A',
+      mine: 'photo from PC B',
+      listed: [attached!.path, 'attachments/IMG_0001.jpg'].sort(),
+    })
+  })
+
+  /** A second server on the same vault folder — the same PC at another address — and how to stop it. */
+  async function anotherAddress(): Promise<{ origin: string; stop: () => Promise<void> }> {
+    const sync = createSyncServer({ vault, token: TOKEN, distDir: join(vault, '__no_dist__') })
+    const second = createServer((request, response) => void sync.handle(request, response))
+    await new Promise<void>((resolve) => second.listen(0, '127.0.0.1', () => resolve()))
+    const address = second.address()
+    return {
+      origin: `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`,
+      stop: () =>
+        new Promise<void>((resolve) => {
+          second.closeAllConnections()
+          second.close(() => resolve())
+        }),
+    }
+  }
+
+  it('reconnecting at another address keeps an edit that could not be saved while the first was unreachable', async () => {
+    // Connected over Tailscale; the link drops; the reader types on and the
+    // save fails with "your notes are safe". They reconnect over the LAN
+    // address of the same PC — and the new vault was published with nothing
+    // unsaved, so the paragraph typed offline was gone from memory and disk.
+    const tailscale = await anotherAddress()
+    await useAppStore.getState().openVault(await createRemoteVault({ url: tailscale.origin, token: TOKEN }))
+    useAppStore.getState().openPath('Home.md')
+    await tailscale.stop()
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nparagraph typed while offline\n')
+    await useAppStore.getState().saveNote('Home.md')
+    expect(useAppStore.getState().dirty.has('Home.md')).toBe(true)
+
+    await useAppStore.getState().openVault(await createRemoteVault({ url: origin, token: TOKEN }))
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+    expect({
+      shown: useAppStore.getState().notes.get('Home.md')?.content,
+      disk: await onDisk(),
+    }).toEqual({
+      shown: 'line one\nparagraph typed while offline\n',
+      disk: { 'Home.md': 'line one\nparagraph typed while offline\n' },
+    })
+  })
+
+  it('reconnecting at another address keeps an unsaved edit as a copy when the note changed elsewhere meanwhile', async () => {
+    const tailscale = await anotherAddress()
+    await useAppStore.getState().openVault(await createRemoteVault({ url: tailscale.origin, token: TOKEN }))
+    useAppStore.getState().openPath('Home.md')
+    await tailscale.stop()
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nparagraph typed while offline\n')
+    await useAppStore.getState().saveNote('Home.md')
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    await other.list()
+    await other.write('Home.md', 'line one\nedited on the desktop\n')
+
+    await useAppStore.getState().openVault(await createRemoteVault({ url: origin, token: TOKEN }))
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+    const disk = await onDisk()
+    const copies = Object.keys(disk).filter((name) => name.startsWith('Home (conflict '))
+    expect({ home: disk['Home.md'], copies: copies.map((name) => disk[name]) }).toEqual({
+      home: 'line one\nedited on the desktop\n',
+      copies: ['line one\nparagraph typed while offline\n'],
+    })
+  })
+
+  it('a note created while the server is out of reach does not later replace the same note made on another device', async () => {
+    await openAsThisDevice()
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    const realFetch = globalThis.fetch
+    globalThis.fetch = () => Promise.reject(new TypeError('network is down'))
+    try {
+      await useAppStore.getState().createNote('2026-12-22.md', '# 2026-12-22\n\n')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(useAppStore.getState().dirty.has('2026-12-22.md')).toBe(true)
+    await other.write('2026-12-22.md', '# 2026-12-22\n\nstand-up notes typed on the desktop\n')
+
+    useAppStore.getState().setNoteContent('2026-12-22.md', '# 2026-12-22\n\nlaptop line\n')
+    await useAppStore.getState().saveAll()
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+
+    const disk = await onDisk()
+    const copies = Object.keys(disk).filter((name) => name.startsWith('2026-12-22 (conflict '))
+    expect({ note: disk['2026-12-22.md'], copies: copies.map((name) => disk[name]) }).toEqual({
+      note: '# 2026-12-22\n\nstand-up notes typed on the desktop\n',
+      copies: ['# 2026-12-22\n\nlaptop line\n'],
     })
   })
 })

@@ -40,6 +40,7 @@ import {
   probeServer,
   RemoteConflict,
   RemoteDeleteConflict,
+  RemoteFileExists,
   RemoteRefused,
   signIn,
   signOut,
@@ -936,7 +937,9 @@ describe('catching up after the change stream was down', () => {
     try {
       const remote = await connect()
       await remote.list()
-      const stop = remote.watch!((change) => seen.push(`${change.type} ${change.path}`))
+      const stop = remote.watch!((change) =>
+        seen.push(change.type === 'rename' ? `rename ${change.from} -> ${change.to}` : `${change.type} ${change.path}`),
+      )
       streams.open(0)
       streams.fail(0)
       await whileAway(remote)
@@ -1004,6 +1007,31 @@ describe('catching up after the change stream was down', () => {
     }
   })
 
+  it('announces a note renamed elsewhere while it was away as a rename, so an unsaved edit follows it', async () => {
+    // Announced as a remove of the old name and an upsert of the new, a note
+    // with an unsaved edit here kept its old name (the store ignores a remove
+    // of a note it has unsaved edits in), and its next save brought that name
+    // back beside the renamed note.
+    const { remote, seen, stop, streams } = await dropAndReturn(async () => {
+      const elsewhere = await connect()
+      await elsewhere.list()
+      await elsewhere.rename('Home.md', 'Start.md')
+    })
+    try {
+      await until(() => seen.length >= 1)
+      expect(seen).toEqual(['rename Home.md -> Start.md'])
+      // Saved under the new name against the version this device saw, as a
+      // rename heard live would have been.
+      await remote.write('Start.md', '# Home\n\nSee [[Ideas/Seed]].\nmy unsaved edit\n')
+      expect(await onDisk('Start.md')).toBe('# Home\n\nSee [[Ideas/Seed]].\nmy unsaved edit\n')
+      expect(await filesInVault()).not.toContain('Home.md')
+      stop()
+    } finally {
+      streams.restore()
+      await rm(join(vault, 'Start.md'), { force: true })
+    }
+  })
+
   it('says nothing when nothing changed while it was away', async () => {
     const { seen, stop, streams } = await dropAndReturn(async () => {})
     try {
@@ -1026,7 +1054,11 @@ describe('catching up after the change stream was down', () => {
     }
   })
 
-  it('reloads for changed attachments once, not once per attachment', async () => {
+  it('announces every attachment that changed or appeared, each under its own path', async () => {
+    // The store adds each announced attachment to its listing, and only that
+    // one. Announcing the first alone (from when the store reloaded the whole
+    // listing for any attachment) left the rest missing on this device —
+    // broken images, and a name that looked free to the next paste.
     await writeFile(join(vault, 'one.png'), 'first')
     await writeFile(join(vault, 'two.png'), 'second')
     try {
@@ -1034,11 +1066,11 @@ describe('catching up after the change stream was down', () => {
         await later(20) // a different mtime, which is what an attachment listing hashes
         await writeFile(join(vault, 'one.png'), 'first, changed')
         await writeFile(join(vault, 'two.png'), 'second, changed')
+        await writeFile(join(vault, 'three.png'), 'third, new')
       })
       try {
-        await until(() => seen.length >= 1)
-        expect(seen).toHaveLength(1)
-        expect(seen[0]).toMatch(/^upsert (one|two)\.png$/)
+        await until(() => seen.length >= 3)
+        expect(seen.sort()).toEqual(['upsert one.png', 'upsert three.png', 'upsert two.png'])
         stop()
       } finally {
         streams.restore()
@@ -1046,6 +1078,7 @@ describe('catching up after the change stream was down', () => {
     } finally {
       await rm(join(vault, 'one.png'), { force: true })
       await rm(join(vault, 'two.png'), { force: true })
+      await rm(join(vault, 'three.png'), { force: true })
     }
   })
 
@@ -1331,6 +1364,68 @@ describe('several devices saving against the same note', () => {
     }
   })
 
+  it('does not write over a note another device made under a name this one never heard of', async () => {
+    // A laptop wakes before its network is back and the reader starts today's
+    // daily note. The name looks free (the check could not reach the server),
+    // the create fails and is kept to be saved later. Meanwhile the desktop
+    // makes the same note. The laptop had never seen that path, so its later
+    // save went out unconditional and replaced the desktop's note.
+    const laptop = await connect()
+    await laptop.list()
+    const realFetch = globalThis.fetch
+    globalThis.fetch = () => Promise.reject(new TypeError('network is down'))
+    try {
+      expect(await laptop.exists('2026-12-22.md')).toBe(false)
+      await expect(laptop.write('2026-12-22.md', '# 2026-12-22\n\n')).rejects.toThrow(/could not reach/i)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect((await saveElsewhere('2026-12-22.md', '# 2026-12-22\n\nstand-up notes typed on the desktop\n')).status).toBe(200)
+
+    await expect(laptop.write('2026-12-22.md', '# 2026-12-22\n\nlaptop line\n')).rejects.toBeInstanceOf(RemoteConflict)
+    expect(await onDisk('2026-12-22.md')).toBe('# 2026-12-22\n\nstand-up notes typed on the desktop\n')
+    const texts = await Promise.all((await conflictCopies()).map((name) => onDisk(name)))
+    expect(texts).toEqual(['# 2026-12-22\n\nlaptop line\n'])
+    await rm(join(vault, '2026-12-22.md'), { force: true })
+  })
+
+  it('still creates a note under a name nobody has, once it has listed the vault', async () => {
+    const laptop = await connect()
+    await laptop.list()
+    await laptop.write('Fresh.md', '# Fresh\n')
+    await laptop.write('Fresh.md', '# Fresh\n\nand a second save\n')
+    expect(await onDisk('Fresh.md')).toBe('# Fresh\n\nand a second save\n')
+    expect(await conflictCopies()).toEqual([])
+    await rm(join(vault, 'Fresh.md'), { force: true })
+  })
+
+  it('does not write an attachment over one another device made under a name this one never heard of', async () => {
+    // Pasted images are named by the second, cameras call every first photo
+    // IMG_0001.jpg. A device that had not yet heard of another's attachment
+    // wrote its own of the same name unconditionally, and the other device's
+    // note then showed this one's picture.
+    const laptop = await connect()
+    const desktop = await connect()
+    await laptop.list()
+    await desktop.list()
+    try {
+      await desktop.writeBinary('IMG_0001.jpg', new NodeBlob(['photo from the desktop'], { type: 'image/jpeg' }) as unknown as Blob)
+      const thrown = await laptop
+        .writeBinary('IMG_0001.jpg', new NodeBlob(['photo from the laptop'], { type: 'image/jpeg' }) as unknown as Blob)
+        .then(
+          () => null,
+          (error: unknown) => error,
+        )
+      expect(thrown).toBeInstanceOf(RemoteFileExists)
+      expect(await onDisk('IMG_0001.jpg')).toBe('photo from the desktop')
+      // The desktop's own attachment, which it knows, is still its to replace.
+      await desktop.writeBinary('IMG_0001.jpg', new NodeBlob(['photo from the desktop, cropped'], { type: 'image/jpeg' }) as unknown as Blob)
+      expect(await onDisk('IMG_0001.jpg')).toBe('photo from the desktop, cropped')
+    } finally {
+      await rm(join(vault, 'IMG_0001.jpg'), { force: true })
+    }
+  })
+
   it('still puts back a note deleted elsewhere when nobody has made a new one there', async () => {
     const remote = await connect()
     await remote.list()
@@ -1393,6 +1488,165 @@ describe('several devices saving against the same note', () => {
       globalThis.fetch = realFetch
     }
     expect(await filesInVault()).not.toContain('Home.md')
+  })
+
+  it('renames a note whose own save is still on its way back without leaving that save’s hash behind', async () => {
+    // The reader types, the autosave goes out, and they rename the note before
+    // its answer is back. The rename carried the hash from before the save to
+    // the new name, and the save's answer then filed its own hash under the
+    // old name: the next save of the new name was refused as a conflict, and
+    // a note created later under the old name was refused too, ending up only
+    // in a conflict copy.
+    await writeFile(join(vault, 'Draft.md'), '# Draft\n')
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let releaseSave: () => void = () => {}
+    const saveAnswered = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT') await saveAnswered
+      return response
+    }
+    try {
+      const saving = remote.write('Draft.md', '# Draft\n\ntyped just now\n')
+      const deadline = Date.now() + 3000
+      while ((await onDisk('Draft.md')) !== '# Draft\n\ntyped just now\n' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      const renaming = remote.rename('Draft.md', 'Plan.md')
+      setTimeout(releaseSave, 50)
+      await saving
+      await renaming
+      // What the store does once the save is answered and the note is no
+      // longer under its old name: take the old file away, in case the save
+      // put it back. It must not take away the note before it is renamed.
+      await remote.remove('Draft.md').catch(() => {})
+    } finally {
+      releaseSave()
+      globalThis.fetch = realFetch
+    }
+    await remote.write('Plan.md', '# Draft\n\ntyped just now\nand more\n')
+    await remote.write('Draft.md', '# A new draft\n')
+    expect({
+      plan: await onDisk('Plan.md'),
+      draft: await onDisk('Draft.md'),
+      copies: await conflictCopies(),
+    }).toEqual({
+      plan: '# Draft\n\ntyped just now\nand more\n',
+      draft: '# A new draft\n',
+      copies: [],
+    })
+    await rm(join(vault, 'Plan.md'), { force: true })
+    await rm(join(vault, 'Draft.md'), { force: true })
+  })
+
+  it('recognises its own save whose answer was lost, rather than calling it another device’s edit', async () => {
+    // Flaky Wi-Fi: the save reaches the server and is written, but the answer
+    // never comes back. The reader types on, and the next save — different
+    // text, the old hash — was refused against this device's own save: a
+    // conflict copy of its own words, and a toast about another device.
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let puts = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT' && ++puts === 1) throw new TypeError('the answer was lost')
+      return response
+    }
+    try {
+      await expect(remote.write('Home.md', '# Home\n\nfirst\n')).rejects.toThrow(/could not reach/i)
+      expect(await onDisk('Home.md')).toBe('# Home\n\nfirst\n')
+      await remote.write('Home.md', '# Home\n\nfirst\nand more\n')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(await onDisk('Home.md')).toBe('# Home\n\nfirst\nand more\n')
+    expect(await conflictCopies()).toEqual([])
+  })
+
+  it('still keeps a copy when the save whose answer was lost was overtaken by another device', async () => {
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let puts = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT' && ++puts === 1) throw new TypeError('the answer was lost')
+      return response
+    }
+    try {
+      await expect(remote.write('Home.md', '# Home\n\nfirst\n')).rejects.toThrow(/could not reach/i)
+      expect((await saveElsewhere('Home.md', '# Home\n\nthe other computer\n')).status).toBe(200)
+      await expect(remote.write('Home.md', '# Home\n\nfirst\nand more\n')).rejects.toBeInstanceOf(RemoteConflict)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(await onDisk('Home.md')).toBe('# Home\n\nthe other computer\n')
+    const texts = await Promise.all((await conflictCopies()).map((name) => onDisk(name)))
+    expect(texts).toEqual(['# Home\n\nfirst\nand more\n'])
+  })
+
+  it('keeps the hash of the newer read when two reads of one note come back out of order', async () => {
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let reads = 0
+    let releaseFirst: () => void = () => {}
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if ((init?.method ?? 'GET') === 'GET' && String(input).includes('/api/file?') && ++reads === 1) await firstHeld
+      return response
+    }
+    try {
+      expect((await saveElsewhere('Home.md', '# Home\n\nv1\n')).status).toBe(200)
+      const first = remote.read('Home.md')
+      while (reads < 1) await new Promise((resolve) => setTimeout(resolve, 5))
+      expect((await saveElsewhere('Home.md', '# Home\n\nv1\nv2\n')).status).toBe(200)
+      expect(await remote.read('Home.md')).toBe('# Home\n\nv1\nv2\n')
+      releaseFirst()
+      expect(await first).toBe('# Home\n\nv1\n')
+    } finally {
+      releaseFirst()
+      globalThis.fetch = realFetch
+    }
+    // Saved on the version this device read last.
+    await remote.write('Home.md', '# Home\n\nv1\nv2\nmine\n')
+    expect(await onDisk('Home.md')).toBe('# Home\n\nv1\nv2\nmine\n')
+    expect(await conflictCopies()).toEqual([])
+  })
+
+  it('does not conflict with its own earlier save of the same note that is still on its way back', async () => {
+    // A slow link: the autosave goes out, the reader types on, and the next
+    // autosave fires before the first one's answer is back. Both carried the
+    // hash from before the first, so the server — already holding the first —
+    // refused the second, and this device made a conflict copy of its own
+    // text and told the reader another device had changed the note.
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let puts = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT' && ++puts === 1) await new Promise((resolve) => setTimeout(resolve, 300))
+      return response
+    }
+    try {
+      const first = remote.write('Home.md', '# Home\n\nA1\n')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const second = remote.write('Home.md', '# Home\n\nA1\nA2\n')
+      await Promise.all([first, second])
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(await onDisk('Home.md')).toBe('# Home\n\nA1\nA2\n')
+    expect(await conflictCopies()).toEqual([])
   })
 })
 

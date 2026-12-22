@@ -24,7 +24,7 @@
  */
 import { useEffect, useRef } from 'react'
 import type { Extension } from '@codemirror/state'
-import { EditorState } from '@codemirror/state'
+import { EditorState, Transaction } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
 import { resolveLinkTarget } from '../core/graph/index'
@@ -95,6 +95,22 @@ function restore(view: EditorView, path: NotePath): void {
 /** How long the revealed line stays lit. Long enough to find, short enough not to nag. */
 const FLASH_MS = 1200
 
+const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff
+const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
+
+/** The one change that turns `from` into `to`: everything between their common start and end. */
+function changedStretch(from: string, to: string): { from: number; to: number; insert: string } {
+  const most = Math.min(from.length, to.length)
+  let start = 0
+  while (start < most && from.charCodeAt(start) === to.charCodeAt(start)) start += 1
+  // Never between the two halves of an emoji or any other surrogate pair.
+  if (start > 0 && isHighSurrogate(from.charCodeAt(start - 1))) start -= 1
+  let end = 0
+  while (end < most - start && from.charCodeAt(from.length - 1 - end) === to.charCodeAt(to.length - 1 - end)) end += 1
+  if (end > 0 && isLowSurrogate(from.charCodeAt(from.length - end))) end -= 1
+  return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) }
+}
+
 /**
  * Run `fn` on the next frame, or on a short timer where the browser has no
  * `requestAnimationFrame`. Returns the canceller for whichever was used.
@@ -140,6 +156,9 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
   pathRef.current = path
   /** Cancels the queued `editor-scroll` emit, so one is sent per frame at most. */
   const scrollFrameRef = useRef<(() => void) | null>(null)
+  /** The last rename and copy move this editor has looked at (see the document swap). */
+  const seenRename = useRef(useAppStore.getState().renamed?.seq ?? 0)
+  const seenRetarget = useRef(useAppStore.getState().retargeted?.seq ?? 0)
   /** Clears the reveal flash. Reset by a second reveal, cancelled on unmount. */
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -231,6 +250,30 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     const view = viewRef.current
     const extensions = extensionsRef.current
     if (!view || !extensions || loadedRef.current === path) return
+
+    // The same document under another name — renamed, here or on another
+    // device, or the reader's own text moved to a conflict copy — goes on in
+    // the same editor state. A fresh one put the caret at the top, where the
+    // next keystrokes landed, and dropped everything that could be undone.
+    // Each move is followed once, by the swap that comes right after it.
+    const { renamed, retargeted, notes } = useAppStore.getState()
+    const moved = (move: { from: NotePath; to: NotePath; seq: number } | null, seen: { current: number }): boolean => {
+      const fresh = move !== null && move.seq > seen.current
+      if (move) seen.current = move.seq
+      return fresh && move.from === loadedRef.current && move.to === path
+    }
+    const followsRename = moved(renamed, seenRename)
+    const followsCopy = moved(retargeted, seenRetarget)
+    if (followsRename || followsCopy) {
+      loadedRef.current = path
+      const shown = view.state.doc.toString()
+      const content = notes.get(path)?.content
+      if (content !== undefined && content !== shown) {
+        view.dispatch({ changes: changedStretch(shown, content), annotations: Transaction.addToHistory.of(false) })
+      }
+      return
+    }
+
     remember(view, loadedRef.current)
     loadedRef.current = path
 
@@ -264,16 +307,29 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
         if (!view) return
         const content = state.notes.get(loadedRef.current)?.content
         if (content === undefined) return
+        // The pane's tab has just moved off this note (a conflict moved the
+        // reader to a copy of their text): what the note now holds is not
+        // for this editor, which follows the tab in the swap above.
+        const pane = state.panes.find((candidate) => candidate.id === paneId)
+        const tab = pane?.tabs.find((candidate) => candidate.id === pane.activeTabId)
+        if (tab?.kind === 'note' && tab.path !== null && tab.path !== loadedRef.current) return
         const shown = view.state.doc.toString()
         // Our own keystrokes arrive here first, already in agreement.
         if (content === shown) return
-        const head = Math.min(view.state.selection.main.head, content.length)
+        // Only the stretch that differs is replaced, so the caret and the
+        // selection keep to the same words when lines arrive above them,
+        // rather than staying at the same offset in shifted text. And none of
+        // it goes into the undo history: undo is for what the reader did.
+        // Recorded, undo after another device's paragraph arrived took that
+        // paragraph back out, and the autosave then wrote the older text over
+        // it — passing the version check, since this device had read the
+        // newer one.
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: content },
-          selection: { anchor: head },
+          changes: changedStretch(shown, content),
+          annotations: Transaction.addToHistory.of(false),
         })
       }),
-    [],
+    [paneId],
   )
 
   /* ---- reveal a line asked for by search / backlinks / the outline ----- */
