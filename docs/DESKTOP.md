@@ -165,6 +165,10 @@ SpaceLink remembers the connection, so this is needed once per PC. From then on
 each PC opens straight into the shared notes, and a change made on one appears
 on the others within moments.
 
+A PC set to **This PC uses another PC's notes** does not share its own folder:
+choosing that role turns **Share with other PCs** off. To share from it again,
+switch back to **This PC keeps the notes** and turn sharing on.
+
 Carry the address and the token from PC to PC however suits you — a password
 manager, or typed in from the sharing PC's screen. Treat the token like a
 password: anyone who has it, and can reach the sharing PC, can read and change
