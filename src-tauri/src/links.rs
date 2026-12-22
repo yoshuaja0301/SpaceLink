@@ -83,7 +83,8 @@ pub fn download_destination(downloads: &Path, proposed: &Path) -> PathBuf {
 }
 
 /// A file name that is safe on every system: no path separators or characters
-/// Windows refuses, no leading dots, not empty.
+/// Windows refuses, no leading dots, not empty, and not a Windows device name
+/// (`NUL.md` would write to the device, not to a file).
 fn sanitize_file_name(name: &str) -> String {
     let cleaned: String =
         name.chars()
@@ -96,7 +97,28 @@ fn sanitize_file_name(name: &str) -> String {
             })
             .collect();
     let trimmed = cleaned.trim().trim_start_matches('.').trim_end_matches(['.', ' ']);
-    if trimmed.is_empty() { "download".to_string() } else { trimmed.to_string() }
+    if trimmed.is_empty() {
+        "download".to_string()
+    } else if is_windows_device(trimmed) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Whether Windows opens `name` as a device: CON, PRN, AUX, NUL, CONIN$,
+/// CONOUT$, COM1-9 and LPT1-9 (and ¹²³), in any case, with any extension and
+/// with spaces before the dot. The server's own rule (`windows_refuses` in
+/// the spacelink-server crate), for names already cleaned of the rest.
+fn is_windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    let chars: Vec<char> = stem.chars().collect();
+    chars.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && matches!(chars[3], '1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')
 }
 
 #[cfg(test)]
@@ -197,5 +219,20 @@ mod tests {
         assert_eq!(download_destination(downloads, Path::new("/x/.hidden")), downloads.join("hidden"));
         assert_eq!(download_destination(downloads, Path::new("a:b*c?.md")), downloads.join("a_b_c_.md"));
         assert_eq!(download_destination(downloads, Path::new("notes.zip. ")), downloads.join("notes.zip"));
+        // Windows device names, which would write to a device.
+        for (device, safe) in [
+            ("aux", "_aux"),
+            ("NUL.md", "_NUL.md"),
+            ("com1.png", "_com1.png"),
+            ("Lpt9.tar.gz", "_Lpt9.tar.gz"),
+            ("con .txt", "_con .txt"),
+            ("CONOUT$", "_CONOUT$"),
+            ("COM\u{00B9}.md", "_COM\u{00B9}.md"),
+        ] {
+            assert_eq!(download_destination(downloads, Path::new(device)), downloads.join(safe), "{device}");
+        }
+        for name in ["CONSOLE.md", "COM10.md", "COM0", "nullable.md", "Con tact.md", "auxiliary"] {
+            assert_eq!(download_destination(downloads, Path::new(name)), downloads.join(name), "{name}");
+        }
     }
 }
