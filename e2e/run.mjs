@@ -76,7 +76,10 @@ if (changed > built) {
   process.exit(1)
 }
 
-const server = spawn('npx', ['vite', 'preview', '--port', String(PORT), '--strictPort'], {
+// Run directly rather than through `npx`, which is killed below without passing
+// that on: every run then left its preview server behind, holding the port.
+const vite = join(here, '..', 'node_modules', 'vite', 'bin', 'vite.js')
+const server = spawn(process.execPath, [vite, 'preview', '--port', String(PORT), '--strictPort'], {
   cwd: join(here, '..'),
   stdio: 'ignore',
   detached: false,
