@@ -699,10 +699,9 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
         const adapter = await pc.connect().catch(() => null)
         if (!adapter) return
         say(who, 'connects again')
-        const before = state().adapter
         const unsaved = new Map<string, string>()
         const stop = pc.store.subscribe((now, then) => {
-          if (then.adapter === before && now.adapter !== before) {
+          if (now.adapter !== then.adapter) {
             for (const path of then.dirty) unsaved.set(path, then.notes.get(path)?.content ?? '')
           }
           if (now.dialog && now.dialog !== then.dialog) {
