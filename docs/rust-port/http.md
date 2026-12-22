@@ -440,7 +440,11 @@ Record details (text decoding, escaping) are in vault.md §4.
    - `"abc"` gives `abc`; `*` and `"*"` give `*`; `""` gives the empty string; `W/"abc"` gives
      `W/"abc` (never matches).
    - An absent header means an unconditional write.
-3. **`store.write(path, body, expected)`** (VS:566-628; full matrix in vault.md §6), serialised
+3. **Stopping:** once the server has begun to stop (cli.md §10.1, `RunningServer::shutdown`),
+   `503` ‹The server is stopping. The change was not made; try again in a moment.›, nothing written. A save whose body was still arriving when the stop began
+   used to land and be answered 200; when the stop is the desktop app's restart onto another
+   folder, it landed in the folder just left, and the device then dropped the note.
+   **`store.write(path, body, expected)`** (VS:566-628; full matrix in vault.md §6), serialised
    per file:
    - a folder at the target: `400` ‹"${rel}" is a folder, not a file.›;
    - **(f67b534)** the file exists and already holds exactly these bytes: no write and no
@@ -463,7 +467,8 @@ Record details (text decoding, escaping) are in vault.md §4.
 ### 6.10 `DELETE /api/file?path=…` (IX:933-940). Auth.
 
 1. `If-Match` is read exactly as for PUT (§6.9 step 2) **(f67b534)**. No body is read.
-2. `store.remove(path, expected)` (VS:662-679; vault.md §8):
+2. Stopping: `503`, as for PUT (§6.9 step 3), nothing removed.
+   `store.remove(path, expected)` (VS:662-679; vault.md §8):
    - missing: `404` ‹"${rel}" is not in the vault.›;
    - not a regular file: `400` ‹"${rel}" is a folder, not a file.›;
    - `expected` present and not `*`, and the current hash differs: `409` ‹The file changed since
@@ -484,7 +489,8 @@ attachments (remoteVault.ts:959).
    object with a from and a to.› (IX:952-954).
 3. `from = String(body.from ?? '')`, `to = String(body.to ?? '')` (JS coercion, README).
    Missing fields give `""`, and the store then answers 400 ‹A path is required.›.
-4. `store.rename(from, to)` (VS:687-713; vault.md §9): both resolved on disk; source missing:
+4. Stopping: `503`, as for PUT (§6.9 step 3), nothing moved.
+   `store.rename(from, to)` (VS:687-713; vault.md §9): both resolved on disk; source missing:
    404 ‹"${source rel}" is not in the vault.›; source not a file: 400 ‹"${source rel}" is a
    folder, not a file.›; anything at the target (including `from === to`): `409`
    ‹"${target rel}" already exists.› with `currentHash: ""`; parent clash or disk refusal: 400.

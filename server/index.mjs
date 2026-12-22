@@ -23,7 +23,8 @@
 import { EventEmitter } from 'node:events'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
-import { rmSync, statSync, watch as watchDirectory } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, readFileSync, rmSync, statSync, watch as watchDirectory } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { networkInterfaces } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
@@ -42,7 +43,16 @@ import {
   verifyLogin,
 } from './accounts.mjs'
 import { ACCOUNTS_FILE, HELP, loadOrCreateToken, MIN_TOKEN_LENGTH, parseArgs, tightenMode, tokensMatch } from './config.mjs'
-import { TEMP_PREFIX, VaultConflictError, VaultNotFoundError, VaultPathError, VaultStore, hashOf, isSkippedDirectory } from './vaultStore.mjs'
+import {
+  TEMP_PREFIX,
+  VaultConflictError,
+  VaultNotFoundError,
+  VaultPathError,
+  VaultStore,
+  VaultUnreachableError,
+  hashOf,
+  isSkippedDirectory,
+} from './vaultStore.mjs'
 
 /**
  * Where the running server records its live address for local tools to find.
@@ -68,6 +78,19 @@ const DIST = resolve(HERE, '..', 'dist')
 
 /** Bodies larger than this are refused outright rather than buffered. */
 const MAX_BODY_BYTES = 32 * 1024 * 1024
+const STOPPING_MESSAGE = 'The server is stopping. The change was not made; try again in a moment.'
+
+/**
+ * The SHA-256 of a file's bytes, read a piece at a time so that a file of any
+ * size is never held in memory whole.
+ * @param {string} absolute
+ * @returns {Promise<string>}
+ */
+async function hashFileOnDisk(absolute) {
+  const hasher = createHash('sha256')
+  for await (const chunk of createReadStream(absolute, { highWaterMark: 1024 * 1024 })) hasher.update(chunk)
+  return hasher.digest('hex')
+}
 /** An email and a password, and nothing like a file. Unauthenticated, so small. */
 const LOGIN_BODY_BYTES = 4 * 1024
 
@@ -113,6 +136,27 @@ const SSE_PING = 'event: ping\ndata: {}\n\n'
  * announced a change again.
  */
 const WATCH_RETRY_MS = 5000
+
+/**
+ * How many watcher reports arriving at once mean some may have been lost.
+ *
+ * Linux keeps at most `max_queued_events` (16384 by default) unread reports
+ * per watch, and drops the rest without a word. libuv throws away the one
+ * notice that says so, so `fs.watch` never tells. What can be seen is the
+ * flood itself: the queue is read until it is empty, in one go, so a queue
+ * that overflowed arrives as one batch of reports as long as the queue. Half
+ * of that is taken to mean "may have overflowed": a git checkout or a backup
+ * unzipped into the vault, after which the devices are told to catch up.
+ */
+const MISSED_REPORTS_AT = (() => {
+  try {
+    const queued = Number(readFileSync('/proc/sys/fs/inotify/max_queued_events', 'utf8'))
+    if (Number.isInteger(queued) && queued > 1) return Math.floor(queued / 2)
+  } catch {
+    // Not Linux, or not readable: the usual default.
+  }
+  return 8192
+})()
 
 /** @type {Record<string, string>} */
 const CONTENT_TYPES = {
@@ -336,9 +380,14 @@ function createVault(root) {
    * noted while the watcher may still be reading the first. Keeping only the
    * latest, the watcher then found the first version on disk, took it for
    * nobody's, and announced it, stale, to every device.
-   * @type {Map<string, { hash: string, at: number }[]>}
+   *
+   * `seq` orders the notes across every path, so the watcher can tell which
+   * were made before it began to read a file and which since (`noteSeen`).
+   * @type {Map<string, { hash: string, at: number, seq: number }[]>}
    */
   const recentWrites = new Map()
+  /** The `seq` of the latest note. */
+  let lastNote = 0
   /**
    * When each path was last announced as gone, for the same few seconds.
    *
@@ -387,12 +436,39 @@ function createVault(root) {
    */
   function noteOwnWrite(path, hash) {
     const now = Date.now()
-    recentWrites.set(path, [...(recentWrites.get(path) ?? []), { hash, at: now }])
+    recentWrites.set(path, [...(recentWrites.get(path) ?? []), { hash, at: now, seq: ++lastNote }])
+    forgetExpired(now)
+    if (hash !== '') recentRemoves.delete(path)
+  }
+
+  /** @param {number} now */
+  function forgetExpired(now) {
     for (const [key, writes] of recentWrites) {
       const current = writes.filter((write) => now - write.at <= ECHO_WINDOW_MS)
       if (current.length === 0) recentWrites.delete(key)
       else if (current.length !== writes.length) recentWrites.set(key, current)
     }
+  }
+
+  /**
+   * The watcher found `hash` at `path` — or nothing, for `''` — and it was
+   * nobody's echo. What was noted for the path before the watcher began to
+   * read it (`mark`) is behind what the file holds now, so it is forgotten:
+   * kept, an editor's undo back to the text an API save wrote a moment ago,
+   * or a second delete of a note the API deleted and the host put back, was
+   * taken for that save's echo and never announced. Notes made since the read
+   * began are saves still on their way, and stay.
+   * @param {string} path
+   * @param {string} hash
+   * @param {number} mark `lastNote` when the watcher began to read
+   */
+  function noteSeen(path, hash, mark) {
+    const now = Date.now()
+    const later = (recentWrites.get(path) ?? []).filter((write) => write.seq > mark)
+    const seen = hash === '' ? [] : [{ hash, at: now, seq: mark }]
+    if (seen.length + later.length === 0) recentWrites.delete(path)
+    else recentWrites.set(path, [...seen, ...later])
+    forgetExpired(now)
     if (hash !== '') recentRemoves.delete(path)
   }
 
@@ -442,6 +518,8 @@ function createVault(root) {
     // write moves into place must never be announced as a note.
     const leaf = relativePath.split('/').pop() ?? ''
     if (leaf.startsWith('.') || leaf.startsWith(TEMP_PREFIX)) return
+    // Whatever is noted from here on may be a save the read below misses.
+    const mark = lastNote
     let entry
     try {
       entry = await store.resolveOnDisk(relativePath)
@@ -450,19 +528,27 @@ function createVault(root) {
     }
     const info = await stat(entry.absolute).catch(() => null)
     if (info && !info.isFile()) return // a folder appearing is not a note going away
-    const body = info ? await readFile(entry.absolute).catch(() => null) : null
-    if (body === null) {
+    // Hashed as it is read, never held whole: a video copied into the vault
+    // used to be read into memory on every report of it, and one over 2 GiB,
+    // which `readFile` refuses, was announced to every device as gone.
+    let hash = info ? await hashFileOnDisk(entry.absolute).catch(() => null) : null
+    if (hash === null && info && !/\.md$/i.test(entry.relative)) {
+      // An attachment that is there but cannot be read just now — locked by
+      // the program still copying it in, or not ours to read — is listed all
+      // the same, by size and mtime. So it is announced, not taken for gone.
+      hash = hashOf(`${info.size}:${Math.round(info.mtimeMs)}`)
+    }
+    if (hash === null) {
       if (isOwnEcho(entry.relative, '')) return
       if (alreadyAnnouncedGone(entry.relative)) return
       // The file is gone, and with it what was last written there: a file
       // that comes back with the same bytes is news, not an echo of that write.
-      recentWrites.delete(entry.relative)
+      noteSeen(entry.relative, '', mark)
       broadcast({ type: 'remove', path: entry.relative })
       return
     }
-    const hash = hashOf(body)
     if (isOwnEcho(entry.relative, hash)) return
-    noteOwnWrite(entry.relative, hash)
+    noteSeen(entry.relative, hash, mark)
     broadcast({ type: 'upsert', path: entry.relative, hash })
   }
 
@@ -517,11 +603,51 @@ function createVault(root) {
     // One at a time, in order: two events for the same file processed
     // together would race over `isOwnEcho`.
     let queue = Promise.resolve()
+    // Paths whose turn has not come yet. A second report of one adds nothing:
+    // the one waiting reads the file when its turn comes, and so sees this
+    // change too. Without it, a big file copied in reported every chunk, each
+    // report hashed the whole file again, and a note edited meanwhile waited
+    // behind all of them — seconds, past the echo window.
+    /** @type {Set<string>} */
+    const waiting = new Set()
+    // Reports seen in this turn of the event loop, and whether a flood of them
+    // has been reported yet (`MISSED_REPORTS_AT`).
+    let atOnce = 0
+    let saidMissed = false
     watcher.on('change', (_eventType, filename) => {
-      queue = queue.then(() => announceChange(filename)).catch((error) => {
+      atOnce += 1
+      if (atOnce === 1) setImmediate(() => (atOnce = 0))
+      if (atOnce === MISSED_REPORTS_AT) missedSome()
+      const key = filename ? String(filename) : null
+      if (key !== null) {
+        if (waiting.has(key)) return
+        waiting.add(key)
+      }
+      queue = queue.then(() => {
+        if (key !== null) waiting.delete(key)
+        return announceChange(filename)
+      }).catch((error) => {
         process.stderr.write(`SpaceLink: could not announce a change (${error?.message ?? error}).\n`)
       })
     })
+
+    /**
+     * Some changes may never have been reported. Every change stream of this
+     * folder is ended: each device reconnects and catches up from a listing,
+     * which holds whatever was missed. Left open, the streams stayed quiet
+     * about thousands of new, changed and deleted notes until each device
+     * happened to reconnect.
+     */
+    function missedSome() {
+      if (!saidMissed) {
+        saidMissed = true
+        process.stderr.write(`SpaceLink: may have missed some changes under ${root} (too many at once); devices were told to catch up.\n`)
+      }
+      for (const stream of listeners) {
+        listeners.delete(stream)
+        if (!stream.writableEnded && !stream.destroyed) stream.end()
+      }
+    }
 
     /** @type {ReturnType<typeof setTimeout> | null} */
     let retry = null
@@ -621,6 +747,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   // the macOS app, and every device paired before accounts existed — and it is
   // what an account gets when none was chosen for it.
   const primary = createVault(vault)
+  /** Set by `beginStopping`: changes to the vault are refused from then on. */
+  let stopping = false
 
   /**
    * One context per *folder*, not per account, keyed by its resolved path.
@@ -880,6 +1008,21 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   }
 
   /**
+   * A change to the vault is refused once the server has begun to stop.
+   *
+   * Stopping waits a while for requests already under way, and a save whose
+   * body was still arriving went on to land and be answered 200. When the
+   * stop is a restart onto another folder (the desktop app's folder setting)
+   * that save landed in the folder the vault had just left: the device took
+   * it as saved, then found it missing from the new folder's listing and
+   * dropped it. A 503 leaves it unsaved, and the device saves it again once
+   * the server is back.
+   */
+  function refuseWhileStopping() {
+    if (stopping) throw new VaultUnreachableError(STOPPING_MESSAGE)
+  }
+
+  /**
    * @param {import('node:http').IncomingMessage} request
    * @param {import('node:http').ServerResponse} response
    * @param {URL} url
@@ -980,6 +1123,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announced the same write again, anonymously.
       if (request.method === 'PUT') {
         const body = await readBody(request)
+        refuseWhileStopping()
         const written = await context.store.write(path, body, ifMatchOf(request))
         // A save that changed nothing is not news: every other device would
         // read the note again to find exactly what it already has.
@@ -991,6 +1135,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       if (request.method === 'DELETE') {
         // Conditional exactly as a save is. No header still deletes whatever is
         // there, which is what every client written before this expects.
+        refuseWhileStopping()
         const removed = await context.store.remove(path, ifMatchOf(request))
         context.broadcast({ type: 'remove', path: removed.path, origin: client })
         sendJson(response, 200, { path: removed.path, removed: true })
@@ -1015,6 +1160,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announce them as an anonymous delete and write — which the renaming
       // device, whose note is still marked unsaved, takes for somebody else's
       // edit.
+      refuseWhileStopping()
       const renamed = await context.store.rename(String(body.from ?? ''), String(body.to ?? ''))
       context.broadcast({ type: 'rename', from: renamed.from, to: renamed.to, origin: client })
       sendJson(response, 200, { from: renamed.from, to: renamed.to, renamed: true })
@@ -1234,6 +1380,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     return watcher
   }
 
+  /** From now on every change to the vault is refused (`refuseWhileStopping`). */
+  function beginStopping() {
+    stopping = true
+  }
+
   /**
    * End every open change stream, in every vault, so the server can stop.
    *
@@ -1257,7 +1408,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     return Promise.all(ended).then(() => undefined)
   }
 
-  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams }
+  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams, beginStopping }
 }
 
 /**
@@ -1975,6 +2126,7 @@ async function main() {
         // Already gone, or never ours to remove.
       }
     }
+    server.beginStopping()
     listener.close(() => process.exit(0))
     // Open change streams are ended first; once they are, their connections
     // are idle and can be closed, and nothing is left for `close` to wait on.

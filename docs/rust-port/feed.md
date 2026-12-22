@@ -31,7 +31,7 @@ watch is taken again when the vault's folder is replaced.
 `{root, store, listeners, broadcast, noteOwnWrite, isOwnEcho, announceChange, startWatching}`:
 - `store`: a `VaultStore` for `root` (vault.md);
 - `listeners`: the open SSE responses, in insertion order;
-- `recentWrites: Map<rel, {hash, at}[]>` and `recentRemoves: Map<rel, at>` (§4);
+- `recentWrites: Map<rel, {hash, at, seq}[]>`, `lastNote` and `recentRemoves: Map<rel, at>` (§4);
 - `store.beforeChange = noteOwnWrite` (IX:381) **(f67b534)**.
 
 ### 2.2 Registry (`byFolder`, IX:600, 657-668)
@@ -72,7 +72,15 @@ watch is taken again when the vault's folder is replaced.
   `SpaceLink: stopped watching the vault (${message}).\n` and closes the watcher for good.
 - `change` handler (IX:484-491): queue `announceChange(filename)` on one promise chain, **strictly
   one at a time, in arrival order**. A failure logs
-  `SpaceLink: could not announce a change (${message}).\n` and the chain continues.
+  `SpaceLink: could not announce a change (${message}).\n` and the chain continues. A report of a
+  filename that is already queued and has not started yet is dropped: the queued one reads the
+  file when its turn comes. Without that, every chunk of a big file being copied in was its own
+  turn, each hashing the whole file so far, and a note edited meanwhile waited seconds behind them.
+- Flood: inotify keeps at most `max_queued_events` (16384 by default) unread reports and drops the
+  rest, and libuv discards the notice that says so. A queue is read until empty in one turn of the
+  event loop, so when one turn delivers `floor(max_queued_events / 2)` reports (8192 where the file
+  cannot be read), Node logs the overflow line of §3.7 once and ends the folder's change streams,
+  as the Rust server does on a real overflow.
 - `attach()` (IX:528-546):
   1. `statSync(root)`, then the platform watch (`watchRecursively` or `watchEachFolder`), then
      remember the folder's identity `{dev, ino, born: birthtimeMs}`.
@@ -168,16 +176,22 @@ The platform's recursive watch, relayed as it is. See quirk 5 for what it misses
 1. No filename: nothing.
 2. `rel` = the filename split on `/` or `\` and joined with `/`.
 3. The leaf starts with `.` (the temp prefix included): nothing.
-4. `entry = store.resolveOnDisk(rel)`; any error (hidden, skipped, a link, outside, root missing):
+4. `mark = lastNote` (§4.1), taken before anything is read.
+   `entry = store.resolveOnDisk(rel)`; any error (hidden, skipped, a link, outside, root missing):
    nothing.
 5. `info = stat(entry.absolute)` (an error means absent). A folder: nothing.
-6. `body = readFile` when `info` exists (an error means absent).
+6. When `info` exists, `hash` = the SHA-256 of the file's bytes, read a piece at a time (1 MiB) and
+   never held whole, with no size limit. A read error means absent for a note (`/\.md$/i`, which a
+   listing also leaves out when it cannot read it); an attachment that cannot be read (locked by the
+   program copying it in, not ours to read) gets its listing pseudo-hash `sha256("size:mtime")`
+   (vault.md §3.4) instead and is announced as present. Reading it whole once took the Rust server
+   to the file's size in memory and made Node announce a file over 2 GiB as removed.
 7. **Absent:**
    - `isOwnEcho(entry.relative, "")`: nothing;
    - `alreadyAnnouncedGone(entry.relative)`: nothing **(f67b534)**;
-   - otherwise delete `recentWrites[rel]` and broadcast `{"type":"remove","path":rel}`.
-8. **Present:** `hash = sha256(body)`. `isOwnEcho(rel, hash)`: nothing. Otherwise
-   `noteOwnWrite(rel, hash)` and broadcast `{"type":"upsert","path":rel,"hash":hash}`.
+   - otherwise `noteSeen(rel, "", mark)` and broadcast `{"type":"remove","path":rel}`.
+8. **Present:** `isOwnEcho(rel, hash)`: nothing. Otherwise
+   `noteSeen(rel, hash, mark)` and broadcast `{"type":"upsert","path":rel,"hash":hash}`.
 
 Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`).
 
@@ -195,9 +209,15 @@ Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`)
   step for folders that go: `notify` synthesises neither.
 - `notify` yields absolute paths. Make them relative to both `root` and its canonical form
   (FSEvents reports `/private/var/…` for `/var/…`), and drop anything under neither.
-- Queue overflow (`IN_Q_OVERFLOW`, notify's `Rescan` flag): log once. Clients reconcile on their
-  next listing. Node has no handling.
-- Run `announce_change` strictly in order per context (one task and an mpsc channel).
+- Queue overflow (`IN_Q_OVERFLOW`, notify's `Rescan` flag): log once
+  `SpaceLink: may have missed some changes under ${root} (too many at once); devices were told to catch up.\n`,
+  walk again without announcing (to watch folders made meanwhile), and end every change stream of
+  the folder (§5.6), at every overflow: each device reconnects and catches up from a listing, which
+  holds whatever was dropped. Only logging left every device stale until it happened to reconnect.
+  Node cannot see the overflow (libuv drops the notice), so it ends the streams on the flood
+  itself (§3.2).
+- Run `announce_change` strictly in order per context (one task and an mpsc channel), dropping a
+  path that is already waiting its turn, as Node does (§3.2).
 
 ---
 
@@ -206,13 +226,23 @@ Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`)
 ### 4.1 Data and functions (IX:296-399)
 
 ```
-recentWrites:  Map<rel, [{hash, at}]>      // every hash in the last 4 s, oldest first
+recentWrites:  Map<rel, [{hash, at, seq}]> // every hash in the last 4 s, oldest first
+lastNote:      integer                     // the seq of the latest note, across every path
 recentRemoves: Map<rel, at>
 
-noteOwnWrite(path, hash):                  // IX:355-364
+noteOwnWrite(path, hash):
     now = now_ms()
-    recentWrites[path] = recentWrites[path] (or []) + [{hash, at: now}]
+    lastNote += 1
+    recentWrites[path] = recentWrites[path] (or []) + [{hash, at: now, seq: lastNote}]
     for each (key, writes): keep only entries with now - at <= 4000; drop the key if none are left
+    if hash != "": delete recentRemoves[path]
+
+noteSeen(path, hash, mark):                // the watcher's own finding, not an echo
+    now = now_ms()
+    later = entries of recentWrites[path] with seq > mark   // saves noted since the read began
+    recentWrites[path] = ([{hash, at: now, seq: mark}] if hash != "" else []) + later
+                         (the key dropped if that is empty)
+    prune every path past the window, as noteOwnWrite does
     if hash != "": delete recentRemoves[path]
 
 alreadyAnnouncedGone(path) -> bool:        // IX:370-376
@@ -238,8 +268,8 @@ isOwnEcho(path, hash) -> bool:             // IX:387-399
 | `PUT` with the same content | nothing | nothing |
 | `DELETE` | `noteOwnWrite(rel, "")` **before** the `rm` (VS:674) | `{"type":"remove","path":rel,"origin":client}` |
 | `rename` | `noteOwnWrite(from, "")` then `noteOwnWrite(to, hash)`, **before** the move (VS:700-701); `hash` is `hashFor(source)` (cache when size and mtime match, else read) | `{"type":"rename","from":from,"to":to,"origin":client}`, no hash |
-| watcher upsert | `noteOwnWrite(rel, hash)` | `{"type":"upsert","path":rel,"hash":h}` |
-| watcher remove | `recentWrites[rel]` deleted; `recentRemoves[rel]` set | `{"type":"remove","path":rel}` |
+| watcher upsert | `noteSeen(rel, hash, mark)` (§4.1) | `{"type":"upsert","path":rel,"hash":h}` |
+| watcher remove | `noteSeen(rel, "", mark)`; `recentRemoves[rel]` set | `{"type":"remove","path":rel}` |
 | any failed API call | nothing (a note made before a failing rename stays; harmless) | nothing |
 
 - `rel`, `from` and `to` are the store's canonical paths, so API and watcher use the same keys.
@@ -254,12 +284,17 @@ isOwnEcho(path, hash) -> bool:             // IX:387-399
 - Two quick saves of one note (A then B) are both noted; the watcher reading A after B was noted
   still finds A in the list and drops it, then keeps only B onward.
 - A later outside change that repeats an earlier hash is announced, because `isOwnEcho` forgets
-  everything before the matched entry.
+  everything before the matched entry, and `noteSeen` forgets everything noted before the watcher
+  began to read. Without the second, an API save of v1, an outside save of v2 and an outside undo
+  back to v1 within the window left `[v1, v2]`, and the undo was dropped as v1's echo; an API
+  delete, an outside restore and an outside delete again left `["", restored]`, and the second
+  delete was dropped. A save noted while the watcher was reading stays, so its echo is still
+  dropped.
 - An outside delete reported several times (a folder's own watch and its parent's, `sed -i`'s
   scratch file) goes out as one remove. A file written since (by the API or seen by the watcher)
   clears the record, so delete, restore and delete again announces two removes.
 - A file deleted and put back with the same bytes after an API write is announced as `remove`
-  then `upsert`: the remove deletes `recentWrites[rel]`.
+  then `upsert`: the remove forgets `recentWrites[rel]` (`noteSeen(rel, "", mark)`).
 - A rename gives no origin-less upsert for `to` and no remove for `from`.
 - The window is 4 s. A notification delayed longer (FSEvents latency, a loaded machine, a network
   filesystem) leaks through as an origin-less event. Keep 4000 ms.
@@ -318,7 +353,8 @@ No compression and no timeout on this response.
 
 - Paths: `/`-separated, relative, canonical, never with a hidden or skipped segment.
 - `hash` is the SHA-256 of the file's bytes, attachments included, so it never equals an
-  attachment's listing pseudo-hash (vault.md §3.4). The client ignores `hash` in events.
+  attachment's listing pseudo-hash (vault.md §3.4), except for an attachment the watcher could not
+  read (§3.5 step 6), which carries that pseudo-hash. The client ignores `hash` in events.
 - Escaping follows `JSON.stringify`; a newline in a name stays inside one `data:` line.
 
 ### 5.4 Lifecycle (IX:966-1029, 326-348)

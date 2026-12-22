@@ -154,6 +154,38 @@ mod tests {
         first.shutdown().await;
     }
 
+    /// `Host::restart` onto another folder: shutdown, then a new server on the
+    /// same port. A save still arriving on the old server's connection must not
+    /// land in the folder just left with a 200, or the device drops the note at
+    /// its next catch-up against the new folder.
+    #[tokio::test]
+    async fn a_save_still_arriving_when_the_server_restarts_onto_another_folder_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let base = tempfile::tempdir().unwrap();
+        let (old, new) = (base.path().join("old-folder"), base.path().join("new-folder"));
+        let token = config(&old, 0).token;
+        let first = start(config(&old, 0)).await.unwrap();
+        let port = first.local_addr().port();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let body = "text typed on PC 2";
+        let head = format!(
+            "PUT /api/file?path=Typed.md HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body.as_bytes()[..5]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        first.shutdown().await;
+        let second = start(config(&new, port)).await.unwrap();
+        stream.write_all(&body.as_bytes()[5..]).await.unwrap();
+        let mut answer = vec![0u8; 4096];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut answer)).await.unwrap().unwrap();
+        let answer = String::from_utf8_lossy(&answer[..read]).to_string();
+        assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+        assert!(!old.join("Typed.md").exists(), "the save landed in the folder the vault had just left");
+        second.shutdown().await;
+    }
+
     #[test]
     fn other_start_errors_are_not_a_taken_port() {
         assert!(!StartError::new("could not read the TLS key").is_addr_in_use());

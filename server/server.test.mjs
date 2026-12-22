@@ -855,6 +855,48 @@ describe('being launched by another program', () => {
     }
   }, 30_000)
 
+  it('refuses a save whose body is still arriving when it is told to stop, rather than land it and say 200', async () => {
+    // The desktop app restarts its server onto another folder when the folder
+    // setting changes. A save from another PC still uploading at that moment
+    // used to land in the folder just left, answered 200: the PC took it as
+    // saved, then found the note missing from the new folder and dropped it.
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-late-save-'))
+    /** @type {import('node:child_process').ChildProcess | undefined} */
+    let child
+    /** @type {import('node:net').Socket | undefined} */
+    let socket
+    try {
+      const launched = await launch(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN])
+      child = launched.child
+      const body = 'text typed on PC 2\n'
+      socket = connect(launched.ready.port, '127.0.0.1')
+      await new Promise((resolvePromise, rejectPromise) => socket?.once('connect', resolvePromise).once('error', rejectPromise))
+      let answer = ''
+      socket.on('data', (chunk) => {
+        answer += String(chunk)
+      })
+      const closed = new Promise((resolvePromise) => socket?.once('close', resolvePromise))
+      socket.write(
+        `PUT /api/file?path=Typed.md HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${TOKEN}\r\n` +
+          `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body.slice(0, 5)}`,
+      )
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 300))
+      child.kill('SIGTERM')
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 300))
+      socket.write(body.slice(5))
+      await Promise.race([closed, new Promise((resolvePromise) => setTimeout(resolvePromise, 5_000))])
+
+      expect(answer.split('\r\n')[0], answer).toBe('HTTP/1.1 503 Service Unavailable')
+      expect(answer).toContain('The server is stopping.')
+      expect(existsSync(join(folder, 'Typed.md')), 'the refused save was written all the same').toBe(false)
+      expect(await exitOf(child)).toBe(0)
+    } finally {
+      socket?.destroy()
+      child?.kill('SIGKILL')
+      await rm(folder, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   it('keeps the token off stdout unless it was asked for', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-quiet-'))
     const child = spawnServer(['--vault', folder, '--port', '0', '--token', TOKEN])
@@ -2217,6 +2259,64 @@ describe('what the watcher tells the other devices', { timeout: 20_000 }, () => 
     expect(back, `events after the file came back: ${JSON.stringify(captured)}`).toBe(true)
   })
 
+  /**
+   * Put `body` at `name` the way an atomic-save editor does: a scratch file
+   * beside it, renamed over it. Told to the watcher by hand as well, for the
+   * reason the test above gives.
+   * @param {string} name
+   * @param {string} body
+   */
+  async function saveFromOutside(name, body) {
+    const scratch = join(vault, `.outside-${process.pid}.tmp`)
+    await writeFile(scratch, body)
+    await rename(scratch, join(vault, name))
+    watcher?.emit('change', 'rename', name)
+  }
+
+  it('announces an outside undo back to the text an API save wrote a moment ago', async () => {
+    const first = '# Home\n\nv1\n'
+    const second = '# Home\n\nv2\n'
+    await call('/api/file?path=Home.md', { method: 'PUT', headers: { 'x-spacelink-client': 'device-a' }, body: first })
+    await sleep(600) // the watcher's echo of that write goes by, suppressed as it should be
+    captured.length = 0
+
+    // An editor on the sharing PC saves, and every device is told.
+    await saveFromOutside('Home.md', second)
+    expect(
+      await until(() => captured.some((event) => event.type === 'upsert' && event.path === 'Home.md' && event.hash === hashOf(second))),
+      `events after the outside save: ${JSON.stringify(captured)}`,
+    ).toBe(true)
+    await sleep(600)
+
+    // Then it undoes. The file holds the API's bytes again, but every device
+    // was just told it holds the editor's: this is news, not an echo.
+    await saveFromOutside('Home.md', first)
+    expect(
+      await until(() => captured.some((event) => event.type === 'upsert' && event.path === 'Home.md' && event.hash === hashOf(first)), 3_000),
+      `events after the undo: ${JSON.stringify(captured)}`,
+    ).toBe(true)
+  })
+
+  it('announces a second outside delete of a note an API delete removed and the host put back', async () => {
+    expect((await call('/api/file?path=Home.md', { method: 'DELETE', headers: { 'x-spacelink-client': 'device-a' } })).status).toBe(200)
+    await sleep(600)
+    captured.length = 0
+
+    await saveFromOutside('Home.md', '# Home\n\nrestored from the trash\n')
+    expect(
+      await until(() => captured.some((event) => event.type === 'upsert' && event.path === 'Home.md')),
+      `events after the restore: ${JSON.stringify(captured)}`,
+    ).toBe(true)
+    await sleep(600)
+
+    await unlink(join(vault, 'Home.md'))
+    watcher?.emit('change', 'rename', 'Home.md')
+    expect(
+      await until(() => captured.some((event) => event.type === 'remove' && event.path === 'Home.md'), 3_000),
+      `events after the second delete: ${JSON.stringify(captured)}`,
+    ).toBe(true)
+  })
+
   it('does not echo an API rename back as an anonymous write of the new name', async () => {
     const response = await call('/api/rename', {
       method: 'POST',
@@ -2253,6 +2353,85 @@ describe('what the watcher tells the other devices', { timeout: 20_000 }, () => 
       expect(captured.filter((event) => event.path === 'Fresh Folder')).toEqual([])
     } finally {
       await rm(join(vault, 'Fresh Folder'), { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a big file copied into the vault on the sharing PC', { timeout: 60_000 }, () => {
+  /** @type {Awaited<ReturnType<typeof openStream>>} */
+  let stream
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  /** @param {() => boolean} condition */
+  async function until(condition, timeoutMs = 8_000) {
+    const started = Date.now()
+    while (!condition() && Date.now() - started < timeoutMs) await sleep(25)
+    return condition()
+  }
+
+  beforeAll(async () => {
+    stream = await openStream(base, TOKEN)
+  })
+  afterAll(async () => {
+    await stream.close()
+  })
+  beforeEach(() => {
+    stream.events.length = 0
+  })
+
+  it('announces an attachment over 2 GiB as there, never as gone', async () => {
+    // Sparse, so it costs no disk: what matters is the size the watcher sees.
+    const scratch = join(vault, '.download.part')
+    await writeFile(scratch, '')
+    const { truncate } = await import('node:fs/promises')
+    await truncate(scratch, 2_300_000_000)
+    await rename(scratch, join(vault, 'lecture.mp4'))
+    try {
+      const heard = await until(() => stream.events.some((event) => event.path === 'lecture.mp4'), 30_000)
+      await sleep(500)
+      const about = stream.events.filter((event) => event.path === 'lecture.mp4')
+      expect(heard, 'nothing was announced about the new attachment').toBe(true)
+      // It is in every listing; telling every device it is gone hid it from
+      // their trees and embeds until each one reloaded.
+      expect(about.filter((event) => event.type === 'remove'), JSON.stringify(about)).toEqual([])
+      expect(about.some((event) => event.type === 'upsert')).toBe(true)
+      const { files } = await (await call('/api/files')).json()
+      expect(files.map((file) => file.path)).toContain('lecture.mp4')
+    } finally {
+      await rm(join(vault, 'lecture.mp4'), { force: true })
+      await rm(scratch, { force: true })
+    }
+  })
+
+  it('still tells the other devices about a note edited while the copy is under way', async () => {
+    const { open } = await import('node:fs/promises')
+    const chunk = Buffer.alloc(4 * 1024 * 1024, 7)
+    const video = await open(join(vault, 'video.mp4'), 'w')
+    let edited = 0
+    /** @type {Promise<number> | null} */
+    let arrival = null
+    try {
+      for (let index = 0; index < 128; index += 1) {
+        await video.write(chunk)
+        await sleep(5)
+        if (index === 20) {
+          await writeFile(join(vault, '.todo.tmp'), 'edited on the host\n')
+          await rename(join(vault, '.todo.tmp'), join(vault, 'todo.md'))
+          edited = Date.now()
+          const announced = () => stream.events.some((event) => event.type === 'upsert' && event.path === 'todo.md')
+          arrival = until(announced, 20_000).then((heard) => (heard ? Date.now() : Number.POSITIVE_INFINITY))
+        }
+      }
+      await video.close()
+      const late = (await arrival) - edited
+      expect(late, 'the note edit was never announced').toBeLessThan(Number.POSITIVE_INFINITY)
+      // Every chunk of the video used to be its own turn, each one hashing the
+      // whole file so far, and the note waited behind all of them: seconds,
+      // past the 4 s echo window, on a 512 MiB copy.
+      expect(late, `announced ${late} ms after the edit`).toBeLessThan(2_500)
+    } finally {
+      await video.close().catch(() => {})
+      await rm(join(vault, 'video.mp4'), { force: true })
+      await rm(join(vault, 'todo.md'), { force: true })
     }
   })
 })
@@ -4562,4 +4741,51 @@ describe.skipIf(process.platform === 'win32')('one folder reached by two account
       await rm(home, { recursive: true, force: true })
     }
   })
+})
+
+/**
+ * Last in the file on purpose: twenty thousand files written and removed leave
+ * the disk busy for a while, and a test after it that leans on timing (the
+ * watch re-armed within a second of its folder being replaced) can miss.
+ */
+describe('a flood of changes on the sharing PC', () => {
+  it('makes the devices catch up when the system drops some of its change reports', async () => {
+    // A git checkout, a backup unzipped into the vault, a sync tool's first
+    // run: more changes at once than the system keeps reports of. The server
+    // is paused meanwhile so the reports surely pile up, as they do on a busy
+    // machine. Every change must still reach the devices — announced, or the
+    // stream ended so the device reconnects and catches up from a listing.
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-flood-'))
+    /** @type {import('node:child_process').ChildProcess | undefined} */
+    let child
+    /** @type {Awaited<ReturnType<typeof openStream>> | undefined} */
+    let stream
+    try {
+      await mkdir(join(folder, 'inbox'))
+      await writeFile(join(folder, 'important.md'), 'before\n')
+      child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], { stdio: ['pipe', 'pipe', 'pipe'] })
+      const launched = await readReady(child)
+      stream = await openStream(`http://127.0.0.1:${launched.ready.port}`, TOKEN)
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 500))
+
+      child.kill('SIGSTOP')
+      try {
+        for (let index = 0; index < 20_000; index += 1) writeFileSync(join(folder, 'inbox', `n${index}.md`), 'x')
+        writeFileSync(join(folder, 'important.md'), 'after\n')
+      } finally {
+        child.kill('SIGCONT')
+      }
+
+      const caughtUp = () => stream?.state.closed || stream?.events.some((event) => event.type === 'upsert' && event.path === 'important.md')
+      const started = Date.now()
+      while (!caughtUp() && Date.now() - started < 30_000) await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
+      expect(caughtUp(), `the stream is open and heard ${stream.events.length} events, none for important.md`).toBe(true)
+    } finally {
+      child?.kill('SIGCONT')
+      await stream?.close()
+      child?.kill('SIGTERM')
+      if (child) await exitOf(child)
+      await rm(folder, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

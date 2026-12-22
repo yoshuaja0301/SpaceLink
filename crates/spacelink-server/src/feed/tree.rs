@@ -238,6 +238,9 @@ pub(super) struct Output {
     /// The watch failed in a way that will not mend (Node's `error`): the owner
     /// says so and stops for good.
     pub failed: Option<String>,
+    /// The system dropped some reports: the owner ends the folder's change
+    /// streams, so every device reconnects and catches up from a listing.
+    pub missed: bool,
 }
 
 /// One watched folder: which folder it is on disk, its watch's tag, and the
@@ -331,10 +334,11 @@ impl<N: Native> Tree<N> {
                 if !self.overflowed {
                     self.overflowed = true;
                     self.say(format!(
-                        "SpaceLink: missed some changes under {} (the system's queue of them overflowed); devices pick them up at their next listing.",
+                        "SpaceLink: may have missed some changes under {} (too many at once); devices were told to catch up.",
                         path_text(&self.root)
                     ));
                 }
+                self.out.missed = true;
                 // A folder made while events were being dropped would never be
                 // watched; walking again finds it. Its files are not announced:
                 // that would announce every file of the vault.
@@ -1055,9 +1059,12 @@ mod tests {
         let out = setup.tree.take_output();
         assert_eq!(out.said.len(), 1);
         assert!(out.changes.is_empty());
+        assert!(out.missed, "the devices were not told to catch up");
         assert_eq!(setup.tree.watched_folders(), vec!["", "Missed"]);
         setup.tree.handle(Report::Overflow);
-        assert!(setup.tree.take_output().said.is_empty());
+        let again = setup.tree.take_output();
+        assert!(again.said.is_empty());
+        assert!(again.missed, "a second overflow must make the devices catch up again");
     }
 
     #[test]

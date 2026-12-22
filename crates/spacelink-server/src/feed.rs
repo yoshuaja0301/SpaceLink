@@ -43,7 +43,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::common::util::{resolve_from_cwd, sha256_hex};
+use crate::common::util::resolve_from_cwd;
 use crate::common::{ChangeEvent, VaultError, WatchMode};
 use crate::vault::{ResolvedPath, VaultStore};
 
@@ -72,9 +72,30 @@ pub struct EchoFilter {
 #[derive(Debug, Default)]
 struct EchoState {
     /// `recentWrites`: every hash noted per path in the last 4 s, oldest first.
-    recent_writes: HashMap<String, Vec<(String, i64)>>,
+    recent_writes: HashMap<String, Vec<Noted>>,
     /// `recentRemoves`: when a path was last announced as gone.
     recent_removes: HashMap<String, i64>,
+    /// `lastNote`: the `seq` of the latest note.
+    last_note: u64,
+}
+
+/// One entry of `recentWrites`.
+#[derive(Debug, Clone, PartialEq)]
+struct Noted {
+    hash: String,
+    at: i64,
+    /// Orders the notes across every path, so the watcher can tell which were
+    /// made before it began to read a file and which since ([`EchoFilter::note_seen`]).
+    seq: u64,
+}
+
+impl EchoState {
+    fn forget_expired(&mut self, now: i64) {
+        self.recent_writes.retain(|_, writes| {
+            writes.retain(|noted| now - noted.at <= ECHO_WINDOW_MS);
+            !writes.is_empty()
+        });
+    }
 }
 
 impl EchoFilter {
@@ -90,11 +111,46 @@ impl EchoFilter {
 
     pub fn note_own_write_at(&self, path: &str, hash: &str, now: i64) {
         let mut state = self.lock();
-        state.recent_writes.entry(path.to_string()).or_default().push((hash.to_string(), now));
-        state.recent_writes.retain(|_, writes| {
-            writes.retain(|(_, at)| now - *at <= ECHO_WINDOW_MS);
-            !writes.is_empty()
-        });
+        state.last_note += 1;
+        let seq = state.last_note;
+        state.recent_writes.entry(path.to_string()).or_default().push(Noted { hash: hash.to_string(), at: now, seq });
+        state.forget_expired(now);
+        if !hash.is_empty() {
+            state.recent_removes.remove(path);
+        }
+    }
+
+    /// `lastNote`: taken by the watcher before it reads a file, and handed back
+    /// to [`Self::note_seen`].
+    pub fn mark(&self) -> u64 {
+        self.lock().last_note
+    }
+
+    /// `noteSeen(path, hash, mark)`: the watcher found `hash` at `path` (or
+    /// nothing, for `""`) and it was nobody's echo. What was noted for the path
+    /// before the watcher began to read it (`mark`) is behind what the file
+    /// holds now, so it is forgotten: kept, an editor's undo back to the text an
+    /// API save wrote a moment ago, or a second delete of a note the API deleted
+    /// and the host put back, was taken for that save's echo and never
+    /// announced. Notes made since the read began are saves still on their way,
+    /// and stay.
+    pub fn note_seen(&self, path: &str, hash: &str, mark: u64) {
+        self.note_seen_at(path, hash, mark, crate::common::util::now_ms())
+    }
+
+    pub fn note_seen_at(&self, path: &str, hash: &str, mark: u64, now: i64) {
+        let mut state = self.lock();
+        let mut writes: Vec<Noted> = Vec::new();
+        if !hash.is_empty() {
+            writes.push(Noted { hash: hash.to_string(), at: now, seq: mark });
+        }
+        if let Some(earlier) = state.recent_writes.remove(path) {
+            writes.extend(earlier.into_iter().filter(|noted| noted.seq > mark));
+        }
+        if !writes.is_empty() {
+            state.recent_writes.insert(path.to_string(), writes);
+        }
+        state.forget_expired(now);
         if !hash.is_empty() {
             state.recent_removes.remove(path);
         }
@@ -108,12 +164,12 @@ impl EchoFilter {
     pub fn is_own_echo_at(&self, path: &str, hash: &str, now: i64) -> bool {
         let mut state = self.lock();
         let Some(writes) = state.recent_writes.get_mut(path) else { return false };
-        let current: Vec<&(String, i64)> = writes.iter().filter(|(_, at)| now - *at <= ECHO_WINDOW_MS).collect();
-        let Some(index) = current.iter().rposition(|(noted, _)| noted == hash) else { return false };
+        let current: Vec<&Noted> = writes.iter().filter(|noted| now - noted.at <= ECHO_WINDOW_MS).collect();
+        let Some(index) = current.iter().rposition(|noted| noted.hash == hash) else { return false };
         // The file holds this write now, so everything noted before it has
         // already been replaced on disk. Forgotten, so that a later change which
         // happens to repeat one of them is announced rather than excused.
-        let kept: Vec<(String, i64)> = current[index..].iter().map(|entry| (*entry).clone()).collect();
+        let kept: Vec<Noted> = current[index..].iter().map(|entry| (*entry).clone()).collect();
         *writes = kept;
         true
     }
@@ -132,13 +188,6 @@ impl EchoFilter {
         }
         state.recent_removes.insert(path.to_string(), now);
         false
-    }
-
-    /// `recentWrites.delete(path)`, done when the watcher announces a remove:
-    /// the file is gone, and with it what was last written there, so a file that
-    /// comes back with the same bytes is news, not an echo of that write.
-    pub fn forget_writes(&self, path: &str) {
-        self.lock().recent_writes.remove(path);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, EchoState> {
@@ -270,13 +319,24 @@ impl VaultContext {
         }
         // Hidden, inside a skipped folder, through a link, outside the root, or
         // the root missing: not ours to announce.
+        // Whatever is noted from here on may be a save the read below misses.
+        let mark = self.echo.mark();
         let Ok(entry) = resolve(relative).await else { return Ok(()) };
         let absolute = entry.absolute;
+        let is_note = crate::vault::is_markdown_name(&entry.relative);
         let found = tokio::task::spawn_blocking(move || match std::fs::metadata(&absolute) {
             Err(_) => Found::Absent,
             Ok(info) if !info.is_file() => Found::NotAFile,
-            Ok(_) => match std::fs::read(&absolute) {
-                Ok(body) => Found::File(sha256_hex(&body)),
+            // Hashed as it is read, never held whole: a video copied into the
+            // vault used to be read into memory on every report of it, and one
+            // larger than memory was announced to every device as gone.
+            Ok(info) => match hash_file(&absolute) {
+                Ok(hash) => Found::File(hash),
+                // An attachment that is there but cannot be read just now
+                // (locked by the program still copying it in, or not ours to
+                // read) is listed all the same, by size and mtime. So it is
+                // announced, not taken for gone.
+                Err(_) if !is_note => Found::File(crate::vault::attachment_listing_hash(&info)),
                 Err(_) => Found::Absent,
             },
         })
@@ -290,14 +350,16 @@ impl VaultContext {
                 if self.echo.is_own_echo(&path, "") || self.echo.already_announced_gone(&path) {
                     return Ok(());
                 }
-                self.echo.forget_writes(&path);
+                // The file is gone, and with it what was last written there: a
+                // file that comes back with the same bytes is news, not an echo.
+                self.echo.note_seen(&path, "", mark);
                 self.broadcast(&ChangeEvent::Remove { path, origin: None });
             }
             Found::File(hash) => {
                 if self.echo.is_own_echo(&path, &hash) {
                     return Ok(());
                 }
-                self.echo.note_own_write(&path, &hash);
+                self.echo.note_seen(&path, &hash, mark);
                 self.broadcast(&ChangeEvent::Upsert { path, hash, origin: None });
             }
         }
@@ -352,22 +414,81 @@ impl VaultContext {
     }
 }
 
+/// The SHA-256 of a file's bytes, read a piece at a time so that a file of any
+/// size is never held in memory whole.
+fn hash_file(absolute: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(absolute)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; 1024 * 1024];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&chunk[..n]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// The announcer of one context: `announce_change` for each path the watch
 /// passes on, strictly one at a time and in arrival order, since two reports
 /// about one file handled together would race over the echo filter (IX:484-491).
+///
+/// A report of a path that is still waiting its turn adds nothing: the one
+/// waiting reads the file when its turn comes, and so sees that change too.
+/// Without this, a big file copied in was reported for every chunk, each report
+/// hashed the whole file again, and a note edited meanwhile waited behind all
+/// of them, for seconds, past the echo window.
 async fn announce_in_order(
     context: Arc<VaultContext>,
     mut changes: mpsc::UnboundedReceiver<String>,
     cancel: CancellationToken,
 ) {
+    let mut waiting = Waiting::default();
     loop {
-        let next = tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            next = changes.recv() => next,
+        while let Ok(path) = changes.try_recv() {
+            waiting.push(path);
+        }
+        let path = match waiting.pop() {
+            Some(path) => path,
+            None => {
+                let next = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => None,
+                    next = changes.recv() => next,
+                };
+                let Some(path) = next else { return };
+                path
+            }
         };
-        let Some(path) = next else { return };
+        if cancel.is_cancelled() {
+            return;
+        }
         context.announce_change(&path).await;
+    }
+}
+
+/// The paths waiting their turn with the announcer, in arrival order, each once.
+#[derive(Default)]
+struct Waiting {
+    order: std::collections::VecDeque<String>,
+    queued: std::collections::HashSet<String>,
+}
+
+impl Waiting {
+    fn push(&mut self, path: String) {
+        if self.queued.insert(path.clone()) {
+            self.order.push_back(path);
+        }
+    }
+
+    fn pop(&mut self) -> Option<String> {
+        let path = self.order.pop_front()?;
+        self.queued.remove(&path);
+        Some(path)
     }
 }
 
@@ -506,6 +627,7 @@ impl Vaults {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::util::sha256_hex;
 
     #[tokio::test]
     async fn a_broadcast_reaches_every_subscriber_and_end_streams_ends_them() {
@@ -609,7 +731,9 @@ mod tests {
         echo.note_own_write_at("new.md", "B", T + ECHO_WINDOW_MS + 1);
         let state = echo.lock();
         assert!(!state.recent_writes.contains_key("old.md"));
-        assert_eq!(state.recent_writes["new.md"], vec![("B".to_string(), T + ECHO_WINDOW_MS + 1)]);
+        let kept: Vec<(String, i64)> =
+            state.recent_writes["new.md"].iter().map(|noted| (noted.hash.clone(), noted.at)).collect();
+        assert_eq!(kept, vec![("B".to_string(), T + ECHO_WINDOW_MS + 1)]);
     }
 
     #[test]
@@ -634,13 +758,37 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_writes_drops_only_that_path() {
+    fn a_remove_seen_by_the_watcher_forgets_only_that_path() {
         let echo = EchoFilter::new();
         echo.note_own_write_at("a.md", "A", T);
         echo.note_own_write_at("b.md", "B", T);
-        echo.forget_writes("a.md");
+        let mark = echo.mark();
+        echo.note_seen_at("a.md", "", mark, T + 1);
         assert!(!echo.is_own_echo_at("a.md", "A", T + 1));
         assert!(echo.is_own_echo_at("b.md", "B", T + 1));
+    }
+
+    #[test]
+    fn what_the_watcher_sees_replaces_what_was_noted_before_it_began_to_read() {
+        let echo = EchoFilter::new();
+        echo.note_own_write_at("a.md", "v1", T);
+        assert!(echo.is_own_echo_at("a.md", "v1", T + 1));
+        let mark = echo.mark();
+        echo.note_seen_at("a.md", "v2", mark, T + 2);
+        assert!(echo.is_own_echo_at("a.md", "v2", T + 3), "the change seen is its own echo next time");
+        assert!(!echo.is_own_echo_at("a.md", "v1", T + 4), "an undo back to v1 was excused as v1's echo");
+    }
+
+    #[test]
+    fn a_save_noted_while_the_watcher_was_reading_stays_noted() {
+        let echo = EchoFilter::new();
+        echo.note_own_write_at("a.md", "v1", T);
+        let mark = echo.mark();
+        // A device's save is noted while the watcher reads an outside change.
+        echo.note_own_write_at("a.md", "v3", T + 1);
+        echo.note_seen_at("a.md", "v2", mark, T + 2);
+        assert!(echo.is_own_echo_at("a.md", "v3", T + 3), "the device's save leaked back as nobody's");
+        assert!(!echo.is_own_echo_at("a.md", "v1", T + 4));
     }
 
     #[test]
@@ -717,6 +865,49 @@ mod tests {
 
     fn remove(path: &str) -> String {
         ChangeEvent::Remove { path: path.into(), origin: None }.to_json()
+    }
+
+    #[test]
+    fn a_path_already_waiting_its_turn_is_not_queued_twice() {
+        let mut waiting = Waiting::default();
+        for path in ["big.mp4", "big.mp4", "todo.md", "big.mp4"] {
+            waiting.push(path.to_string());
+        }
+        assert_eq!(waiting.pop().as_deref(), Some("big.mp4"));
+        // Its turn has come: a report from now on is a change it may not see.
+        waiting.push("big.mp4".to_string());
+        assert_eq!(waiting.pop().as_deref(), Some("todo.md"));
+        assert_eq!(waiting.pop().as_deref(), Some("big.mp4"));
+        assert_eq!(waiting.pop(), None);
+    }
+
+    #[tokio::test]
+    async fn an_outside_undo_back_to_an_api_save_is_announced() {
+        let mut at = Announcing::new();
+        at.context.echo().note_own_write("a.md", &sha256_hex(b"v1"));
+        at.write("a.md", "v1");
+        at.announce("a.md").await;
+        assert!(at.drain().is_empty(), "the API save's echo");
+        at.write("a.md", "v2");
+        at.announce("a.md").await;
+        assert_eq!(at.drain(), vec![upsert("a.md", "v2")]);
+        at.write("a.md", "v1");
+        at.announce("a.md").await;
+        assert_eq!(at.drain(), vec![upsert("a.md", "v1")], "the undo back to v1 was dropped as an echo");
+    }
+
+    #[tokio::test]
+    async fn a_second_outside_delete_after_an_api_delete_is_announced() {
+        let mut at = Announcing::new();
+        at.context.echo().note_own_write("c.md", "");
+        at.announce("c.md").await;
+        assert!(at.drain().is_empty(), "the API delete's echo");
+        at.write("c.md", "restored");
+        at.announce("c.md").await;
+        assert_eq!(at.drain(), vec![upsert("c.md", "restored")]);
+        at.remove("c.md");
+        at.announce("c.md").await;
+        assert_eq!(at.drain(), vec![remove("c.md")], "the second delete was dropped as an echo");
     }
 
     #[tokio::test]
