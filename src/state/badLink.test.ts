@@ -1629,6 +1629,38 @@ describe('news of a name that is waiting for an answer here', () => {
     expect(shown()).toEqual(await disk())
   })
 
+  it('shows a note made there under the name of one with unsaved text, once that is deleted here', async () => {
+    await open({ 'A.md': 'base\n' })
+    useAppStore.setState((s) => ({ settings: { ...s.settings, autosaveDelay: 5000 } }))
+    type('A.md', 'base\nmine\n')
+    await elsewhere.remove('A.md')
+    await later(200)
+    await elsewhere.save('A.md', 'theirs\n')
+    await later(200)
+    await S().deleteNote('A.md')
+    await later(300)
+    expect(await disk()).toEqual({ 'A.md': 'theirs\n' })
+    expect(shown()).toEqual(await disk())
+  })
+
+  it('shows a note made there that was being read when the one before it was deleted here', async () => {
+    await open({ 'A.md': 'base\n' })
+    useAppStore.setState((s) => ({ settings: { ...s.settings, autosaveDelay: 5000 } }))
+    troubles = [{ match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), after: 500, times: 1 }]
+    type('A.md', 'base\nmine\n')
+    await elsewhere.remove('A.md')
+    await later(200)
+    await elsewhere.save('A.md', 'theirs\n')
+    await later(200)
+    type('A.md', 'base\n')
+    await S().saveNote('A.md')
+    await later(200)
+    await S().deleteNote('A.md')
+    await later(800)
+    expect(await disk()).toEqual({ 'A.md': 'theirs\n' })
+    expect(shown()).toEqual(await disk())
+  })
+
   it('keeps a note deleted there that a save has brought back since', async () => {
     await open({ 'A.md': 'base\n' })
     troubles = [

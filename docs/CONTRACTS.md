@@ -554,6 +554,8 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
 - A `remove` or `rename` that names a note being renamed or deleted here waits for
   the answer to that. The note it says is gone is read then: still there, it was
   put there since, and both names are read instead.
+- A note heard of while it had unsaved edits here, or still being read, is read
+  again once it is deleted here: the name may be a new note's by then.
 - A save of a note whose delete here has no answer yet waits for it, and is sent
   only when the note stays.
 - A save that lands on a name this device has deleted the note of, or that the

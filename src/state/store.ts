@@ -1848,7 +1848,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const settled = settleParses(get().notes)
     clearPendingIndex()
     editBase.delete(path)
-    passedOver.delete(path)
+    // Heard of while it had unsaved text here, or still being read: what the
+    // vault has under the name now may be a note somebody made anew.
+    const heardOf = passedOver.delete(path) || (readSequence.get(path) ?? 0) > (readLanded.get(path) ?? 0)
     outdateReads(path)
     leftHere.set(path, saveSequence.get(path) ?? 0)
     namedBy.delete(path)
@@ -1869,6 +1871,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     })
     get().pushToast(`Deleted ${path}`, 'info')
+    if (heardOf) void get().applyVaultChange({ type: 'upsert', path })
   },
 
   async renameNote(from, to) {
