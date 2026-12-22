@@ -1168,7 +1168,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       } catch {
         return
       }
-      if (!change || change.origin === client) return // our own save
+      if (!change) return
       // Only what the server announces. `refused` is this adapter's own word,
       // never something a stream gets to say.
       if (change.type !== 'upsert' && change.type !== 'remove' && change.type !== 'rename') return
@@ -1181,6 +1181,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         from = change.from ? canonicalPath(change.from) : undefined
         to = change.to ? canonicalPath(change.to) : undefined
       } catch {
+        return
+      }
+      if (change.origin === client) {
+        hearOwn(change.type, path, from, to)
         return
       }
       // An upsert does NOT teach this device the new hash. Knowing a hash means
@@ -1198,6 +1202,42 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       emit({ type: change.type, path, from, to })
     }
     opened.onerror = () => lose(opened)
+  }
+
+  /**
+   * A change this device made itself, coming back on the feed. Nearly always
+   * it is known already, or its answer is about to say so.
+   *
+   * Not when something older arrives in between: another device deleted or
+   * renamed the note, this one had not heard of that yet and made the name
+   * anew, and then the older news took the new note off the screen. And not
+   * when the request was given up on and reached the server later. The file is
+   * looked at again then, rather than the change taken at its word, since it
+   * may be old news itself by now.
+   */
+  function hearOwn(type: VaultChange['type'], path?: NotePath, from?: NotePath, to?: NotePath): void {
+    const known = (name: NotePath): boolean =>
+      isMarkdown(name) ? hashes.has(name) : listed.has(name) || uploaded.has(name) || announced.has(name)
+    const there = type === 'rename' ? to : type === 'upsert' ? path : undefined
+    const away = type === 'rename' ? from : type === 'remove' ? path : undefined
+    // Mostly the very change that waits for its answer, which says it all. But
+    // it may be an earlier one the server got late.
+    const waiting = [there, away].flatMap((name) => (name === undefined ? [] : (inFlight.get(name) ?? [])))
+    if (waiting.length > 0) {
+      void Promise.all(waiting).then(() => hearOwn(type, path, from, to))
+      return
+    }
+    if (away !== undefined && known(away)) {
+      if (isMarkdown(away)) emit({ type: 'upsert', path: away })
+      else {
+        forget(away)
+        emit({ type: 'remove', path: away })
+      }
+    }
+    if (there !== undefined && !known(there)) {
+      if (!isMarkdown(there)) announced.add(there)
+      emit({ type: 'upsert', path: there })
+    }
   }
 
   /**
@@ -1665,20 +1705,22 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // seen, once it has listed the vault, is not.
       const known = hashes.has(target) || listed.has(target) || uploaded.has(target) || announced.has(target)
       const createOnly = base === null || (!known && (baseline || gone.has(target)))
-      const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
-        method: 'PUT',
-        headers: { 'content-type': data.type || 'application/octet-stream', ...(createOnly ? { 'if-match': '*' } : {}) },
-        body: data,
-        carries: data.size,
+      return inOrder([target], async () => {
+        const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
+          method: 'PUT',
+          headers: { 'content-type': data.type || 'application/octet-stream', ...(createOnly ? { 'if-match': '*' } : {}) },
+          body: data,
+          carries: data.size,
+        })
+        if (response.status === 409 && createOnly) {
+          await response.text().catch(() => '')
+          throw new RemoteFileExists(target)
+        }
+        if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
+        const saved = (await response.json().catch(() => ({}))) as { mtime?: number }
+        gone.delete(target)
+        if (typeof saved.mtime === 'number') uploaded.set(target, `${data.size}:${saved.mtime}`)
       })
-      if (response.status === 409 && createOnly) {
-        await response.text().catch(() => '')
-        throw new RemoteFileExists(target)
-      }
-      if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
-      const saved = (await response.json().catch(() => ({}))) as { mtime?: number }
-      gone.delete(target)
-      if (typeof saved.mtime === 'number') uploaded.set(target, `${data.size}:${saved.mtime}`)
     },
 
     async remove(path: NotePath, base?: string | null): Promise<void> {

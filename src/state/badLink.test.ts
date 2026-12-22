@@ -35,6 +35,8 @@ interface Trouble {
   after?: number
   /** Send it, and lose the answer. */
   lose?: boolean
+  /** Lose it, as far as this device can tell, and have the server get it this much later. */
+  late?: number
   /** Do not send it; answer with this status instead, as a server that is stopping does. */
   status?: number
   /** Never answer, unless the request is given up on. */
@@ -44,6 +46,8 @@ interface Trouble {
 
 let troubles: Trouble[] = []
 let offline = false
+/** How long the change feed takes to bring a change, longer than any answer when it is set. */
+let feedLag = 0
 /** Ends every request that hangs, as a connection finally found dead would. */
 let giveUp = (): void => {}
 let streams: FeedStream[] = []
@@ -84,7 +88,8 @@ class FeedStream extends EventTarget {
           const type = lines.find((line) => line.startsWith('event:'))?.slice(6).trim() ?? 'message'
           const data = lines.find((line) => line.startsWith('data:'))?.slice(5).trim()
           if (data === undefined || this.closed) continue
-          if (type === 'message') this.onmessage?.({ data })
+          if (type === 'message' && feedLag > 0) setTimeout(() => this.closed || this.onmessage?.({ data }), feedLag)
+          else if (type === 'message') this.onmessage?.({ data })
           else this.dispatchEvent(new Event(type))
         }
       }
@@ -113,6 +118,7 @@ beforeEach(async () => {
   troubles = []
   streams = []
   offline = false
+  feedLag = 0
   localStorage.clear()
   vault = await mkdtemp(join(tmpdir(), 'spacelink-bad-link-'))
   ;(globalThis as { EventSource?: unknown }).EventSource = FeedStream
@@ -128,6 +134,11 @@ beforeEach(async () => {
         giveUp = () => reject(new TypeError('given up'))
         init?.signal?.addEventListener('abort', giveUp)
       })
+    }
+    if (trouble.late) {
+      const { signal: _, ...sent } = init ?? {}
+      setTimeout(() => void realFetch(input, sent), trouble.late)
+      throw new TypeError('lost')
     }
     if (trouble.status) return new Response(JSON.stringify({ error: 'Stopping.' }), { status: trouble.status })
     if (trouble.before) await later(trouble.before)
@@ -1136,4 +1147,88 @@ describe('links rewritten for a rename that is then refused', () => {
     await vi.waitFor(() => expect(shown()).toEqual(files))
     expect(await disk()).toEqual(files)
   })
+})
+
+describe('news of another PC’s that comes after this one has moved on', () => {
+  it('does not take away a note made here since under a name it says is gone', async () => {
+    await open({ 'A.md': 'base\n' })
+    feedLag = 500
+    await elsewhere.remove('A.md')
+    await S().deleteNote('A.md')
+    await S().createNote('A.md', 'new\n')
+    await settled()
+    await later(1200)
+    expect(await disk()).toEqual({ 'A.md': 'new\n' })
+    expect(shown()).toEqual({ 'A.md': 'new\n' })
+  })
+
+  it('nor one renamed here to such a name', async () => {
+    await open({ 'A.md': 'base\n', 'B.md': 'b\n' })
+    feedLag = 500
+    await elsewhere.rename('A.md', 'C.md')
+    await S().deleteNote('A.md')
+    await S().renameNote('B.md', 'A.md')
+    await settled()
+    await later(1200)
+    expect(await disk()).toEqual({ 'A.md': 'b\n', 'C.md': 'base\n' })
+    expect(shown()).toEqual({ 'A.md': 'b\n', 'C.md': 'base\n' })
+  })
+})
+
+describe('this device’s own changes coming back on the feed before their answers', () => {
+  it('are nothing to look into', async () => {
+    await open({ 'A.md': 'base\n', 'B.md': 'b\n' })
+    const heard: unknown[] = []
+    S().adapter!.watch!((change) => heard.push(change))
+    troubles = [{ match: (method) => method !== 'GET', after: 200, times: 9 }]
+    const file = new NodeBlob(['%PDF']) as unknown as Blob
+    await S().adapter!.writeBinary('scan.pdf', file)
+    await S().adapter!.write('New.md', 'new\n', null)
+    await S().adapter!.rename('A.md', 'C.md')
+    await S().adapter!.remove('B.md', 'b\n')
+    await later(200)
+    expect(heard).toEqual([])
+  })
+})
+
+describe('a request given up on that the server gets after all, long after', () => {
+  /** After this device has looked at the vault again and found nothing new. */
+  const late = 3000
+
+  it('has a deleted note taken off the screen', async () => {
+    await open({ 'A.md': 'base\n', 'Z.md': 'z\n' })
+    troubles = [{ match: (method) => method === 'DELETE', late }]
+    await S().deleteNote('A.md')
+    await later(late - 200)
+    expect(shown()).toEqual({ 'A.md': 'base\n', 'Z.md': 'z\n' })
+    await vi.waitFor(() => expect(shown()).toEqual({ 'Z.md': 'z\n' }), { timeout: 3000 })
+  }, 15_000)
+
+  it('has a note shown under the name an earlier rename gives it, with a save of it on its way', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: aRename, late }]
+    const started = Date.now()
+    // Sent again and through; then back to the old name, and typed in.
+    await S().renameNote('A.md', 'B.md')
+    await S().renameNote('B.md', 'A.md')
+    await settled()
+    await later(started + late - 300 - Date.now())
+    troubles = [{ match: saveOf('A.md'), before: 500, after: 300 }]
+    type('A.md', 'base\nmine\n')
+    void S().saveNote('A.md')
+    await later(1000)
+    await settled()
+    await vi.waitFor(async () => expect(shown()).toEqual(await disk()), { timeout: 3000 })
+    expect(Object.keys(shown())).toContain('B.md')
+  }, 15_000)
+
+  it('has a pasted file listed', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: saveOf('scan.pdf'), late }]
+    const file = new NodeBlob(['%PDF']) as unknown as Blob
+    await expect(S().adapter!.writeBinary('scan.pdf', file)).rejects.toThrow()
+    await later(late - 200)
+    expect(S().attachments).toEqual([])
+    await vi.waitFor(() => expect(S().attachments.map((one) => one.path)).toEqual(['scan.pdf']), { timeout: 3000 })
+  }, 15_000)
 })

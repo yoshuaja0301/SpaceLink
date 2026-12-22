@@ -484,8 +484,14 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   server makes the path gone.
 - Paths from the server are kept exactly (`canonicalPath`, not
   `normalizePath`): a folder named ` Inbox` stays ` Inbox`.
-- Events tagged with this adapter's own `clientId` are dropped. The id is new
-  for every adapter, so two windows of one browser hear each other.
+- Events tagged with this adapter's own `clientId` are looked at once no change to
+  that path waits for its answer, and dropped when they say what the adapter
+  knows. Not otherwise: an event names a file the adapter takes for gone after an older
+  `remove` or `rename` from elsewhere was heard late, and a delete, rename or
+  upload it gave up on can reach the server long after. The path is then
+  announced as an `upsert`, so the store reads what is there now (an attachment
+  that went, as a `remove`). The id is new for every adapter, so two windows of
+  one browser hear each other.
 - Whenever a change stream **opens** and the adapter has a listing or the bundle
   to compare with — the first connection included — it lists the vault once and
   announces the difference as `upsert` / `remove` events, because the server
