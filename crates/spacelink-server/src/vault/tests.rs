@@ -1084,7 +1084,9 @@ async fn the_if_match_matrix_for_a_remove() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_conditional_remove_of_an_unreadable_file_is_not_found() {
+async fn a_conditional_remove_of_an_unreadable_file_is_refused_and_keeps_it() {
+    // vault.md §13 item 7: the file is still there, so a precondition about
+    // bytes the server cannot read is refused, and nothing is deleted.
     use std::os::unix::fs::PermissionsExt;
     let (_dir, store) = vault();
     let path = store.root().join("Locked.md");
@@ -1092,7 +1094,8 @@ async fn a_conditional_remove_of_an_unreadable_file_is_not_found() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read(&path).is_err() {
         let result = store.remove("Locked.md", Some(&hash("x"))).await;
-        assert_eq!(message(result), (404, "\"Locked.md\" is not in the vault.".into()));
+        assert_eq!(message(result), (409, "The file changed since you last read it.".into()));
+        assert!(path.exists());
     }
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 }

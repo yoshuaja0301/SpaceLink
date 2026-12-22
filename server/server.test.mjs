@@ -1893,7 +1893,10 @@ describe.skipIf(process.platform !== 'linux')('a folder in the vault that the se
       // Another user's, or a container's, folder arriving whole while it runs.
       const staging = join(tmpdir(), `spacelink-private-${process.pid}-${Date.now()}`)
       await mkdir(staging)
-      await chmod(staging, 0o000)
+      // Write and search but no read: the server cannot list it, and a
+      // normal user can still move it (moving a folder to another parent
+      // rewrites its `..`, which needs write permission on the folder).
+      await chmod(staging, 0o300)
       await rename(staging, join(folder, 'private'))
       await sleep(800)
       expect(exited, `the server stopped; stderr ${stderr}`).toBeNull()
