@@ -29,6 +29,8 @@ jobs:
   unit:
     name: Typecheck and unit tests
     runs-on: ubuntu-latest
+    # A job that hangs is billed until GitHub ends it, after six hours.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,6 +47,7 @@ jobs:
   e2e:
     name: End-to-end in a real browser
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -68,6 +71,7 @@ jobs:
     # tested on Linux only; installers for Windows and macOS come from
     # desktop.yml, which runs only when asked or on a release tag.
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -122,6 +126,7 @@ jobs:
     # it from the Actions tab before touching anything under macos/.
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

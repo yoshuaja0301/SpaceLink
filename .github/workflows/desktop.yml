@@ -109,6 +109,8 @@ jobs:
             bundles: |
               target/universal-apple-darwin/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.platform }}
+    # A build that hangs is billed until GitHub ends it, after six hours.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       # webkit2gtk-4.1 and dbus are linked. ayatana-appindicator (the tray) is

@@ -133,9 +133,18 @@ export async function openDevice(browser, url, { theme = 'dark', width = 1200, h
 }
 
 let failures = 0
+/**
+ * How long one step may take. A page waiting for something that never comes, a
+ * service worker that does not start say, otherwise holds the whole run up for
+ * as long as the machine will have it, and says nothing about where.
+ */
+const STEP_MS = 180_000
 export async function step(name, fn) {
-  try { const r = await fn(); console.log(`  ok    ${name}${r ? '  — ' + r : ''}`) }
+  let timer
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`not done after ${STEP_MS / 1000} s`)), STEP_MS) })
+  try { const r = await Promise.race([fn(), late]); console.log(`  ok    ${name}${r ? '  — ' + r : ''}`) }
   catch (e) { failures++; console.log(`  FAIL  ${name}\n          ${String(e).split('\n')[0].slice(0, 220)}`) }
+  finally { clearTimeout(timer) }
 }
 export function report(problems, label) {
   const uniq = [...new Set(problems)]
