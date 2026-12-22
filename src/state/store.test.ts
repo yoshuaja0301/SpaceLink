@@ -2312,6 +2312,76 @@ describe('two devices on a real sync server', () => {
     })
   })
 
+  it('an edit and a rename made back to back on another device leave the new name showing the edited text', async () => {
+    // PC A saves an edit to Draft and renames it to Final. This device starts
+    // reading Draft for the edit, the rename arrives before the read is back,
+    // and the read of Draft then finds nothing. The store moved its older text
+    // to Final and nothing read Final again: it showed the old text for good,
+    // and the reader's next edit became a conflict copy.
+    await writeFile(join(vault, 'Draft.md'), 'v1\n')
+    const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
+      onopen = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror = null
+      constructor() {
+        super()
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    try {
+      await openAsThisDevice()
+      const other = await createRemoteVault({ url: origin, token: TOKEN })
+      await other.list()
+      await other.write('Draft.md', 'v1\nv2 paragraph written on PC A\n')
+      await other.rename('Draft.md', 'Final.md')
+      const say = (change: object): void =>
+        streams[0]?.onmessage?.({ data: JSON.stringify({ ...change, origin: 'pc-a' }) })
+      say({ type: 'upsert', path: 'Draft.md' })
+      say({ type: 'rename', from: 'Draft.md', to: 'Final.md' })
+      await vi.waitFor(() =>
+        expect(useAppStore.getState().notes.get('Final.md')?.content).toBe('v1\nv2 paragraph written on PC A\n'),
+      )
+
+      useAppStore.getState().setNoteContent('Final.md', 'v1\nv2 paragraph written on PC A\ntyped here\n')
+      await useAppStore.getState().saveAll()
+      expect({ disk: await onDisk(), notes: [...useAppStore.getState().notes.keys()].sort() }).toEqual({
+        disk: { 'Final.md': 'v1\nv2 paragraph written on PC A\ntyped here\n', 'Home.md': 'line one\n' },
+        notes: ['Final.md', 'Home.md'],
+      })
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
+  })
+
+  it('a rename from another device of a note this one never got still brings the note in under its new name', async () => {
+    const streams: { onmessage: ((event: { data: string }) => void) | null }[] = []
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
+      onopen = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onerror = null
+      constructor() {
+        super()
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    try {
+      await openAsThisDevice()
+      const other = await createRemoteVault({ url: origin, token: TOKEN })
+      await other.list()
+      await other.write('Scratch.md', 'made and renamed at once\n')
+      await other.rename('Scratch.md', 'Kept.md')
+      // The upsert for Scratch was missed (its read failed); only the rename
+      // arrives.
+      streams[0]?.onmessage?.({ data: JSON.stringify({ type: 'rename', from: 'Scratch.md', to: 'Kept.md', origin: 'pc-a' }) })
+      await vi.waitFor(() => expect(useAppStore.getState().notes.get('Kept.md')?.content).toBe('made and renamed at once\n'))
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
+  })
+
   it('a note created while the server is out of reach does not later replace the same note made on another device', async () => {
     await openAsThisDevice()
     const other = await createRemoteVault({ url: origin, token: TOKEN })

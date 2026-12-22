@@ -489,6 +489,12 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   `<stem> (conflict <date> <time> <tag>).md`, with a tag of its own window), the
   tabs on the note move to the copy, and the note shows the version read. A read
   answered `File not found` removes the note, unless it changed here meanwhile.
+  Reads of one note are numbered, and one that lands after a newer one is
+  dropped.
+- A note `rename` moves the note, with anything unsaved in it, to the new name.
+  A note without unsaved edits is then read under the new name, so an edit
+  saved just before the rename (whose read of the old name finds nothing) and a
+  note this device never got both show what the other device renamed.
 - `RemoteConflict` on a save: if nothing was typed since the write went out, the
   note loses its unsaved mark and is read again. If the reader kept typing, the
   latest text is written to `conflictPath` (it is what the copy is for), the tabs

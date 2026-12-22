@@ -1034,6 +1034,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       })
       if (get().dirty.has(to)) void get().saveNote(to)
+      // Otherwise the new name is read. The text moved here is what this
+      // device last had, and that may not be what was renamed: an edit saved
+      // just before the rename, whose read was still on its way, finds the
+      // old name empty and is dropped, and nothing else would read the new
+      // name again. And a note this device never got at all — its read failed,
+      // or it was made and renamed before that read landed — has nothing to
+      // move and only appears by being read.
+      else void get().applyVaultChange({ type: 'upsert', path: to })
       return
     }
 
