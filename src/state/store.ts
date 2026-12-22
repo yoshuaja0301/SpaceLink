@@ -333,16 +333,21 @@ let detachVaultWatch: (() => void) | null = null
 
 /**
  * The text each note's unsaved edits were typed on top of: what the vault held
- * for it when this device last loaded or saved it.
+ * for it when this device last loaded or saved it. A note marked unsaved and
+ * not in here is one the vault has never held.
  *
- * The sync adapter makes every save conditional on the version it last *saw*,
- * and a read or a reload shows it a newer one. An unsaved edit made on the
- * older version would then be saved against the newer one, and the other
- * device's text would be gone without a conflict. Comparing what the vault
- * now holds with this is how the store notices that before it happens, and
- * moves the edit into a conflict copy instead (`keepAsCopy`).
+ * Every save and delete goes out with it (`baseOf`), so that the sync server
+ * refuses one made on a version that is no longer there. Comparing it with
+ * what the vault now holds is also how the store notices that beforehand, and
+ * moves the edit into a conflict copy of its own accord (`keepAsCopy`).
  */
 const editBase = new Map<NotePath, string>()
+
+/** The text the note on screen was made on, for the vault to check a change of it against. */
+function baseOf(path: NotePath): string | null {
+  const { dirty, notes } = useAppStore.getState()
+  return (dirty.has(path) ? editBase.get(path) : notes.get(path)?.content) ?? null
+}
 
 /**
  * This device's renames the vault has not answered yet, by the new name.
@@ -928,7 +933,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           const vault = read.get(path)?.content
           const base = editBase.get(path)
           const local = notes.get(path)?.content
-          if (vault === undefined || base === undefined || local === undefined || live.saving.has(path)) continue
+          if (vault === undefined || local === undefined || live.saving.has(path)) continue
           if (vault !== base && vault !== local) diverged.push({ path, vault, local })
         }
         kept = new Set([...live.dirty].filter((path) => notes.has(path)))
@@ -1393,6 +1398,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // The exact text this call is responsible for. The user can type again
     // while the write is in flight, and this write does not save that edit.
     const written = note.content
+    const base = baseOf(path)
     // Which save this is, so two in flight for one note can tell which of them
     // landed last. A backend is free to finish them out of order.
     const sequence = (saveSequence.get(path) ?? 0) + 1
@@ -1411,7 +1417,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       // Restored to the file's own line endings on the way out; the app works
       // in `\n` everywhere inside.
-      await adapter.write(path, toFileText(note))
+      await adapter.write(path, toFileText(note), base)
       // Another vault was opened while this was on its way: what happened to
       // it says nothing about the notes on screen now, and the note not being
       // among them does not mean it was deleted.
@@ -1419,7 +1425,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // The note was deleted while this write was in flight: the write has
       // just put the file back. Take it away again rather than resurrect it.
       if (!get().notes.has(path)) {
-        await adapter.remove(path).catch(() => {})
+        await adapter.remove(path, written).catch(() => {})
         set((s) => {
           const saving = new Set(s.saving)
           saving.delete(path)
@@ -1478,7 +1484,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           } else if (get().adapter === adapter) {
             discardedCopies.add(copy)
             try {
-              await adapter.remove(copy)
+              await adapter.remove(copy, kept)
               set((s) => {
                 if (!s.notes.has(copy)) return {}
                 const notes = new Map(s.notes)
@@ -1661,7 +1667,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Remove the file first: a workspace that has forgotten a note the vault
       // still holds reads as data loss the moment the note comes back.
       try {
-        await adapter.remove(path)
+        await adapter.remove(path, baseOf(path))
       } catch (error) {
         if (error instanceof Error && error.name === 'RemoteDeleteConflict') {
           // Changed on another device since this one last saw it. The note

@@ -238,9 +238,15 @@ export interface VaultAdapter {
   list(): Promise<VaultFile[]>
   read(path: NotePath): Promise<string>
   readBinary(path: NotePath): Promise<Blob>
-  write(path: NotePath, content: string): Promise<void>
+  /**
+   * `base` is the text `content` was made on, as the vault last gave or took
+   * it, and `null` for a note the vault has never held. A backend that other
+   * devices write to as well refuses to replace any other text; the rest may
+   * ignore it. The same for `remove`: the text the reader is throwing away.
+   */
+  write(path: NotePath, content: string, base?: string | null): Promise<void>
   writeBinary(path: NotePath, data: Blob): Promise<void>
-  remove(path: NotePath): Promise<void>
+  remove(path: NotePath, base?: string | null): Promise<void>
   rename(from: NotePath, to: NotePath): Promise<void>
   exists(path: NotePath): Promise<boolean>
   /**

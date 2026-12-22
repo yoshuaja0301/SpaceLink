@@ -340,8 +340,8 @@ describe('saves waiting behind one that is refused', () => {
     // The first save never reaches the server; the note is read meanwhile,
     // which shows this device the other PC's version.
     troubles = [{ match: saveOf('Note.md'), hang: true }]
-    const first = adapter.write('Note.md', 'base\none\n')
-    const second = adapter.write('Note.md', 'base\none\ntwo\n')
+    const first = adapter.write('Note.md', 'base\none\n', 'base\n')
+    const second = adapter.write('Note.md', 'base\none\ntwo\n', 'base\n')
     const outcomes = Promise.allSettled([first, second])
     await elsewhere.save('Note.md', 'base\nwritten on the other PC\n')
     await adapter.read('Note.md')
@@ -718,5 +718,78 @@ describe('opening a different vault with something unsaved', () => {
     } finally {
       URL.createObjectURL = create
     }
+  }, 15_000)
+})
+
+describe('a note changed on another PC while it has two names', () => {
+  /** What another PC typed, and what was typed here, are each in some file. */
+  const bothKept = async (theirs: string, mine: string): Promise<void> => {
+    const texts = Object.values(await disk())
+    expect({ theirs: texts.some((text) => text.includes(theirs)), mine: texts.some((text) => text.includes(mine)) }).toEqual({
+      theirs: true,
+      mine: true,
+    })
+  }
+
+  it('keeps an edit saved there while its rename here is on its way', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: aRename, before: 800 }]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await later(200)
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    await later(200)
+    type('B.md', 'base\nmine\n')
+    await renaming
+    await settled()
+    await bothKept('theirs', 'mine')
+  }, 15_000)
+
+  it('keeps an edit saved there while its rename here is being sent again', async () => {
+    await open({ 'A.md': 'base\n' }, { answerMs: 800 })
+    troubles = [{ match: aRename, hang: true }]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await later(300)
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    await renaming
+    await settled()
+    await bothKept('theirs', 'base')
+  }, 15_000)
+
+  it('keeps a note renamed there to the name this one was getting, and on to another', async () => {
+    await open({ 'A.md': 'mine\n', 'B.md': 'theirs\n' })
+    troubles = [{ match: aRename, before: 700 }]
+    const renaming = S().renameNote('A.md', 'X.md')
+    await later(200)
+    await elsewhere.rename('B.md', 'X.md')
+    await later(150)
+    await elsewhere.rename('X.md', 'Y.md')
+    await renaming
+    await settled()
+    await later(300)
+    await bothKept('theirs', 'mine')
+  }, 15_000)
+
+  it('keeps an edit that was read for a note typed in meanwhile', async () => {
+    await open({ 'A.md': 'base\n' })
+    const aReadOf = (name: string) => (method: string, address: string) => method === 'GET' && address.endsWith(`path=${name}`)
+    troubles = [{ match: aReadOf('B.md'), after: 900 }]
+    const started = Date.now()
+    const at = (ms: number): Promise<void> => later(Math.max(0, started + ms - Date.now()))
+    await elsewhere.rename('A.md', 'B.md')
+    await vi.waitFor(() => expect(S().notes.has('B.md')).toBe(true))
+    type('B.md', 'base\nmine\n')
+    await S().saveAll()
+    await at(400)
+    await elsewhere.save('B.md', 'base\nmine\ntheirs\n')
+    await at(700)
+    expect(S().notes.get('B.md')?.content).toBe('base\nmine\ntheirs\n')
+    // The first read is made again, and brings a version nobody here was shown.
+    troubles.push({ match: aReadOf('B.md'), before: 150 })
+    await at(880)
+    type('B.md', 'base\nmine\ntheirs\nmine again\n')
+    await elsewhere.save('B.md', 'base\nmine\ntheirs\ntheirs again\n')
+    await at(2200)
+    await settled()
+    await bothKept('theirs again', 'mine again')
   }, 15_000)
 })

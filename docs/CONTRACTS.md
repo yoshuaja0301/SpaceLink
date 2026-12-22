@@ -402,16 +402,23 @@ export function createRemoteVault(options: RemoteVaultOptions): Promise<VaultAda
 export const HEARTBEAT_MS = 25_000
 export const STALE_AFTER_MS = HEARTBEAT_MS * 2.5
 ```
-`kind: 'remote'`. Every write is conditional on the hash the device believed it
-was editing; a refusal becomes a conflict copy rather than an overwrite.
+`kind: 'remote'`. Every write is conditional on the version its text was made
+on; a refusal becomes a conflict copy rather than an overwrite.
 
-- A hash is learned only from something this device **has seen**: a listing, the
-  bundle, a read, or its own write. An `upsert` on the change stream does not
-  teach it — the store reads the note, which does, unless the note has unsaved
-  edits, and then the stale hash is what turns the next save into a conflict
-  copy instead of an overwrite of the other device's version. Nor does a `409`:
-  the hash it carries is of a version this device has not seen, so every save
-  stays refused (each its own copy) until the store reads the note.
+- `write` and `remove` take that version as `base`: its text, or `null` for a
+  note the vault has never held. The adapter keeps the hash of every text it has
+  read or saved, by a fingerprint of the text that ignores how lines end, and
+  sends the hash that goes with `base`. So the condition does not depend on
+  what the adapter happened to learn meanwhile (a reload's listing, a read whose
+  text was not shown, a rename), nor on the name the note has by then. A `base`
+  no hash is known for is sent as `If-Match: "unknown"`, which matches nothing;
+  `null` is create-only for `write`, and `"unknown"` for `remove`. When this
+  adapter's own saves have replaced `base` since, the hash of the last of them
+  is sent. Without `base` (an adapter used on its own) what the adapter last saw
+  of the path decides.
+- What the adapter last saw comes from something this device **has seen**: a
+  listing, the bundle, a read, or its own write. An `upsert` on the change stream
+  does not teach a hash, nor does a `409`.
 - A `read` teaches its hash only when nothing newer has been learned about the
   path since it was sent (a later read that landed first, this device's own
   save, a delete or a rename), so reads that come back out of order never leave
@@ -426,7 +433,7 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   other device's file. An attachment named on the change stream counts as known.
 - Changes to one path go out one at a time, in the order they were asked for;
   saves waiting behind another one of the same note become one save of the newest
-  text, checked against the version its oldest part was typed on.
+  text.
 - A save, a delete or a rename waits 20 seconds for its answer, plus one for
   every 32 KB it carries, and is then taken for unanswered.
 - A **rename** that got no answer is looked up in a listing, up to three times:
@@ -455,12 +462,12 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   while the server was out of reach never replaces the same note made on
   another device meanwhile. Before any listing a path never heard of is written
   unconditionally, as every adapter does.
-- `remove` of a note sends `If-Match` with the known hash; a `409` raises
-  `RemoteDeleteConflict` and deletes nothing (no copy: nothing of this device's
-  is lost). Attachments are deleted unconditionally — their known hash is the
-  listing's, which the server never matches. A `remove` waits for this
-  adapter's own save of the same note to be answered first, so it carries the
-  hash of that save rather than being refused over it. A save waits the same
+- `remove` of a note is conditional on `base`, the text the reader was throwing
+  away; a `409` raises `RemoteDeleteConflict` and deletes nothing (no copy:
+  nothing of this device's is lost). Attachments are deleted unconditionally —
+  their known hash is the listing's, which the server never matches. A `remove`
+  waits for this adapter's own save of the same note to be answered first, so
+  it carries the hash of that save rather than being refused over it. A save waits the same
   way for the previous save of the same note, so two autosaves in flight at
   once never conflict with each other, and so does a `rename` for the save of
   the note it moves, so the hash that save leaves behind moves with it. A
@@ -524,6 +531,8 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   note this device never got both show what the other device renamed. Unsaved
   text in a note that already has the new name here becomes a conflict copy
   first; a rename of this device's own to that name is settled before.
+- Every save and delete goes out with the text the unsaved edit was typed on
+  (`editBase`), or, for a note without one, the text on screen.
 - `RemoteConflict` on a save: if nothing was typed since the write went out, the
   note loses its unsaved mark and is read again. If the reader kept typing, the
   latest text is written to `conflictPath` (it is what the copy is for), the tabs

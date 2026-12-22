@@ -481,8 +481,9 @@ Record details (text decoding, escaping) are in vault.md §4.
 3. Broadcast `{"type":"remove","path":<rel>,"origin":<client>}`, then
    `200 {"path": <rel>, "removed": true}` (IX:937-938). `rel` is canonical **(f67b534)**.
 
-The web client sends `If-Match: "<hash>"` when it deletes a note it knows, and no header for
-attachments (remoteVault.ts:959).
+The web client sends `If-Match` with every note it deletes: the hash of the text it was showing,
+or `"unknown"`, which matches nothing, for a note it has never seen in the vault. It sends no
+header for attachments.
 
 ### 6.11 `POST /api/rename` (IX:943-964). Auth.
 
