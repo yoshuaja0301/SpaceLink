@@ -1663,6 +1663,33 @@ describe('a note typed in while an older version of it is being read', () => {
   })
 })
 
+describe('a rename the vault refuses after the note has gone on to another name', () => {
+  it.each([
+    ['made', () => S().createNote('B.md', 'another\n')],
+    ['made, and typed in', async () => {
+      const made = S().createNote('B.md', 'another\n')
+      type('B.md', 'another\nmine\n')
+      await made
+    }],
+  ])('leaves the note %s under the first new name since alone', async (_, make) => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null
+    troubles = [{ match: aRename, before: 400 }]
+    type('A.md', 'base\ntyped\n')
+    const first = S().renameNote('A.md', 'B.md')
+    await elsewhere.remove('A.md')
+    const second = S().renameNote('B.md', 'C.md')
+    const made = make()
+    await Promise.all([first, second, made])
+    await settled()
+    await later(1500)
+    const { 'B.md': there, ...rest } = await disk()
+    expect(there).toMatch(/^another\n/)
+    expect(Object.values(rest)).toEqual(['base\ntyped\n'])
+    expect(shown()).toEqual(await disk())
+  })
+})
+
 describe('a save made while the vault is being listed', () => {
   it('is not taken for another device’s', async () => {
     await open({ 'A.md': 'base\n' })

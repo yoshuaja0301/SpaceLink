@@ -422,6 +422,13 @@ function readPassedOver(path: NotePath): void {
 const localRenames = new Map<NotePath, Promise<void>>()
 
 /**
+ * The rename that gave the note under a name that name, as its answer. Once the
+ * note has gone on, the name is another note's, and undoing the rename put that
+ * one under the old name, over what the renamed note was typed on.
+ */
+const namedBy = new Map<NotePath, Promise<void>>()
+
+/**
  * This device's deletes the vault has not answered yet. A save of the note
  * waits for that: sent behind the delete, it put the file back. So does what
  * is heard of the name: it may be another note's by then, and that one went
@@ -1042,6 +1049,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         movedToCopy.clear()
         maybeSaved.clear()
         localRenames.clear()
+        namedBy.clear()
         localDeletes.clear()
         for (const { path, note, base } of stranded) {
           const vault = notes.get(path)?.content
@@ -1817,6 +1825,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     passedOver.delete(path)
     outdateReads(path)
     leftHere.set(path, saveSequence.get(path) ?? 0)
+    namedBy.delete(path)
     set((s) => {
       const next = new Map(settled === notes ? s.notes : settled)
       next.delete(path)
@@ -1905,6 +1914,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     for (const marks of [passedOver, maybeSaved]) if (marks.delete(from)) marks.add(target)
     for (const name of [from, target]) outdateReads(name)
     leftHere.set(from, saveSequence.get(from) ?? 0)
+    namedBy.delete(from)
     for (const path of rewritten) if (!state.dirty.has(path)) editBase.set(path, settled.get(path)!.content)
     set((s) => {
       const dirty = new Set(s.dirty)
@@ -1934,6 +1944,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         answered = resolve
       })
       for (const name of [from, target]) localRenames.set(name, answer)
+      namedBy.set(target, answer)
       const settle = (): void => {
         for (const name of [from, target]) if (localRenames.get(name) === answer) localRenames.delete(name)
         answered()
@@ -1957,7 +1968,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         // it was, the store showed the note under a name that belongs to
         // somebody else's note, unsaved, with every link rewritten to it, and
         // the next save went to that other note.
-        undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
+        if (namedBy.get(target) === answer) {
+          undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
+        }
         undoRewrites(rewritten, next, settled)
         settle()
         // What took the name is a note in the vault, so it is shown; and the
