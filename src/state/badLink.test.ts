@@ -1646,6 +1646,23 @@ describe('news of a name that is waiting for an answer here', () => {
   })
 })
 
+describe('a note typed in while an older version of it is being read', () => {
+  it('shows the newest once the typed text has gone to a copy', async () => {
+    await open({ 'A.md': 'base\n' })
+    useAppStore.setState((s) => ({ settings: { ...s.settings, autosaveDelay: 3000 } }))
+    troubles = [{ match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), after: 600 }]
+    await elsewhere.save('A.md', 'theirs\n')
+    await later(200)
+    type('A.md', 'base\nmine\n')
+    await elsewhere.save('A.md', 'theirs, newer\n')
+    await later(800)
+    await settled()
+    await later(300)
+    expect(Object.values(await disk()).sort()).toEqual(['base\nmine\n', 'theirs, newer\n'])
+    expect(shown()).toEqual(await disk())
+  })
+})
+
 describe('a save made while the vault is being listed', () => {
   it('is not taken for another device’s', async () => {
     await open({ 'A.md': 'base\n' })

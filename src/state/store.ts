@@ -613,6 +613,8 @@ function keepAsCopy(
     .getState()
     .pushToast(options.message ?? `"${basename(path)}" was edited on another device. Your version was kept as "${basename(copy)}".`, 'info')
   void useAppStore.getState().saveNote(copy)
+  // What was passed over for that text can be shown now.
+  readPassedOver(path)
   return copy
 }
 
