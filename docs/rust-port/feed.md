@@ -205,7 +205,8 @@ The platform's recursive watch, relayed as it is. See quirk 5 for what it misses
    never held whole, with no size limit. A read error means absent for a note (`/\.md$/i`, which a
    listing also leaves out when it cannot read it); an attachment that cannot be read (locked by the
    program copying it in, not ours to read) gets its listing pseudo-hash `sha256("size:mtime")`
-   (vault.md §3.4) instead and is announced as present. Reading it whole once took the Rust server
+   (vault.md §3.4) instead and is announced as present. One gone since step 5 (ENOENT, ENOTDIR) is
+   absent. Reading it whole once took the Rust server
    to the file's size in memory and made Node announce a file over 2 GiB as removed.
 7. **Absent:**
    - `isOwnEcho(entry.relative, "")`: nothing;

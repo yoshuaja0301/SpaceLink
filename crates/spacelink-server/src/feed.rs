@@ -240,6 +240,7 @@ pub struct VaultContext {
 }
 
 /// What `announce_change` found at a path.
+#[derive(Debug, PartialEq)]
 enum Found {
     /// Nothing there, or nothing that could be read.
     Absent,
@@ -363,12 +364,7 @@ impl VaultContext {
             // larger than memory was announced to every device as gone.
             Ok(info) => match hash_file(&absolute) {
                 Ok(hash) => Found::File(hash),
-                // An attachment that is there but cannot be read just now
-                // (locked by the program still copying it in, or not ours to
-                // read) is listed all the same, by size and mtime. So it is
-                // announced, not taken for gone.
-                Err(_) if !is_note => Found::File(crate::vault::attachment_listing_hash(&info)),
-                Err(_) => Found::Absent,
+                Err(error) => unreadable(&error, &info, is_note),
             },
         })
         .await
@@ -447,6 +443,20 @@ impl VaultContext {
         eprintln!("{line}");
         #[cfg(test)]
         self.said.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+    }
+}
+
+/// What a file that was there a moment ago (`info`) and could not be read counts as.
+fn unreadable(error: &std::io::Error, info: &std::fs::Metadata, is_note: bool) -> Found {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match error.kind() {
+        // Deleted or renamed since it was looked at, by the API as often as not.
+        NotFound | NotADirectory => Found::Absent,
+        // An attachment that is there but cannot be read just now (locked by the
+        // program still copying it in, or not ours to read) is listed all the
+        // same, by size and mtime. So it is announced, not taken for gone.
+        _ if !is_note => Found::File(crate::vault::attachment_listing_hash(info)),
+        _ => Found::Absent,
     }
 }
 
@@ -932,6 +942,21 @@ mod tests {
         assert_eq!(waiting.pop().as_deref(), Some("todo.md"));
         assert_eq!(waiting.pop().as_deref(), Some("big.mp4"));
         assert_eq!(waiting.pop(), None);
+    }
+
+    #[test]
+    fn an_attachment_gone_before_it_could_be_read_is_gone() {
+        use std::io::{Error, ErrorKind};
+        let at = Announcing::new();
+        at.write("a.png", "png");
+        let info = std::fs::metadata(at.root.join("a.png")).unwrap();
+        for gone in [ErrorKind::NotFound, ErrorKind::NotADirectory] {
+            assert_eq!(unreadable(&Error::from(gone), &info, false), Found::Absent, "{gone:?}");
+        }
+        let locked = Error::from(ErrorKind::PermissionDenied);
+        let listed = crate::vault::attachment_listing_hash(&info);
+        assert_eq!(unreadable(&locked, &info, false), Found::File(listed));
+        assert_eq!(unreadable(&locked, &info, true), Found::Absent, "a note is not listed either");
     }
 
     #[tokio::test]

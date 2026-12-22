@@ -611,8 +611,15 @@ function createVault(root) {
     // Hashed as it is read, never held whole: a video copied into the vault
     // used to be read into memory on every report of it, and one over 2 GiB,
     // which `readFile` refuses, was announced to every device as gone.
-    let hash = info ? await hashFileOnDisk(entry.absolute).catch(() => null) : null
-    if (hash === null && info && !/\.md$/i.test(entry.relative)) {
+    let gone = !info
+    let hash = info
+      ? await hashFileOnDisk(entry.absolute).catch((error) => {
+          // Deleted or renamed since the `stat`, by the API as often as not.
+          gone = error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
+          return null
+        })
+      : null
+    if (hash === null && info && !gone && !/\.md$/i.test(entry.relative)) {
       // An attachment that is there but cannot be read just now — locked by
       // the program still copying it in, or not ours to read — is listed all
       // the same, by size and mtime. So it is announced, not taken for gone.

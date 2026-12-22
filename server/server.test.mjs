@@ -1432,6 +1432,30 @@ describe('a save on its way while the watcher reads the note', () => {
   })
 })
 
+describe('an attachment taken away again as soon as it was added', { timeout: 60_000 }, () => {
+  it('is not announced as there once it is gone', async () => {
+    // Undone, or renamed: the watcher finds it there, and gone when it reads
+    // it. Taken for one it could not read, it came back on every other device.
+    const stream = await openStream(base, TOKEN)
+    const count = 600
+    try {
+      let next = 0
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        while (next < count) {
+          const path = encodeURIComponent(`pasted ${next++}.png`)
+          await call(`/api/file?path=${path}`, { method: 'PUT', body: `png ${path}`, headers: { 'x-spacelink-client': 'pc1' } })
+          await call(`/api/file?path=${path}`, { method: 'DELETE', headers: { 'x-spacelink-client': 'pc1' } })
+        }
+      }))
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_500))
+      const nobodys = stream.events.filter((event) => event.path?.startsWith('pasted ') && !event.origin)
+      expect(nobodys.filter((event) => event.type === 'upsert')).toEqual([])
+    } finally {
+      await stream.close()
+    }
+  })
+})
+
 describe('a device that stopped reading its stream', () => {
   itInProcess('puts the clock forward and reads the server\'s own streams', 'does not take the server down once its stream is ended', async () => {
     // A laptop asleep takes nothing more; its connection fills up. Then a
