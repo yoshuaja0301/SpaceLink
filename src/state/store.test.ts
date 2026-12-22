@@ -2406,6 +2406,67 @@ describe('two devices on a real sync server', () => {
     })
   })
 
+  /** A second server on the same vault folder — the same PC at another address — and how to stop it. */
+  async function anotherAddress(): Promise<{ origin: string; stop: () => Promise<void> }> {
+    const sync = createSyncServer({ vault, token: TOKEN, distDir: join(vault, '__no_dist__') })
+    const second = createServer((request, response) => void sync.handle(request, response))
+    await new Promise<void>((resolve) => second.listen(0, '127.0.0.1', () => resolve()))
+    const address = second.address()
+    return {
+      origin: `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`,
+      stop: () =>
+        new Promise<void>((resolve) => {
+          second.closeAllConnections()
+          second.close(() => resolve())
+        }),
+    }
+  }
+
+  it('reconnecting at another address keeps an edit that could not be saved while the first was unreachable', async () => {
+    // Connected over Tailscale; the link drops; the reader types on and the
+    // save fails with "your notes are safe". They reconnect over the LAN
+    // address of the same PC — and the new vault was published with nothing
+    // unsaved, so the paragraph typed offline was gone from memory and disk.
+    const tailscale = await anotherAddress()
+    await useAppStore.getState().openVault(await createRemoteVault({ url: tailscale.origin, token: TOKEN }))
+    useAppStore.getState().openPath('Home.md')
+    await tailscale.stop()
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nparagraph typed while offline\n')
+    await useAppStore.getState().saveNote('Home.md')
+    expect(useAppStore.getState().dirty.has('Home.md')).toBe(true)
+
+    await useAppStore.getState().openVault(await createRemoteVault({ url: origin, token: TOKEN }))
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+    expect({
+      shown: useAppStore.getState().notes.get('Home.md')?.content,
+      disk: await onDisk(),
+    }).toEqual({
+      shown: 'line one\nparagraph typed while offline\n',
+      disk: { 'Home.md': 'line one\nparagraph typed while offline\n' },
+    })
+  })
+
+  it('reconnecting at another address keeps an unsaved edit as a copy when the note changed elsewhere meanwhile', async () => {
+    const tailscale = await anotherAddress()
+    await useAppStore.getState().openVault(await createRemoteVault({ url: tailscale.origin, token: TOKEN }))
+    useAppStore.getState().openPath('Home.md')
+    await tailscale.stop()
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nparagraph typed while offline\n')
+    await useAppStore.getState().saveNote('Home.md')
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    await other.list()
+    await other.write('Home.md', 'line one\nedited on the desktop\n')
+
+    await useAppStore.getState().openVault(await createRemoteVault({ url: origin, token: TOKEN }))
+    await vi.waitFor(() => expect(useAppStore.getState().dirty.size).toBe(0))
+    const disk = await onDisk()
+    const copies = Object.keys(disk).filter((name) => name.startsWith('Home (conflict '))
+    expect({ home: disk['Home.md'], copies: copies.map((name) => disk[name]) }).toEqual({
+      home: 'line one\nedited on the desktop\n',
+      copies: ['line one\nparagraph typed while offline\n'],
+    })
+  })
+
   it('a note created while the server is out of reach does not later replace the same note made on another device', async () => {
     await openAsThisDevice()
     const other = await createRemoteVault({ url: origin, token: TOKEN })

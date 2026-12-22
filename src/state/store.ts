@@ -741,8 +741,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (get().adapter) {
       await get().saveAll()
+      // A reload keeps what is unsaved and saves it once published; another
+      // vault takes what it can of it (see below) and names the rest then.
       const unsaved = [...get().dirty]
-      if (unsaved.length > 0) {
+      if (unsaved.length > 0 && get().adapter === adapter) {
         get().pushToast(`Unsaved changes in ${unsaved.join(', ')} could not be saved before loading the vault`, 'error')
       }
     }
@@ -840,6 +842,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       // had seen, so the next save wrote over the other device's text.
       let kept = new Set<NotePath>()
       const diverged: { path: NotePath; vault: string; local: string }[] = []
+      /** Unsaved edits from the outgoing vault that this one cannot take. */
+      const lost: NotePath[] = []
+      let carried = false
       if (reloading && get().adapter === adapter) {
         const live = get()
         const changed = new Set<NotePath>(live.dirty)
@@ -877,8 +882,42 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         attachments.splice(0, attachments.length, ...[...listing.values()].sort((a, b) => a.path.localeCompare(b.path)))
       } else {
+        // Edits the outgoing vault could not take — it is out of reach, or
+        // has stopped accepting this device — are all that is left of them.
+        // Most often this is the same vault reached another way: the PC's LAN
+        // address after its Tailscale one dropped, or a sign-in made again.
+        // Publishing the new vault with nothing unsaved threw them away after
+        // the reader had been told their notes were safe.
+        const live = get()
+        const stranded = live.adapter
+          ? [...live.dirty].flatMap((path) => {
+              const note = live.notes.get(path)
+              return note ? [{ path, note, base: editBase.get(path) }] : []
+            })
+          : []
         editBase.clear()
         discardedCopies.clear()
+        for (const { path, note, base } of stranded) {
+          const vault = notes.get(path)?.content
+          // A note this vault does not have is another vault's; it is named
+          // below rather than written into this one.
+          if (vault === undefined) {
+            lost.push(path)
+            continue
+          }
+          if (vault === note.content) continue
+          if (base !== undefined && vault === base) {
+            // The very version the edit was made on: the same note, untouched
+            // since. The edit carries on, unsaved, and is saved to this vault.
+            notes.set(path, note)
+            kept.add(path)
+            editBase.set(path, base)
+            carried = true
+          } else {
+            // Changed since: the edit becomes a copy once this is published.
+            diverged.push({ path, vault, local: note.content })
+          }
+        }
       }
 
       const index = buildIndex(notes)
@@ -928,7 +967,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       // is published; the copies are made now either way.
       const released = letGo()
       for (const { path, vault, local } of diverged) keepAsCopy(path, local, { server: vault })
-      if (released && get().dirty.size > 0) void get().saveAll()
+      if ((released || carried) && get().dirty.size > 0) void get().saveAll()
+      if (lost.length > 0) {
+        get().pushToast(`Unsaved changes in ${lost.join(', ')} could not be saved before loading the vault`, 'error')
+      }
 
       // Land on a sensible first note when nothing is open yet.
       const state = get()

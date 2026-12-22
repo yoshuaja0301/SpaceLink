@@ -512,6 +512,12 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   conflict is reported.
 - `RemoteDeleteConflict`: the note stays, the reader is told, and the note is
   read again unless it has unsaved edits.
+- `openVault` with another adapter first saves what is unsaved to the outgoing
+  one. An edit that could not be saved there is carried into the new vault,
+  unsaved, when the new vault holds the very version the edit was made on (the
+  same vault reached at another address, or after signing in again), and is
+  saved there; when the new vault holds a different version the edit becomes a
+  conflict copy; a note the new vault does not have is named in an error toast.
 - `reloadVault` (`openVault` with the adapter already open) keeps the change feed
   subscribed, holds saves until it publishes (until the last of them does, when
   a second reload starts before the first is published), and publishes what
