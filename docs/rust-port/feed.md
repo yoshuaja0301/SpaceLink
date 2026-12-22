@@ -282,9 +282,10 @@ alreadyAnnouncedGone(path) -> bool:        // IX:370-376
     if path in recentRemoves: return true
     recentRemoves[path] = now; return false
 
-isOwnEcho(path, hash) -> bool:             // IX:387-399
+isOwnEcho(path, hash, mark) -> bool:       // IX:387-399
     writes = recentWrites[path] (or []) filtered to now - at <= 4000
     index = last index i with writes[i].hash == hash; if none: return false
+    if any of writes[index+1..] has seq not null and <= mark: return false   // put back since
     recentWrites[path] = writes[index..]   // everything older is already replaced on disk
     return true
 ```
@@ -315,6 +316,9 @@ isOwnEcho(path, hash) -> bool:             // IX:387-399
   because it is noted before it can be seen.
 - Two quick saves of one note (A then B) are both noted; the watcher reading A after B was noted
   still finds A in the list and drops it, then keeps only B onward.
+- A save put back over a later one is announced: with v1 and v2 both saved through the API, v1
+  found on disk after v2 had landed is a program on the sharing PC restoring it, not the echo of
+  the first save. (`mark` is `lastLanded` taken before the watcher reads, as for `noteSeen`.)
 - A later outside change that repeats an earlier hash is announced, because `isOwnEcho` forgets
   everything before the matched entry, and `noteSeen` forgets everything noted before the watcher
   began to read. Without the second, an API save of v1, an outside save of v2 and an outside undo

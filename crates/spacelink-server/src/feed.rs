@@ -186,16 +186,25 @@ impl EchoFilter {
         }
     }
 
-    /// `isOwnEcho(path, hash)`: whether this report is one the server caused.
-    pub fn is_own_echo(&self, path: &str, hash: &str) -> bool {
-        self.is_own_echo_at(path, hash, crate::common::util::now_ms())
+    /// `isOwnEcho(path, hash, mark)`: whether what the watcher found at `path` is
+    /// what an API call put there.
+    ///
+    /// An earlier save found again after a later one had landed is no echo: the
+    /// later one replaced it on disk, so somebody has put it back since (an editor
+    /// on the sharing PC still holding the older text, a backup restored).
+    /// Excused, every other device went on showing the later one.
+    pub fn is_own_echo(&self, path: &str, hash: &str, mark: u64) -> bool {
+        self.is_own_echo_at(path, hash, mark, crate::common::util::now_ms())
     }
 
-    pub fn is_own_echo_at(&self, path: &str, hash: &str, now: i64) -> bool {
+    pub fn is_own_echo_at(&self, path: &str, hash: &str, mark: u64, now: i64) -> bool {
         let mut state = self.lock();
         let Some(writes) = state.recent_writes.get_mut(path) else { return false };
         let current: Vec<&Noted> = writes.iter().filter(|noted| now - noted.at <= ECHO_WINDOW_MS).collect();
         let Some(index) = current.iter().rposition(|noted| noted.hash == hash) else { return false };
+        if current[index + 1..].iter().any(|noted| noted.seq.is_some_and(|seq| seq <= mark)) {
+            return false;
+        }
         // The file holds this write now, so everything noted before it has
         // already been replaced on disk. Forgotten, so that a later change which
         // happens to repeat one of them is announced rather than excused.
@@ -395,7 +404,7 @@ impl VaultContext {
             // A folder appearing is not a note going away.
             Found::NotAFile => {}
             Found::Absent => {
-                if self.echo.is_own_echo(&path, "") || self.echo.already_announced_gone(&path) {
+                if self.echo.is_own_echo(&path, "", mark) || self.echo.already_announced_gone(&path) {
                     return Ok(None);
                 }
                 // The file is gone, and with it what was last written there: a
@@ -407,7 +416,7 @@ impl VaultContext {
                 if let Some(wait) = self.too_soon(&path) {
                     return Ok(Some(wait));
                 }
-                if self.echo.is_own_echo(&path, &hash) {
+                if self.echo.is_own_echo(&path, &hash, mark) {
                     return Ok(None);
                 }
                 self.big_files.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), Instant::now());
@@ -415,7 +424,7 @@ impl VaultContext {
                 self.broadcast(&ChangeEvent::Upsert { path, hash, origin: None });
             }
             Found::File(hash) => {
-                if self.echo.is_own_echo(&path, &hash) {
+                if self.echo.is_own_echo(&path, &hash, mark) {
                     return Ok(None);
                 }
                 self.echo.note_seen(&path, &hash, mark);
@@ -775,9 +784,9 @@ mod tests {
     fn an_api_save_noted_before_the_watcher_sees_it_is_an_echo() {
         let echo = EchoFilter::new();
         echo.note_own_write_at("a.md", "h1", T);
-        assert!(echo.is_own_echo_at("a.md", "h1", T + 10));
-        assert!(!echo.is_own_echo_at("b.md", "h1", T + 10), "another path is not excused");
-        assert!(!echo.is_own_echo_at("a.md", "other", T + 10), "other bytes are not excused");
+        assert!(echo.is_own_echo_at("a.md", "h1", echo.mark(), T + 10));
+        assert!(!echo.is_own_echo_at("b.md", "h1", echo.mark(), T + 10), "another path is not excused");
+        assert!(!echo.is_own_echo_at("a.md", "other", echo.mark(), T + 10), "other bytes are not excused");
     }
 
     #[test]
@@ -786,12 +795,12 @@ mod tests {
         echo.note_own_write_at("a.md", "A", T);
         echo.note_own_write_at("a.md", "B", T + 5);
         // The watcher reads A after B was noted: still an echo.
-        assert!(echo.is_own_echo_at("a.md", "A", T + 10));
-        assert!(echo.is_own_echo_at("a.md", "A", T + 11), "A is still the oldest kept");
-        assert!(echo.is_own_echo_at("a.md", "B", T + 12));
+        assert!(echo.is_own_echo_at("a.md", "A", echo.mark(), T + 10));
+        assert!(echo.is_own_echo_at("a.md", "A", echo.mark(), T + 11), "A is still the oldest kept");
+        assert!(echo.is_own_echo_at("a.md", "B", echo.mark(), T + 12));
         // B is on disk now, so A was replaced: seeing A again is news.
-        assert!(!echo.is_own_echo_at("a.md", "A", T + 13));
-        assert!(echo.is_own_echo_at("a.md", "B", T + 14));
+        assert!(!echo.is_own_echo_at("a.md", "A", echo.mark(), T + 13));
+        assert!(echo.is_own_echo_at("a.md", "B", echo.mark(), T + 14));
     }
 
     #[test]
@@ -799,17 +808,20 @@ mod tests {
         let echo = EchoFilter::new();
         echo.note_own_write_at("a.md", "A", T);
         echo.note_own_write_at("a.md", "B", T + 1);
-        assert!(echo.is_own_echo_at("a.md", "B", T + 2));
-        assert!(!echo.is_own_echo_at("a.md", "A", T + 3), "an editor restoring the earlier text was excused");
+        assert!(echo.is_own_echo_at("a.md", "B", echo.mark(), T + 2));
+        assert!(
+            !echo.is_own_echo_at("a.md", "A", echo.mark(), T + 3),
+            "an editor restoring the earlier text was excused"
+        );
     }
 
     #[test]
     fn the_window_is_four_seconds_and_a_suppressed_event_does_not_extend_it() {
         let echo = EchoFilter::new();
         echo.note_own_write_at("a.md", "A", T);
-        assert!(echo.is_own_echo_at("a.md", "A", T + 3_000));
-        assert!(echo.is_own_echo_at("a.md", "A", T + ECHO_WINDOW_MS));
-        assert!(!echo.is_own_echo_at("a.md", "A", T + ECHO_WINDOW_MS + 1));
+        assert!(echo.is_own_echo_at("a.md", "A", echo.mark(), T + 3_000));
+        assert!(echo.is_own_echo_at("a.md", "A", echo.mark(), T + ECHO_WINDOW_MS));
+        assert!(!echo.is_own_echo_at("a.md", "A", echo.mark(), T + ECHO_WINDOW_MS + 1));
     }
 
     #[test]
@@ -853,8 +865,8 @@ mod tests {
         echo.note_landed("a.md", "A");
         let mark = echo.mark();
         echo.note_seen_at("a.md", "", mark, T + 1);
-        assert!(!echo.is_own_echo_at("a.md", "A", T + 1));
-        assert!(echo.is_own_echo_at("b.md", "B", T + 1));
+        assert!(!echo.is_own_echo_at("a.md", "A", echo.mark(), T + 1));
+        assert!(echo.is_own_echo_at("b.md", "B", echo.mark(), T + 1));
     }
 
     #[test]
@@ -862,11 +874,27 @@ mod tests {
         let echo = EchoFilter::new();
         echo.note_own_write_at("a.md", "v1", T);
         echo.note_landed("a.md", "v1");
-        assert!(echo.is_own_echo_at("a.md", "v1", T + 1));
+        assert!(echo.is_own_echo_at("a.md", "v1", echo.mark(), T + 1));
         let mark = echo.mark();
         echo.note_seen_at("a.md", "v2", mark, T + 2);
-        assert!(echo.is_own_echo_at("a.md", "v2", T + 3), "the change seen is its own echo next time");
-        assert!(!echo.is_own_echo_at("a.md", "v1", T + 4), "an undo back to v1 was excused as v1's echo");
+        assert!(echo.is_own_echo_at("a.md", "v2", echo.mark(), T + 3), "the change seen is its own echo next time");
+        assert!(!echo.is_own_echo_at("a.md", "v1", echo.mark(), T + 4), "an undo back to v1 was excused as v1's echo");
+    }
+
+    #[test]
+    fn an_earlier_save_put_back_over_one_that_had_landed_is_news() {
+        let echo = EchoFilter::new();
+        for (version, at) in [("v1", T), ("v2", T + 1)] {
+            echo.note_own_write_at("a.md", version, at);
+            echo.note_landed("a.md", version);
+        }
+        assert!(!echo.is_own_echo_at("a.md", "v1", echo.mark(), T + 2), "v1 put back was excused as its own echo");
+        assert!(echo.is_own_echo_at("a.md", "v2", echo.mark(), T + 3));
+        // Landed only after the watcher began to read: v1 may be what it read.
+        let mark = echo.mark();
+        echo.note_own_write_at("a.md", "v3", T + 4);
+        echo.note_landed("a.md", "v3");
+        assert!(echo.is_own_echo_at("a.md", "v2", mark, T + 5), "a save overtaken by the next leaked as nobody's");
     }
 
     #[test]
@@ -877,8 +905,8 @@ mod tests {
         // A device's save is noted while the watcher reads an outside change.
         echo.note_own_write_at("a.md", "v3", T + 1);
         echo.note_seen_at("a.md", "v2", mark, T + 2);
-        assert!(echo.is_own_echo_at("a.md", "v3", T + 3), "the device's save leaked back as nobody's");
-        assert!(!echo.is_own_echo_at("a.md", "v1", T + 4));
+        assert!(echo.is_own_echo_at("a.md", "v3", echo.mark(), T + 3), "the device's save leaked back as nobody's");
+        assert!(!echo.is_own_echo_at("a.md", "v1", echo.mark(), T + 4));
     }
 
     #[test]
@@ -889,18 +917,18 @@ mod tests {
         let mark = echo.mark();
         echo.note_seen_at("a.md", "v2", mark, T + 1);
         echo.note_landed("a.md", "v3");
-        assert!(echo.is_own_echo_at("a.md", "v3", T + 2), "the device's save leaked back as nobody's");
+        assert!(echo.is_own_echo_at("a.md", "v3", echo.mark(), T + 2), "the device's save leaked back as nobody's");
         // Landed, and written over since: behind the file, so forgotten.
         let mark = echo.mark();
         echo.note_seen_at("a.md", "v4", mark, T + 3);
-        assert!(!echo.is_own_echo_at("a.md", "v3", T + 4), "an undo back to v3 was excused as v3's echo");
+        assert!(!echo.is_own_echo_at("a.md", "v3", echo.mark(), T + 4), "an undo back to v3 was excused as v3's echo");
     }
 
     #[test]
     fn the_stores_hook_is_the_echo_filter() {
         let context = VaultContext::new(PathBuf::from("/nowhere/vault"));
         context.echo().note_own_write("a.md", "h");
-        assert!(context.echo().is_own_echo("a.md", "h"));
+        assert!(context.echo().is_own_echo("a.md", "h", context.echo().mark()));
     }
 
     // ---- announce_change, over a folder, with the store's resolver faked ----

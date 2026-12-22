@@ -584,14 +584,22 @@ function createVault(root) {
   store.afterChange = noteLanded
 
   /**
+   * Whether what the watcher found at `path` is what an API call put there.
+   *
+   * An earlier save found again after a later one had landed is no echo: the
+   * later one replaced it on disk, so somebody has put it back since — an
+   * editor on the sharing PC still holding the older text, a backup restored.
+   * Excused, every other device went on showing the later one.
    * @param {string} path
    * @param {string} hash
+   * @param {number} mark `lastLanded` when the watcher began to read
    */
-  function isOwnEcho(path, hash) {
+  function isOwnEcho(path, hash, mark) {
     const now = Date.now()
     const writes = (recentWrites.get(path) ?? []).filter((write) => now - write.at <= ECHO_WINDOW_MS)
     const index = writes.findLastIndex((write) => write.hash === hash)
     if (index === -1) return false
+    if (writes.slice(index + 1).some((write) => write.seq !== null && write.seq <= mark)) return false
     // The file holds this write now, so everything noted before it has
     // already been replaced on disk. Forgotten, so that a later change which
     // happens to repeat one of them — an editor restoring the earlier text, a
@@ -649,7 +657,7 @@ function createVault(root) {
       hash = attachmentHash(info)
     }
     if (hash === null) {
-      if (isOwnEcho(entry.relative, '')) return
+      if (isOwnEcho(entry.relative, '', mark)) return
       if (alreadyAnnouncedGone(entry.relative)) return
       // The file is gone, and with it what was last written there: a file
       // that comes back with the same bytes is news, not an echo of that write.
@@ -657,7 +665,7 @@ function createVault(root) {
       broadcast({ type: 'remove', path: entry.relative })
       return
     }
-    if (isOwnEcho(entry.relative, hash)) return
+    if (isOwnEcho(entry.relative, hash, mark)) return
     if (big) bigFiles.set(entry.relative, performance.now())
     noteSeen(entry.relative, hash, mark)
     broadcast({ type: 'upsert', path: entry.relative, hash })

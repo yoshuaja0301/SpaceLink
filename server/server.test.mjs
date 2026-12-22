@@ -2747,6 +2747,30 @@ describe('what the watcher tells the other devices', { timeout: 20_000 }, () => 
     ).toBe(true)
   })
 
+  it('announces a save that a program on the sharing PC put back over the next one', async () => {
+    // Many notes at once, so that the watcher is still behind when it happens:
+    // once it has read the later save, the earlier one is news to it anyway.
+    const names = Array.from({ length: 40 }, (_, index) => `put back ${index}.md`)
+    const saved = (name, body) =>
+      call(`/api/file?path=${encodeURIComponent(name)}`, { method: 'PUT', headers: { 'x-spacelink-client': 'device-a' }, body })
+    const lastHeard = (name) => captured.filter((event) => event.path === name).at(-1)
+    try {
+      await Promise.all(names.map((name) => saved(name, 'first save\n')))
+      await Promise.all(
+        names.map(async (name) => {
+          await saved(name, 'second save\n')
+          writeFileSync(join(vault, name), 'first save\n')
+        }),
+      )
+      const stale = () => names.filter((name) => lastHeard(name)?.hash !== hashOf('first save\n'))
+      await until(() => stale().length === 0, 3_000)
+      expect(stale(), 'every device still shows the second save of these').toEqual([])
+    } finally {
+      await Promise.all(names.map((name) => rm(join(vault, name), { force: true })))
+      await until(() => names.every((name) => lastHeard(name)?.type === 'remove'), 3_000)
+    }
+  })
+
   it('announces a second outside delete of a note an API delete removed and the host put back', async () => {
     expect((await call('/api/file?path=Home.md', { method: 'DELETE', headers: { 'x-spacelink-client': 'device-a' } })).status).toBe(200)
     await sleep(600)
