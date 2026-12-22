@@ -626,6 +626,21 @@ function keepAsCopy(
 }
 
 /**
+ * Show a file this device has written and could not take away again, and read
+ * it. The adapter knows the file, so nothing more is heard of it; and while the
+ * server is away the read fails, which left a file in the vault that this
+ * device never showed.
+ */
+function showWritten(path: NotePath, written: Pick<Note, 'content' | 'lineEnding'>): void {
+  useAppStore.setState((s) => {
+    if (s.notes.has(path)) return {}
+    const notes = new Map(s.notes).set(path, makeNote(path, written.content, Date.now(), written.lineEnding))
+    return { notes, index: buildIndex(notes), revision: s.revision + 1 }
+  })
+  void useAppStore.getState().applyVaultChange({ type: 'upsert', path })
+}
+
+/**
  * Put a note back under its old name after the vault refused to rename it.
  *
  * `moved` is the text the rename gave the note under its new name (its links
@@ -1545,8 +1560,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Not when another device's change took the note off the screen: that may
       // be older than this write, and then the file is the only one with it.
       if (!get().notes.has(path)) {
-        if ((leftHere.get(path) ?? 0) >= sequence) await adapter.remove(path, written).catch(() => {})
-        else void get().applyVaultChange({ type: 'upsert', path })
+        if ((leftHere.get(path) ?? 0) >= sequence) {
+          await adapter.remove(path, written).catch((error: unknown) => {
+            if (get().adapter === adapter && !isNotFound(error)) showWritten(path, note)
+          })
+        } else void get().applyVaultChange({ type: 'upsert', path })
         set(doneSaving)
         return
       }
@@ -1620,10 +1638,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                   revision: s.revision + 1,
                 }
               })
-            } catch {
+            } catch (failed) {
               // Kept after all (changed meanwhile, or the server is away): it
               // is a file in the vault, so the store shows it.
-              void get().applyVaultChange({ type: 'upsert', path: copy })
+              if (get().adapter === adapter && !isNotFound(failed)) showWritten(copy, { ...note, content: kept })
             }
           }
           return

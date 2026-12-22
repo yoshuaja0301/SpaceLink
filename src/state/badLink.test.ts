@@ -1690,6 +1690,27 @@ describe('a rename the vault refuses after the note has gone on to another name'
   })
 })
 
+describe('a file that could not be taken away again', () => {
+  it('is shown, as it is in the vault', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [
+      { match: saveOf('A.md'), after: 600 },
+      { match: (method) => method === 'DELETE', status: 503, times: 1 },
+      { match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), status: 503, times: 1 },
+    ]
+    for (const stream of streams) stream.onmessage = null
+    type('A.md', 'base\nmine\n')
+    const saving = S().saveNote('A.md')
+    await later(100)
+    // Its text goes along with another device's rename, and is there twice.
+    await S().applyVaultChange({ type: 'rename', from: 'A.md', to: 'B.md' })
+    await saving
+    await settled()
+    await later(1500)
+    expect(shown()).toEqual(await disk())
+  })
+})
+
 describe('a save made while the vault is being listed', () => {
   it('is not taken for another device’s', async () => {
     await open({ 'A.md': 'base\n' })
