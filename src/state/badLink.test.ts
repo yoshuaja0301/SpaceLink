@@ -1441,7 +1441,7 @@ describe('a copy the reader is typing in', () => {
     await open({ 'A.md': 'base\n' })
     for (const stream of streams) stream.onmessage = null
     // As if within one second, which the names of the copies are made from.
-    vi.spyOn(Date.prototype, 'getSeconds').mockReturnValue(7)
+    for (const part of ['getMinutes', 'getSeconds'] as const) vi.spyOn(Date.prototype, part).mockReturnValue(7)
     troubles = [
       { match: saveOf('A.md'), after: 300 },
       { match: saveOf('A.md'), before: 300 },
@@ -1492,7 +1492,7 @@ describe('a save refused after the reader took back what was typed since', () =>
   })
 
   it('keeps its copy when the note is typed in before it is sent again', async () => {
-    vi.spyOn(Date.prototype, 'getSeconds').mockReturnValue(7)
+    for (const part of ['getMinutes', 'getSeconds'] as const) vi.spyOn(Date.prototype, part).mockReturnValue(7)
     await refused()
     troubles.push({ match: saveOf('A.md'), after: 800 })
     const again = S().saveNote('A.md')
