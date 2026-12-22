@@ -1,7 +1,7 @@
 {
   "name": "spacelink",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "SpaceLink — a local-first, plain-text knowledge base in the browser. Obsidian-style vault, wiki-links, backlinks and graph view.",
   "scripts": {

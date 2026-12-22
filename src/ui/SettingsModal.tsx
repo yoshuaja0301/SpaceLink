@@ -19,7 +19,7 @@ import { Modal } from './Modal'
 import { formatShortcut } from './useHotkeys'
 
 /** Kept in step with `package.json` by hand — importing JSON would bloat the bundle. */
-const APP_VERSION = '0.1.0'
+const APP_VERSION = '0.1.1'
 
 /**
  * Where "View the source" goes. It has to name the repository this app is

@@ -14,7 +14,7 @@
 # Linux, including that the desktop crate compiles and its tests pass.
 #
 # The version comes from src-tauri/tauri.conf.json, the one the installers
-# carry. A tag has to name that same version (v0.1.0 for "0.1.0"), or the run
+# carry. A tag has to name that same version (v0.1.1 for "0.1.1"), or the run
 # stops before building anything.
 #
 # Unsigned, on purpose for now, so the workflow needs no secrets at all:
