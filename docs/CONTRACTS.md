@@ -558,7 +558,8 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   until that rename is settled. When it went through, the note is read under its
   new name; when it was refused, both names are read.
 - A save of an unsaved note whose text is again the one the edit was made on
-  sends nothing and clears the mark.
+  sends nothing and clears the mark, unless a save of the note has failed since
+  without a refusal: the vault may hold what was taken out again.
 - A change to a note with unsaved edits here is not shown, and the reader is told
   so unless a save of the note is on its way. The note is read once it has no
   unsaved edits.

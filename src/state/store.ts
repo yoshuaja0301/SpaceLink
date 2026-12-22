@@ -360,6 +360,13 @@ function baseOf(path: NotePath): string | null {
 }
 
 /**
+ * Notes a save of which failed without saying whether the vault has it. Text
+ * taken back to what it was before that save still has to be sent: the vault
+ * may hold what was taken out.
+ */
+const maybeSaved = new Set<NotePath>()
+
+/**
  * How often a read has put another device's version of the note on the screen.
  * The refusal of a save sent before that is not about the text there now.
  */
@@ -998,6 +1005,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         editBase.clear()
         passedOver.clear()
         movedToCopy.clear()
+        maybeSaved.clear()
         localRenames.clear()
         for (const { path, note, base } of stranded) {
           const vault = notes.get(path)?.content
@@ -1196,7 +1204,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const base = editBase.get(from)
         editBase.delete(from)
         if (base !== undefined) editBase.set(to, base)
-        if (passedOver.delete(from)) passedOver.add(to)
+        for (const marks of [passedOver, maybeSaved]) if (marks.delete(from)) marks.add(to)
         // A write still in flight for the old name finishes as a write to the
         // old name: it clears its own flag there, and saveNote (below) raises
         // its own for the new one. Moving the flag would leave it raised for
@@ -1461,7 +1469,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Nothing to save: typed and taken back again, or renamed and no more. Sent
     // all the same, it would be refused if another device has changed the note,
     // and leave a conflict copy of a text nobody typed.
-    if (written === base && get().dirty.has(path) && !get().saving.has(path)) {
+    if (written === base && get().dirty.has(path) && !get().saving.has(path) && !maybeSaved.has(path)) {
       set((s) => {
         const dirty = new Set(s.dirty)
         dirty.delete(path)
@@ -1515,6 +1523,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (s.notes.get(path)?.content === written && !landedLate) dirty.delete(path)
         return { dirty, ...doneSaving(s) }
       })
+      maybeSaved.delete(path)
       // Still marked: what is typed since is now made on the text just saved.
       if (get().dirty.has(path)) editBase.set(path, written)
       else editBase.delete(path)
@@ -1543,6 +1552,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // the note that was waiting behind it.
         const held = (error as { kept?: unknown }).kept
         const kept = typeof held === 'string' ? held.replace(/\r\n?/g, '\n') : written
+        maybeSaved.delete(path)
         // An earlier refused save of the note was settled meanwhile, and what
         // is typed since is typed in the other device's version.
         if (get().dirty.has(path) && replacedHere.get(path) !== shown) return
@@ -1608,6 +1618,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return
       }
 
+      maybeSaved.add(path)
       get().pushToast(`Could not save ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
     }
   },
@@ -1855,7 +1866,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const movedBase = state.dirty.has(from) ? editBase.get(from) : note.content
     editBase.delete(from)
     if (movedBase !== undefined) editBase.set(target, movedBase)
-    if (passedOver.delete(from)) passedOver.add(target)
+    for (const marks of [passedOver, maybeSaved]) if (marks.delete(from)) marks.add(target)
     for (const name of [from, target]) outdateReads(name)
     for (const path of rewritten) if (!state.dirty.has(path)) editBase.set(path, settled.get(path)!.content)
     set((s) => {

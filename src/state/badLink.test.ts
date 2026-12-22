@@ -1505,6 +1505,25 @@ describe('a save refused after the reader took back what was typed since', () =>
   })
 })
 
+describe('text taken back after a save whose answer was lost', () => {
+  it.each([
+    ['', 'A.md', async () => {}],
+    [' and the note renamed here', 'B.md', () => S().renameNote('A.md', 'B.md')],
+    [' and the note renamed elsewhere', 'B.md', () => elsewhere.rename('A.md', 'B.md')],
+  ])('is taken out of the vault%s', async (_, name, then) => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: saveOf('A.md'), lose: true }]
+    type('A.md', 'base\ntaken back\n')
+    await S().saveNote('A.md')
+    type('A.md', 'base\n')
+    await then()
+    await later(500)
+    await settled()
+    expect(await disk()).toEqual({ [name]: 'base\n' })
+    expect(shown()).toEqual(await disk())
+  }, 15_000)
+})
+
 describe('a rename refused after another note was given the old name', () => {
   it.each([
     ['typed in since', 'base\ntyped\n'],
