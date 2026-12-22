@@ -360,6 +360,15 @@ function baseOf(path: NotePath): string | null {
 }
 
 /**
+ * How often a read has put another device's version of the note on the screen.
+ * The refusal of a save sent before that is not about the text there now.
+ */
+const replacedHere = new Map<NotePath, number>()
+
+/** The copies unsaved text was moved to (`keepAsCopy`): the only place it is in. */
+const movedToCopy = new Set<NotePath>()
+
+/**
  * Notes another device changed while they had unsaved edits here, so that the
  * change was not shown. Each is read again once it has none (`readPassedOver`):
  * nothing else would, and a note changed there while a save of it was on its
@@ -556,6 +565,7 @@ function keepAsCopy(
     copy = moved.copy
     return moved.patch
   })
+  movedToCopy.add(copy)
   editBase.delete(path)
   if (options.copyBase !== undefined) editBase.set(copy, options.copyBase)
   else editBase.delete(copy)
@@ -575,6 +585,14 @@ function keepAsCopy(
  */
 function undoRename(rename: { from: NotePath; target: NotePath; moved: string; original: string; wasDirty: boolean }): void {
   const { from, target, moved, original, wasDirty } = rename
+  const { notes, saveNote } = useAppStore.getState()
+  // The reader has made another note under the old name since, so this one
+  // stays under the new one. That is somebody else's in the vault: saved on
+  // the text it was made on, it becomes a conflict copy beside it.
+  if (!notes.has(target) || notes.has(from)) {
+    if (notes.has(target)) void saveNote(target)
+    return
+  }
   const timer = saveTimers.get(target)
   if (timer) {
     clearTimeout(timer)
@@ -584,8 +602,7 @@ function undoRename(rename: { from: NotePath; target: NotePath; moved: string; o
   editBase.delete(target)
   let unsaved = false
   useAppStore.setState((s) => {
-    const current = s.notes.get(target)
-    if (!current || s.notes.has(from)) return {}
+    const current = s.notes.get(target)!
     const typed = current.content !== moved
     unsaved = wasDirty || typed
     const notes = new Map(s.notes)
@@ -980,6 +997,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           : []
         editBase.clear()
         passedOver.clear()
+        movedToCopy.clear()
         localRenames.clear()
         for (const { path, note, base } of stranded) {
           const vault = notes.get(path)?.content
@@ -1341,6 +1359,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       const existing = s.notes.get(path)
       if (existing?.content === content) return {}
+      replacedHere.set(path, (replacedHere.get(path) ?? 0) + 1)
       const notes = new Map(s.notes)
       notes.set(path, makeNote(path, text, Date.now()))
       return { notes, index: buildIndex(notes), revision: s.revision + 1 }
@@ -1415,7 +1434,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       setTimeout(
         () => {
           saveTimers.delete(path)
-          void get().saveNote(path)
+          // The text may have gone to a conflict copy since it was typed.
+          if (get().dirty.has(path)) void get().saveNote(path)
         },
         Math.max(AUTOSAVE_MS_MIN, state.settings.autosaveDelay),
       ),
@@ -1455,6 +1475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // landed last. A backend is free to finish them out of order.
     const sequence = (saveSequence.get(path) ?? 0) + 1
     saveSequence.set(path, sequence)
+    const shown = replacedHere.get(path)
     set((s) => ({ saving: new Set(s.saving).add(path) }))
     // Only the latest save of the note takes the mark off: an older one given
     // up on says nothing about the one still on its way.
@@ -1522,6 +1543,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         // the note that was waiting behind it.
         const held = (error as { kept?: unknown }).kept
         const kept = typeof held === 'string' ? held.replace(/\r\n?/g, '\n') : written
+        // An earlier refused save of the note was settled meanwhile, and what
+        // is typed since is typed in the other device's version.
+        if (get().dirty.has(path) && replacedHere.get(path) !== shown) return
         const latest = get().notes.get(path)?.content
         if (latest === undefined) {
           // The note left this name while the refused write was on its way:
@@ -1530,10 +1554,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           // copy only repeats it under a third name, beside a toast about an
           // edit nobody made. The copy is taken back, quietly. (A backend that
           // does not say where it put the copy cannot have it taken back, so
-          // the reader is told about it instead.)
+          // the reader is told about it instead.) Not one the reader's
+          // text was moved to already: two refused saves of one text, a moment
+          // apart, end up in the same copy.
           if (!copy) {
             get().pushToast(error.message, 'info')
-          } else if (get().adapter === adapter) {
+          } else if (get().adapter === adapter && !movedToCopy.has(copy)) {
             try {
               await adapter.remove(copy, kept)
               outdateReads(copy)

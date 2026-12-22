@@ -570,7 +570,12 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   on the note move to the copy, and the note is read again. The note is never
   left unsaved against a version it was not edited on. If the note had left that
   name meanwhile (renamed, or deleted here), the copy is removed again and no
-  conflict is reported.
+  conflict is reported, unless unsaved text was moved to that copy before. If the
+  note has shown another device's version since the write went out, what is typed
+  in it now belongs there, and the refusal changes nothing more.
+- A refused rename puts the note back under its old name, unless another note has
+  been given that name here; then it stays, unsaved, and its save against the
+  text it was made on makes a conflict copy beside the note that has the new one.
 - `RemoteDeleteConflict`: the note stays, the reader is told, and the note is
   read again unless it has unsaved edits.
 - `openVault` with another adapter first saves what is unsaved to the outgoing

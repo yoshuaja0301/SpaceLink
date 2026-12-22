@@ -1436,6 +1436,111 @@ describe('a note renamed elsewhere to the name of one just made here', () => {
   })
 })
 
+describe('a copy the reader is typing in', () => {
+  it('is not taken back for another refused save that ended up in it', async () => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null
+    // As if within one second, which the names of the copies are made from.
+    vi.spyOn(Date.prototype, 'getSeconds').mockReturnValue(7)
+    troubles = [
+      { match: saveOf('A.md'), after: 300 },
+      { match: saveOf('A.md'), before: 300 },
+    ]
+    type('A.md', 'base\none\n')
+    const first = S().saveNote('A.md')
+    await later(50)
+    const second = S().saveNote('A.md')
+    await first
+    await elsewhere.remove('A.md')
+    type('A.md', 'base\none\ntwo\n')
+    await Promise.all([second, S().saveNote('A.md')])
+    vi.restoreAllMocks()
+    await settled()
+    await later(500)
+    expect(Object.values(await disk())).toEqual(['base\none\ntwo\n'])
+    expect(shown()).toEqual(await disk())
+  })
+})
+
+describe('a save refused after the reader took back what was typed since', () => {
+  /** A save of `mine`, refused over `theirs`, with an answer to every step that takes its time. */
+  async function refused(): Promise<void> {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    troubles = [
+      { match: (method, address) => method === 'PUT' && address.includes('conflict'), after: 300 },
+      { match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), before: 500 },
+    ]
+    type('A.md', 'base\nmine\n')
+    const saving = S().saveNote('A.md')
+    await later(150)
+    type('A.md', 'base\nmine\nmore\n')
+    type('A.md', 'base\nmine\n')
+    void saving
+    await vi.waitFor(() => expect([...S().dirty]).toEqual([]), { timeout: 3000 })
+  }
+
+  it('is not sent again by the autosave', async () => {
+    await refused()
+    const again = vi.fn(saveOf('A.md'))
+    troubles.push({ match: (method, address) => again(method, address) && false })
+    await later(1500)
+    await settled()
+    expect(again.mock.results.filter((one) => one.value)).toEqual([])
+    expect(Object.values(await disk()).sort()).toEqual(['base\nmine\n', 'base\ntheirs\n'])
+  })
+
+  it('keeps its copy when the note is typed in before it is sent again', async () => {
+    vi.spyOn(Date.prototype, 'getSeconds').mockReturnValue(7)
+    await refused()
+    troubles.push({ match: saveOf('A.md'), after: 800 })
+    const again = S().saveNote('A.md')
+    await vi.waitFor(() => expect(shown()['A.md']).toBe('base\ntheirs\n'), { timeout: 3000 })
+    type('A.md', 'base\ntheirs\nafter\n')
+    await again
+    vi.restoreAllMocks()
+    await settled()
+    expect(Object.values(await disk()).sort()).toEqual(['base\nmine\n', 'base\ntheirs\nafter\n'])
+  })
+})
+
+describe('a rename refused after another note was given the old name', () => {
+  it.each([
+    ['typed in since', 'base\ntyped\n'],
+    ['as it was', 'base\n'],
+  ])('does not put the text, %s, over the note that took the new one', async (_, text) => {
+    await open({ 'A.md': 'base\n', 'B.md': 'other\n' })
+    await S().createNote('F.md', 'made here\n')
+    await settled()
+    troubles = [{ match: aRename, before: 900 }]
+    const renaming = [S().renameNote('A.md', 'C.md'), S().renameNote('B.md', 'A.md')]
+    type('C.md', text)
+    await elsewhere.rename('F.md', 'C.md')
+    await Promise.all(renaming)
+    await settled()
+    await later(500)
+    const texts = Object.values(await disk())
+    expect(texts).toContain('made here\n')
+    expect(texts).toContain(text)
+    await vi.waitFor(async () => expect(shown()).toEqual(await disk()), { timeout: 5000 })
+  }, 15_000)
+})
+
+describe('a rename refused after another note was given the old name, with no edit on its way', () => {
+  it('leaves nothing unsaved', async () => {
+    await open({ 'A.md': 'base\n', 'B.md': 'other\n' })
+    for (const stream of streams) stream.onmessage = null
+    await elsewhere.save('C.md', 'theirs\n')
+    troubles = [{ match: aRename, before: 300 }]
+    await Promise.all([S().renameNote('A.md', 'C.md'), S().renameNote('B.md', 'A.md')])
+    await settled()
+    await later(300)
+    expect(await disk()).toEqual({ 'A.md': 'base\n', 'B.md': 'other\n', 'C.md': 'theirs\n' })
+    expect(shown()).toEqual(await disk())
+  }, 15_000)
+})
+
 describe('a note with a save on its way behind one that fails', () => {
   it('stays marked as saving when only the first has failed', async () => {
     await open({ 'A.md': 'base\n' })
