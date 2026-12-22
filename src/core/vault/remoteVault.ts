@@ -916,7 +916,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     // Not news either way: the rename itself finds out what became of it.
     const own = new Set([...moving.keys(), ...moving.values()])
-    const present = new Set<NotePath>()
+    const present = new Map<NotePath, string>()
     const notes: NotePath[] = []
     const attachments: NotePath[] = []
     for (const file of files) {
@@ -926,7 +926,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       } catch {
         continue
       }
-      present.add(path)
+      present.set(path, file.hash)
       if (own.has(path)) continue
       if (file.isMarkdown) {
         // The same text written again, with nothing else to tell of it.
@@ -995,6 +995,18 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       }
       forget(path)
       emit({ type: 'remove', path })
+    }
+    // What a save of this device's says while the vault is listed is about the
+    // note as that save left it, and what was done to it elsewhere since is in
+    // this listing alone. When the two do not agree, the note is read.
+    for (const path of new Set([...hashes.keys(), ...inFlight.keys()])) {
+      const known = before.get(path)
+      const saving = inFlight.get(path)
+      if (!isMarkdown(path) || own.has(path) || (!saving && hashes.get(path) === known)) continue
+      if (known !== undefined && present.get(path) === known) continue
+      void Promise.resolve(saving).then(() => {
+        if (hashes.has(path) && hashes.get(path) !== present.get(path)) emit({ type: 'upsert', path })
+      })
     }
     const arrived = new Set(renamed.values())
     for (const path of notes) if (!arrived.has(path)) emit({ type: 'upsert', path })

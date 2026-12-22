@@ -508,7 +508,10 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   still announces what the store has not shown.
 - That catch-up skips a path whose hash moved while the listing was in flight
   (its own save landing, or a read), so it never announces this device's own
-  change back to it or removes a note it has just written. An attachment this
+  change back to it or removes a note it has just written. A note with a change
+  of this device's in flight, or answered meanwhile, is announced as an `upsert`
+  after the answer when the listing holds neither the version from before nor the
+  one it was saved as. An attachment this
   adapter uploaded is recognised by its size and mtime and not announced back.
 - Attachments are compared listing-to-listing (the server hashes them from size
   and mtime there, and in the event of one over 32 MiB; from their bytes

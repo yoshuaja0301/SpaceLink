@@ -1580,6 +1580,56 @@ describe('a save that lands after the note was taken off the screen', () => {
   })
 })
 
+describe('a note changed elsewhere between a save of it and the answer, with the feed down', () => {
+  const deleted = (): Promise<unknown> => elsewhere.remove('B.md')
+  const saved = (): Promise<unknown> => elsewhere.save('B.md', 'theirs\n')
+  // The feed is back, and the vault listed, about a second after it dropped.
+  it.each([
+    ['made here, deleted there', 'after the listing', deleted, 0],
+    ['made here, saved there', 'after the listing', saved, 0],
+    ['made here, deleted there', 'during the listing', deleted, 1200],
+    ['made here, saved there', 'during the listing', saved, 1200],
+    ['typed in here, deleted there', 'after the listing', deleted, 0],
+    ['typed in here, deleted there', 'during the listing', deleted, 1200],
+    ['typed in here, saved there', 'during the listing', saved, 1200],
+  ])('is shown as it is: %s, answered %s', async (how, _, then, listing) => {
+    const made = how.startsWith('made')
+    await open(made ? { 'A.md': 'base\n' } : { 'A.md': 'base\n', 'B.md': 'base\n' })
+    troubles = [
+      { match: saveOf('B.md'), after: 1800 },
+      { match: (_, address) => address.endsWith('/api/files'), times: made ? 1 : 0 },
+      { match: (_, address) => address.endsWith('/api/files'), after: listing },
+    ]
+    if (!made) type('B.md', 'mine\n')
+    const saving = made ? S().createNote('B.md', 'mine\n') : S().saveNote('B.md')
+    await later(200)
+    for (const stream of streams) stream.onmessage = null
+    await then()
+    for (const stream of streams) stream.drop()
+    await saving
+    await vi.waitFor(async () => expect(shown()).toEqual(await disk()), { timeout: 6000 })
+    await later(500)
+    expect(shown()).toEqual(await disk())
+  }, 20_000)
+})
+
+describe('a save made while the vault is being listed', () => {
+  it('is not taken for another device’s', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: (_, address) => address.endsWith('/api/files'), after: 1200 }]
+    for (const stream of streams) stream.drop()
+    await later(1200)
+    type('A.md', 'base\n0\n')
+    await S().saveNote('A.md')
+    for (let n = 1; n < 15; n += 1) {
+      type('A.md', `base\n${n}\n`)
+      await later(100)
+    }
+    await settled()
+    expect(S().toasts.map((toast) => toast.message)).toEqual([])
+  }, 10_000)
+})
+
 describe('a reload that lists the vault and cannot read it', () => {
   it('still has what changed shown later', async () => {
     await open({ 'A.md': 'base\n', 'B.md': 'going\n' })
