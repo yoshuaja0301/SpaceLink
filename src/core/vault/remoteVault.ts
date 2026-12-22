@@ -445,6 +445,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    * before that save — which the server, already holding the save, refused —
    * and the reader was told another device had changed a note nobody else had
    * touched. So a delete waits for the save to be answered first.
+   *
+   * So does the next save of the same note, for the same reason: the store
+   * lets a second autosave go out while the first is still on its way (a slow
+   * link, a big note), and that second save carried the hash from before the
+   * first. The server, already holding the first, refused it, and this device
+   * made a conflict copy of its own text.
    */
   const writing = new Map<NotePath, Promise<void>>()
 
@@ -1060,8 +1066,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     write(path: NotePath, content: string): Promise<void> {
       const target = canonicalPath(path)
-      const saving = writeNote(target, content)
-      // Kept until it is answered, so a delete of the same note waits for it.
+      // After this note's previous save is answered, so this one carries the
+      // hash that save left behind; see `writing`.
+      const before = writing.get(target)
+      const saving = before ? before.then(() => writeNote(target, content)) : writeNote(target, content)
+      // Kept until it is answered, so a delete of the same note, and its next
+      // save, wait for it.
       const answered = saving.then(
         () => undefined,
         () => undefined,

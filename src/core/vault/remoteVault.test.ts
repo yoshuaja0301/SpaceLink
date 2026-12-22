@@ -1394,6 +1394,33 @@ describe('several devices saving against the same note', () => {
     }
     expect(await filesInVault()).not.toContain('Home.md')
   })
+
+  it('does not conflict with its own earlier save of the same note that is still on its way back', async () => {
+    // A slow link: the autosave goes out, the reader types on, and the next
+    // autosave fires before the first one's answer is back. Both carried the
+    // hash from before the first, so the server — already holding the first —
+    // refused the second, and this device made a conflict copy of its own
+    // text and told the reader another device had changed the note.
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let puts = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT' && ++puts === 1) await new Promise((resolve) => setTimeout(resolve, 300))
+      return response
+    }
+    try {
+      const first = remote.write('Home.md', '# Home\n\nA1\n')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const second = remote.write('Home.md', '# Home\n\nA1\nA2\n')
+      await Promise.all([first, second])
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(await onDisk('Home.md')).toBe('# Home\n\nA1\nA2\n')
+    expect(await conflictCopies()).toEqual([])
+  })
 })
 
 describe('two copies of the app open in one browser', () => {

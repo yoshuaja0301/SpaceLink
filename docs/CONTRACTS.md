@@ -423,7 +423,9 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   is lost). Attachments are deleted unconditionally — their known hash is the
   listing's, which the server never matches. A `remove` waits for this
   adapter's own save of the same note to be answered first, so it carries the
-  hash of that save rather than being refused over it.
+  hash of that save rather than being refused over it. A save waits the same
+  way for the previous save of the same note, so two autosaves in flight at
+  once never conflict with each other.
 - Paths from the server are kept exactly (`canonicalPath`, not
   `normalizePath`): a folder named ` Inbox` stays ` Inbox`.
 - Events tagged with this adapter's own `clientId` are dropped. The id is new
