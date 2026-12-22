@@ -517,3 +517,56 @@ describe('a slow read of a note', () => {
     expect(await disk()).toEqual({ 'A.md': 'base\r\ntwo\r\ntyped\r\n' })
   })
 })
+
+describe('a note renamed on another PC to a name with unsaved text here', () => {
+  const texts = async (): Promise<string[]> => Object.values(await disk()).sort()
+
+  it('keeps that text as a copy when heard of on coming back', async () => {
+    await open({ 'Draft.md': 'a draft from the other PC\n' })
+    goOffline()
+    await S().createNote('Plan.md', '# Plan\n\n')
+    S().openPath('Plan.md')
+    type('Plan.md', '# Plan\n\nwords typed offline\n')
+    await later(500)
+    await elsewhere.rename('Draft.md', 'Plan.md')
+    offline = false
+    await vi.waitFor(() => expect(S().notes.has('Draft.md')).toBe(false), { timeout: 8000 })
+    await settled()
+    expect((await disk())['Plan.md']).toBe('a draft from the other PC\n')
+    expect(await texts()).toEqual(['# Plan\n\nwords typed offline\n', 'a draft from the other PC\n'])
+    expect(S().activeTab()?.path).toContain('Plan (conflict ')
+  }, 15_000)
+
+  it.each([
+    ['this device has the renamed note', true],
+    ['this device never got the renamed note', false],
+  ])('keeps it when heard of live, and %s', async (_, known) => {
+    await open({ 'Draft.md': 'a draft from the other PC\n' })
+    const through = globalThis.fetch
+    globalThis.fetch = () => Promise.reject(new TypeError('no route'))
+    await S().createNote('Plan.md', '# Plan\n\nwords typed here\n')
+    globalThis.fetch = through
+    if (!known) useAppStore.setState((s) => ({ notes: new Map([...s.notes].filter(([path]) => path !== 'Draft.md')) }))
+    await elsewhere.rename('Draft.md', 'Plan.md')
+    await vi.waitFor(() => expect([...S().notes.keys()].some((path) => path.includes('conflict'))).toBe(true))
+    await S().saveAll()
+    await settled()
+    expect((await disk())['Plan.md']).toBe('a draft from the other PC\n')
+    expect(await texts()).toEqual(['# Plan\n\nwords typed here\n', 'a draft from the other PC\n'])
+  })
+
+  it('puts back a note this device was giving that same name, and takes the other one', async () => {
+    await open({ 'Draft.md': 'a draft from the other PC\n', 'Mine.md': 'mine\n' })
+    troubles = [{ match: aRename, before: 500 }]
+    const renaming = S().renameNote('Mine.md', 'Plan.md')
+    await elsewhere.rename('Draft.md', 'Plan.md')
+    await renaming
+    await vi.waitFor(() => expect(S().notes.has('Draft.md')).toBe(false))
+    await settled()
+    const files = { 'Mine.md': 'mine\n', 'Plan.md': 'a draft from the other PC\n' }
+    await vi.waitFor(() =>
+      expect(Object.fromEntries([...S().notes].map(([path, note]) => [path, note.content]))).toEqual(files),
+    )
+    expect(await disk()).toEqual(files)
+  })
+})

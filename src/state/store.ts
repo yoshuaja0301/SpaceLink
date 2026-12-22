@@ -344,6 +344,12 @@ let detachVaultWatch: (() => void) | null = null
 const editBase = new Map<NotePath, string>()
 
 /**
+ * This device's renames the vault has not answered yet, by the new name.
+ * Until then the note stands under a name the vault may yet refuse it.
+ */
+const localRenames = new Map<NotePath, Promise<void>>()
+
+/**
  * Conflict copies this device made and then took back (see `saveNote`), so the
  * read that answers their announcement cannot put them back in the store.
  */
@@ -1065,6 +1071,21 @@ export const useAppStore = create<AppState>((set, get) => ({
         })
         return
       }
+      // Another note already has the new name here, with text in it the vault
+      // has never seen: made while the server was out of reach, most often.
+      // The renamed note took its place and that text was gone, or, when this
+      // device did not have the renamed note, it was saved over it. It
+      // becomes a conflict copy first. If the name is only this device's own
+      // rename, on its way, that is settled before: the vault has given the
+      // name to the other note, so this one goes back to its old name.
+      const pending = localRenames.get(to)
+      if (pending) {
+        await pending
+        if (get().adapter !== adapter) return
+      }
+      const unsaved = get().dirty.has(to) ? get().notes.get(to)?.content : undefined
+      if (unsaved !== undefined && unsaved !== get().notes.get(from)?.content) keepAsCopy(to, unsaved)
+
       // An autosave armed for the old name would find no note there and do
       // nothing; re-arm it for the new one so an unsaved edit still lands.
       const timer = saveTimers.get(from)
@@ -1728,8 +1749,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
 
     if (adapter?.writable) {
+      let answered = (): void => {}
+      const answer = new Promise<void>((resolve) => {
+        answered = resolve
+      })
+      localRenames.set(target, answer)
+      const settle = (): void => {
+        if (localRenames.get(target) === answer) localRenames.delete(target)
+        answered()
+      }
       try {
         await adapter.rename(from, target)
+        settle()
       } catch (error) {
         // The vault kept the old name — most often because the new one was
         // taken on another device this one has not heard from yet. Left as
@@ -1738,6 +1769,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // the next save went to that other note.
         undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
         undoRewrites(rewritten, next, settled, state.dirty)
+        settle()
         // What took the name was announced while it was this note's, and was
         // passed over; it is a note in the vault, so it is shown.
         void get().applyVaultChange({ type: 'upsert', path: target })
