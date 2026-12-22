@@ -1175,6 +1175,78 @@ describe('news of another PC’s that comes after this one has moved on', () => 
   })
 })
 
+describe('a conflict copy the reader is put in, and moves on before it was read', () => {
+  it.each([
+    ['renames it', (copy: string) => S().renameNote(copy, 'Mine.md'), ['A.md', 'Mine.md']],
+    ['deletes it', (copy: string) => S().deleteNote(copy), ['A.md']],
+  ])('is not shown again under its old name: %s', async (_, moveOn, left) => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null
+    S().openPath('A.md')
+    await elsewhere.save('A.md', 'theirs\n')
+    troubles = [
+      { match: saveOf('A.md'), before: 200 },
+      { match: (method, address) => method === 'GET' && address.includes('conflict'), after: 700 },
+    ]
+    type('A.md', 'mine\n')
+    const saving = S().saveNote('A.md')
+    await later(50)
+    type('A.md', 'mine too\n')
+    await saving
+    expect(S().activeTab()!.path).toContain('A (conflict ')
+    await settled()
+    await moveOn(S().activeTab()!.path!)
+    await settled()
+    await later(900)
+    expect(Object.keys(shown()).sort()).toEqual(left)
+    expect(Object.keys(await disk())).toEqual(left)
+  })
+})
+
+describe('a save refused because the note was renamed elsewhere', () => {
+  it('shows no copy once that one is taken back', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [
+      { match: saveOf('A.md'), before: 400 },
+      { match: (method, address) => method === 'GET' && address.includes('conflict'), after: 700 },
+    ]
+    type('A.md', 'mine\n')
+    void S().saveNote('A.md')
+    await later(100)
+    await elsewhere.rename('A.md', 'B.md')
+    await later(100)
+    for (const stream of streams) stream.onmessage = null // nothing else says that the copy is gone
+    await later(600)
+    await settled()
+    await later(1000)
+    expect(await disk()).toEqual({ 'B.md': 'mine\n' })
+    expect(shown()).toEqual({ 'B.md': 'mine\n' })
+  })
+})
+
+describe('a note renamed elsewhere right after an edit there', () => {
+  it('does not show a note under a name it lost while it was being read', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: (method, address) => method === 'GET' && address.endsWith('path=N.md'), after: 600 }]
+    await elsewhere.save('N.md', 'theirs\n')
+    await later(200)
+    await elsewhere.rename('N.md', 'M.md')
+    await later(900)
+    expect(shown()).toEqual({ 'A.md': 'base\n', 'M.md': 'theirs\n' })
+  })
+
+  it('shows that edit, though something was typed here for a moment', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), after: 500 }]
+    await elsewhere.save('A.md', 'theirs\n')
+    await later(100)
+    type('A.md', 'base\nmine\n')
+    type('A.md', 'base\n')
+    await elsewhere.rename('A.md', 'B.md')
+    await vi.waitFor(() => expect(shown()).toEqual({ 'B.md': 'theirs\n' }), { timeout: 2000 })
+  })
+})
+
 describe('this device’s own changes coming back on the feed before their answers', () => {
   it('are nothing to look into', async () => {
     await open({ 'A.md': 'base\n', 'B.md': 'b\n' })
@@ -1188,6 +1260,24 @@ describe('this device’s own changes coming back on the feed before their answe
     await S().adapter!.remove('B.md', 'b\n')
     await later(200)
     expect(heard).toEqual([])
+  })
+})
+
+describe('a note made again elsewhere before the answer to its delete is here', () => {
+  it.each([
+    ['with nothing unsaved in it', 'base\n'],
+    ['with something unsaved in it', 'base\nmine\n'],
+  ])('is shown once that answer is: %s', async (_, text) => {
+    await open({ 'A.md': 'base\n', 'Z.md': 'z\n' })
+    troubles = [{ match: (method) => method === 'DELETE', after: 600 }]
+    type('A.md', text)
+    const deleting = S().deleteNote('A.md')
+    await later(200)
+    await elsewhere.save('A.md', 'theirs\n')
+    await deleting
+    await settled()
+    await vi.waitFor(async () => expect(shown()).toEqual(await disk()), { timeout: 2000 })
+    expect(shown()).toMatchObject({ 'A.md': 'theirs\n' })
   })
 })
 

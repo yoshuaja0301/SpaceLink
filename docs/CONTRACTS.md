@@ -540,10 +540,17 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   tabs on the note move to the copy, and the note shows the version read. A read
   answered `File not found` removes the note, unless it changed here meanwhile.
   Reads of one note are numbered, and one that lands after a newer one, or after a
-  `remove` that came since it was sent, is dropped. One that lands after a save of the note did is read again.
+  `remove` that came since it was sent, or a rename away or a delete, here or
+  elsewhere, is dropped. One that lands after a save of the note did is read
+  again.
+- A `remove` or `rename` that names a note being renamed here waits for that
+  rename's answer. The note it says is gone is read then: still there, it was put
+  there since, and both names are read instead.
+- A note heard of again while its delete here was on its way is read once the
+  delete is answered.
 - A note `rename` moves the note, with anything unsaved in it, to the new name.
-  A note without unsaved edits is then read under the new name, so an edit
-  saved just before the rename (whose read of the old name finds nothing) and a
+  It is then read under the new name, after its save when it has unsaved edits,
+  so an edit saved just before the rename (whose read of the old name finds nothing) and a
   note this device never got both show what the other device renamed. Unsaved
   text in a note that already has the new name here becomes a conflict copy
   first.

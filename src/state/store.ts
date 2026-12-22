@@ -328,6 +328,16 @@ const saveLanded = new Map<NotePath, number>()
 const readSequence = new Map<NotePath, number>()
 const readLanded = new Map<NotePath, number>()
 
+/**
+ * The note left this name — deleted, renamed, a copy taken back. A read of it
+ * still on its way says what was there before, and must not bring it back.
+ */
+function outdateReads(path: NotePath): void {
+  const sequence = (readSequence.get(path) ?? 0) + 1
+  readSequence.set(path, sequence)
+  readLanded.set(path, sequence)
+}
+
 /** Unsubscribes the current vault's change feed; replaced when another vault opens. */
 let detachVaultWatch: (() => void) | null = null
 
@@ -369,12 +379,6 @@ function readPassedOver(path: NotePath): void {
  * them has the name here is not known before.
  */
 const localRenames = new Map<NotePath, Promise<void>>()
-
-/**
- * Conflict copies this device made and then took back (see `saveNote`), so the
- * read that answers their announcement cannot put them back in the store.
- */
-const discardedCopies = new Set<NotePath>()
 
 /** Openings of a vault asked for, and the latest of them that has been published. */
 let opensAsked = 0
@@ -969,7 +973,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           : []
         editBase.clear()
         passedOver.clear()
-        discardedCopies.clear()
         localRenames.clear()
         for (const { path, note, base } of stranded) {
           const vault = notes.get(path)?.content
@@ -1128,6 +1131,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const unsaved = get().dirty.has(to) ? get().notes.get(to)?.content : undefined
       if (unsaved !== undefined && unsaved !== get().notes.get(from)?.content) keepAsCopy(to, unsaved)
 
+      outdateReads(from)
       // An autosave armed for the old name would find no note there and do
       // nothing; re-arm it for the new one so an unsaved edit still lands.
       const timer = saveTimers.get(from)
@@ -1176,7 +1180,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           revision: s.revision + 1,
         }
       })
-      if (get().dirty.has(to)) void get().saveNote(to)
+      if (get().dirty.has(to)) {
+        // And read after that save, which may find nothing to send.
+        passedOver.add(to)
+        void get().saveNote(to)
+      }
       // Otherwise the new name is read. The text moved here is what this
       // device last had, and that may not be what was renamed: an edit saved
       // just before the rename, whose read was still on its way, finds the
@@ -1206,11 +1214,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Takes its place among the reads of the note: one that was on its way
     // before this is older news.
-    const sequence = (readSequence.get(path) ?? 0) + 1
-    readSequence.set(path, sequence)
-
     if (change.type === 'remove') {
-      readLanded.set(path, sequence)
+      outdateReads(path)
       // Only a note with nothing unsaved gets here (the guard above), so there
       // is no flag and no armed autosave to clean up — a write still in flight
       // for it will notice the note is gone and take its own file away again.
@@ -1258,6 +1263,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    const sequence = (readSequence.get(path) ?? 0) + 1
+    readSequence.set(path, sequence)
     // What the note was before the read, to tell afterwards whether anything
     // here changed it while the read was on its way.
     const before = get().notes.get(path)
@@ -1285,16 +1292,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return
     }
-    // A copy this device made and has taken back again; see saveNote.
-    if (discardedCopies.delete(path)) return
     if (get().adapter !== adapter) return
     // A newer read of the note has already landed: this one is older news.
     if ((readLanded.get(path) ?? 0) > sequence) return
     readLanded.set(path, sequence)
     const content = text.replace(/\r\n?/g, '\n')
     const current = get().notes.get(path)
-    // Deleted or renamed away here while it was read: not to be brought back.
-    if (before && !current) return
 
     if (current && get().dirty.has(path)) {
       // Typed in while the read was on its way. The adapter has just learned
@@ -1508,9 +1511,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (!copy) {
             get().pushToast(error.message, 'info')
           } else if (get().adapter === adapter) {
-            discardedCopies.add(copy)
             try {
               await adapter.remove(copy, kept)
+              outdateReads(copy)
               set((s) => {
                 if (!s.notes.has(copy)) return {}
                 const notes = new Map(s.notes)
@@ -1525,7 +1528,6 @@ export const useAppStore = create<AppState>((set, get) => ({
             } catch {
               // Kept after all (changed meanwhile, or the server is away): it
               // is a file in the vault, so the store shows it.
-              discardedCopies.delete(copy)
               void get().applyVaultChange({ type: 'upsert', path: copy })
             }
           }
@@ -1684,6 +1686,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   async deleteNote(path) {
     const { adapter, notes } = get()
     if (!notes.has(path)) return
+    const reads = readSequence.get(path)
     if (adapter?.writable) {
       // Remove the file first: a workspace that has forgotten a note the vault
       // still holds reads as data loss the moment the note comes back.
@@ -1713,6 +1716,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const settled = settleParses(get().notes)
     clearPendingIndex()
     editBase.delete(path)
+    // Heard of again while the answer was on its way: somebody has made it
+    // anew since, and it is that note's name now.
+    const heardOf = passedOver.delete(path) || readSequence.get(path) !== reads
+    outdateReads(path)
     set((s) => {
       const next = new Map(settled === notes ? s.notes : settled)
       next.delete(path)
@@ -1730,6 +1737,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     })
     get().pushToast(`Deleted ${path}`, 'info')
+    if (heardOf) void get().applyVaultChange({ type: 'upsert', path })
   },
 
   async renameNote(from, to) {
@@ -1799,6 +1807,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     editBase.delete(from)
     if (movedBase !== undefined) editBase.set(target, movedBase)
     if (passedOver.delete(from)) passedOver.add(target)
+    for (const name of [from, target]) outdateReads(name)
     for (const path of rewritten) if (!state.dirty.has(path)) editBase.set(path, settled.get(path)!.content)
     set((s) => {
       const dirty = new Set(s.dirty)

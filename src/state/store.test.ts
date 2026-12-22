@@ -2501,6 +2501,16 @@ describe('a slow read of an announced note', () => {
     expect(useAppStore.getState().notes.has('New.md')).toBe(false)
   })
 
+  it('does not bring back a note deleted here meanwhile', async () => {
+    const { answers } = await slowReads()
+    const reading = announce({ type: 'upsert', path: 'A.md' })
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    await useAppStore.getState().deleteNote('A.md')
+    answers[0]!()
+    await reading
+    expect(useAppStore.getState().notes.has('A.md')).toBe(false)
+  })
+
   it('that finds it gone does not keep a newer one from showing it', async () => {
     const { adapter, answers } = await slowReads()
     const first = announce({ type: 'upsert', path: 'New.md' })
