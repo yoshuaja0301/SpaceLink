@@ -245,7 +245,8 @@ export interface VaultAdapter {
    * ignore it. The same for `remove`: the text the reader is throwing away.
    */
   write(path: NotePath, content: string, base?: string | null): Promise<void>
-  writeBinary(path: NotePath, data: Blob): Promise<void>
+  /** `base` is `null` for a file meant to be new, whose name only looked free. */
+  writeBinary(path: NotePath, data: Blob, base?: null): Promise<void>
   remove(path: NotePath, base?: string | null): Promise<void>
   rename(from: NotePath, to: NotePath): Promise<void>
   exists(path: NotePath): Promise<boolean>

@@ -1653,16 +1653,18 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       return save.done
     },
 
-    async writeBinary(path: NotePath, data: Blob): Promise<void> {
+    async writeBinary(path: NotePath, data: Blob, base?: null): Promise<void> {
       const target = canonicalPath(path)
-      // An attachment this device knows of is replaced as asked: its known
-      // hash is the listing's, which the server never matches. One it has
-      // never seen, once it has listed the vault, is written create-only, as
-      // a note is: the name was picked against what this device knew, and a
-      // file another device added there since — a pasted image of the same
-      // second, a camera's IMG_0001.jpg — is not this device's to replace.
+      // One meant to be new is written create-only: the name was picked
+      // against what the reader was shown, and a file another device added
+      // there since — a pasted image of the same second, a camera's
+      // IMG_0001.jpg — is not this device's to replace. That this device knows
+      // of it does not say otherwise: a reload not shown yet may have listed
+      // it. Otherwise one it knows of is replaced as asked (its known hash is
+      // the listing's, which the server never matches), and one it has never
+      // seen, once it has listed the vault, is not.
       const known = hashes.has(target) || listed.has(target) || uploaded.has(target) || announced.has(target)
-      const createOnly = !known && (baseline || gone.has(target))
+      const createOnly = base === null || (!known && (baseline || gone.has(target)))
       const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
         method: 'PUT',
         headers: { 'content-type': data.type || 'application/octet-stream', ...(createOnly ? { 'if-match': '*' } : {}) },

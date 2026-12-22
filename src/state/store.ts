@@ -1659,7 +1659,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         taken,
       )
       try {
-        await state.adapter.writeBinary(path, file)
+        await state.adapter.writeBinary(path, file, null)
       } catch (error) {
         if (error instanceof Error && error.name === 'RemoteFileExists') {
           refused.push(path)

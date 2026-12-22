@@ -649,6 +649,19 @@ describe('attachments another PC added while this one is connected', () => {
     expect(await onDisk('shot 1.png')).toBe('second')
     expect(await onDisk(attached!.path)).toBe('pasted here')
   })
+
+  it('nor one a reload has listed and not shown yet', async () => {
+    await open({ 'A.md': 'base\n' })
+    useAppStore.setState((s) => ({ settings: { ...s.settings, attachmentFolder: '' } }))
+    for (const stream of streams) stream.close()
+    await elsewhere.save('shot.png', 'theirs')
+    troubles = [{ match: theBundle, after: 500 }]
+    const reloading = S().reloadVault()
+    await later(250)
+    await S().attachFile(Object.assign(picture('pasted here'), { name: 'shot.png' }) as unknown as File)
+    await reloading
+    expect([await onDisk('shot.png'), await onDisk('shot 1.png')]).toEqual(['theirs', 'pasted here'])
+  })
 })
 
 describe('a save the server could not take', () => {

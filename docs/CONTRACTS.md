@@ -431,6 +431,8 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   seen is written create-only, and a taken name rejects with
   `RemoteFileExists`; `attachFile` then tries the next free name and lists the
   other device's file. An attachment named on the change stream counts as known.
+  With `null` as its `base`, which `attachFile` passes, it is create-only whatever
+  the adapter knows.
 - Changes to one path go out one at a time, in the order they were asked for;
   saves waiting behind another one of the same note become one save of the newest
   text.
