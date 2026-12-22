@@ -4742,3 +4742,50 @@ describe.skipIf(process.platform === 'win32')('one folder reached by two account
     }
   })
 })
+
+/**
+ * Last in the file on purpose: twenty thousand files written and removed leave
+ * the disk busy for a while, and a test after it that leans on timing (the
+ * watch re-armed within a second of its folder being replaced) can miss.
+ */
+describe('a flood of changes on the sharing PC', () => {
+  it('makes the devices catch up when the system drops some of its change reports', async () => {
+    // A git checkout, a backup unzipped into the vault, a sync tool's first
+    // run: more changes at once than the system keeps reports of. The server
+    // is paused meanwhile so the reports surely pile up, as they do on a busy
+    // machine. Every change must still reach the devices — announced, or the
+    // stream ended so the device reconnects and catches up from a listing.
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-flood-'))
+    /** @type {import('node:child_process').ChildProcess | undefined} */
+    let child
+    /** @type {Awaited<ReturnType<typeof openStream>> | undefined} */
+    let stream
+    try {
+      await mkdir(join(folder, 'inbox'))
+      await writeFile(join(folder, 'important.md'), 'before\n')
+      child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], { stdio: ['pipe', 'pipe', 'pipe'] })
+      const launched = await readReady(child)
+      stream = await openStream(`http://127.0.0.1:${launched.ready.port}`, TOKEN)
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 500))
+
+      child.kill('SIGSTOP')
+      try {
+        for (let index = 0; index < 20_000; index += 1) writeFileSync(join(folder, 'inbox', `n${index}.md`), 'x')
+        writeFileSync(join(folder, 'important.md'), 'after\n')
+      } finally {
+        child.kill('SIGCONT')
+      }
+
+      const caughtUp = () => stream?.state.closed || stream?.events.some((event) => event.type === 'upsert' && event.path === 'important.md')
+      const started = Date.now()
+      while (!caughtUp() && Date.now() - started < 30_000) await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
+      expect(caughtUp(), `the stream is open and heard ${stream.events.length} events, none for important.md`).toBe(true)
+    } finally {
+      child?.kill('SIGCONT')
+      await stream?.close()
+      child?.kill('SIGTERM')
+      if (child) await exitOf(child)
+      await rm(folder, { recursive: true, force: true })
+    }
+  }, 60_000)
+})

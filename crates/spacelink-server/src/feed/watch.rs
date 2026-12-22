@@ -287,6 +287,12 @@ impl Supervisor {
         for path in output.changes {
             let _ = self.announce.send(path);
         }
+        if output.missed {
+            // Left open, the streams stayed quiet about every change the system
+            // dropped until each device happened to reconnect. Ended, each one
+            // reconnects and catches up from a listing, which holds them all.
+            self.context.end_streams();
+        }
         if let Some(message) = output.failed {
             self.say(format!("SpaceLink: stopped watching the vault ({message})."));
             self.closed = true;

@@ -24,7 +24,7 @@ import { EventEmitter } from 'node:events'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { createHash } from 'node:crypto'
-import { createReadStream, rmSync, statSync, watch as watchDirectory } from 'node:fs'
+import { createReadStream, readFileSync, rmSync, statSync, watch as watchDirectory } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { networkInterfaces } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
@@ -136,6 +136,27 @@ const SSE_PING = 'event: ping\ndata: {}\n\n'
  * announced a change again.
  */
 const WATCH_RETRY_MS = 5000
+
+/**
+ * How many watcher reports arriving at once mean some may have been lost.
+ *
+ * Linux keeps at most `max_queued_events` (16384 by default) unread reports
+ * per watch, and drops the rest without a word. libuv throws away the one
+ * notice that says so, so `fs.watch` never tells. What can be seen is the
+ * flood itself: the queue is read until it is empty, in one go, so a queue
+ * that overflowed arrives as one batch of reports as long as the queue. Half
+ * of that is taken to mean "may have overflowed": a git checkout or a backup
+ * unzipped into the vault, after which the devices are told to catch up.
+ */
+const MISSED_REPORTS_AT = (() => {
+  try {
+    const queued = Number(readFileSync('/proc/sys/fs/inotify/max_queued_events', 'utf8'))
+    if (Number.isInteger(queued) && queued > 1) return Math.floor(queued / 2)
+  } catch {
+    // Not Linux, or not readable: the usual default.
+  }
+  return 8192
+})()
 
 /** @type {Record<string, string>} */
 const CONTENT_TYPES = {
@@ -589,7 +610,14 @@ function createVault(root) {
     // behind all of them — seconds, past the echo window.
     /** @type {Set<string>} */
     const waiting = new Set()
+    // Reports seen in this turn of the event loop, and whether a flood of them
+    // has been reported yet (`MISSED_REPORTS_AT`).
+    let atOnce = 0
+    let saidMissed = false
     watcher.on('change', (_eventType, filename) => {
+      atOnce += 1
+      if (atOnce === 1) setImmediate(() => (atOnce = 0))
+      if (atOnce === MISSED_REPORTS_AT) missedSome()
       const key = filename ? String(filename) : null
       if (key !== null) {
         if (waiting.has(key)) return
@@ -602,6 +630,24 @@ function createVault(root) {
         process.stderr.write(`SpaceLink: could not announce a change (${error?.message ?? error}).\n`)
       })
     })
+
+    /**
+     * Some changes may never have been reported. Every change stream of this
+     * folder is ended: each device reconnects and catches up from a listing,
+     * which holds whatever was missed. Left open, the streams stayed quiet
+     * about thousands of new, changed and deleted notes until each device
+     * happened to reconnect.
+     */
+    function missedSome() {
+      if (!saidMissed) {
+        saidMissed = true
+        process.stderr.write(`SpaceLink: may have missed some changes under ${root} (too many at once); devices were told to catch up.\n`)
+      }
+      for (const stream of listeners) {
+        listeners.delete(stream)
+        if (!stream.writableEnded && !stream.destroyed) stream.end()
+      }
+    }
 
     /** @type {ReturnType<typeof setTimeout> | null} */
     let retry = null

@@ -76,6 +76,11 @@ watch is taken again when the vault's folder is replaced.
   filename that is already queued and has not started yet is dropped: the queued one reads the
   file when its turn comes. Without that, every chunk of a big file being copied in was its own
   turn, each hashing the whole file so far, and a note edited meanwhile waited seconds behind them.
+- Flood: inotify keeps at most `max_queued_events` (16384 by default) unread reports and drops the
+  rest, and libuv discards the notice that says so. A queue is read until empty in one turn of the
+  event loop, so when one turn delivers `floor(max_queued_events / 2)` reports (8192 where the file
+  cannot be read), Node logs the overflow line of §3.7 once and ends the folder's change streams,
+  as the Rust server does on a real overflow.
 - `attach()` (IX:528-546):
   1. `statSync(root)`, then the platform watch (`watchRecursively` or `watchEachFolder`), then
      remember the folder's identity `{dev, ino, born: birthtimeMs}`.
@@ -204,8 +209,13 @@ Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`)
   step for folders that go: `notify` synthesises neither.
 - `notify` yields absolute paths. Make them relative to both `root` and its canonical form
   (FSEvents reports `/private/var/…` for `/var/…`), and drop anything under neither.
-- Queue overflow (`IN_Q_OVERFLOW`, notify's `Rescan` flag): log once. Clients reconcile on their
-  next listing. Node has no handling.
+- Queue overflow (`IN_Q_OVERFLOW`, notify's `Rescan` flag): log once
+  `SpaceLink: may have missed some changes under ${root} (too many at once); devices were told to catch up.\n`,
+  walk again without announcing (to watch folders made meanwhile), and end every change stream of
+  the folder (§5.6), at every overflow: each device reconnects and catches up from a listing, which
+  holds whatever was dropped. Only logging left every device stale until it happened to reconnect.
+  Node cannot see the overflow (libuv drops the notice), so it ends the streams on the flood
+  itself (§3.2).
 - Run `announce_change` strictly in order per context (one task and an mpsc channel), dropping a
   path that is already waiting its turn, as Node does (§3.2).
 
