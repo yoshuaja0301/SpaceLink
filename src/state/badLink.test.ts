@@ -1613,6 +1613,23 @@ describe('a note changed elsewhere between a save of it and the answer, with the
   }, 20_000)
 })
 
+describe('news of a name that is waiting for an answer here', () => {
+  it('keeps what is typed in a note renamed there to one being deleted here', async () => {
+    await open({ 'A.md': 'base\n', 'B.md': 'going\n' })
+    useAppStore.setState((s) => ({ settings: { ...s.settings, autosaveDelay: 1500 } }))
+    troubles = [{ match: (method) => method === 'DELETE', after: 600 }]
+    const deleting = S().deleteNote('B.md')
+    await later(100)
+    type('A.md', 'base\nmine\n')
+    await elsewhere.rename('A.md', 'B.md')
+    await deleting
+    await settled()
+    await later(300)
+    expect(await disk()).toEqual({ 'B.md': 'base\nmine\n' })
+    expect(shown()).toEqual(await disk())
+  })
+})
+
 describe('a save made while the vault is being listed', () => {
   it('is not taken for another device’s', async () => {
     await open({ 'A.md': 'base\n' })

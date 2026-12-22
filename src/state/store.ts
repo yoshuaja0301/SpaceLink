@@ -403,7 +403,9 @@ const localRenames = new Map<NotePath, Promise<void>>()
 
 /**
  * This device's deletes the vault has not answered yet. A save of the note
- * waits for that: sent behind the delete, it put the file back.
+ * waits for that: sent behind the delete, it put the file back. So does what
+ * is heard of the name: it may be another note's by then, and that one went
+ * off the screen with the one deleted.
  */
 const localDeletes = new Map<NotePath, Promise<void>>()
 
@@ -1146,17 +1148,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    const renaming = [change.from, change.to, change.path].flatMap((name) =>
-      name === undefined ? [] : (localRenames.get(name) ?? []),
+    const pending = [change.from, change.to, change.path].flatMap((name) =>
+      name === undefined ? [] : [localRenames.get(name) ?? [], localDeletes.get(name) ?? []].flat(),
     )
-    if (renaming.length > 0) {
-      await Promise.all(renaming)
+    if (pending.length > 0) {
+      await Promise.all(pending)
       if (get().adapter !== adapter) return
     }
-    // Whether this came before the rename here or after it, only the vault can
+    // Whether this came before the change here or after it, only the vault can
     // say now. A note that is where this says it left was put there since.
     const gone = change.type === 'rename' ? change.from : change.type === 'remove' ? change.path : undefined
-    if (renaming.length > 0 && gone !== undefined) {
+    if (pending.length > 0 && gone !== undefined) {
       const there = await adapter.read(gone).then(
         () => true,
         (error: unknown) => !isNotFound(error),
@@ -1764,7 +1766,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   async deleteNote(path) {
     const { adapter, notes } = get()
     if (!notes.has(path)) return
-    const reads = readSequence.get(path)
     if (adapter?.writable) {
       // Remove the file first: a workspace that has forgotten a note the vault
       // still holds reads as data loss the moment the note comes back.
@@ -1805,9 +1806,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const settled = settleParses(get().notes)
     clearPendingIndex()
     editBase.delete(path)
-    // Heard of again while the answer was on its way: somebody has made it
-    // anew since, and it is that note's name now.
-    const heardOf = passedOver.delete(path) || readSequence.get(path) !== reads
+    passedOver.delete(path)
     outdateReads(path)
     leftHere.set(path, saveSequence.get(path) ?? 0)
     set((s) => {
@@ -1827,7 +1826,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     })
     get().pushToast(`Deleted ${path}`, 'info')
-    if (heardOf) void get().applyVaultChange({ type: 'upsert', path })
   },
 
   async renameNote(from, to) {

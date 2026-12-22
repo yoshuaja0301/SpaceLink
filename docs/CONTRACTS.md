@@ -550,24 +550,22 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   `remove` that came since it was sent, or a rename away or a delete, here or
   elsewhere, is dropped. One that lands after a save of the note did is read
   again.
-- A `remove` or `rename` that names a note being renamed here waits for that
-  rename's answer. The note it says is gone is read then: still there, it was put
-  there since, and both names are read instead.
+- A `remove` or `rename` that names a note being renamed or deleted here waits for
+  the answer to that. The note it says is gone is read then: still there, it was
+  put there since, and both names are read instead.
 - A save of a note whose delete here has no answer yet waits for it, and is sent
   only when the note stays.
 - A save that lands on a name this device has deleted the note of, or that the
   note left with its unsaved text, takes its file away again. When the note went
   because of another device's change, it is read instead: the save may be newer.
-- A note heard of again while its delete here was on its way is read once the
-  delete is answered.
 - A note `rename` moves the note, with anything unsaved in it, to the new name.
   It is then read under the new name, after its save when it has unsaved edits,
   so an edit saved just before the rename (whose read of the old name finds nothing) and a
   note this device never got both show what the other device renamed. Unsaved
   text in a note that already has the new name here becomes a conflict copy
   first.
-- Whatever the feed says of a name this device is renaming a note from or to waits
-  until that rename is settled. When it went through, the note is read under its
+- Whatever the feed says of a name this device is renaming a note from or to, or
+  deleting, waits until that is settled. When a rename went through, the note is read under its
   new name; when it was refused, both names are read.
 - A save of an unsaved note whose text is again the one the edit was made on
   sends nothing and clears the mark, unless a save of the note has failed since

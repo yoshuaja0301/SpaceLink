@@ -1519,15 +1519,21 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // `*` asks for a file to be deleted whatever it says. This device never
     // had the note in the vault, so whatever is there is somebody else's.
     if (match === '*') match = base === undefined ? undefined : '"unknown"'
+    const sent = ++clock
     const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
       method: 'DELETE',
       ...(match === undefined ? {} : { headers: { 'if-match': match } }),
       carries: 0,
     })
-    // What every other adapter says for a file that is not there — and,
-    // since it is not, nothing about it is known any more.
+    // Nothing about a file that is not there is known any more, except what
+    // was heard since: another device renamed a note to this name, right after
+    // the delete, and what is typed in that one is made on what it holds.
+    const forgetDeleted = (): void => {
+      if ((learned.get(target) ?? listedAt) < sent) forget(target)
+    }
+    // What every other adapter says for a file that is not there.
     if (response.status === 404) {
-      forget(target)
+      forgetDeleted()
       throw new Error(`File not found: ${target}`)
     }
     // Not learned from the refusal, for the reason a refused save is not:
@@ -1537,7 +1543,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       throw new RemoteDeleteConflict(target)
     }
     if (!response.ok) throw new Error(`Could not delete "${target}" (${response.status}).`)
-    forget(target)
+    forgetDeleted()
   }
 
   /**
