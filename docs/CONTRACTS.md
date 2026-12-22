@@ -409,6 +409,11 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
 - `read` of a file that is not there rejects with `File not found: <path>`, as
   every adapter does; the store takes that, for an announced note, as the note
   having been deleted since.
+- A save that got **no answer** (the request failed on the way) is remembered.
+  If the next save of that note is refused, the note is read once: when it
+  holds exactly the unanswered text, that version is taken as seen and the
+  save is sent again on top of it, so a save whose answer was lost never makes
+  a conflict copy of this device's own text.
 - A **conflict copy** is named `<stem> (conflict <date> <time> <tag>).<ext>`,
   `<tag>` being four characters of this adapter's `clientId`, and is written
   create-only (`If-Match: *`); a name that is taken moves on to

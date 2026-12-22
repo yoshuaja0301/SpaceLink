@@ -464,6 +464,19 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    */
   const moving = new Map<NotePath, Promise<void>>()
 
+  /**
+   * The text of each note's last save that never got an answer: the request
+   * failed on the way (Wi-Fi dropping, a Tailscale relay changing), so this
+   * device cannot tell whether the server wrote it.
+   *
+   * Often it did, and the next save — the reader typed on, so a different
+   * body against the old hash — was refused against this device's own text,
+   * which became a conflict copy beside a toast about another device. When a
+   * save is refused, the note is read once: if it holds exactly this text, the
+   * refusal was this device's own save, and the save goes again against it.
+   */
+  const unanswered = new Map<NotePath, string>()
+
   /** What this device has now seen of `path`: its hash, and that it exists. */
   function know(path: NotePath, hash: string): void {
     hashes.set(path, hash)
@@ -502,12 +515,13 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     hashes.delete(path)
     listed.delete(path)
     uploaded.delete(path)
+    unanswered.delete(path)
     gone.add(path)
   }
 
   /** A file moved: what is known about it moves with it. */
   function carry(from: NotePath, to: NotePath): void {
-    for (const known of [hashes, listed, uploaded]) {
+    for (const known of [hashes, listed, uploaded, unanswered]) {
       const value = known.get(from)
       known.delete(from)
       if (value !== undefined) known.set(to, value)
@@ -916,6 +930,25 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     )
   }
 
+  /**
+   * Whether `target` now holds exactly the text of this device's save that
+   * never got an answer — and if so, that version is taken as seen.
+   */
+  async function landedUnanswered(target: NotePath): Promise<boolean> {
+    const sent = unanswered.get(target)
+    if (sent === undefined) return false
+    // Asked once: kept until there is an answer, so a check the network cuts
+    // off is made again on the next save rather than lost.
+    const response = await request(`/api/file?path=${encodeURIComponent(target)}`)
+    unanswered.delete(target)
+    if (!response.ok) return false
+    const text = await response.text()
+    const etag = response.headers.get('etag')
+    if (text !== sent || !etag) return false
+    know(target, etag.replace(/^"|"$/g, ''))
+    return true
+  }
+
   /** A note's save, as `write` makes it; see there. */
   async function writeNote(target: NotePath, content: string): Promise<void> {
     const known = hashes.get(target)
@@ -931,16 +964,27 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // Before any listing (an adapter used on its own), a path never heard of
     // is written as asked, as every other adapter does.
     const precondition = known !== undefined ? `"${known}"` : gone.has(target) || baseline ? '*' : undefined
-    const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
-      method: 'PUT',
-      headers: {
-        'content-type': 'text/markdown; charset=utf-8',
-        ...(precondition === undefined ? {} : { 'if-match': precondition }),
-      },
-      body: content,
-    })
+    let response: Response
+    try {
+      response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
+        method: 'PUT',
+        headers: {
+          'content-type': 'text/markdown; charset=utf-8',
+          ...(precondition === undefined ? {} : { 'if-match': precondition }),
+        },
+        body: content,
+      })
+    } catch (error) {
+      // No answer: the server may or may not hold this text now.
+      if (!(error instanceof RemoteRefused)) unanswered.set(target, content)
+      throw error
+    }
 
     if (response.status === 409) {
+      await response.text().catch(() => '')
+      // Refused over this device's own save whose answer was lost: the note
+      // holds that save, now seen, and this one goes again on top of it.
+      if (await landedUnanswered(target)) return writeNote(target, content)
       // Somebody else got there first. Keep this device's version beside the
       // server's rather than choosing a winner, and let the change feed bring
       // the server's version down.
@@ -951,7 +995,6 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // check and replace the other device's text, which was then in no file
       // at all. The hash is learned when the store reads the note, as for
       // any change made elsewhere.
-      await response.text().catch(() => '')
       const conflictPath = await keepCopy(target, content)
       // Only the new copy is announced. Reloading the original is the store's
       // job, in the same step that clears the note's unsaved flag — announcing
@@ -962,6 +1005,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     }
 
     if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
+    unanswered.delete(target)
     const saved = (await response.json().catch(() => ({}))) as { hash?: string }
     gone.delete(target)
     if (saved.hash) know(target, saved.hash)

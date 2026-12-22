@@ -1483,6 +1483,53 @@ describe('several devices saving against the same note', () => {
     await rm(join(vault, 'Draft.md'), { force: true })
   })
 
+  it('recognises its own save whose answer was lost, rather than calling it another device’s edit', async () => {
+    // Flaky Wi-Fi: the save reaches the server and is written, but the answer
+    // never comes back. The reader types on, and the next save — different
+    // text, the old hash — was refused against this device's own save: a
+    // conflict copy of its own words, and a toast about another device.
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let puts = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT' && ++puts === 1) throw new TypeError('the answer was lost')
+      return response
+    }
+    try {
+      await expect(remote.write('Home.md', '# Home\n\nfirst\n')).rejects.toThrow(/could not reach/i)
+      expect(await onDisk('Home.md')).toBe('# Home\n\nfirst\n')
+      await remote.write('Home.md', '# Home\n\nfirst\nand more\n')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(await onDisk('Home.md')).toBe('# Home\n\nfirst\nand more\n')
+    expect(await conflictCopies()).toEqual([])
+  })
+
+  it('still keeps a copy when the save whose answer was lost was overtaken by another device', async () => {
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let puts = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT' && ++puts === 1) throw new TypeError('the answer was lost')
+      return response
+    }
+    try {
+      await expect(remote.write('Home.md', '# Home\n\nfirst\n')).rejects.toThrow(/could not reach/i)
+      expect((await saveElsewhere('Home.md', '# Home\n\nthe other computer\n')).status).toBe(200)
+      await expect(remote.write('Home.md', '# Home\n\nfirst\nand more\n')).rejects.toBeInstanceOf(RemoteConflict)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    expect(await onDisk('Home.md')).toBe('# Home\n\nthe other computer\n')
+    const texts = await Promise.all((await conflictCopies()).map((name) => onDisk(name)))
+    expect(texts).toEqual(['# Home\n\nfirst\nand more\n'])
+  })
+
   it('does not conflict with its own earlier save of the same note that is still on its way back', async () => {
     // A slow link: the autosave goes out, the reader types on, and the next
     // autosave fires before the first one's answer is back. Both carried the
