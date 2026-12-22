@@ -1711,6 +1711,23 @@ describe('a file that could not be taken away again', () => {
   })
 })
 
+describe('a note made and deleted elsewhere while it is being read', () => {
+  it('is gone when the last read says so', async () => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null
+    troubles = [
+      { match: (method, address) => method === 'GET' && address.endsWith('path=B.md'), after: 300, times: 1 },
+      { match: (method, address) => method === 'GET' && address.endsWith('path=B.md'), after: 600 },
+    ]
+    await elsewhere.save('B.md', 'theirs\n')
+    const first = S().applyVaultChange({ type: 'upsert', path: 'B.md' })
+    await later(100)
+    await elsewhere.remove('B.md')
+    await Promise.all([first, S().applyVaultChange({ type: 'upsert', path: 'B.md' })])
+    expect(shown()).toEqual({ 'A.md': 'base\n' })
+  })
+})
+
 describe('a save made while the vault is being listed', () => {
   it('is not taken for another device’s', async () => {
     await open({ 'A.md': 'base\n' })

@@ -1381,10 +1381,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (text === null) {
       // Gone by the time it was read: deleted on the other device right after
       // it was saved there, or refused as a conflict here and deleted there
-      // meanwhile. It goes as a remove would, unless something here changed
-      // it since; otherwise this device keeps showing a note no other has.
-      // Nor when a newer read of the note is on its way: that one settles it.
-      if (readSequence.get(path) === sequence && get().notes.get(path) === before) {
+      // meanwhile. It goes as a remove would, which leaves a note with
+      // unsaved text alone; otherwise this device keeps showing a note no
+      // other has. An older read may have put it there while this one was on
+      // its way. Not when a newer one is: that one settles it.
+      if (readSequence.get(path) === sequence) {
         await get().applyVaultChange({ type: 'remove', path })
       }
       return
