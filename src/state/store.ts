@@ -1101,11 +1101,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    for (const name of [change.from, change.to, change.path]) {
-      const pending = name === undefined ? undefined : localRenames.get(name)
-      if (!pending) continue
-      await pending
+    const renaming = [change.from, change.to, change.path].flatMap((name) =>
+      name === undefined ? [] : (localRenames.get(name) ?? []),
+    )
+    if (renaming.length > 0) {
+      await Promise.all(renaming)
       if (get().adapter !== adapter) return
+    }
+    // Whether this came before the rename here or after it, only the vault can
+    // say now. A note that is where this says it left was put there since.
+    const gone = change.type === 'rename' ? change.from : change.type === 'remove' ? change.path : undefined
+    if (renaming.length > 0 && gone !== undefined) {
+      const there = await adapter.read(gone).then(
+        () => true,
+        (error: unknown) => !isNotFound(error),
+      )
+      if (get().adapter !== adapter) return
+      if (there) {
+        for (const path of [gone, change.to]) {
+          if (path !== undefined) void get().applyVaultChange({ type: 'upsert', path })
+        }
+        return
+      }
     }
 
     if (change.type === 'rename' && change.from && change.to) {

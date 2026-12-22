@@ -783,6 +783,19 @@ describe('a note changed on another PC while it has two names', () => {
     expect(await disk()).toEqual({ 'B.md': 'base\ntheirs\n' })
   }, 15_000)
 
+  it('shows it when the note is renamed here and back again', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: aRename, before: 500, times: 2 }]
+    const renaming = [S().renameNote('A.md', 'B.md'), S().renameNote('B.md', 'A.md')]
+    await later(200)
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    await Promise.all(renaming)
+    await settled()
+    await later(300)
+    expect(shown()).toEqual({ 'A.md': 'base\ntheirs\n' })
+    expect(await disk()).toEqual({ 'A.md': 'base\ntheirs\n' })
+  }, 15_000)
+
   it('keeps an edit saved there while its rename here is being sent again', async () => {
     await open({ 'A.md': 'base\n' }, { answerMs: 800 })
     troubles = [{ match: aRename, hang: true }]
@@ -806,6 +819,32 @@ describe('a note changed on another PC while it has two names', () => {
     await settled()
     await later(300)
     await bothKept('theirs', 'mine')
+    expect(shown()).toEqual(await disk())
+  }, 15_000)
+
+  it('keeps the note under the name it was getting when another one of that name was deleted there first', async () => {
+    await open({ 'A.md': 'mine\n' })
+    troubles = [{ match: aRename, before: 700 }]
+    const renaming = S().renameNote('A.md', 'X.md')
+    await later(200)
+    await elsewhere.save('X.md', 'theirs\n')
+    await elsewhere.remove('X.md')
+    await renaming
+    await settled()
+    await later(300)
+    expect(shown()).toEqual({ 'X.md': 'mine\n' })
+    expect(await disk()).toEqual({ 'X.md': 'mine\n' })
+  }, 15_000)
+
+  it('does not show it under the name it was given there once it is deleted there', async () => {
+    await open({ 'A.md': 'base\n', 'Z.md': 'z\n' })
+    troubles = [{ match: aRename, before: 700 }]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await later(200)
+    await elsewhere.rename('A.md', 'C.md')
+    await elsewhere.remove('C.md')
+    await Promise.all([renaming, S().renameNote('B.md', 'A.md')])
+    await vi.waitFor(() => expect(shown()).toEqual({ 'Z.md': 'z\n' }), { timeout: 3000 })
   }, 15_000)
 
   it('keeps an edit that was read for a note typed in meanwhile', async () => {
