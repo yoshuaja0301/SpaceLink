@@ -692,6 +692,39 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   let catchUpDelay = RECONNECT_MIN_MS
 
   /**
+   * Set when a save did not reach the server, or found it stopping, until the
+   * store has been told that it can be sent again (`reachable`).
+   *
+   * Nothing else sends it: the reader was told the change would be saved when
+   * the server is back, and a note not typed in again stayed unsaved for good
+   * — after an ordinary restart of the server, the last thing typed was only
+   * in this window.
+   */
+  let owed = false
+  let owedTimer: ReturnType<typeof setTimeout> | null = null
+  let owedDelay = RECONNECT_MIN_MS * 2
+
+  /** A save did not get through: have it sent again. */
+  function owe(): void {
+    owed = true
+    if (owedTimer !== null || refusedForGood || listeners.size === 0) return
+    // While the feed is down, coming back and catching up is the time for it;
+    // see `startCatchUp`. This is for a failure the feed never noticed.
+    owedTimer = setTimeout(() => {
+      owedTimer = null
+      if (stream !== null && !dropped) settleOwed()
+    }, owedDelay)
+    owedDelay = Math.min(owedDelay * 2, RECONNECT_MAX_MS)
+  }
+
+  /** Tell the store the server is there again, when it is waiting to hear it. */
+  function settleOwed(): void {
+    if (!owed) return
+    owed = false
+    emit({ type: 'reachable' })
+  }
+
+  /**
    * Set when the server has refused this device's credential for good: the
    * session was ended, the password changed, the token rotated. Nothing
    * reconnects after that; retrying a 401 is not an outage being waited out.
@@ -843,6 +876,9 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (made) {
         if (stream === opened) dropped = false
         catchUpDelay = RECONNECT_MIN_MS
+        // After what changed elsewhere is known, not before: an edit of a note
+        // renamed there goes out under the new name.
+        settleOwed()
         return
       }
       if (refusedForGood || stream !== opened || listeners.size === 0) return
@@ -958,6 +994,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   /** Everything the stream keeps running for its own sake, stopped. */
   function stopWatching(): void {
     stopWatchdog()
+    if (owedTimer !== null) clearTimeout(owedTimer)
+    owedTimer = null
     if (!watchingPage) return
     watchingPage = false
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wake)
@@ -1216,7 +1254,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       })
     } catch (error) {
       // No answer: the server may or may not hold this text now.
-      if (!(error instanceof RemoteRefused)) unanswered.set(target, content)
+      if (!(error instanceof RemoteRefused)) {
+        unanswered.set(target, content)
+        owe()
+      }
       throw error
     }
 
@@ -1249,7 +1290,11 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       throw conflict
     }
 
-    if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
+    if (!response.ok) {
+      if (response.status === 503) owe()
+      throw new Error(`Could not save "${target}" (${response.status}).`)
+    }
+    owedDelay = RECONNECT_MIN_MS * 2
     unanswered.delete(target)
     const saved = (await response.json().catch(() => ({}))) as { hash?: string; mtime?: number }
     gone.delete(target)

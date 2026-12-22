@@ -211,8 +211,11 @@ export interface VaultChange {
    * accepted — a sign-in ended from another device, a password changed, a
    * token rotated — so no further changes will arrive until the reader signs
    * in again. `message` says which, in words for the reader.
+   *
+   * `reachable` is not one either: the backend can be reached again after a
+   * save it could not take, and what is unsaved is worth sending again.
    */
-  type: 'upsert' | 'remove' | 'rename' | 'refused'
+  type: 'upsert' | 'remove' | 'rename' | 'refused' | 'reachable'
   /** Set for `upsert` and `remove`. */
   path?: NotePath
   /** Set for `rename`. */

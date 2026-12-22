@@ -1056,6 +1056,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    // What could not be saved while the backend was away goes out now, rather
+    // than waiting for the note to be typed in again.
+    if (change.type === 'reachable') {
+      await get().saveAll()
+      return
+    }
+
     if (change.type === 'rename' && change.from && change.to) {
       const from = change.from
       const to = change.to

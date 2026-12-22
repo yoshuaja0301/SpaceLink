@@ -35,6 +35,8 @@ interface Trouble {
   after?: number
   /** Send it, and lose the answer. */
   lose?: boolean
+  /** Do not send it; answer with this status instead, as a server that is stopping does. */
+  status?: number
   /** Never answer, unless the request is given up on. */
   hang?: boolean
   times?: number
@@ -127,6 +129,7 @@ beforeEach(async () => {
         init?.signal?.addEventListener('abort', giveUp)
       })
     }
+    if (trouble.status) return new Response(JSON.stringify({ error: 'Stopping.' }), { status: trouble.status })
     if (trouble.before) await later(trouble.before)
     const response = await realFetch(input, init)
     if (trouble.after) await later(trouble.after)
@@ -644,4 +647,42 @@ describe('attachments another PC added while this one is connected', () => {
     expect(await onDisk('shot 1.png')).toBe('second')
     expect(await onDisk(attached!.path)).toBe('pasted here')
   })
+})
+
+describe('a save the server could not take', () => {
+  it('is sent again by itself once the server is back from a restart', async () => {
+    await open({ 'Note.md': 'start\n' })
+    troubles = [{ match: saveOf('Note.md'), status: 503 }]
+    type('Note.md', 'start\nlast words before lunch\n')
+    await S().saveNote('Note.md')
+    expect([...S().dirty]).toEqual(['Note.md'])
+    goOffline()
+    await later(2500)
+    offline = false
+    await settled()
+    expect(await disk()).toEqual({ 'Note.md': 'start\nlast words before lunch\n' })
+  }, 15_000)
+
+  it('is sent again when only that request was lost', async () => {
+    await open({ 'Note.md': 'start\n' })
+    const through = globalThis.fetch
+    globalThis.fetch = () => Promise.reject(new TypeError('no route'))
+    type('Note.md', 'start\nmore\n')
+    await S().saveNote('Note.md')
+    globalThis.fetch = through
+    await settled()
+    expect(await disk()).toEqual({ 'Note.md': 'start\nmore\n' })
+  }, 15_000)
+
+  it('goes out under the name the note was given meanwhile', async () => {
+    await open({ 'Note.md': 'start\n' })
+    goOffline()
+    type('Note.md', 'start\ntyped offline\n')
+    await S().saveNote('Note.md')
+    await elsewhere.rename('Note.md', 'Renamed.md')
+    offline = false
+    await vi.waitFor(() => expect(S().notes.has('Renamed.md')).toBe(true), { timeout: 8000 })
+    await settled()
+    expect(await disk()).toEqual({ 'Renamed.md': 'start\ntyped offline\n' })
+  }, 15_000)
 })
