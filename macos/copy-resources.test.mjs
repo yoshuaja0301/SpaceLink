@@ -10,8 +10,12 @@
  *
  * This puts two small shims on PATH that record what they were asked for, runs
  * the real script, and compares the set against the ten names Apple lists.
+ *
+ * In a copy of the few files it needs, with a build of its own: the script
+ * builds the app first, and run in the repository every `npm test` replaced
+ * `dist/` with a build made in test mode, under anything that was using it.
  */
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -69,8 +73,17 @@ for f in "$set"/*; do echo "iconutil $(basename "$f")" >> "${log}"; done
   chmodSync(join(bin, 'sips'), 0o755)
   chmodSync(join(bin, 'iconutil'), 0o755)
 
+  const repo = join(scratch, 'repo')
+  for (const folder of ['macos', 'server', 'public', 'node_modules']) mkdirSync(join(repo, folder), { recursive: true })
+  for (const file of ['macos/copy-resources.sh', 'macos/node-path.sh', 'server/index.mjs', 'server/server.test.mjs', 'public/icon-512.png']) {
+    copyFileSync(join(HERE, '..', file), join(repo, file))
+  }
+
+  // Leaves an app where Vite would.
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { build: 'mkdir dist && echo built > dist/index.html' } }))
+
   const resources = join(scratch, 'Resources')
-  execFileSync('bash', [join(HERE, 'copy-resources.sh'), resources], {
+  execFileSync('bash', [join(repo, 'macos', 'copy-resources.sh'), resources], {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
     stdio: 'pipe',
   })
@@ -93,6 +106,11 @@ describe('the iconset copy-resources.sh builds', () => {
       const expected = Number(size) * (scale ? 2 : 1)
       expect({ name, height: Number(height), width: Number(width) }).toEqual({ name, height: expected, width: expected })
     }
+  })
+
+  it('comes with the app it built and the server, without its tests', () => {
+    expect(readFileSync(join(resources, 'dist', 'index.html'), 'utf8')).toBe('built\n')
+    expect(readdirSync(join(resources, 'server'))).toEqual(['index.mjs'])
   })
 
   it('writes the .icns the Info.plist names', () => {
