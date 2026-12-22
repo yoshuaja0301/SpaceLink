@@ -2217,6 +2217,64 @@ describe('what the watcher tells the other devices', { timeout: 20_000 }, () => 
     expect(back, `events after the file came back: ${JSON.stringify(captured)}`).toBe(true)
   })
 
+  /**
+   * Put `body` at `name` the way an atomic-save editor does: a scratch file
+   * beside it, renamed over it. Told to the watcher by hand as well, for the
+   * reason the test above gives.
+   * @param {string} name
+   * @param {string} body
+   */
+  async function saveFromOutside(name, body) {
+    const scratch = join(vault, `.outside-${process.pid}.tmp`)
+    await writeFile(scratch, body)
+    await rename(scratch, join(vault, name))
+    watcher?.emit('change', 'rename', name)
+  }
+
+  it('announces an outside undo back to the text an API save wrote a moment ago', async () => {
+    const first = '# Home\n\nv1\n'
+    const second = '# Home\n\nv2\n'
+    await call('/api/file?path=Home.md', { method: 'PUT', headers: { 'x-spacelink-client': 'device-a' }, body: first })
+    await sleep(600) // the watcher's echo of that write goes by, suppressed as it should be
+    captured.length = 0
+
+    // An editor on the sharing PC saves, and every device is told.
+    await saveFromOutside('Home.md', second)
+    expect(
+      await until(() => captured.some((event) => event.type === 'upsert' && event.path === 'Home.md' && event.hash === hashOf(second))),
+      `events after the outside save: ${JSON.stringify(captured)}`,
+    ).toBe(true)
+    await sleep(600)
+
+    // Then it undoes. The file holds the API's bytes again, but every device
+    // was just told it holds the editor's: this is news, not an echo.
+    await saveFromOutside('Home.md', first)
+    expect(
+      await until(() => captured.some((event) => event.type === 'upsert' && event.path === 'Home.md' && event.hash === hashOf(first)), 3_000),
+      `events after the undo: ${JSON.stringify(captured)}`,
+    ).toBe(true)
+  })
+
+  it('announces a second outside delete of a note an API delete removed and the host put back', async () => {
+    expect((await call('/api/file?path=Home.md', { method: 'DELETE', headers: { 'x-spacelink-client': 'device-a' } })).status).toBe(200)
+    await sleep(600)
+    captured.length = 0
+
+    await saveFromOutside('Home.md', '# Home\n\nrestored from the trash\n')
+    expect(
+      await until(() => captured.some((event) => event.type === 'upsert' && event.path === 'Home.md')),
+      `events after the restore: ${JSON.stringify(captured)}`,
+    ).toBe(true)
+    await sleep(600)
+
+    await unlink(join(vault, 'Home.md'))
+    watcher?.emit('change', 'rename', 'Home.md')
+    expect(
+      await until(() => captured.some((event) => event.type === 'remove' && event.path === 'Home.md'), 3_000),
+      `events after the second delete: ${JSON.stringify(captured)}`,
+    ).toBe(true)
+  })
+
   it('does not echo an API rename back as an anonymous write of the new name', async () => {
     const response = await call('/api/rename', {
       method: 'POST',

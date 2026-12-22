@@ -336,9 +336,14 @@ function createVault(root) {
    * noted while the watcher may still be reading the first. Keeping only the
    * latest, the watcher then found the first version on disk, took it for
    * nobody's, and announced it, stale, to every device.
-   * @type {Map<string, { hash: string, at: number }[]>}
+   *
+   * `seq` orders the notes across every path, so the watcher can tell which
+   * were made before it began to read a file and which since (`noteSeen`).
+   * @type {Map<string, { hash: string, at: number, seq: number }[]>}
    */
   const recentWrites = new Map()
+  /** The `seq` of the latest note. */
+  let lastNote = 0
   /**
    * When each path was last announced as gone, for the same few seconds.
    *
@@ -387,12 +392,39 @@ function createVault(root) {
    */
   function noteOwnWrite(path, hash) {
     const now = Date.now()
-    recentWrites.set(path, [...(recentWrites.get(path) ?? []), { hash, at: now }])
+    recentWrites.set(path, [...(recentWrites.get(path) ?? []), { hash, at: now, seq: ++lastNote }])
+    forgetExpired(now)
+    if (hash !== '') recentRemoves.delete(path)
+  }
+
+  /** @param {number} now */
+  function forgetExpired(now) {
     for (const [key, writes] of recentWrites) {
       const current = writes.filter((write) => now - write.at <= ECHO_WINDOW_MS)
       if (current.length === 0) recentWrites.delete(key)
       else if (current.length !== writes.length) recentWrites.set(key, current)
     }
+  }
+
+  /**
+   * The watcher found `hash` at `path` — or nothing, for `''` — and it was
+   * nobody's echo. What was noted for the path before the watcher began to
+   * read it (`mark`) is behind what the file holds now, so it is forgotten:
+   * kept, an editor's undo back to the text an API save wrote a moment ago,
+   * or a second delete of a note the API deleted and the host put back, was
+   * taken for that save's echo and never announced. Notes made since the read
+   * began are saves still on their way, and stay.
+   * @param {string} path
+   * @param {string} hash
+   * @param {number} mark `lastNote` when the watcher began to read
+   */
+  function noteSeen(path, hash, mark) {
+    const now = Date.now()
+    const later = (recentWrites.get(path) ?? []).filter((write) => write.seq > mark)
+    const seen = hash === '' ? [] : [{ hash, at: now, seq: mark }]
+    if (seen.length + later.length === 0) recentWrites.delete(path)
+    else recentWrites.set(path, [...seen, ...later])
+    forgetExpired(now)
     if (hash !== '') recentRemoves.delete(path)
   }
 
@@ -442,6 +474,8 @@ function createVault(root) {
     // write moves into place must never be announced as a note.
     const leaf = relativePath.split('/').pop() ?? ''
     if (leaf.startsWith('.') || leaf.startsWith(TEMP_PREFIX)) return
+    // Whatever is noted from here on may be a save the read below misses.
+    const mark = lastNote
     let entry
     try {
       entry = await store.resolveOnDisk(relativePath)
@@ -456,13 +490,13 @@ function createVault(root) {
       if (alreadyAnnouncedGone(entry.relative)) return
       // The file is gone, and with it what was last written there: a file
       // that comes back with the same bytes is news, not an echo of that write.
-      recentWrites.delete(entry.relative)
+      noteSeen(entry.relative, '', mark)
       broadcast({ type: 'remove', path: entry.relative })
       return
     }
     const hash = hashOf(body)
     if (isOwnEcho(entry.relative, hash)) return
-    noteOwnWrite(entry.relative, hash)
+    noteSeen(entry.relative, hash, mark)
     broadcast({ type: 'upsert', path: entry.relative, hash })
   }
 
