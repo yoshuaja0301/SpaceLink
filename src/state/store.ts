@@ -1188,9 +1188,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     const before = get().notes.get(path)
     const sequence = (readSequence.get(path) ?? 0) + 1
     readSequence.set(path, sequence)
-    let content: string
+    let text: string
     try {
-      content = await adapter.read(path)
+      // Read again when a save of the note landed while it was being read: the
+      // answer may be the file as it was before that save. Shown, it took the
+      // saved line off the screen, and since the adapter knew the save's own
+      // version as the current one, the next autosave took it out of the file.
+      for (;;) {
+        const landed = saveLanded.get(path)
+        text = await adapter.read(path)
+        if (get().adapter !== adapter || saveLanded.get(path) === landed) break
+      }
     } catch (error) {
       // Gone by the time it was read: deleted on the other device right after
       // it was saved there, or refused as a conflict here and deleted there
@@ -1208,6 +1216,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // A newer read of the note has already landed: this one is older news.
     if ((readLanded.get(path) ?? 0) > sequence) return
     readLanded.set(path, sequence)
+    const content = text.replace(/\r\n?/g, '\n')
     const current = get().notes.get(path)
     // Deleted or renamed away here while it was read: not to be brought back.
     if (before && !current) return
@@ -1223,7 +1232,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // replaced without a word.
       const base = editBase.get(path) ?? before?.content
       if (content === base || content === current.content) return
-      keepAsCopy(path, current.content, { server: content })
+      keepAsCopy(path, current.content, { server: text })
       return
     }
 
@@ -1231,7 +1240,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const existing = s.notes.get(path)
       if (existing?.content === content) return {}
       const notes = new Map(s.notes)
-      notes.set(path, makeNote(path, content, Date.now()))
+      notes.set(path, makeNote(path, text, Date.now()))
       return { notes, index: buildIndex(notes), revision: s.revision + 1 }
     })
   },

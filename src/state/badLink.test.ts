@@ -473,3 +473,47 @@ describe('a rename whose answer is lost', () => {
     })
   })
 })
+
+describe('a slow read of a note', () => {
+  const aReadOf = (name: string) => (method: string, address: string) =>
+    method === 'GET' && address.endsWith(`path=${name}`)
+
+  it('does not put back the text from before a save that landed meanwhile', async () => {
+    await open({ 'A.md': 'base\n' })
+    S().openPath('A.md')
+    troubles = [{ match: aReadOf('B.md'), after: 900 }]
+    await elsewhere.rename('A.md', 'B.md')
+    await vi.waitFor(() => expect(S().notes.has('B.md')).toBe(true))
+    type('B.md', 'base\nmy saved line\n')
+    await S().saveAll()
+    await later(1200)
+    expect(S().notes.get('B.md')?.content).toBe('base\nmy saved line\n')
+    type('B.md', `${S().notes.get('B.md')!.content}next\n`)
+    await S().saveAll()
+    expect(await disk()).toEqual({ 'B.md': 'base\nmy saved line\nnext\n' })
+  })
+
+  it('makes no copy of what is typed on top of such a save', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: aReadOf('B.md'), after: 700 }]
+    await elsewhere.rename('A.md', 'B.md')
+    await vi.waitFor(() => expect(S().notes.has('B.md')).toBe(true))
+    type('B.md', 'base\nmy saved line\n')
+    await S().saveAll()
+    await later(500)
+    type('B.md', 'base\nmy saved line\nstill typing\n')
+    await later(100)
+    await settled()
+    expect(await disk()).toEqual({ 'B.md': 'base\nmy saved line\nstill typing\n' })
+  })
+
+  it('takes a note with Windows line endings for the one it is', async () => {
+    await open({ 'A.md': 'base\r\ntwo\r\n' })
+    troubles = [{ match: aReadOf('A.md'), after: 100 }]
+    const reading = S().applyVaultChange({ type: 'upsert', path: 'A.md' })
+    type('A.md', 'base\ntwo\ntyped\n')
+    await reading
+    await settled()
+    expect(await disk()).toEqual({ 'A.md': 'base\r\ntwo\r\ntyped\r\n' })
+  })
+})
