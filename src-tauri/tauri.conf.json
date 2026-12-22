@@ -29,7 +29,7 @@
     ],
     "resources": { "../dist/": "dist/" },
     "windows": {
-      "webviewInstallMode": { "type": "offlineInstaller" }
+      "webviewInstallMode": { "type": "embedBootstrapper" }
     },
     "macOS": {
       "signingIdentity": "-",

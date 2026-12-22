@@ -107,5 +107,7 @@ unsigned for now; that workflow's header says what signing would take.
   download opens after the reader allows it in Privacy & Security, instead of
   being reported as damaged. `Info.plist` allows local networking and explains
   the local network prompt.
-- **Windows** installers embed the offline WebView2 installer, for PCs that
-  may be offline when SpaceLink is installed.
+- **Windows** installers embed the WebView2 bootstrapper (about 1.8 MB). It
+  does nothing on the Windows 10 and 11 PCs that already have WebView2, and
+  downloads it on one that does not. The offline installer would make each
+  installer about 290 MB.

@@ -530,7 +530,7 @@ jobs:
 
 | OS | Outputs | Runtime needs | Signing | Unsigned result |
 |---|---|---|---|---|
-| **Windows** | `.msi` (WiX), `-setup.exe` (NSIS) | WebView2 runtime. `bundle.windows.webviewInstallMode`: `downloadBootstrapper` (default, needs internet), `embedBootstrapper` (+~1.8 MB), `offlineInstaller` (+~127 MB, no internet needed), `fixedRuntime` (+~180 MB), `skip` [S23]. Windows 10/11 usually already have WebView2. | OV certificate with signtool, Azure Key Vault, or Azure Artifact Signing through `bundle.windows.signCommand` with `%1` [S24]. | It runs, but **SmartScreen warns** when the file came from a browser. **Windows 11 with Smart App Control on blocks unsigned unknown apps outright**, and the user can only turn Smart App Control off entirely [S24]. Recommend `offlineInstaller` for PCs that may be offline. |
+| **Windows** | `.msi` (WiX), `-setup.exe` (NSIS) | WebView2 runtime. `bundle.windows.webviewInstallMode`: `downloadBootstrapper` (default, needs internet), `embedBootstrapper` (+~1.8 MB), `offlineInstaller` (+~127 MB, no internet needed), `fixedRuntime` (+~180 MB), `skip` [S23]. Windows 10/11 usually already have WebView2. | OV certificate with signtool, Azure Key Vault, or Azure Artifact Signing through `bundle.windows.signCommand` with `%1` [S24]. | It runs, but **SmartScreen warns** when the file came from a browser. **Windows 11 with Smart App Control on blocks unsigned unknown apps outright**, and the user can only turn Smart App Control off entirely [S24]. The app uses `embedBootstrapper`: `offlineInstaller` made each installer about 290 MB in practice. |
 | **macOS** | `.app`, `.dmg` | WKWebView (built in). Default minimum macOS 10.13 [S11]. | `APPLE_CERTIFICATE` (base64 .p12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`. Notarization through `APPLE_ID` + `APPLE_PASSWORD` (app-specific) + `APPLE_TEAM_ID`, or `APPLE_API_KEY` + `APPLE_API_ISSUER` (+ `APPLE_API_KEY_PATH`) [S12][S25]. Notarization is required with a Developer ID Application certificate [S25]. `hardenedRuntime` defaults to true [S11]. | Without any signature, an Apple Silicon download from GitHub Releases shows as **"damaged"**. Configure an **ad-hoc identity `-`** to avoid that [S10][S25]. Even ad-hoc signed, users must still allow the app in **Privacy & Security** [S25]. |
 | **Linux** | `.deb`, `.rpm`, `.AppImage` | webkit2gtk-4.1, libsoup-3, ayatana-appindicator for the tray (deb/rpm declare these as dependencies; AppImage bundles most). | Optional: RPM GPG signing through `TAURI_SIGNING_RPM_KEY` [S12]. | Works. No OS gate. |
 
@@ -557,7 +557,7 @@ jobs:
     "active": true,
     "targets": ["msi", "nsis", "dmg", "app", "deb", "rpm", "appimage"],
     "resources": { "../dist/": "dist/" },
-    "windows": { "webviewInstallMode": { "type": "offlineInstaller" } },
+    "windows": { "webviewInstallMode": { "type": "embedBootstrapper" } },
     "macOS": { "signingIdentity": "-", "minimumSystemVersion": "11.0" }
   }
 }

@@ -42,9 +42,10 @@ There are two installers. Either one works; pick one and use it on every PC.
 | `SpaceLink_…_x64-setup.exe` (NSIS) | Installs for your Windows user | You are setting up your own PCs |
 | `SpaceLink_…_x64_en-US.msi` (MSI) | A Windows Installer package | You deploy software with Intune, Group Policy or another management tool |
 
-Both carry the WebView2 installer inside them, so they install on a PC that is
-offline at the time. Windows 10 and 11 normally have WebView2 already, and then
-it is skipped.
+Windows 10 and 11 normally have WebView2, the part of Windows that draws the
+app, already. On a PC that does not, the installer fetches it, so that PC needs
+an internet connection while SpaceLink is installed. This keeps each installer
+to a few megabytes instead of about 290 MB.
 
 **SmartScreen.** Windows says *Windows protected your PC*. Click **More info**,
 check that the app is SpaceLink, and click **Run anyway**. You are asked once
