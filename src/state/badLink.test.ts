@@ -793,3 +793,22 @@ describe('a note changed on another PC while it has two names', () => {
     await bothKept('theirs again', 'mine again')
   }, 15_000)
 })
+
+describe('a change made elsewhere after a save landed, and heard of before its answer', () => {
+  it.each([
+    ['an edit on another PC', () => elsewhere.save('A.md', 'mine\ntheirs\n'), { 'A.md': 'mine\ntheirs\n' }],
+    ['an edit by another program', () => writeFile(join(vault, 'A.md'), 'mine\ntheirs\n'), { 'A.md': 'mine\ntheirs\n' }],
+    ['a delete on another PC', () => elsewhere.remove('A.md'), {}],
+  ])('is shown once the save is answered: %s', async (_, change, left) => {
+    await open({ 'A.md': 'base\n', 'Z.md': 'z\n' })
+    troubles = [{ match: saveOf('A.md'), after: 600 }]
+    type('A.md', 'mine\n')
+    void S().saveNote('A.md')
+    await later(200)
+    await change()
+    await settled()
+    const shown = () => Object.fromEntries([...S().notes].map(([path, note]) => [path, note.content]))
+    await vi.waitFor(() => expect(shown()).toEqual({ ...left, 'Z.md': 'z\n' }), { timeout: 2000 })
+    expect(await disk()).toEqual({ ...left, 'Z.md': 'z\n' })
+  })
+})

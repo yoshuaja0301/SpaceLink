@@ -350,6 +350,19 @@ function baseOf(path: NotePath): string | null {
 }
 
 /**
+ * Notes another device changed while they had unsaved edits here, so that the
+ * change was not shown. Each is read again once it has none (`readPassedOver`):
+ * nothing else would, and a note changed there while a save of it was on its
+ * way stayed on the screen as that save left it.
+ */
+const passedOver = new Set<NotePath>()
+
+function readPassedOver(path: NotePath): void {
+  const { dirty, applyVaultChange } = useAppStore.getState()
+  if (!dirty.has(path) && passedOver.delete(path)) void applyVaultChange({ type: 'upsert', path })
+}
+
+/**
  * This device's renames the vault has not answered yet, by the new name.
  * Until then the note stands under a name the vault may yet refuse it.
  */
@@ -624,6 +637,7 @@ function undoRewrites(
     }
     return { notes, index: buildIndex(notes), dirty, revision: s.revision + 1 }
   })
+  for (const path of paths) readPassedOver(path)
 }
 
 /** Disarm every autosave debounce — used when the vault underneath them goes away. */
@@ -966,6 +980,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             })
           : []
         editBase.clear()
+        passedOver.clear()
         discardedCopies.clear()
         for (const { path, note, base } of stranded) {
           const vault = notes.get(path)?.content
@@ -1150,6 +1165,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const base = editBase.get(from)
         editBase.delete(from)
         if (base !== undefined) editBase.set(to, base)
+        if (passedOver.delete(from)) passedOver.add(to)
         // A write still in flight for the old name finishes as a write to the
         // old name: it clears its own flag there, and saveNote (below) raises
         // its own for the new one. Moving the flag would leave it raised for
@@ -1194,9 +1210,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     // The unsaved version stays; the reader is told, and their next save goes
     // through the conflict path rather than silently losing either side.
     if (get().dirty.has(path)) {
-      get().pushToast(`"${basename(path)}" also changed elsewhere. Your unsaved version is still here.`, 'info')
+      passedOver.add(path)
+      // A save on its way settles it by itself, one way or the other.
+      if (!get().saving.has(path)) {
+        get().pushToast(`"${basename(path)}" also changed elsewhere. Your unsaved version is still here.`, 'info')
+      }
       return
     }
+    passedOver.delete(path)
 
     if (change.type === 'remove') {
       // Only a note with nothing unsaved gets here (the guard above), so there
@@ -1447,6 +1468,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Still marked: what is typed since is now made on the text just saved.
       if (get().dirty.has(path)) editBase.set(path, written)
       else editBase.delete(path)
+      readPassedOver(path)
       // An older write that finished after a newer one has left the file
       // holding the older text. The note is still marked, and this puts the
       // newest text back on its own.
@@ -1771,6 +1793,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const movedBase = state.dirty.has(from) ? editBase.get(from) : note.content
     editBase.delete(from)
     if (movedBase !== undefined) editBase.set(target, movedBase)
+    if (passedOver.delete(from)) passedOver.add(target)
     for (const path of rewritten) if (!state.dirty.has(path)) editBase.set(path, settled.get(path)!.content)
     set((s) => {
       const dirty = new Set(s.dirty)

@@ -531,6 +531,9 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   note this device never got both show what the other device renamed. Unsaved
   text in a note that already has the new name here becomes a conflict copy
   first; a rename of this device's own to that name is settled before.
+- A change to a note with unsaved edits here is not shown, and the reader is told
+  so unless a save of the note is on its way. The note is read once it has no
+  unsaved edits.
 - Every save and delete goes out with the text the unsaved edit was typed on
   (`editBase`), or, for a note without one, the text on screen.
 - `RemoteConflict` on a save: if nothing was typed since the write went out, the
