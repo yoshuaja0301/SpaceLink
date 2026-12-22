@@ -13,6 +13,7 @@ import type { Server } from 'node:http'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Blob as NodeBlob } from 'node:buffer'
 
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { createSyncServer } from '../../server/index.mjs'
@@ -2380,6 +2381,29 @@ describe('two devices on a real sync server', () => {
     } finally {
       delete (globalThis as { EventSource?: unknown }).EventSource
     }
+  })
+
+  it('an attachment named like one another device added a moment ago gets a name of its own, and the other is kept', async () => {
+    await openAsThisDevice()
+    useAppStore.setState({ settings: { ...useAppStore.getState().settings, attachmentFolder: 'attachments' } })
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    await other.list()
+    await other.writeBinary('attachments/IMG_0001.jpg', new NodeBlob(['photo from PC A']) as unknown as Blob)
+
+    const photo = Object.assign(new NodeBlob(['photo from PC B'], { type: 'image/jpeg' }), { name: 'IMG_0001.jpg' })
+    const attached = await useAppStore.getState().attachFile(photo as unknown as File)
+
+    expect(attached?.path).toBeDefined()
+    expect(attached?.path).not.toBe('attachments/IMG_0001.jpg')
+    expect({
+      theirs: await readFile(join(vault, 'attachments', 'IMG_0001.jpg'), 'utf8'),
+      mine: await readFile(join(vault, attached!.path), 'utf8'),
+      listed: useAppStore.getState().attachments.map((file) => file.path).sort(),
+    }).toEqual({
+      theirs: 'photo from PC A',
+      mine: 'photo from PC B',
+      listed: [attached!.path, 'attachments/IMG_0001.jpg'].sort(),
+    })
   })
 
   it('a note created while the server is out of reach does not later replace the same note made on another device', async () => {

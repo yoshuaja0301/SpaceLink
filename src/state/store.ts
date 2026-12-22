@@ -38,6 +38,9 @@ import {
 
 const AUTOSAVE_MS_MIN = 200
 
+/** How many names an attachment tries when each turns out taken on another device. */
+const ATTACH_ATTEMPTS = 20
+
 /** How many notes a local backend reads and parses between yields. */
 const LOAD_BATCH = 250
 
@@ -1461,18 +1464,39 @@ export const useAppStore = create<AppState>((set, get) => ({
     // resolved by name across the whole vault, so a second file with that name
     // anywhere would make which one you get a matter of sort order.
     const taken = [...state.notes.keys(), ...state.attachments.map((entry) => entry.path)]
-    const path = uniqueAttachmentPath(
-      // `??`, not `||`: an empty folder is a real choice — the vault root —
-      // and the settings field says as much in its placeholder. Only a
-      // settings object saved before this existed has no answer at all.
-      state.settings.attachmentFolder ?? DEFAULT_ATTACHMENT_FOLDER,
-      attachmentName(file),
-      taken,
-    )
-
-    const written = await get().restoreAttachments([[path, file]])
-    if (written === 0) return null
-    return { path, embed: embedTextFor(path, file) }
+    // A name can look free here and be taken on another device this one has
+    // not heard from yet; the sync backend then refuses to write over that
+    // file, and the next free name is tried.
+    for (let attempt = 0; attempt < ATTACH_ATTEMPTS; attempt += 1) {
+      const path = uniqueAttachmentPath(
+        // `??`, not `||`: an empty folder is a real choice — the vault root —
+        // and the settings field says as much in its placeholder. Only a
+        // settings object saved before this existed has no answer at all.
+        state.settings.attachmentFolder ?? DEFAULT_ATTACHMENT_FOLDER,
+        attachmentName(file),
+        taken,
+      )
+      try {
+        await state.adapter.writeBinary(path, file)
+      } catch (error) {
+        if (error instanceof Error && error.name === 'RemoteFileExists') {
+          taken.push(path)
+          // It is a file in the vault, so the listing shows it.
+          void get().applyVaultChange({ type: 'upsert', path })
+          continue
+        }
+        get().pushToast(`Could not write ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        return null
+      }
+      set((s) => ({
+        attachments: [...s.attachments.filter((entry) => entry.path !== path), toVaultFile(path, file.size, Date.now())].sort(
+          (a, b) => a.path.localeCompare(b.path),
+        ),
+      }))
+      return { path, embed: embedTextFor(path, file) }
+    }
+    get().pushToast(`Could not attach ${attachmentName(file)}: every name tried is taken`, 'error')
+    return null
   },
 
   async deleteNote(path) {

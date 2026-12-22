@@ -391,6 +391,8 @@ export class RemoteRefused extends Error {}
 export class RemoteConflict extends Error { readonly conflictPath: NotePath }
 /** A delete refused because the note changed elsewhere since this device saw it. */
 export class RemoteDeleteConflict extends Error { readonly path: NotePath }
+/** An attachment not written because another device has a file under that name this one never saw. */
+export class RemoteFileExists extends Error { readonly path: NotePath }
 export function createRemoteVault(options: RemoteVaultOptions): Promise<VaultAdapter>
 /** The server's heartbeat interval, and the silence after which a stream is taken for dead. */
 export const HEARTBEAT_MS = 25_000
@@ -413,6 +415,11 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
 - `read` of a file that is not there rejects with `File not found: <path>`, as
   every adapter does; the store takes that, for an announced note, as the note
   having been deleted since.
+- `writeBinary` replaces an attachment the adapter knows of (listed, or
+  uploaded by it) as asked. Once the vault has been listed, one it has never
+  seen is written create-only, and a taken name rejects with
+  `RemoteFileExists`; `attachFile` then tries the next free name and lists the
+  other device's file.
 - A save that got **no answer** (the request failed on the way) is remembered.
   If the next save of that note is refused, the note is read once: when it
   holds exactly the unanswered text, that version is taken as seen and the

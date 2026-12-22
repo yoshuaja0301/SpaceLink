@@ -348,6 +348,20 @@ export class RemoteDeleteConflict extends Error {
 }
 
 /**
+ * Thrown when an attachment was not written because another device has a
+ * file under that name that this one has never seen. Nothing was replaced;
+ * the caller picks another name.
+ */
+export class RemoteFileExists extends Error {
+  readonly path: NotePath
+  constructor(path: NotePath) {
+    super(`"${path.slice(path.lastIndexOf('/') + 1)}" already exists on another device.`)
+    this.name = 'RemoteFileExists'
+    this.path = path
+  }
+}
+
+/**
  * `Note (conflict 2026-08-30 14-05-11 3f9a).md`, or with ` 2`, ` 3` … after
  * the tag when an earlier name was taken.
  *
@@ -1175,11 +1189,23 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     async writeBinary(path: NotePath, data: Blob): Promise<void> {
       const target = canonicalPath(path)
+      // An attachment this device knows of is replaced as asked: its known
+      // hash is the listing's, which the server never matches. One it has
+      // never seen, once it has listed the vault, is written create-only, as
+      // a note is: the name was picked against what this device knew, and a
+      // file another device added there since — a pasted image of the same
+      // second, a camera's IMG_0001.jpg — is not this device's to replace.
+      const known = hashes.has(target) || listed.has(target) || uploaded.has(target)
+      const createOnly = !known && (baseline || gone.has(target))
       const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
         method: 'PUT',
-        headers: { 'content-type': data.type || 'application/octet-stream' },
+        headers: { 'content-type': data.type || 'application/octet-stream', ...(createOnly ? { 'if-match': '*' } : {}) },
         body: data,
       })
+      if (response.status === 409 && createOnly) {
+        await response.text().catch(() => '')
+        throw new RemoteFileExists(target)
+      }
       if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
       const saved = (await response.json().catch(() => ({}))) as { mtime?: number }
       gone.delete(target)

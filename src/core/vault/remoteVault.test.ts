@@ -40,6 +40,7 @@ import {
   probeServer,
   RemoteConflict,
   RemoteDeleteConflict,
+  RemoteFileExists,
   RemoteRefused,
   signIn,
   signOut,
@@ -1369,6 +1370,33 @@ describe('several devices saving against the same note', () => {
     expect(await onDisk('Fresh.md')).toBe('# Fresh\n\nand a second save\n')
     expect(await conflictCopies()).toEqual([])
     await rm(join(vault, 'Fresh.md'), { force: true })
+  })
+
+  it('does not write an attachment over one another device made under a name this one never heard of', async () => {
+    // Pasted images are named by the second, cameras call every first photo
+    // IMG_0001.jpg. A device that had not yet heard of another's attachment
+    // wrote its own of the same name unconditionally, and the other device's
+    // note then showed this one's picture.
+    const laptop = await connect()
+    const desktop = await connect()
+    await laptop.list()
+    await desktop.list()
+    try {
+      await desktop.writeBinary('IMG_0001.jpg', new NodeBlob(['photo from the desktop'], { type: 'image/jpeg' }) as unknown as Blob)
+      const thrown = await laptop
+        .writeBinary('IMG_0001.jpg', new NodeBlob(['photo from the laptop'], { type: 'image/jpeg' }) as unknown as Blob)
+        .then(
+          () => null,
+          (error: unknown) => error,
+        )
+      expect(thrown).toBeInstanceOf(RemoteFileExists)
+      expect(await onDisk('IMG_0001.jpg')).toBe('photo from the desktop')
+      // The desktop's own attachment, which it knows, is still its to replace.
+      await desktop.writeBinary('IMG_0001.jpg', new NodeBlob(['photo from the desktop, cropped'], { type: 'image/jpeg' }) as unknown as Blob)
+      expect(await onDisk('IMG_0001.jpg')).toBe('photo from the desktop, cropped')
+    } finally {
+      await rm(join(vault, 'IMG_0001.jpg'), { force: true })
+    }
   })
 
   it('still puts back a note deleted elsewhere when nobody has made a new one there', async () => {
