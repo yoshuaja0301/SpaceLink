@@ -172,6 +172,9 @@ const WATCH_FIRST_RETRY_MS = 100
  */
 const WATCH_FAILING_RETRY_MS = 60_000
 
+/** How often, at most, reports that name nothing make the devices catch up. */
+const NAMELESS_EVERY_MS = 1000
+
 /** How long after a flood of reports the folders are looked through again. */
 const LOOK_AGAIN_MS = 500
 
@@ -678,17 +681,34 @@ function createVault(root) {
     // has been reported yet (`MISSED_REPORTS_AT`).
     let atOnce = 0
     let saidMissed = false
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let nameless = null
+    // When a report without a name last ended the streams.
+    let namelessAt = -Infinity
     watcher.on('change', (_eventType, filename) => {
+      if (!filename) {
+        // Windows drops every report waiting when its buffer runs over, and
+        // libuv says so with a change to nothing. It was passed over, and what
+        // had been dropped was never announced. They come several at once
+        // during a flood, so the devices are told at most once a second.
+        if (nameless !== null) return
+        const wait = Math.max(0, namelessAt + NAMELESS_EVERY_MS - performance.now())
+        nameless = setTimeout(() => {
+          nameless = null
+          namelessAt = performance.now()
+          missedSome()
+        }, wait)
+        nameless.unref?.()
+        return
+      }
       atOnce += 1
       if (atOnce === 1) setImmediate(() => (atOnce = 0))
       if (atOnce === MISSED_REPORTS_AT) missedSome()
-      const key = filename ? String(filename) : null
-      if (key !== null) {
-        if (waiting.has(key)) return
-        waiting.add(key)
-      }
+      const key = String(filename)
+      if (waiting.has(key)) return
+      waiting.add(key)
       queue = queue.then(() => {
-        if (key !== null) waiting.delete(key)
+        waiting.delete(key)
         return announceChange(filename)
       }).catch((error) => {
         process.stderr.write(`SpaceLink: could not announce a change (${error?.message ?? error}).\n`)
@@ -773,6 +793,7 @@ function createVault(root) {
       clearInterval(looking)
       if (retry) clearTimeout(retry)
       if (settling) clearTimeout(settling)
+      if (nameless) clearTimeout(nameless)
       retry = null
       settling = null
       watching = null

@@ -1343,6 +1343,36 @@ describe('folders made while a flood of changes was being dropped', { timeout: 6
   })
 })
 
+describe('a watch that says it dropped reports without naming a file', () => {
+  itInProcess('puts Windows\' report through the watcher by hand', 'has the devices catch up, once for reports that come together', async () => {
+    // Windows' buffer for a recursive watch runs over in a big copy. libuv
+    // reports that as a change whose filename is null.
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-nameless-'))
+    const sync = createSyncServer({ vault: folder, token: TOKEN, distDir: join(folder, '__no_dist__') })
+    const stop = new AbortController()
+    const watcher = sync.startWatching(stop.signal, 'recursive')
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    let ended = 0
+    const device = () => sync.listeners.add(/** @type {any} */ ({ writableEnded: false, destroyed: false, end: () => (ended += 1), once: () => {}, destroy: () => {} }))
+    try {
+      device()
+      for (let index = 0; index < 5; index += 1) watcher.emit('change', 'change', null)
+      await pause(100)
+      expect(ended).toBe(1)
+      // The device is back at once, and the flood is still going on.
+      device()
+      watcher.emit('change', 'change', null)
+      await pause(300)
+      expect(ended, 'the devices are ended over and over').toBe(1)
+      await pause(1_000)
+      expect(ended, 'reports dropped later were forgotten').toBe(2)
+    } finally {
+      stop.abort()
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('a device that stopped reading its stream', () => {
   itInProcess('puts the clock forward and reads the server\'s own streams', 'does not take the server down once its stream is ended', async () => {
     // A laptop asleep takes nothing more; its connection fills up. Then a

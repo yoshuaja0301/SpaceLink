@@ -86,6 +86,9 @@ watch is taken again when the vault's folder is replaced.
   cannot be read), Node logs the overflow line of §3.7 once and ends the folder's change streams,
   as the Rust server does on a real overflow. Half a second later it looks through the folders
   (§3.7), and ends the streams once more if that found a folder to watch.
+- Windows drops everything waiting when the buffer of a recursive watch runs over, and libuv reports
+  that as a change whose filename is null: the same overflow, acted on the same way, at most once a
+  second.
 - `attach()` (IX:528-546):
   1. `statSync(root)` (not a folder is an error), then the platform watch (`watchRecursively` or
      `watchEachFolder`), then remember the folder's identity `{dev, ino, born: birthtimeMs}`.
