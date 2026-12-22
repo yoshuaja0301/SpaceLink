@@ -1568,36 +1568,31 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async createNote(path, content = '') {
     const { adapter } = get()
-    let target = path.toLowerCase().endsWith('.md') ? path : `${path}.md`
+    const wanted = path.toLowerCase().endsWith('.md') ? path : `${path}.md`
+    let target = wanted
     // Taken means taken on disk too, not only in the store. A directory vault
     // has no change feed, so a file another program created while the app
     // was open is unknown here — and writing over it would be the app
     // destroying a note it never showed.
+    // The store is asked again after the disk: a note of that name may have
+    // come in while the answer was on its way.
     const taken = async (candidate: NotePath): Promise<boolean> =>
-      get().notes.has(candidate) || (adapter ? await adapter.exists(candidate).catch(() => false) : false)
-    if (await taken(target)) {
-      const stem = target.slice(0, -3)
-      let n = 1
-      while (await taken(`${stem} ${n}.md`)) n += 1
-      target = `${stem} ${n}.md`
-    }
+      get().notes.has(candidate) ||
+      ((await adapter?.exists(candidate).catch(() => false)) ?? false) ||
+      get().notes.has(candidate)
+    for (let n = 1; await taken(target); n += 1) target = `${wanted.slice(0, -3)} ${n}.md`
     // Settled first: clearPendingIndex below forgets which notes still owe a
     // parse, and a note it forgot would keep stale links and tags for good.
     const next = new Map(settleParses(get().notes))
     next.set(target, makeNote(target, content, Date.now()))
     const index = buildIndex(next)
     clearPendingIndex()
-    set({ notes: next, index })
-    if (adapter?.writable) {
-      try {
-        await adapter.write(target, content)
-      } catch (error) {
-        // A note that never reached the vault is unsaved, not saved: keeping it
-        // dirty is what gets autosave, `saveAll` and the unload flush to retry.
-        set((s) => ({ dirty: new Set(s.dirty).add(target) }))
-        get().pushToast(`Could not create ${target}: ${error instanceof Error ? error.message : String(error)}`, 'error')
-      }
-    }
+    // Unsaved until the vault has it, like any other text: that is what gets
+    // it sent again, kept as a copy if the name was taken there meanwhile, and
+    // taken along if another address of the vault is opened first.
+    set((s) => ({ notes: next, index, dirty: adapter?.writable ? new Set(s.dirty).add(target) : s.dirty }))
+    editBase.delete(target)
+    await get().saveNote(target)
     return target
   },
 
@@ -1695,6 +1690,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       try {
         await adapter.remove(path, baseOf(path))
       } catch (error) {
+        // Another vault was opened meanwhile, and its note of that name stays.
+        if (get().adapter !== adapter) return
         if (error instanceof Error && error.name === 'RemoteDeleteConflict') {
           // Changed on another device since this one last saw it. The note
           // stays, and the reader sees the newer version before deciding
@@ -1704,9 +1701,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (!get().dirty.has(path)) await get().applyVaultChange({ type: 'upsert', path })
           return
         }
-        get().pushToast(`Could not delete ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
-        return
+        // Not there any more: that is what was asked for.
+        if (!isNotFound(error)) {
+          get().pushToast(`Could not delete ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
+          return
+        }
       }
+      if (get().adapter !== adapter) return
     }
     // Settled before clearPendingIndex forgets who still owes a parse.
     const settled = settleParses(get().notes)

@@ -2412,6 +2412,24 @@ describe('two devices on a real sync server', () => {
   })
 })
 
+describe('a new note whose name is taken while the disk is asked about it', () => {
+  it('goes under the next name, and the text of the other is kept', async () => {
+    await openSeededVault({ 'A.md': 'a\n' })
+    const adapter = useAppStore.getState().adapter!
+    const exists = adapter.exists.bind(adapter)
+    adapter.exists = async (path) => {
+      const answer = await exists(path)
+      if (path === 'Idea.md') {
+        await adapter.write('Idea.md', 'theirs\n')
+        await useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'Idea.md' })
+      }
+      return answer
+    }
+    expect(await useAppStore.getState().createNote('Idea.md', 'mine\n')).toBe('Idea 1.md')
+    expect([await adapter.read('Idea.md'), await adapter.read('Idea 1.md')]).toEqual(['theirs\n', 'mine\n'])
+  })
+})
+
 describe('a toast that is already on screen', () => {
   it('is not shown again beside itself', () => {
     // A device whose sign-in was revoked fails every autosave the same way.

@@ -984,3 +984,27 @@ describe('the offer to download what a vault could not take', () => {
     expect(S().dialog).toBeNull()
   })
 })
+
+describe('a delete answered after another vault was opened', () => {
+  it('leaves that vault’s note of the same name on the screen', async () => {
+    await open({ 'Todo.md': 'work\n' })
+    troubles = [{ match: (method) => method === 'DELETE', after: 500 }]
+    const deleting = S().deleteNote('Todo.md')
+    await S().openVault(createMemoryVault({ 'Todo.md': 'family todo\n' }, { name: 'Family' }))
+    await deleting
+    expect(shown()).toEqual({ 'Todo.md': 'family todo\n' })
+  })
+})
+
+describe('a new note', () => {
+  it('counts as unsaved until the server has it, and goes along to another address of the vault', async () => {
+    await open({ 'A.md': 'base\n' }, { answerMs: 3000 })
+    troubles = [{ match: saveOf('Idea.md'), hang: true }]
+    const making = S().createNote('Idea.md', '# Idea\nimported\n')
+    await vi.waitFor(() => expect([...S().dirty]).toEqual(['Idea.md']))
+    await S().openVault(await otherAddress())
+    await making
+    await settled()
+    expect(await disk()).toEqual({ 'A.md': 'base\n', 'Idea.md': '# Idea\nimported\n' })
+  }, 15_000)
+})
