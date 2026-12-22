@@ -2192,6 +2192,42 @@ describe('two devices on a real sync server', () => {
     })
   })
 
+  it('a rename refused because another device took the name puts the note back, and never writes over that device’s note', async () => {
+    await writeFile(join(vault, 'Untitled.md'), '# Untitled\n\nmy draft\n')
+    await writeFile(join(vault, 'Index.md'), 'See [[Untitled]].\n')
+    await openAsThisDevice()
+    useAppStore.getState().openPath('Untitled.md')
+    // Made on another device a moment ago; this one has not heard yet.
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    await other.write('Budget.md', '# Budget\n\nan hour of work on another PC\n')
+
+    await useAppStore.getState().renameNote('Untitled.md', 'Budget.md')
+    const after = useAppStore.getState()
+    expect({
+      notes: [...after.notes.keys()].sort(),
+      dirty: [...after.dirty],
+      tab: after.activeTab()?.path,
+      index: after.notes.get('Index.md')?.content,
+      toast: after.toasts.some((toast) => /could not rename/i.test(toast.message)),
+    }).toEqual({
+      notes: ['Home.md', 'Index.md', 'Untitled.md'],
+      dirty: [],
+      tab: 'Untitled.md',
+      index: 'See [[Untitled]].\n',
+      toast: true,
+    })
+
+    // The reader types on, in the note they still have.
+    useAppStore.getState().setNoteContent('Untitled.md', '# Untitled\n\nmy draft\nmore\n')
+    await useAppStore.getState().saveAll()
+    expect(await onDisk()).toEqual({
+      'Budget.md': '# Budget\n\nan hour of work on another PC\n',
+      'Home.md': 'line one\n',
+      'Index.md': 'See [[Untitled]].\n',
+      'Untitled.md': '# Untitled\n\nmy draft\nmore\n',
+    })
+  })
+
   it('a note created while the server is out of reach does not later replace the same note made on another device', async () => {
     await openAsThisDevice()
     const other = await createRemoteVault({ url: origin, token: TOKEN })

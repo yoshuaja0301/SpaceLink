@@ -474,6 +474,82 @@ function keepAsCopy(
   return copy
 }
 
+/**
+ * Put a note back under its old name after the vault refused to rename it.
+ *
+ * `moved` is the text the rename gave the note under its new name (its links
+ * to itself rewritten); if the reader has typed since, their text is kept and
+ * stays unsaved, so it goes to the old name rather than being lost.
+ */
+function undoRename(rename: { from: NotePath; target: NotePath; moved: string; original: string; wasDirty: boolean }): void {
+  const { from, target, moved, original, wasDirty } = rename
+  const timer = saveTimers.get(target)
+  if (timer) {
+    clearTimeout(timer)
+    saveTimers.delete(target)
+  }
+  const base = editBase.get(target)
+  editBase.delete(target)
+  let unsaved = false
+  useAppStore.setState((s) => {
+    const current = s.notes.get(target)
+    if (!current || s.notes.has(from)) return {}
+    const typed = current.content !== moved
+    unsaved = wasDirty || typed
+    const notes = new Map(s.notes)
+    notes.delete(target)
+    notes.set(from, makeNote(from, typed ? current.content : original, current.mtime, current.lineEnding))
+    const dirty = new Set(s.dirty)
+    dirty.delete(target)
+    if (unsaved) dirty.add(from)
+    const starred = s.starred.map((p) => (p === target ? from : p))
+    saveJSON(STARRED_KEY, starred)
+    return {
+      notes,
+      index: buildIndex(notes),
+      dirty,
+      starred,
+      recent: s.recent.map((p) => (p === target ? from : p)),
+      panes: s.panes.map((pane) => ({
+        ...pane,
+        tabs: pane.tabs.map((tab) => (tab.path === target ? { ...tab, path: from } : tab)),
+      })),
+      renamed: { from: target, to: from, seq: (s.renamed?.seq ?? 0) + 1 },
+      revision: s.revision + 1,
+    }
+  })
+  if (unsaved && base !== undefined) editBase.set(from, base)
+  if (unsaved) void useAppStore.getState().saveNote(from)
+}
+
+/**
+ * Give back the links a refused rename rewrote, in every note nobody has
+ * touched since. `rewrote` holds the text each was given, `original` the text
+ * before, and `wasDirty` which of them had unsaved edits already.
+ */
+function undoRewrites(
+  paths: readonly NotePath[],
+  rewrote: ReadonlyMap<NotePath, Note>,
+  original: ReadonlyMap<NotePath, Note>,
+  wasDirty: ReadonlySet<NotePath>,
+): void {
+  if (paths.length === 0) return
+  useAppStore.setState((s) => {
+    const notes = new Map(s.notes)
+    const dirty = new Set(s.dirty)
+    for (const path of paths) {
+      const before = original.get(path)
+      if (!before || notes.get(path)?.content !== rewrote.get(path)?.content) continue
+      notes.set(path, before)
+      if (!wasDirty.has(path)) {
+        dirty.delete(path)
+        editBase.delete(path)
+      }
+    }
+    return { notes, index: buildIndex(notes), dirty, revision: s.revision + 1 }
+  })
+}
+
 /** Disarm every autosave debounce — used when the vault underneath them goes away. */
 function clearSaveTimers(): void {
   for (const timer of saveTimers.values()) clearTimeout(timer)
@@ -1513,10 +1589,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (adapter?.writable) {
       try {
         await adapter.rename(from, target)
-        await Promise.all([target, ...rewritten].map((p) => get().saveNote(p)))
       } catch (error) {
+        // The vault kept the old name — most often because the new one was
+        // taken on another device this one has not heard from yet. Left as
+        // it was, the store showed the note under a name that belongs to
+        // somebody else's note, unsaved, with every link rewritten to it, and
+        // the next save went to that other note.
+        undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
+        undoRewrites(rewritten, next, settled, state.dirty)
         get().pushToast(`Could not rename: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        return
       }
+      await Promise.all([target, ...rewritten].map((p) => get().saveNote(p)))
     }
     if (rewritten.length > 0) {
       get().pushToast(`Updated ${rewritten.length} link${rewritten.length === 1 ? '' : 's'} to ${newName}`, 'success')
