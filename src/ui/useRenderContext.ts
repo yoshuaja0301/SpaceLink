@@ -134,8 +134,23 @@ export const MAX_CACHED_ASSETS = 256
 const assetCache = new Map<string, string>()
 /** Reads in progress, so a re-render does not queue the same file twice. */
 const inFlight = new Set<string>()
-/** Files the adapter could not hand us. Never retried — `resolveAsset` runs on every render. */
+/**
+ * Files the adapter could not hand us. Not retried on every render —
+ * `resolveAsset` runs on each one — but once the attachment listing changes:
+ * a file added or changed on another device, or the vault reloaded. A read
+ * that failed once on a flaky link otherwise left a broken image until the
+ * page itself was reloaded.
+ */
 const unavailable = new Set<string>()
+/** The listing `unavailable` was last cleared for. */
+let unavailableSince: VaultFile[] | null = null
+
+/** Forget which reads failed, once per new attachment listing. */
+function noticeListing(attachments: VaultFile[]): void {
+  if (attachments === unavailableSince) return
+  unavailableSince = attachments
+  unavailable.clear()
+}
 /** Mounted hooks waiting to be told that the cache changed. */
 const listeners = new Set<() => void>()
 
@@ -353,6 +368,16 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
   useEffect(() => onMathReady(bumpAssetTick), [])
 
   const attachmentIndex = useMemo(() => buildAttachmentIndex(attachments), [attachments])
+  /**
+   * Each attachment's version as the listing knows it. Part of the cache key,
+   * so a file changed under the same path — a screenshot edited on the host,
+   * a new file taking a deleted one's name — is fetched again rather than the
+   * old picture being shown for good.
+   */
+  const versions = useMemo(
+    () => new Map(attachments.map((file) => [file.path, `${file.size}:${file.mtime}`])),
+    [attachments],
+  )
 
   // What this note's latest render asked for, published after every render so
   // eviction can leave it alone, and withdrawn when the note goes.
@@ -371,6 +396,7 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
     void assetTick
     void embeds
     const prefix = activateVault(adapter)
+    noticeListing(attachments)
     const asked = new Set<string>()
     used.current = asked
     return {
@@ -388,7 +414,7 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
         const path = resolveAttachment(raw, fromPath, attachmentIndex)
         if (!path) return null
 
-        const key = `${prefix}${path}`
+        const key = `${prefix}${path}\u0000${versions.get(path) ?? ''}`
         asked.add(key)
         const cached = assetCache.get(key)
         if (cached) {
@@ -405,5 +431,5 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
       },
       depth: 0,
     }
-  }, [currentPath, index, embeds, attachmentIndex, adapter, assetTick])
+  }, [currentPath, index, embeds, attachmentIndex, versions, attachments, adapter, assetTick])
 }
