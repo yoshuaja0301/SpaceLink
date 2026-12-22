@@ -27,7 +27,7 @@ import { accountForSession, addAccount, loadAccounts, saveAccounts, sessionId, v
 import { createSyncServer, takeKeys } from './index.mjs'
 import { VaultConflictError, VaultStore, hashOf } from './vaultStore.mjs'
 import { generateToken, parseArgs, tokensMatch } from './config.mjs'
-import { EXTERNAL, exitOf, openStream, readReady, runCli, serverCommand, spawnServer, startServer } from './testing/serverUnderTest.mjs'
+import { EXTERNAL, exitOf, followStream, openStream, readReady, runCli, serverCommand, spawnServer, startServer } from './testing/serverUnderTest.mjs'
 
 const TOKEN = 'a'.repeat(43)
 
@@ -1428,13 +1428,13 @@ describe('a vault whose folder has been moved away', () => {
 
 describeInProcess('emits errors into the server\'s own watcher, and reads this process\'s stderr', 'a folder that vanishes while the watcher is scanning it', () => {
   /** A server of its own, so emitting an error here cannot disturb the rest. */
-  async function watched() {
+  async function watched(/** @type {'folders' | 'recursive' | undefined} */ mode = undefined) {
     const root = await mkdtemp(join(tmpdir(), 'spacelink-watch-'))
     await writeFile(join(root, 'Home.md'), '# Home\n')
     const server = createSyncServer({ vault: root, token: TOKEN, distDir: join(root, '__no_dist__') })
     const controller = new AbortController()
-    const watcher = server.startWatching(controller.signal)
-    return { root, watcher, stop: () => controller.abort() }
+    const watcher = server.startWatching(controller.signal, mode)
+    return { root, server, watcher, stop: () => controller.abort() }
   }
 
   const enoent = () => Object.assign(new Error('scandir failed'), { code: 'ENOENT', syscall: 'scandir' })
@@ -1472,29 +1472,91 @@ describeInProcess('emits errors into the server\'s own watcher, and reads this p
     }
   })
 
-  it('gives up, and says so, on an error that is not a missing folder', async () => {
-    const { watcher, stop } = await watched()
-    let closed = false
-    const close = watcher.close.bind(watcher)
-    watcher.close = () => {
-      closed = true
-      close()
+  /**
+   * A device that opens its stream again whenever the server ends it, put
+   * straight among the server's listeners.
+   * @param {any} server
+   * @param {() => void} [onEnd]
+   */
+  function device(server, onEnd = () => {}) {
+    /** @type {string[]} */
+    const changes = []
+    const heard = { changes, ended: 0 }
+    const listener = {
+      writableEnded: false,
+      destroyed: false,
+      write: (/** @type {string} */ text) => void changes.push(text),
+      end: () => {
+        heard.ended += 1
+        setImmediate(() => {
+          server.listeners.add(listener)
+          onEnd()
+        })
+      },
     }
+    server.listeners.add(listener)
+    return heard
+  }
+
+  /** @param {() => boolean} condition */
+  async function until(condition, timeoutMs = 8_000) {
+    const started = Date.now()
+    while (!condition() && Date.now() - started < timeoutMs) await new Promise((done) => setTimeout(done, 25))
+    return condition()
+  }
+
+  /** Collect what is said on stderr until `restore` is called. */
+  function listenToStderr() {
+    /** @type {string[]} */
     const said = []
     const write = process.stderr.write.bind(process.stderr)
-    process.stderr.write = (text) => {
-      said.push(String(text))
-      return true
-    }
+    process.stderr.write = (/** @type {any} */ text) => void said.push(String(text)) || true
+    return { said, restore: () => void (process.stderr.write = write) }
+  }
+
+  it.each(/** @type {const} */ (['folders', 'recursive']))('says so once and takes the watch again on an error that is not a missing folder (%s)', { timeout: 20_000 }, async (mode) => {
+    // It used to stop for good, the five-second look at the folder with it:
+    // the vault was served as ever and never announced an outside change again.
+    const { root, server, watcher, stop } = await watched(mode)
+    const heard = device(server)
+    const { said, restore } = listenToStderr()
     try {
-      expect(() => watcher.emit('error', Object.assign(new Error('too many files'), { code: 'EMFILE' }))).not.toThrow()
-      expect(closed).toBe(true)
-      expect(said.join('')).toMatch(/stopped watching the vault/)
+      await new Promise((done) => setTimeout(done, 300))
+      const failure = () => Object.assign(new Error('the drive hiccuped'), { code: 'EIO' })
+      expect(() => watcher.emit('error', failure())).not.toThrow()
+      expect(() => watcher.emit('error', failure())).not.toThrow()
+      expect(heard.ended, 'told to catch up before anything was watching again').toBe(0)
+      // While nothing was watching.
+      await writeFile(join(root, 'Unseen.md'), '# Unseen\n')
+
+      expect(await until(() => heard.ended > 0), 'the devices were not told to catch up').toBe(true)
+      await writeFile(join(root, 'Seen.md'), '# Seen\n')
+      expect(await until(() => heard.changes.join('').includes('Seen.md')), 'the watch was not taken again').toBe(true)
+      expect(said.join('').match(/stopped watching the vault \(the drive hiccuped\)/g), said.join('')).toHaveLength(1)
+      expect(heard.ended).toBe(1)
     } finally {
-      process.stderr.write = write
+      restore()
       stop()
     }
   })
+
+  it('waits longer each time when the watch keeps failing as soon as it is taken', async () => {
+    const { server, watcher, stop } = await watched()
+    const fail = () => watcher.emit('error', Object.assign(new Error('too many files'), { code: 'EMFILE' }))
+    const { said, restore } = listenToStderr()
+    const heard = device(server, fail)
+    try {
+      fail()
+      await new Promise((done) => setTimeout(done, 3500))
+      // Tried after 0.1, 0.2, 0.4, 0.8 and 1.6 seconds, not thirty times.
+      expect(heard.ended).toBeGreaterThanOrEqual(3)
+      expect(heard.ended).toBeLessThanOrEqual(5)
+      expect(said.join('').match(/watch/g), said.join('')).toHaveLength(2) // one line, which has the word twice
+    } finally {
+      restore()
+      stop()
+    }
+  }, 15_000)
 
   it('does not start at all once the signal is already aborted', async () => {
     const root = await mkdtemp(join(tmpdir(), 'spacelink-watch-'))
@@ -1519,20 +1581,20 @@ describeInProcess('emits errors into the server\'s own watcher, and reads this p
     const write = process.stderr.write.bind(process.stderr)
     process.stderr.write = (text) => void said.push(String(text)) || true
 
-    const changes = []
-    server.listeners.add({ writableEnded: false, destroyed: false, write: (text) => void changes.push(text) })
+    const heard = device(server)
     try {
       expect(server.startWatching(controller.signal), 'a missing folder gave up instead of waiting').not.toBeNull()
       expect(said.join(''), 'nothing said about a folder it is waiting for').toMatch(/is not there yet/)
 
       await mkdir(root, { recursive: true })
       await writeFile(join(root, 'Arrived.md'), '# Arrived\n')
-      // Past the retry, and then some for the change to be announced.
-      await new Promise((done) => setTimeout(done, 7000))
+      // Arrived.md may have come before the watch did, so the devices are
+      // made to catch up once there is one.
+      expect(await until(() => heard.ended > 0), 'the devices were not told to catch up').toBe(true)
       await writeFile(join(root, 'Typed.md'), '# Typed\n')
-      await new Promise((done) => setTimeout(done, 1200))
-
-      expect(changes.join(''), 'the folder came back and was still not watched').toContain('Typed.md')
+      expect(await until(() => heard.changes.join('').includes('Typed.md')), 'the folder came back and was still not watched').toBe(true)
+      expect(heard.ended).toBe(1)
+      expect(said.join('').match(/watching for it/g), said.join('')).toHaveLength(1)
     } finally {
       process.stderr.write = write
       controller.abort()
@@ -1570,29 +1632,37 @@ describeInProcess('emits errors into the server\'s own watcher, and reads this p
     }
   }, 20_000)
 
-  it('does not wait on a vault it could never watch, however long it waits', async () => {
-    // Only a missing folder is worth waiting for: it is the one failure that
-    // comes back by itself. A path that cannot be a folder at all would
-    // re-try every few seconds for the life of the process and never once
-    // get anywhere, with nothing said about why the vault is silent.
+  it('says once why a vault cannot be watched, and watches it when it can be', async () => {
+    // A path that cannot be a folder at all is not "not there yet": the
+    // reason is said, once however often it is tried. It is still tried, less
+    // and less often, since a permission or a limit does get put right.
     const home = await mkdtemp(join(tmpdir(), 'spacelink-late-'))
     await writeFile(join(home, 'notafolder'), 'this is a file\n')
     const root = join(home, 'notafolder', 'inside')
     const server = createSyncServer({ vault: root, token: TOKEN, distDir: join(home, '__no_dist__') })
-    const said = []
-    const write = process.stderr.write.bind(process.stderr)
-    process.stderr.write = (text) => void said.push(String(text)) || true
+    const heard = device(server)
+    const { said, restore } = listenToStderr()
     const controller = new AbortController()
     try {
       server.startWatching(controller.signal)
       expect(said.join(''), 'nothing said about a vault that cannot be watched').toMatch(/could not watch the vault/)
       expect(said.join(''), 'it is waiting for something that will never arrive').not.toMatch(/is not there yet/)
+      await new Promise((done) => setTimeout(done, 1000))
+      expect(said.join('').match(/could not watch the vault/g), said.join('')).toHaveLength(1)
+      expect(heard.ended).toBe(0)
+
+      rmSync(join(home, 'notafolder'))
+      mkdirSync(root, { recursive: true })
+      expect(await until(() => heard.ended > 0), 'the vault can be watched now, and is not').toBe(true)
+      await writeFile(join(root, 'Typed.md'), '# Typed\n')
+      expect(await until(() => heard.changes.join('').includes('Typed.md'))).toBe(true)
+      expect(said, said.join('')).toHaveLength(1)
     } finally {
-      process.stderr.write = write
+      restore()
       controller.abort()
       await rm(home, { recursive: true, force: true })
     }
-  })
+  }, 20_000)
 })
 
 describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linux needs it', { timeout: 30_000 }, () => {
@@ -1604,8 +1674,14 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
    */
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-  /** @param {(root: string) => Promise<void>} [prepare] */
-  async function watchedVault(prepare) {
+  /**
+   * With `follow`, the vault is heard the way the app hears it: a stream the
+   * server ends is opened again, and followed by a listing. Without, by one
+   * stream and no listing at all.
+   * @param {(root: string) => Promise<void>} [prepare]
+   * @param {{ follow?: boolean }} [options]
+   */
+  async function watchedVault(prepare, { follow = false } = {}) {
     const home = await mkdtemp(join(tmpdir(), 'spacelink-folders-'))
     const root = join(home, 'Notes')
     await mkdir(root, { recursive: true })
@@ -1613,8 +1689,11 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
     // A server in this process is told to watch folder by folder, which is
     // what it does on Linux anyway; a program watches however it watches.
     const server = await startServer({ vault: root, token: TOKEN, distDir: join(home, '__no_dist__'), watchMode: 'folders' })
-    const stream = await openStream(server.base, TOKEN)
+    const followed = follow ? await followStream(server.base, TOKEN) : null
+    const stream = followed ?? (await openStream(server.base, TOKEN))
     const events = stream.events
+    /** How often the server made this device open its stream again and catch up. */
+    const reconnects = () => followed?.state.reconnects ?? 0
     await sleep(400) // the first walk, which announces nothing
     /** @param {(event: any) => boolean} condition */
     const until = async (condition, timeoutMs = 8_000) => {
@@ -1627,7 +1706,7 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
       await server.stop()
       await rm(home, { recursive: true, force: true })
     }
-    return { home, root, server, events, until, stop }
+    return { home, root, server, events, reconnects, until, stop }
   }
 
   /**
@@ -1720,9 +1799,12 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
   it('takes the watch again when the vault folder itself is replaced', async () => {
     // A restore from a copy (`mv Notes Notes.old && cp -a Notes.old Notes`):
     // reads find the new folder at once, and so must the watch.
-    const vault = await watchedVault(async (root) => {
-      await writeFile(join(root, 'Home.md'), '# Home\n')
-    })
+    const vault = await watchedVault(
+      async (root) => {
+        await writeFile(join(root, 'Home.md'), '# Home\n')
+      },
+      { follow: true },
+    )
     try {
       renameSync(vault.root, join(vault.home, 'Notes.old'))
       mkdirSync(vault.root)
@@ -1733,6 +1815,15 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
         await vault.until((event) => event.type === 'upsert' && event.path === 'Home.md' && event.hash === hashOf('# Home\n\nedited in the restored folder\n')),
         JSON.stringify(vault.events),
       ).toBe(true)
+      // That one may have been found by catching up. Once the device has, an
+      // edit reaches it only if the new folder is being watched.
+      expect(await vault.until(() => vault.reconnects() > 0), 'the device was never told to catch up').toBe(true)
+      await writeFile(join(vault.root, 'Home.md'), '# Home\n\nedited again\n')
+      expect(
+        await vault.until((event) => event.type === 'upsert' && event.path === 'Home.md' && event.hash === hashOf('# Home\n\nedited again\n') && !event.caughtUp),
+        JSON.stringify(vault.events),
+      ).toBe(true)
+      expect(vault.reconnects()).toBe(1)
       // The old folder is outside the vault now; what happens in it is not news.
       await writeFile(join(vault.home, 'Notes.old/Home.md'), '# Home\n\nin the old copy\n')
       await sleep(500)
@@ -1744,22 +1835,66 @@ describe.skipIf(process.platform !== 'linux')('the watch on each folder, as Linu
     }
   })
 
+  it('tells every device, at once, what changed while the vault folder was being replaced', async () => {
+    // Another copy of the notes put in place of the folder, and nothing
+    // edited afterwards: there is no later change to announce, so what is
+    // different in the new folder is all there is to hear.
+    const vault = await watchedVault(
+      async (root) => {
+        await mkdir(join(root, 'Journal'))
+        await writeFile(join(root, 'Journal/Changed.md'), '# before\n')
+        await writeFile(join(root, 'Gone.md'), '# Gone\n')
+        await writeFile(join(root, 'Same.md'), '# Same\n')
+      },
+      { follow: true },
+    )
+    try {
+      await rename(vault.root, join(vault.home, 'Notes.old'))
+      // Long enough for the server to look and find nothing there.
+      await sleep(150)
+      await mkdir(join(vault.root, 'Journal'), { recursive: true })
+      await writeFile(join(vault.root, 'Journal/Changed.md'), '# after\n')
+      await writeFile(join(vault.root, 'New.md'), '# New\n')
+      await writeFile(join(vault.root, 'Same.md'), '# Same\n')
+
+      // Sooner than the five seconds between looks at the folder: a second of
+      // it is the device waiting to connect again.
+      expect(await vault.until((event) => event.path === 'New.md' && event.type === 'upsert', 4_000), JSON.stringify(vault.events)).toBe(true)
+      expect(await vault.until((event) => event.path === 'Journal/Changed.md' && event.hash === hashOf('# after\n'), 4_000), JSON.stringify(vault.events)).toBe(true)
+      expect(await vault.until((event) => event.path === 'Gone.md' && event.type === 'remove', 4_000), JSON.stringify(vault.events)).toBe(true)
+      expect(vault.events.filter((event) => event.path === 'Same.md')).toEqual([])
+      // The folders inside are watched as well.
+      expect(await vault.until(() => vault.reconnects() > 0)).toBe(true)
+      await writeFile(join(vault.root, 'Journal/Later.md'), '# Later\n')
+      expect(await vault.until((event) => event.path === 'Journal/Later.md' && !event.caughtUp), JSON.stringify(vault.events)).toBe(true)
+    } finally {
+      await vault.stop()
+    }
+  })
+
   it('takes the watch again when the vault folder comes back after a while away', async () => {
     // An external drive unplugged and plugged back in.
-    const vault = await watchedVault(async (root) => {
-      await writeFile(join(root, 'Home.md'), '# Home\n')
-    })
+    const vault = await watchedVault(
+      async (root) => {
+        await writeFile(join(root, 'Home.md'), '# Home\n')
+      },
+      { follow: true },
+    )
     const write = process.stderr.write.bind(process.stderr)
     process.stderr.write = () => true
     try {
       await rename(vault.root, join(vault.home, 'Away'))
-      await sleep(500)
-      await rename(join(vault.home, 'Away'), join(vault.home, 'Copy'))
-      await mkdir(vault.root)
-      // Past the retry, which waits a few seconds between looks.
-      await sleep(6500)
+      await sleep(2500)
+      // A device made to catch up now would find nothing to list.
+      expect(vault.reconnects(), 'the stream was ended while the folder was missing').toBe(0)
+      expect(vault.events).toEqual([])
+      await writeFile(join(vault.home, 'Away/Meanwhile.md'), '# Edited on another machine\n')
+      await rename(join(vault.home, 'Away'), vault.root)
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Meanwhile.md'), JSON.stringify(vault.events)).toBe(true)
+      expect(await vault.until(() => vault.reconnects() > 0)).toBe(true)
       await writeFile(join(vault.root, 'Back.md'), '# Back\n')
-      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Back.md'), JSON.stringify(vault.events)).toBe(true)
+      expect(await vault.until((event) => event.type === 'upsert' && event.path === 'Back.md' && !event.caughtUp), JSON.stringify(vault.events)).toBe(true)
+      expect(vault.reconnects(), 'told to catch up more than once').toBe(1)
     } finally {
       process.stderr.write = write
       await vault.stop()
@@ -1954,6 +2089,62 @@ describe.skipIf(process.platform !== 'linux')('a folder in the vault that the se
       await chmod(join(folder, 'lost+found'), 0o700).catch(() => {})
       await chmod(join(folder, 'private'), 0o700).catch(() => {})
       await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(!runnable)('keeps trying, quietly, to watch a vault folder it may not read, and makes the devices catch up once it may', async () => {
+    const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-locked-vault-'))
+    const folder = join(home, 'Notes')
+    await mkdir(join(folder, 'lost+found'), { recursive: true })
+    await writeFile(join(folder, 'a.md'), '# a\n')
+    await chmod(join(folder, 'lost+found'), 0o000)
+    await chmod(folder, 0o000)
+    const child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      wrap: asRoot && setpriv ? [setpriv, '--inh-caps=-all', '--bounding-set=-dac_override,-dac_read_search'] : [],
+    })
+    /** @type {Awaited<ReturnType<typeof followStream>> | undefined} */
+    let device
+    try {
+      const { ready, stderr } = await readReady(child)
+      device = await followStream(String(ready.url).replace(/\/$/, ''), TOKEN)
+      const { events, state } = device
+      /** @param {() => boolean} condition */
+      const until = async (condition, timeoutMs = 10_000) => {
+        const started = Date.now()
+        while (!condition() && Date.now() - started < timeoutMs) await sleep(25)
+        return condition()
+      }
+      const live = (/** @type {string} */ path) => () => events.some((event) => event.path === path && !event.caughtUp)
+      const told = () => `events ${JSON.stringify(events)}; stderr ${stderr()}`
+
+      await sleep(1200)
+      expect(stderr().match(/could not watch the vault/g), stderr()).toHaveLength(1)
+      expect(state.reconnects, 'told to catch up on a vault that cannot be read').toBe(0)
+
+      await chmod(folder, 0o755)
+      expect(await until(() => state.reconnects > 0), told()).toBe(true)
+      expect(events, told()).toContainEqual(expect.objectContaining({ type: 'upsert', path: 'a.md' }))
+      await writeFile(join(folder, 'b.md'), '# b\n')
+      expect(await until(live('b.md')), told()).toBe(true)
+
+      // Taken again, the watch does not repeat what it said about the one
+      // folder it may not read.
+      await rename(folder, join(home, 'Away'))
+      await sleep(300)
+      await rename(join(home, 'Away'), folder)
+      expect(await until(() => state.reconnects > 1), told()).toBe(true)
+      await writeFile(join(folder, 'c.md'), '# c\n')
+      expect(await until(live('c.md')), told()).toBe(true)
+      expect(stderr().match(/lost\+found/g), stderr()).toHaveLength(1)
+      expect(stderr().match(/could not watch the vault/g), stderr()).toHaveLength(1)
+    } finally {
+      await device?.close()
+      child.kill('SIGKILL')
+      await chmod(folder, 0o755).catch(() => {})
+      await chmod(join(folder, 'lost+found'), 0o700).catch(() => {})
+      await rm(home, { recursive: true, force: true })
     }
   })
 })

@@ -53,9 +53,17 @@ mod watch;
 /// The echo window: an event the server itself caused, seen again by the watcher
 /// within this long, is dropped (feed.md §1, §4).
 pub const ECHO_WINDOW_MS: i64 = 4_000;
-/// How long to wait before looking for a missing vault folder again, and how
+/// The longest wait before looking for a missing vault folder again, and how
 /// often to check that the watched folder is still the same one.
 pub const WATCH_RETRY_MS: u64 = 5_000;
+/// The first wait before taking a lost watch again; each one after it is twice
+/// as long. A folder swapped for another in two steps is missing for a moment
+/// only, and is picked up as soon as it is back.
+pub const WATCH_FIRST_RETRY_MS: u64 = 100;
+/// The longest wait between tries when the folder is there and watching it
+/// fails (a permission, the system out of watches), and how long a watch has to
+/// hold before the wait starts over.
+pub const WATCH_FAILING_RETRY_MS: u64 = 60_000;
 /// How many events may wait for one slow change stream before it is ended
 /// (feed.md §8, fix 1). The client reconnects and catches up, so nothing is lost.
 pub const LISTENER_QUEUE: usize = 1_024;
@@ -367,8 +375,9 @@ impl VaultContext {
     }
 
     /// `startWatching(signal, mode)` for this folder (feed.md §3.2-§3.4): attach,
-    /// retry while the folder is missing, re-arm when it is replaced, and stop
-    /// for good when `cancel` fires. Returns at once; the work runs on tasks of
+    /// retry while the folder is missing or cannot be watched, re-arm when it is
+    /// replaced, make the devices catch up after every gap, and stop for good
+    /// when `cancel` fires. Returns at once; the work runs on tasks of
     /// the current tokio runtime. Does nothing if `cancel` is already cancelled,
     /// or while an earlier watch of this folder is still running.
     ///
@@ -377,8 +386,12 @@ impl VaultContext {
     /// on top, so a folder that goes or arrives is announced file by file there
     /// too (feed.md §8, fix 2).
     pub fn start_watching(self: &Arc<Self>, cancel: CancellationToken, mode: WatchMode) {
-        let timing =
-            watch::Timing { retry: Duration::from_millis(WATCH_RETRY_MS), look: Duration::from_millis(WATCH_RETRY_MS) };
+        let timing = watch::Timing {
+            first: Duration::from_millis(WATCH_FIRST_RETRY_MS),
+            missing: Duration::from_millis(WATCH_RETRY_MS),
+            failing: Duration::from_millis(WATCH_FAILING_RETRY_MS),
+            look: Duration::from_millis(WATCH_RETRY_MS),
+        };
         let Some(changes) = self.spawn_watch(cancel.clone(), mode, timing) else { return };
         tokio::spawn(announce_in_order(Arc::clone(self), changes, cancel));
     }
@@ -1062,7 +1075,12 @@ mod tests {
         });
     }
 
-    const FAST: watch::Timing = watch::Timing { retry: Duration::from_millis(300), look: Duration::from_millis(300) };
+    const FAST: watch::Timing = watch::Timing {
+        first: Duration::from_millis(100),
+        missing: Duration::from_millis(300),
+        failing: Duration::from_millis(300),
+        look: Duration::from_millis(300),
+    };
 
     /// A vault being watched, with every announcement collected. The tests
     /// that watch a real folder run on Unix only, and all but one of them on
@@ -1074,6 +1092,8 @@ mod tests {
         root: PathBuf,
         context: Arc<VaultContext>,
         events: Arc<Mutex<Vec<String>>>,
+        /// How often the device's stream was ended, so that it caught up.
+        ended: Arc<AtomicU64>,
         cancel: CancellationToken,
     }
 
@@ -1090,13 +1110,21 @@ mod tests {
 
         async fn start_at(home: tempfile::TempDir, root: PathBuf, mode: WatchMode, settle: Duration) -> Self {
             let context = VaultContext::new(root.clone());
-            let mut subscription = context.subscribe();
             let events = Arc::new(Mutex::new(Vec::new()));
+            let ended = Arc::new(AtomicU64::new(0));
             {
-                let events = Arc::clone(&events);
+                let mut subscription = context.subscribe();
+                let (events, ended) = (Arc::clone(&events), Arc::clone(&ended));
+                let context = Arc::downgrade(&context);
                 tokio::spawn(async move {
-                    while let Some(json) = subscription.next().await {
-                        events.lock().unwrap().push(json.to_string());
+                    loop {
+                        while let Some(json) = subscription.next().await {
+                            events.lock().unwrap().push(json.to_string());
+                        }
+                        // Ended by the server: opened again, as a device does.
+                        let Some(context) = context.upgrade() else { return };
+                        subscription = context.subscribe();
+                        ended.fetch_add(1, Ordering::SeqCst);
                     }
                 });
             }
@@ -1116,11 +1144,17 @@ mod tests {
                 });
             }
             tokio::time::sleep(settle).await; // the first walk, which announces nothing
-            Watching { home, root, context, events, cancel }
+            Watching { home, root, context, events, ended, cancel }
         }
 
         fn events(&self) -> Vec<String> {
             self.events.lock().unwrap().clone()
+        }
+
+        /// Waits until the device has been made to catch up `times` times.
+        async fn caught_up(&self, times: u64) -> bool {
+            self.until_with(|_| self.ended.load(Ordering::SeqCst) >= times).await
+                && self.ended.load(Ordering::SeqCst) == times
         }
 
         fn said(&self) -> String {
@@ -1242,7 +1276,7 @@ mod tests {
         std::fs::rename(&at.root, at.home.path().join("Notes.old")).unwrap();
         std::fs::create_dir(&at.root).unwrap();
         write(at.root.join("Home.md"), "# Home\n");
-        sleep(1000).await;
+        assert!(at.caught_up(1).await, "{:?} {}", at.ended, at.said());
         write(at.root.join("Home.md"), "# Home\n\nedited in the restored folder\n");
         assert!(at.until(&upsert("Home.md", "# Home\n\nedited in the restored folder\n")).await, "{:?}", at.events());
         write(at.home.path().join("Notes.old/Home.md"), "# Home\n\nin the old copy\n");
@@ -1258,10 +1292,11 @@ mod tests {
         let at = Watching::start(WatchMode::Folders, |root| write(root.join("Home.md"), "# Home\n")).await;
         std::fs::rename(&at.root, at.home.path().join("Away")).unwrap();
         sleep(800).await;
-        assert!(at.said().contains("has gone; watching for it to come back"), "{}", at.said());
+        assert_eq!(at.said().matches("has gone; watching for it to come back").count(), 1, "{}", at.said());
+        assert_eq!(at.ended.load(Ordering::SeqCst), 0, "told to catch up while there was nothing to list");
         std::fs::rename(at.home.path().join("Away"), at.home.path().join("Copy")).unwrap();
         std::fs::create_dir(&at.root).unwrap();
-        sleep(800).await; // past the retry
+        assert!(at.caught_up(1).await, "{:?} {}", at.ended, at.said());
         write(at.root.join("Back.md"), "# Back\n");
         assert!(at.until(&upsert("Back.md", "# Back\n")).await, "{:?}", at.events());
     }
@@ -1353,7 +1388,7 @@ mod tests {
         assert!(at.said().contains("is not there yet; watching for it"), "{}", at.said());
         std::fs::create_dir_all(&root).unwrap();
         write(root.join("Arrived.md"), "# Arrived\n");
-        sleep(800).await; // past the retry
+        assert!(at.caught_up(1).await, "{:?} {}", at.ended, at.said());
         write(root.join("Typed.md"), "# Typed\n");
         assert!(at.until(&upsert("Typed.md", "# Typed\n")).await, "{:?} {}", at.events(), at.said());
     }
@@ -1374,15 +1409,20 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_vault_that_could_never_be_watched_is_said_once_and_not_waited_for() {
+    async fn a_vault_that_cannot_be_watched_is_said_once_and_watched_when_it_can_be() {
         let home = tempfile::tempdir().unwrap();
         write(home.path().join("notafolder"), "this is a file\n");
         let root = home.path().join("notafolder/inside");
-        let at = Watching::start_at(home, root, WatchMode::Folders, Duration::from_millis(300)).await;
+        let at = Watching::start_at(home, root.clone(), WatchMode::Folders, Duration::from_millis(300)).await;
         assert!(at.said().contains("could not watch the vault"), "{}", at.said());
         assert!(!at.said().contains("is not there yet"), "{}", at.said());
         sleep(700).await;
         assert_eq!(at.said().matches("could not watch the vault").count(), 1, "{}", at.said());
+        assert_eq!(at.ended.load(Ordering::SeqCst), 0);
+
+        std::fs::remove_file(at.home.path().join("notafolder")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(at.caught_up(1).await, "{:?} {}", at.ended, at.said());
     }
 
     #[cfg(target_os = "linux")]

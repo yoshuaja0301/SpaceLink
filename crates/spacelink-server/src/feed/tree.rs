@@ -13,7 +13,7 @@
 //! Everything here is synchronous and uses `std::fs`. The watch task moves the
 //! tree onto a blocking thread for each batch of reports and takes it back with
 //! what came out: the paths to announce, what to say on stderr, and whether the
-//! vault's own folder went or the watch failed for good.
+//! vault's own folder went or the watch failed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -235,8 +235,8 @@ pub(super) struct Output {
     /// The vault's own folder went, or is no longer the one being watched: the
     /// owner takes the whole watch again (Node's `gone`).
     pub gone: bool,
-    /// The watch failed in a way that will not mend (Node's `error`): the owner
-    /// says so and stops for good.
+    /// The watch failed (Node's `error`): the owner says so, lets go of it and
+    /// takes it again later.
     pub failed: Option<String>,
     /// The system dropped some reports: the owner ends the folder's change
     /// streams, so every device reconnects and catches up from a listing.
@@ -267,7 +267,8 @@ pub(super) struct Tree<N: Native> {
     tags: HashMap<u64, PathBuf>,
     next_tag: u64,
     /// Folders already reported as impossible to watch, so each is said once.
-    refused: HashSet<PathBuf>,
+    /// The owner carries it from one watch of the vault to the next.
+    pub(super) refused: HashSet<PathBuf>,
     /// Folders whose watch ended a moment ago because they went, and when. A
     /// folder's going is reported twice, by its own watch and by its parent's,
     /// and the second must not go out as a note named like the folder.

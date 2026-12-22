@@ -645,7 +645,8 @@ Query parameters read: `path` (file routes) and `token` (`/api/events` only).
 | `ECHO_WINDOW_MS` | 4 000 | IX:75 |
 | `REVOCATION_CHECK_MS` | 5 000 | IX:84 |
 | `SSE_PING_MS` (heartbeat) | 25 000 ms | IX:102 |
-| `WATCH_RETRY_MS` (also the folder look) | 5 000 | IX:96 |
+| `WATCH_RETRY_MS` (the folder look, and the longest wait for a missing folder) | 5 000 | IX:96 |
+| `WATCH_FIRST_RETRY_MS` / `WATCH_FAILING_RETRY_MS` (feed.md §3.2) | 100 / 60 000 | IX |
 | CORS max-age | 600 s | IX:739 |
 | static immutable max-age | 31 536 000 s | IX:1541 |
 | limiter free attempts | email 5, address 25 | IX:610-611 |

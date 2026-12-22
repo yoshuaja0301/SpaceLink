@@ -618,12 +618,20 @@ an account is refused in those same words rather than paired and then broken,
 and the session that sign-in created is ended again rather than left in
 `--list-accounts` as a device that never got in. Its live change feed comes back
 too: a folder that is not there when the server tries to watch it is checked
-for again every few seconds, and so is a folder that goes, or is replaced by
-another, while the server runs — a drive unplugged and plugged back in, a
-restore from a copy — so the watch is taken again on whatever folder is at
-that path now. Changes made while it was away are not announced,
-since nothing was watching to see them; a device's next listing reconciles
-those, the same as for a device that was simply offline.
+for again, at once and then every few seconds, and so is a folder that goes, or
+is replaced by another, while the server runs — a drive unplugged and plugged
+back in, a restore from a copy — so the watch is taken again on whatever folder
+is at that path now. Changes made while it was away were seen by nothing, so
+once the folder is watched again the server ends every device's change stream:
+each reconnects within a second or so, lists the vault, and has them.
+
+**"could not watch the vault" or "stopped watching the vault" on stderr.** The
+reason is in brackets: a folder the server may not read, or no watches left
+(raise `fs.inotify.max_user_watches`, above). Whatever the server can still read
+and write it goes on serving, and a change made on one device still reaches the
+others; edits made outside the app go unannounced meanwhile. The line is written
+once, but the server keeps trying, at least once a minute, and makes every device
+catch up when it succeeds. No restart is needed after putting the cause right.
 
 **A device says it cannot reach the server.** Check the server is running, that
 it was started with `--host 0.0.0.0` if the device is not the same machine, and

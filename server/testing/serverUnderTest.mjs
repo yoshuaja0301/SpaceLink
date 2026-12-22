@@ -321,8 +321,9 @@ export async function startServer({ vault, token, accountsFile = null, distDir, 
  *
  * @param {string} base
  * @param {string} token
+ * @param {(event: any) => void} [onEvent] called for each event as it arrives
  */
-export async function openStream(base, token) {
+export async function openStream(base, token, onEvent = () => {}) {
   const controller = new AbortController()
   const response = await fetch(`${base}/api/events?token=${encodeURIComponent(token)}`, { signal: controller.signal })
   if (response.status !== 200 || !response.body) {
@@ -344,7 +345,10 @@ export async function openStream(base, token) {
       buffer = chunks.pop() ?? ''
       for (const chunk of chunks) {
         const line = chunk.trim()
-        if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6)))
+        if (!line.startsWith('data: ')) continue
+        const event = JSON.parse(line.slice(6))
+        events.push(event)
+        onEvent(event)
       }
     }
     state.closed = true
@@ -352,4 +356,86 @@ export async function openStream(base, token) {
     state.closed = true
   })
   return { events, state, close: () => (controller.abort(), pump) }
+}
+
+/**
+ * What a device hears, across every stream it holds, the way the app holds
+ * them (`src/core/vault/remoteVault.ts`): the vault is listed, a stream is
+ * opened, and each stream that opens is followed by a listing, whose
+ * differences from what the device knew count as events. A stream the server
+ * ends is opened again a second later, which is how a server makes a device
+ * catch up on changes it could not announce.
+ *
+ * An event found by a listing carries `caughtUp: true`; one that came over a
+ * stream is as the server sent it. `state.reconnects` counts the streams
+ * opened, and caught up on, after the first.
+ *
+ * @param {string} base
+ * @param {string} token
+ */
+export async function followStream(base, token) {
+  /** @type {any[]} */
+  const events = []
+  const state = { reconnects: 0 }
+  /** @type {Map<string, string>} what this device last heard of each file */
+  const known = new Map()
+  let stopped = false
+  const pause = (/** @type {number} */ ms) => new Promise((done) => setTimeout(done, ms))
+
+  /** The vault as listed now, or null while it cannot be listed. */
+  const list = async () => {
+    const response = await fetch(`${base}/api/files`, { headers: { authorization: `Bearer ${token}` } })
+    if (!response.ok) {
+      await response.body?.cancel()
+      return null
+    }
+    const { files } = await response.json()
+    return new Map(files.map((/** @type {{ path: string, hash: string }} */ file) => [file.path, file.hash]))
+  }
+
+  const heard = (/** @type {any} */ event) => {
+    events.push(event)
+    if (event.type === 'upsert') known.set(event.path, event.hash)
+    else if (event.type === 'remove') known.delete(event.path)
+    else if (event.type === 'rename') {
+      known.set(event.to, event.hash ?? known.get(event.from) ?? '')
+      known.delete(event.from)
+    }
+  }
+
+  /** Whether the vault could be listed; what changed since is then heard. */
+  const catchUp = async () => {
+    const before = new Map(known)
+    const files = await list()
+    if (!files) return false
+    // A path heard about while the listing was on its way is newer than it.
+    const untouched = (/** @type {string} */ path) => known.get(path) === before.get(path)
+    for (const [path, hash] of files) {
+      if (hash !== before.get(path) && untouched(path)) heard({ type: 'upsert', path, hash, caughtUp: true })
+    }
+    for (const path of before.keys()) {
+      if (!files.has(path) && untouched(path)) heard({ type: 'remove', path, caughtUp: true })
+    }
+    return true
+  }
+
+  for (const [path, hash] of (await list()) ?? []) known.set(path, hash)
+  let stream = await openStream(base, token, heard)
+  let first = true
+  const following = (async () => {
+    while (!stopped) {
+      try {
+        if (!first) stream = await openStream(base, token, heard)
+        while (!stopped && !stream.state.closed && !(await catchUp())) await pause(1000)
+        if (!first && !stream.state.closed) state.reconnects += 1
+        first = false
+        while (!stopped && !stream.state.closed) await pause(25)
+      } catch {
+        // The server is away; tried again below, as a device would.
+      }
+      if (!stopped) await pause(1000)
+    }
+    await stream.close()
+  })()
+  return { events, state, close: () => ((stopped = true), following) }
 }
