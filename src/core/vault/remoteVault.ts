@@ -454,6 +454,16 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    */
   const writing = new Map<NotePath, Promise<void>>()
 
+  /**
+   * Each rename while it is on its way, by the name it is moving away from.
+   *
+   * A rename waits for the note's save in flight (see `rename`), and once
+   * that save is answered the store, finding the note gone from its old name,
+   * deletes the old file in case the save had put it back. That delete must
+   * come after the rename, or it takes away the note itself.
+   */
+  const moving = new Map<NotePath, Promise<void>>()
+
   /** What this device has now seen of `path`: its hash, and that it exists. */
   function know(path: NotePath, hash: string): void {
     hashes.set(path, hash)
@@ -1107,6 +1117,11 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     async remove(path: NotePath): Promise<void> {
       const target = canonicalPath(path)
       await writing.get(target)
+      await moving.get(target)
+      // Renamed or deleted away, and not seen since: nothing of this device's
+      // is there to delete. A delete sent anyway would carry no condition and
+      // take whatever another device has made under the name since.
+      if (gone.has(target) && !hashes.has(target)) throw new Error(`File not found: ${target}`)
       // Conditional on the version this device saw, as a save is: deleting a
       // note another device has changed since destroyed that device's newer
       // text, with no copy anywhere. Notes only — an attachment's known hash
@@ -1117,8 +1132,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         method: 'DELETE',
         ...(known === undefined ? {} : { headers: { 'if-match': `"${known}"` } }),
       })
-      // What every other adapter says for a file that is not there.
-      if (response.status === 404) throw new Error(`File not found: ${target}`)
+      // What every other adapter says for a file that is not there — and,
+      // since it is not, nothing about it is known any more.
+      if (response.status === 404) {
+        forget(target)
+        throw new Error(`File not found: ${target}`)
+      }
       // Not learned from the refusal, for the reason a refused save is not:
       // the store reads the note, which is how this device sees that version.
       if (response.status === 409) throw new RemoteDeleteConflict(target)
@@ -1130,16 +1149,33 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       const source = canonicalPath(from)
       const target = canonicalPath(to)
       if (source === target) return // `./Home.md` is Home.md; nothing to do, as in every other adapter
-      const response = await request('/api/rename', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ from: source, to: target }),
+      const renaming = (async () => {
+        // After the note's own save in flight is answered, as a delete waits:
+        // moved first, the save's answer filed its hash under the old name,
+        // and the new name kept the hash from before the save — the next save
+        // of the new name was refused as another device's edit, and a note
+        // created later under the old name was refused as well.
+        await writing.get(source)
+        const response = await request('/api/rename', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ from: source, to: target }),
+        })
+        if (!response.ok) {
+          const body = (await response.json().catch(() => ({}))) as { error?: string }
+          throw new Error(body.error ?? `Could not rename "${source}" (${response.status}).`)
+        }
+        carry(source, target)
+      })()
+      const settled = renaming.then(
+        () => undefined,
+        () => undefined,
+      )
+      moving.set(source, settled)
+      void settled.then(() => {
+        if (moving.get(source) === settled) moving.delete(source)
       })
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { error?: string }
-        throw new Error(body.error ?? `Could not rename "${source}" (${response.status}).`)
-      }
-      carry(source, target)
+      return renaming
     },
 
     async exists(path: NotePath): Promise<boolean> {

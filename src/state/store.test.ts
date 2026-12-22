@@ -2228,6 +2228,51 @@ describe('two devices on a real sync server', () => {
     })
   })
 
+  it('a rename made while the note’s save is still on its way neither makes a copy nor blocks a new note under the old name', async () => {
+    await writeFile(join(vault, 'Draft.md'), '# Draft\n')
+    await openAsThisDevice()
+    const realFetch = globalThis.fetch
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let puts = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT' && ++puts === 1) await held
+      return response
+    }
+    try {
+      useAppStore.getState().setNoteContent('Draft.md', '# Draft\n\ntyped\n')
+      const saving = useAppStore.getState().saveNote('Draft.md')
+      // The save has landed; only its answer is held back. The reader types
+      // on, then renames the note.
+      await vi.waitFor(async () => expect(await readFile(join(vault, 'Draft.md'), 'utf8')).toBe('# Draft\n\ntyped\n'))
+      useAppStore.getState().setNoteContent('Draft.md', '# Draft\n\ntyped\nand more\n')
+      const renaming = useAppStore.getState().renameNote('Draft.md', 'Plan.md')
+      setTimeout(release, 50)
+      await saving
+      await renaming
+    } finally {
+      release()
+      globalThis.fetch = realFetch
+    }
+    await vi.waitFor(() => expect(useAppStore.getState().saving.size).toBe(0))
+    await useAppStore.getState().createNote('Draft.md', '# Draft\n\nbrand new note\n')
+    await useAppStore.getState().saveAll()
+
+    const state = useAppStore.getState()
+    expect({ disk: await onDisk(), dirty: [...state.dirty], tab: state.activeTab()?.path }).toEqual({
+      disk: {
+        'Draft.md': '# Draft\n\nbrand new note\n',
+        'Home.md': 'line one\n',
+        'Plan.md': '# Draft\n\ntyped\nand more\n',
+      },
+      dirty: [],
+      tab: 'Home.md',
+    })
+  })
+
   it('a note created while the server is out of reach does not later replace the same note made on another device', async () => {
     await openAsThisDevice()
     const other = await createRemoteVault({ url: origin, token: TOKEN })

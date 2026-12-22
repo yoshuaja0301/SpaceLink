@@ -429,7 +429,12 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   adapter's own save of the same note to be answered first, so it carries the
   hash of that save rather than being refused over it. A save waits the same
   way for the previous save of the same note, so two autosaves in flight at
-  once never conflict with each other.
+  once never conflict with each other, and so does a `rename` for the save of
+  the note it moves, so the hash that save leaves behind moves with it. A
+  `remove` of a name a rename is moving away from waits for that rename. A
+  `remove` of a path the adapter knows is gone rejects with
+  `File not found: <path>` without asking the server, and a `404` from the
+  server makes the path gone.
 - Paths from the server are kept exactly (`canonicalPath`, not
   `normalizePath`): a folder named ` Inbox` stays ` Inbox`.
 - Events tagged with this adapter's own `clientId` are dropped. The id is new

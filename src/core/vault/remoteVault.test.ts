@@ -1430,6 +1430,59 @@ describe('several devices saving against the same note', () => {
     expect(await filesInVault()).not.toContain('Home.md')
   })
 
+  it('renames a note whose own save is still on its way back without leaving that save’s hash behind', async () => {
+    // The reader types, the autosave goes out, and they rename the note before
+    // its answer is back. The rename carried the hash from before the save to
+    // the new name, and the save's answer then filed its own hash under the
+    // old name: the next save of the new name was refused as a conflict, and
+    // a note created later under the old name was refused too, ending up only
+    // in a conflict copy.
+    await writeFile(join(vault, 'Draft.md'), '# Draft\n')
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let releaseSave: () => void = () => {}
+    const saveAnswered = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if (init?.method === 'PUT') await saveAnswered
+      return response
+    }
+    try {
+      const saving = remote.write('Draft.md', '# Draft\n\ntyped just now\n')
+      const deadline = Date.now() + 3000
+      while ((await onDisk('Draft.md')) !== '# Draft\n\ntyped just now\n' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      const renaming = remote.rename('Draft.md', 'Plan.md')
+      setTimeout(releaseSave, 50)
+      await saving
+      await renaming
+      // What the store does once the save is answered and the note is no
+      // longer under its old name: take the old file away, in case the save
+      // put it back. It must not take away the note before it is renamed.
+      await remote.remove('Draft.md').catch(() => {})
+    } finally {
+      releaseSave()
+      globalThis.fetch = realFetch
+    }
+    await remote.write('Plan.md', '# Draft\n\ntyped just now\nand more\n')
+    await remote.write('Draft.md', '# A new draft\n')
+    expect({
+      plan: await onDisk('Plan.md'),
+      draft: await onDisk('Draft.md'),
+      copies: await conflictCopies(),
+    }).toEqual({
+      plan: '# Draft\n\ntyped just now\nand more\n',
+      draft: '# A new draft\n',
+      copies: [],
+    })
+    await rm(join(vault, 'Plan.md'), { force: true })
+    await rm(join(vault, 'Draft.md'), { force: true })
+  })
+
   it('does not conflict with its own earlier save of the same note that is still on its way back', async () => {
     // A slow link: the autosave goes out, the reader types on, and the next
     // autosave fires before the first one's answer is back. Both carried the
