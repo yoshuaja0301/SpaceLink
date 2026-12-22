@@ -1008,3 +1008,71 @@ describe('a new note', () => {
     expect(await disk()).toEqual({ 'A.md': 'base\n', 'Idea.md': '# Idea\nimported\n' })
   }, 15_000)
 })
+
+describe('a request that gets no answer, or a proxy’s instead of the server’s', () => {
+  const aCopy = (method: string, address: string): boolean => method === 'PUT' && address.includes('conflict')
+
+  it.each([500, 502, 504, 530])('has the save sent again after a %s', async (status) => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: saveOf('A.md'), status }]
+    type('A.md', 'base\nmine\n')
+    await S().saveNote('A.md')
+    await settled()
+    expect(await disk()).toEqual({ 'A.md': 'base\nmine\n' })
+  }, 15_000)
+
+  it('makes no conflict copy of a save that landed behind a 502', async () => {
+    await open({ 'A.md': 'base\n' })
+    const through = globalThis.fetch
+    let first = true
+    globalThis.fetch = async (input, init) => {
+      const response = await through(input, init)
+      if (init?.method !== 'PUT' || !first) return response
+      first = false
+      return new Response('bad gateway', { status: 502 })
+    }
+    type('A.md', 'base\none\n')
+    await S().saveNote('A.md')
+    type('A.md', 'base\none\ntwo\n')
+    await S().saveNote('A.md')
+    await settled()
+    expect(await disk()).toEqual({ 'A.md': 'base\none\ntwo\n' })
+  }, 15_000)
+
+  it('leaves one conflict copy when the answer to writing it was lost', async () => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.close()
+    troubles = [{ match: aCopy, lose: true }]
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    type('A.md', 'base\nmine\n')
+    await S().saveNote('A.md')
+    await later(1100) // the copy is named by the second
+    await S().saveNote('A.md')
+    await settled()
+    expect(Object.values(await disk()).sort()).toEqual(['base\nmine\n', 'base\ntheirs\n'])
+  }, 15_000)
+
+  it('takes a note off the screen that a delete took away unanswered', async () => {
+    await open({ 'A.md': 'base\n', 'Z.md': 'z\n' })
+    troubles = [{ match: (method) => method === 'DELETE', lose: true }]
+    await S().deleteNote('A.md')
+    await vi.waitFor(() => expect(shown()).toEqual({ 'Z.md': 'z\n' }), { timeout: 4000 })
+  }, 15_000)
+
+  it('does not take this device’s own save for another’s when the note is then deleted', async () => {
+    await open({ 'A.md': 'base\n', 'Z.md': 'z\n' })
+    troubles = [{ match: saveOf('A.md'), lose: true }]
+    type('A.md', 'base\nmine\n')
+    await S().saveNote('A.md')
+    await S().deleteNote('A.md')
+    expect(await disk()).toEqual({ 'Z.md': 'z\n' })
+    expect(shown()).toEqual({ 'Z.md': 'z\n' })
+  })
+
+  it('has a note read again whose read failed', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), status: 502 }]
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    await vi.waitFor(() => expect(shown()).toEqual({ 'A.md': 'base\ntheirs\n' }), { timeout: 4000 })
+  }, 15_000)
+})

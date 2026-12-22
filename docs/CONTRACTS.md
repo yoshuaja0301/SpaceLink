@@ -440,15 +440,18 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   the old name gone and the new one there means it happened. Otherwise it is
   sent again. Only a refusal, or no answer to any of that, rejects. A catch-up
   meanwhile leaves both names alone.
-- After a save that got no answer or a `503`, the adapter emits
-  `{ type: 'reachable' }` once: after the next catch-up that succeeds or, while
-  the stream never dropped, after a back-off of 2 to 30 seconds. The store then
-  saves everything unsaved.
-- A save that got **no answer** (the request failed on the way) is remembered.
-  If the next save of that note is refused, the note is read once: when it
-  holds exactly the unanswered text, that version is taken as seen and the
-  save is sent again on top of it, so a save whose answer was lost never makes
-  a conflict copy of this device's own text.
+- After any request that got no answer or a `5xx` (a proxy's while the server
+  restarts included), the adapter catches up — as the stream opens again or,
+  when it never dropped, after a back-off of 2 to 30 seconds — and then emits
+  `{ type: 'reachable' }` once, on which the store saves everything unsaved. The
+  catch-up is also what shows a delete or an upload whose answer was lost, and
+  has a note read again whose read failed.
+- A save that got **no answer** or a `5xx` is remembered. If the next save or
+  delete of that note is refused, the note is read once: when it holds exactly
+  the unanswered text, that version is taken as seen and the change is sent
+  again on top of it, so a save whose answer was lost never makes a conflict copy
+  of this device's own text. A conflict copy that got no answer is sent again
+  under the same name.
 - A **conflict copy** is named `<stem> (conflict <date> <time> <tag>).<ext>`,
   `<tag>` being four characters of this adapter's `clientId`, and is written
   create-only (`If-Match: *`); a name that is taken moves on to

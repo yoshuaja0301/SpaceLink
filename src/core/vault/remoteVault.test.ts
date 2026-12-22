@@ -1143,7 +1143,7 @@ describe('catching up after the change stream was down', () => {
     }, 1)
     try {
       await until(() => seen.length > 0, 4000)
-      expect(seen).toEqual(['upsert Home.md'])
+      expect(seen[0]).toBe('upsert Home.md')
       stop()
     } finally {
       streams.restore()
@@ -2261,4 +2261,46 @@ describe('a connection that freezes without a word, against the real server', ()
       await proxy.close()
     }
   }, 20_000)
+})
+
+describe('a change that says which text it was made on', () => {
+  const FRESH = 'Based.md'
+  beforeEach(() => writeFile(join(vault, FRESH), 'one\r\ntwo\r\n'))
+  afterEach(async () => {
+    for (const name of await filesInVault()) if (name.startsWith('Based')) await rm(join(vault, name))
+  })
+  const conflicts = async (): Promise<number> => (await filesInVault()).filter((name) => name.includes('conflict')).length
+
+  it('is checked against that text, not against what was read since', async () => {
+    const remote = await connect()
+    await remote.list()
+    await remote.read(FRESH)
+    await writeFile(join(vault, FRESH), 'theirs\n')
+    await remote.read(FRESH)
+    await expect(remote.write(FRESH, 'mine\n', 'one\ntwo\n')).rejects.toThrow(RemoteConflict)
+    await expect(remote.remove(FRESH, 'one\ntwo\n')).rejects.toThrow(RemoteDeleteConflict)
+    expect(await onDisk(FRESH)).toBe('theirs\n')
+    await remote.write(FRESH, 'mine\n', 'theirs\n')
+    expect(await onDisk(FRESH)).toBe('mine\n')
+  })
+
+  it('is refused when this device never saw that text in the vault, or the note at all', async () => {
+    const before = await conflicts()
+    const remote = await connect()
+    await remote.list()
+    await expect(remote.write(FRESH, 'mine\n', 'never there\n')).rejects.toThrow(RemoteConflict)
+    await expect(remote.write(FRESH, 'mine too\n', null)).rejects.toThrow(RemoteConflict)
+    await expect(remote.remove(FRESH, null)).rejects.toThrow(RemoteDeleteConflict)
+    expect(await onDisk(FRESH)).toBe('one\r\ntwo\r\n')
+    expect(await conflicts()).toBe(before + 2)
+  })
+
+  it('goes through on top of this device’s own save of that text', async () => {
+    const remote = await connect()
+    await remote.list()
+    await remote.read(FRESH)
+    await Promise.all([remote.write(FRESH, 'first\n', 'one\ntwo\n'), remote.write(FRESH, 'second\n', 'one\ntwo\n')])
+    await remote.write(FRESH, 'third\n', 'one\ntwo\n')
+    expect(await onDisk(FRESH)).toBe('third\n')
+  })
 })

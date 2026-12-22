@@ -672,14 +672,22 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   const answered = (bytes = 0): { signal?: AbortSignal } =>
     giveUpAfter((options.answerMs ?? ANSWER_MS) + Math.ceil((bytes / BYTES_PER_SECOND) * 1000))
 
+  /**
+   * Ask the server. No answer, or one that something between here and there
+   * gave for it (a proxy says 502 or 504 while the server restarts, and may
+   * say so of a change that was made), leaves this device not knowing: it
+   * looks again by itself; see `owe`.
+   */
   async function request(path: string, init: RequestInit = {}): Promise<Response> {
     let response: Response
     try {
       response = await fetch(`${origin}${path}`, { ...init, headers: { ...headers(), ...(init.headers ?? {}) } })
     } catch {
+      owe()
       throw new Error(`Could not reach ${origin}. Your notes are safe; the change will be saved when it is back.`)
     }
     if (response.status === 401) throw new RemoteRefused(refused(options.email ? 'account' : 'token'))
+    if (response.status >= 500) owe()
     return response
   }
 
@@ -750,19 +758,21 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   let catchUpDelay = RECONNECT_MIN_MS
 
   /**
-   * Set when a save did not reach the server, or found it stopping, until the
-   * store has been told that it can be sent again (`reachable`).
+   * Set when a request got no answer from the server, until this device has
+   * caught up and the store has been told that what is unsaved can be sent
+   * again (`reachable`).
    *
    * Nothing else sends it: the reader was told the change would be saved when
    * the server is back, and a note not typed in again stayed unsaved for good
    * — after an ordinary restart of the server, the last thing typed was only
-   * in this window.
+   * in this window. And nothing else finds out what became of a delete or an
+   * upload whose answer was lost, or reads a note whose read failed.
    */
   let owed = false
   let owedTimer: ReturnType<typeof setTimeout> | null = null
   let owedDelay = RECONNECT_MIN_MS * 2
 
-  /** A save did not get through: have it sent again. */
+  /** A request did not get through: look again shortly, and send what is unsaved. */
   function owe(): void {
     owed = true
     if (owedTimer !== null || refusedForGood || listeners.size === 0) return
@@ -770,7 +780,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // see `startCatchUp`. This is for a failure the feed never noticed.
     owedTimer = setTimeout(() => {
       owedTimer = null
-      if (stream !== null && !dropped) settleOwed()
+      // A catch-up waiting to be tried again settles it.
+      if (stream === null || dropped || catchUpTimer !== null) return
+      if (baseline) startCatchUp(stream)
+      else settleOwed()
     }, owedDelay)
     owedDelay = Math.min(owedDelay * 2, RECONNECT_MAX_MS)
   }
@@ -1181,6 +1194,9 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     void checkCredential()
   }
 
+  /** When the copy each note is waiting for was first asked for, which its name says. */
+  const copying = new Map<NotePath, Date>()
+
   /**
    * Keep this device's version beside the server's, under a name nobody has.
    *
@@ -1189,7 +1205,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    * is tried instead. Returns the name it was written under.
    */
   async function keepCopy(target: NotePath, content: string): Promise<NotePath> {
-    const when = new Date()
+    // One that got no answer is sent again under the name it had: if it was
+    // written after all, that is the copy, not the first of two.
+    const when = copying.get(target) ?? new Date()
+    copying.set(target, when)
     let status = 409
     for (let attempt = 1; attempt <= COPY_ATTEMPTS; attempt += 1) {
       const conflictPath = conflictPathFor(target, when, tag, attempt)
@@ -1204,6 +1223,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (!copy.ok) break
       const saved = (await copy.json().catch(() => ({}))) as { hash?: string; mtime?: number }
       if (saved.hash) know(conflictPath, content, saved.hash, saved.mtime)
+      copying.delete(target)
       return conflictPath
     }
     // RemoteConflict means "your version was kept". When the copy could not
@@ -1314,10 +1334,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       })
     } catch (error) {
       // No answer: the server may or may not hold this text now.
-      if (!(error instanceof RemoteRefused)) {
-        noAnswer(target, content)
-        owe()
-      }
+      if (!(error instanceof RemoteRefused)) noAnswer(target, content)
       throw error
     }
 
@@ -1340,7 +1357,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     }
 
     if (!response.ok) {
-      if (response.status === 503) owe()
+      if (response.status >= 500) noAnswer(target, content)
       throw new Error(`Could not save "${target}" (${response.status}).`)
     }
     owedDelay = RECONNECT_MIN_MS * 2
@@ -1381,7 +1398,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     }
     // Not learned from the refusal, for the reason a refused save is not:
     // the store reads the note, which is how this device sees that version.
-    if (response.status === 409) throw new RemoteDeleteConflict(target)
+    if (response.status === 409) {
+      if (await ownSaveLanded(target, match)) return removeFile(target, base)
+      throw new RemoteDeleteConflict(target)
+    }
     if (!response.ok) throw new Error(`Could not delete "${target}" (${response.status}).`)
     forget(target)
   }
