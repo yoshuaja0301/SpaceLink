@@ -1234,7 +1234,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         return
       }
       if (change.origin === client) {
-        hearOwn(change.type, path, from, to)
+        hearOwn(change.type, change.hash, path, from, to)
         return
       }
       // An upsert does NOT teach this device the new hash. Knowing a hash means
@@ -1265,7 +1265,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    * looked at again then, rather than the change taken at its word, since it
    * may be old news itself by now.
    */
-  function hearOwn(type: VaultChange['type'], path?: NotePath, from?: NotePath, to?: NotePath): void {
+  function hearOwn(type: VaultChange['type'], hash?: string, path?: NotePath, from?: NotePath, to?: NotePath): void {
     const known = (name: NotePath): boolean =>
       isMarkdown(name) ? hashes.has(name) : listed.has(name) || uploaded.has(name) || announced.has(name)
     const there = type === 'rename' ? to : type === 'upsert' ? path : undefined
@@ -1274,7 +1274,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // it may be an earlier one the server got late.
     const waiting = [there, away].flatMap((name) => (name === undefined ? [] : (inFlight.get(name) ?? [])))
     if (waiting.length > 0) {
-      void Promise.all(waiting).then(() => hearOwn(type, path, from, to))
+      void Promise.all(waiting).then(() => hearOwn(type, hash, path, from, to))
       return
     }
     if (away !== undefined && known(away)) {
@@ -1284,7 +1284,9 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         emit({ type: 'remove', path: away })
       }
     }
-    if (there !== undefined && !known(there)) {
+    // Not the text this device last saw there: that of a save it gave up on.
+    const other = hash !== undefined && there !== undefined && isMarkdown(there) && hashes.get(there) !== hash
+    if (there !== undefined && (other || !known(there))) {
       if (!isMarkdown(there)) announced.add(there)
       emit({ type: 'upsert', path: there })
     }

@@ -1765,6 +1765,25 @@ describe('a note deleted elsewhere while something was typed in it, and taken ba
   }, 10_000)
 })
 
+describe('a conflict copy whose newer text reaches the vault after it was given up on', () => {
+  it('is shown with it', async () => {
+    await open({ 'A.md': 'base\n' })
+    const copy = (method: string, address: string): boolean => method === 'PUT' && address.includes('conflict')
+    troubles = [
+      { match: copy, after: 300, times: 1 },
+      { match: copy, late: 3500, times: 1 },
+    ]
+    await elsewhere.save('A.md', 'theirs\n')
+    type('A.md', 'base\nmine\n')
+    const saving = S().saveNote('A.md')
+    await later(150)
+    type('A.md', 'base\nmine\nmore\n')
+    await Promise.all([saving, S().saveNote('A.md')])
+    await later(4500)
+    expect(shown()).toEqual(await disk())
+  }, 10_000)
+})
+
 describe('a save made while the vault is being listed', () => {
   it('is not taken for another device’s', async () => {
     await open({ 'A.md': 'base\n' })

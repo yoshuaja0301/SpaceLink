@@ -493,7 +493,7 @@ on; a refusal becomes a conflict copy rather than an overwrite.
 - Events tagged with this adapter's own `clientId` are looked at once no change to
   that path waits for its answer, and dropped when they say what the adapter
   knows. Not otherwise: an event names a file the adapter takes for gone after an older
-  `remove` or `rename` from elsewhere was heard late, and a delete, rename or
+  `remove` or `rename` from elsewhere was heard late, and a save, delete, rename or
   upload it gave up on can reach the server long after. The path is then
   announced as an `upsert`, so the store reads what is there now (an attachment
   that went, as a `remove`). The id is new for every adapter, so two windows of
