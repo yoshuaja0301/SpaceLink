@@ -40,6 +40,8 @@ interface Trouble {
 
 let troubles: Trouble[] = []
 let offline = false
+/** Ends every request that hangs, as a connection finally found dead would. */
+let giveUp = (): void => {}
 let streams: FeedStream[] = []
 let vault = ''
 let server: { base: string; stop: () => Promise<void> } | null = null
@@ -119,7 +121,8 @@ beforeEach(async () => {
     trouble.times = (trouble.times ?? 1) - 1
     if (trouble.hang) {
       return new Promise<Response>((_, reject) => {
-        init?.signal?.addEventListener('abort', () => reject(new TypeError('given up')))
+        giveUp = () => reject(new TypeError('given up'))
+        init?.signal?.addEventListener('abort', giveUp)
       })
     }
     if (trouble.before) await later(trouble.before)
@@ -245,5 +248,119 @@ describe('typing on right after a rename', () => {
     await Promise.all([saving, renaming])
     await settled()
     expect({ disk: await disk(), notes: [...S().notes.keys()] }).toEqual({ disk: {}, notes: [] })
+  })
+})
+
+describe('saves waiting behind one that is refused', () => {
+  const copies = (files: Record<string, string>): string[] =>
+    Object.entries(files).flatMap(([name, text]) => (name.startsWith('Note (conflict ') ? [text] : []))
+
+  it('never write over the version that refused it, and leave one copy holding the newest text', async () => {
+    await open({ 'Note.md': 'base\n' })
+    S().openPath('Note.md')
+    // The first save is held up, and the copy it turns into is slow as well:
+    // the reader types on through both.
+    troubles = [
+      { match: saveOf('Note.md'), before: 900 },
+      { match: (method, address) => method === 'PUT' && address.includes('conflict'), after: 500, times: 9 },
+    ]
+    type('Note.md', 'base\none\n')
+    await later(400)
+    await elsewhere.save('Note.md', 'base\nwritten on the other PC\n')
+    type('Note.md', 'base\none\ntwo\n')
+    await later(400)
+    type('Note.md', 'base\none\ntwo\nthree\n')
+    await later(500)
+    type(S().activeTab()!.path!, 'base\none\ntwo\nthree\nfour\n')
+    await later(1500)
+    await settled()
+    const files = await disk()
+    expect({ note: files['Note.md'], copies: copies(files) }).toEqual({
+      note: 'base\nwritten on the other PC\n',
+      copies: ['base\none\ntwo\nthree\nfour\n'],
+    })
+  })
+
+  it('bring the copy up to date when they arrive while it is being written', async () => {
+    await open({ 'Note.md': 'base\n' })
+    const adapter = S().adapter!
+    await elsewhere.save('Note.md', 'base\nwritten on the other PC\n')
+    troubles = [{ match: (method, address) => method === 'PUT' && address.includes('conflict'), after: 400 }]
+    const first = adapter.write('Note.md', 'base\none\n')
+    await later(200)
+    const second = adapter.write('Note.md', 'base\none\ntwo\n')
+    const names = (await Promise.allSettled([first, second])).map((one) => one.status === 'rejected' && one.reason.name)
+    const files = await disk()
+    expect({ names, note: files['Note.md'], copies: copies(files) }).toEqual({
+      names: ['RemoteConflict', 'RemoteConflict'],
+      note: 'base\nwritten on the other PC\n',
+      copies: ['base\none\ntwo\n'],
+    })
+  })
+
+  it('leave the reader typing in the copy, which is not itself taken for a conflict', async () => {
+    await open({ 'Note.md': 'base\n' })
+    S().openPath('Note.md')
+    await elsewhere.save('Note.md', 'base\nwritten on the other PC\n')
+    const isCopy = (address: string): boolean => address.includes('conflict')
+    troubles = [
+      { match: saveOf('Note.md'), before: 200 },
+      // The copy is announced, and read, while the reader is typing in it.
+      { match: (method, address) => method === 'GET' && isCopy(address), after: 100 },
+      { match: (method, address) => method === 'PUT' && isCopy(address), after: 0 },
+      { match: (method, address) => method === 'PUT' && isCopy(address), before: 600 },
+    ]
+    type('Note.md', 'base\none\n')
+    const saving = S().saveNote('Note.md')
+    await later(50)
+    type('Note.md', 'base\none\ntwo\n')
+    void S().saveNote('Note.md')
+    type('Note.md', 'base\none\ntwo\nthree\n')
+    await saving
+    const copy = S().activeTab()!.path!
+    expect(copy).toContain('Note (conflict ')
+    await settled()
+    await later(300)
+    const files = await disk()
+    expect({ note: files['Note.md'], copies: copies(files), tab: S().activeTab()!.path }).toEqual({
+      note: 'base\nwritten on the other PC\n',
+      copies: ['base\none\ntwo\nthree\n'],
+      tab: copy,
+    })
+  })
+
+  it('are checked against the version they were typed on, whatever has been read since', async () => {
+    await open({ 'Note.md': 'base\n' })
+    const adapter = S().adapter!
+    // The first save never reaches the server; the note is read meanwhile,
+    // which shows this device the other PC's version.
+    troubles = [{ match: saveOf('Note.md'), hang: true }]
+    const first = adapter.write('Note.md', 'base\none\n')
+    const second = adapter.write('Note.md', 'base\none\ntwo\n')
+    const outcomes = Promise.allSettled([first, second])
+    await elsewhere.save('Note.md', 'base\nwritten on the other PC\n')
+    await adapter.read('Note.md')
+    giveUp()
+    expect((await outcomes).map((one) => one.status)).toEqual(['rejected', 'rejected'])
+    const files = await disk()
+    expect({ note: files['Note.md'], copies: copies(files) }).toEqual({
+      note: 'base\nwritten on the other PC\n',
+      copies: ['base\none\ntwo\n'],
+    })
+  })
+
+  it('come down to one save, of the newest text', async () => {
+    await open({ 'Note.md': 'base\n' })
+    const sent: string[] = []
+    troubles = [
+      { match: saveOf('Note.md'), after: 300 },
+      { match: (method, address) => (saveOf('Note.md')(method, address) && sent.push(address), false) },
+    ]
+    const adapter = S().adapter!
+    await Promise.all(['1\n', '1\n2\n', '1\n2\n3\n', '1\n2\n3\n4\n'].map((text) => adapter.write('Note.md', text)))
+    expect({ disk: await disk(), sentAfterTheFirst: sent.length }).toEqual({
+      disk: { 'Note.md': '1\n2\n3\n4\n' },
+      sentAfterTheFirst: 1,
+    })
   })
 })

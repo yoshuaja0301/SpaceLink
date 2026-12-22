@@ -320,12 +320,19 @@ export class RemoteRefused extends Error {
 /** Thrown when a save was refused because the note changed on another device. */
 export class RemoteConflict extends Error {
   readonly conflictPath: NotePath
-  constructor(path: NotePath, conflictPath: NotePath) {
+  /**
+   * The text the copy holds. Not always the text of the save that was refused:
+   * a newer save of the same note may have been waiting behind it, and then
+   * the copy holds that one's.
+   */
+  readonly kept: string
+  constructor(path: NotePath, conflictPath: NotePath, kept: string) {
     super(
       `"${stemOf(path)}" was edited on another device. Your version was kept as "${stemOf(conflictPath)}".`,
     )
     this.name = 'RemoteConflict'
     this.conflictPath = conflictPath
+    this.kept = kept
   }
 }
 
@@ -474,12 +481,40 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       () => undefined,
       () => undefined,
     )
-    for (const path of paths) inFlight.set(path, settled)
+    for (const path of paths) {
+      inFlight.set(path, settled)
+      lastSave.delete(path)
+    }
     void settled.then(() => {
       for (const path of paths) if (inFlight.get(path) === settled) inFlight.delete(path)
     })
     return run
   }
+
+  /** One save of a note, from when it is asked for until it is answered. */
+  interface Save {
+    /** What to write. A newer save replaces it for as long as this one waits. */
+    content: string
+    started: boolean
+    /**
+     * The `if-match` to send, when the save before it decided that: the hash
+     * that save left behind, or, if that one failed, the condition it carried.
+     *
+     * Not whatever hash is known by the time this one's turn comes. A read
+     * can teach this device another PC's version while this save waits, and
+     * its text was not typed on that version: sent with its hash, the save
+     * passed the check and replaced that PC's text, which was then in no file.
+     */
+    base?: { match: string | undefined }
+    /** The save of the same note waiting right behind this one. */
+    next?: Save
+    /** Set when the save before it was refused and took this text into its copy. */
+    refused?: RemoteConflict
+    done: Promise<void>
+  }
+
+  /** The last change to each name, when that change is a save. */
+  const lastSave = new Map<NotePath, Save>()
 
   /**
    * The text of each note's last save that never got an answer: the request
@@ -1013,26 +1048,57 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
   /**
    * Whether `target` now holds exactly the text of this device's save that
-   * never got an answer — and if so, that version is taken as seen.
+   * never got an answer — and if so, that version is taken as seen, and its hash
+   * returned.
    */
-  async function landedUnanswered(target: NotePath): Promise<boolean> {
+  async function landedUnanswered(target: NotePath): Promise<string | null> {
     const sent = unanswered.get(target)
-    if (sent === undefined) return false
+    if (sent === undefined) return null
     // Asked once: kept until there is an answer, so a check the network cuts
     // off is made again on the next save rather than lost.
     const response = await request(`/api/file?path=${encodeURIComponent(target)}`)
     unanswered.delete(target)
-    if (!response.ok) return false
+    if (!response.ok) return null
     const text = await response.text()
     const etag = response.headers.get('etag')
-    if (text !== sent || !etag) return false
-    know(target, etag.replace(/^"|"$/g, ''))
-    return true
+    if (text !== sent || !etag) return null
+    const hash = etag.replace(/^"|"$/g, '')
+    know(target, hash)
+    return hash
   }
 
-  /** A note's save, as `write` makes it; see there. */
-  async function writeNote(target: NotePath, content: string): Promise<void> {
-    const known = hashes.get(target)
+  /**
+   * Keep the text of a refused save beside the server's version: the newest
+   * there is of it. The reader typed on while the save was on its way, and
+   * the save of that text is waiting behind it; it belongs in the same copy,
+   * and is not sent. Another may be asked for while the copy is being written,
+   * and then the copy is brought up to date.
+   */
+  async function keepNewest(target: NotePath, save: Save): Promise<RemoteConflict> {
+    let content = save.next?.content ?? save.content
+    const conflictPath = await keepCopy(target, content)
+    for (let newer = save.next?.content; newer !== undefined && newer !== content; newer = save.next?.content) {
+      const known = hashes.get(conflictPath)
+      const response = await request(`/api/file?path=${encodeURIComponent(conflictPath)}`, {
+        method: 'PUT',
+        headers: {
+          'content-type': 'text/markdown; charset=utf-8',
+          ...(known === undefined ? {} : { 'if-match': `"${known}"` }),
+        },
+        body: newer,
+      })
+      if (!response.ok) {
+        throw new Error(`Could not save "${target}": it changed on another device, and the copy of this version could not be brought up to date (${response.status}).`)
+      }
+      const saved = (await response.json().catch(() => ({}))) as { hash?: string }
+      if (saved.hash) know(conflictPath, saved.hash)
+      content = newer
+    }
+    return new RemoteConflict(target, conflictPath, content)
+  }
+
+  /** The `if-match` for a save made on what this device knows of `target` now. */
+  function conditionFor(target: NotePath): string | undefined {
     // The version this save is based on: the one this device saw; or, for a
     // path it knows was deleted, none at all — create-only, `*`.
     //
@@ -1044,14 +1110,30 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // same note another device had made meanwhile, with no copy of either.
     // Before any listing (an adapter used on its own), a path never heard of
     // is written as asked, as every other adapter does.
-    const precondition = known !== undefined ? `"${known}"` : gone.has(target) || baseline ? '*' : undefined
+    const known = hashes.get(target)
+    if (known !== undefined) return `"${known}"`
+    return gone.has(target) || baseline ? '*' : undefined
+  }
+
+  /** A note's save, once every earlier change to the note is answered. */
+  async function writeNote(target: NotePath, save: Save): Promise<void> {
+    save.started = true
+    if (save.refused) throw save.refused
+    // A note deleted elsewhere meanwhile comes back, as it would have without
+    // the wait; create-only, so never over one made there since.
+    const deleted = gone.has(target) && !hashes.has(target)
+    const match = save.base && !deleted ? save.base.match : conditionFor(target)
+    // Until this one lands, the next is based on what this one is.
+    if (save.next) save.next.base = { match }
+    save.base = { match }
+    const { content } = save
     let response: Response
     try {
       response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
         method: 'PUT',
         headers: {
           'content-type': 'text/markdown; charset=utf-8',
-          ...(precondition === undefined ? {} : { 'if-match': precondition }),
+          ...(match === undefined ? {} : { 'if-match': match }),
         },
         body: content,
       })
@@ -1065,7 +1147,11 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       await response.text().catch(() => '')
       // Refused over this device's own save whose answer was lost: the note
       // holds that save, now seen, and this one goes again on top of it.
-      if (await landedUnanswered(target)) return writeNote(target, content)
+      const landed = await landedUnanswered(target)
+      if (landed !== null) {
+        save.base = { match: `"${landed}"` }
+        return writeNote(target, save)
+      }
       // Somebody else got there first. Keep this device's version beside the
       // server's rather than choosing a winner, and let the change feed bring
       // the server's version down.
@@ -1076,20 +1162,24 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // check and replace the other device's text, which was then in no file
       // at all. The hash is learned when the store reads the note, as for
       // any change made elsewhere.
-      const conflictPath = await keepCopy(target, content)
+      const conflict = await keepNewest(target, save)
+      if (save.next) save.next.refused = conflict
       // Only the new copy is announced. Reloading the original is the store's
       // job, in the same step that clears the note's unsaved flag — announcing
       // it here would race that flag and leave the note dirty forever, saving
       // a fresh conflict copy on every retry.
-      emit({ type: 'upsert', path: conflictPath })
-      throw new RemoteConflict(target, conflictPath)
+      emit({ type: 'upsert', path: conflict.conflictPath })
+      throw conflict
     }
 
     if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
     unanswered.delete(target)
     const saved = (await response.json().catch(() => ({}))) as { hash?: string }
     gone.delete(target)
-    if (saved.hash) know(target, saved.hash)
+    if (saved.hash) {
+      know(target, saved.hash)
+      if (save.next) save.next.base = { match: `"${saved.hash}"` }
+    }
   }
 
   /** A delete, once every earlier change to the file is answered. */
@@ -1257,7 +1347,24 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     write(path: NotePath, content: string): Promise<void> {
       const target = canonicalPath(path)
-      return inOrder([target], () => writeNote(target, content))
+      const last = lastSave.get(target)
+      // Still waiting for its turn: only the newest text is worth sending.
+      if (last && !last.started && !last.refused) {
+        last.content = content
+        return last.done
+      }
+      const save: Save = { content, started: false, done: Promise.resolve() }
+      if (last) {
+        last.next = save
+        if (last.base) save.base = last.base
+      }
+      save.done = inOrder([target], () => writeNote(target, save))
+      lastSave.set(target, save)
+      const over = (): void => {
+        if (lastSave.get(target) === save) lastSave.delete(target)
+      }
+      save.done.then(over, over)
+      return save.done
     },
 
     async writeBinary(path: NotePath, data: Blob): Promise<void> {

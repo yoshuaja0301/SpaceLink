@@ -1362,6 +1362,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (error instanceof Error && error.name === 'RemoteConflict') {
         const reported = (error as { conflictPath?: unknown }).conflictPath
         const copy = typeof reported === 'string' && reported !== '' ? reported : undefined
+        // What the copy holds: this write's text, or that of a newer save of
+        // the note that was waiting behind it.
+        const held = (error as { kept?: unknown }).kept
+        const kept = typeof held === 'string' ? held.replace(/\r\n?/g, '\n') : written
         const latest = get().notes.get(path)?.content
         if (latest === undefined) {
           // The note left this name while the refused write was on its way:
@@ -1408,7 +1412,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           // every time. It goes to the copy, and the reader's tabs go with it,
           // so they keep typing in their own text; the note shows the other
           // device's version again.
-          keepAsCopy(path, latest, { copy, copyBase: copy === undefined ? undefined : written, message: error.message })
+          keepAsCopy(path, latest, { copy, copyBase: copy === undefined ? undefined : kept, message: error.message })
           await get().applyVaultChange({ type: 'upsert', path })
           return
         }
