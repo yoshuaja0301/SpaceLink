@@ -20,7 +20,10 @@ pub fn origin(port: u16) -> String {
 /// `http://127.0.0.1:<port>/#token=<token>`. The web app takes the token from
 /// the fragment only on a loopback origin, then removes it from the address
 /// (src/core/vault/remoteConnection.ts, `takeHandoffConnection`). A fragment
-/// is never sent to the server, so the token cannot reach a log.
+/// is never sent to the server, so the token cannot reach its log. It does
+/// reach the disk: the web view's cache stores the page address, fragment
+/// included, which is why the app keeps the web view's folders private to
+/// the user (`config::make_private_folder`).
 pub fn handoff_url(port: u16, token: &str) -> String {
     format!("{}/#token={}", origin(port), utf8_percent_encode(token, FRAGMENT_VALUE))
 }

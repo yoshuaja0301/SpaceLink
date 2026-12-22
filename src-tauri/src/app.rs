@@ -136,6 +136,18 @@ pub fn run() {
 }
 
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    // Before any web view exists: it writes the window's address (with the
+    // token) and the web app's storage into these with the default umask.
+    // Tauri gives the web view app_local_data_dir on Linux and Windows.
+    let path = app.path();
+    for folder in [path.app_local_data_dir(), path.app_data_dir(), path.app_cache_dir(), path.app_config_dir()]
+        .into_iter()
+        .flatten()
+    {
+        if let Err(error) = config::make_private_folder(&folder) {
+            eprintln!("SpaceLink: could not make {} private ({error}).", folder.display());
+        }
+    }
     let config_path = app.path().app_config_dir()?.join(config::FILE_NAME);
     let loaded = config::load(&config_path);
     if let Some(notice) = &loaded.notice {

@@ -289,6 +289,23 @@ fn free_backup(path: &Path) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("too many old settings files"))
 }
 
+/// Makes `folder` (and any missing parent) if it is missing, and on unix
+/// makes it readable by its owner only (0700), also when it already existed
+/// with a wider mode. For the folders the web view keeps its data in: its
+/// cache holds the main window's address, `#token=…` included, and its files
+/// are written with the default umask (0644), so only the folder keeps the
+/// token from other users of the PC, as the 0600 of settings.json does.
+pub fn make_private_folder(folder: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)?;
+    #[cfg(unix)]
+    fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
 /// Writes `config` to `path` whole: to a temporary file beside it (mode 0600
 /// on unix, as it holds the token), flushed, then renamed over the old one, so
 /// a crash leaves either the old file or the new one. Makes the folder if
@@ -389,6 +406,27 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         save(&path, &Config::fresh()).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_web_view_folders_are_readable_by_their_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        // A folder that does not exist yet, under one that does not either.
+        let new = home.path().join(".local/share/md.spacelink.desktop");
+        make_private_folder(&new).unwrap();
+        assert_eq!(mode(&new), 0o700);
+        // A folder an older version left readable by everyone.
+        let old = home.path().join(".cache/md.spacelink.desktop");
+        fs::create_dir_all(&old).unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        make_private_folder(&old).unwrap();
+        assert_eq!(mode(&old), 0o700);
+        // Running again changes nothing.
+        make_private_folder(&old).unwrap();
+        assert_eq!(mode(&old), 0o700);
     }
 
     fn broken(text: &str) -> (tempfile::TempDir, Loaded) {
