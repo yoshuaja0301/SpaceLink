@@ -363,8 +363,10 @@ function readPassedOver(path: NotePath): void {
 }
 
 /**
- * This device's renames the vault has not answered yet, by the new name.
- * Until then the note stands under a name the vault may yet refuse it.
+ * This device's renames the vault has not answered yet, by both names. Until
+ * then the note stands under a name the vault may yet refuse it, and whatever
+ * is heard of either name waits: it is about the vault's notes, and which of
+ * them has the name here is not known before.
  */
 const localRenames = new Map<NotePath, Promise<void>>()
 
@@ -1113,6 +1115,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    for (const name of [change.from, change.to, change.path]) {
+      const pending = name === undefined ? undefined : localRenames.get(name)
+      if (!pending) continue
+      await pending
+      if (get().adapter !== adapter) return
+    }
+
     if (change.type === 'rename' && change.from && change.to) {
       const from = change.from
       const to = change.to
@@ -1132,14 +1141,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // has never seen: made while the server was out of reach, most often.
       // The renamed note took its place and that text was gone, or, when this
       // device did not have the renamed note, it was saved over it. It
-      // becomes a conflict copy first. If the name is only this device's own
-      // rename, on its way, that is settled before: the vault has given the
-      // name to the other note, so this one goes back to its old name.
-      const pending = localRenames.get(to)
-      if (pending) {
-        await pending
-        if (get().adapter !== adapter) return
-      }
+      // becomes a conflict copy first.
       const unsaved = get().dirty.has(to) ? get().notes.get(to)?.content : undefined
       if (unsaved !== undefined && unsaved !== get().notes.get(from)?.content) keepAsCopy(to, unsaved)
 
@@ -1420,6 +1422,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     // while the write is in flight, and this write does not save that edit.
     const written = note.content
     const base = baseOf(path)
+    // Nothing to save: typed and taken back again, or renamed and no more. Sent
+    // all the same, it would be refused if another device has changed the note,
+    // and leave a conflict copy of a text nobody typed.
+    if (written === base && get().dirty.has(path) && !get().saving.has(path)) {
+      set((s) => {
+        const dirty = new Set(s.dirty)
+        dirty.delete(path)
+        return { dirty }
+      })
+      editBase.delete(path)
+      readPassedOver(path)
+      return
+    }
     // Which save this is, so two in flight for one note can tell which of them
     // landed last. A backend is free to finish them out of order.
     const sequence = (saveSequence.get(path) ?? 0) + 1
@@ -1822,15 +1837,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       const answer = new Promise<void>((resolve) => {
         answered = resolve
       })
-      localRenames.set(target, answer)
+      for (const name of [from, target]) localRenames.set(name, answer)
       const settle = (): void => {
-        if (localRenames.get(target) === answer) localRenames.delete(target)
+        for (const name of [from, target]) if (localRenames.get(name) === answer) localRenames.delete(name)
         answered()
       }
       try {
         await adapter.rename(from, target)
         settle()
+        if (get().adapter !== adapter) return
+        // The file moved with whatever another device had put in it that this
+        // one has not heard of, or could not find under the old name any more.
+        passedOver.add(target)
       } catch (error) {
+        // Given up on after another vault was opened: the note of this name
+        // on screen now is that vault's.
+        if (get().adapter !== adapter) {
+          settle()
+          return
+        }
         // The vault kept the old name — most often because the new one was
         // taken on another device this one has not heard from yet. Left as
         // it was, the store showed the note under a name that belongs to
@@ -1839,9 +1864,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
         undoRewrites(rewritten, next, settled, state.dirty)
         settle()
-        // What took the name was announced while it was this note's, and was
-        // passed over; it is a note in the vault, so it is shown.
-        void get().applyVaultChange({ type: 'upsert', path: target })
+        // What took the name is a note in the vault, so it is shown; and the
+        // old name may not be there any more, or hold something newer.
+        for (const path of [target, from]) void get().applyVaultChange({ type: 'upsert', path })
         get().pushToast(`Could not rename: ${error instanceof Error ? error.message : String(error)}`, 'error')
         return
       }

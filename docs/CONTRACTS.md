@@ -530,7 +530,12 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   saved just before the rename (whose read of the old name finds nothing) and a
   note this device never got both show what the other device renamed. Unsaved
   text in a note that already has the new name here becomes a conflict copy
-  first; a rename of this device's own to that name is settled before.
+  first.
+- Whatever the feed says of a name this device is renaming a note from or to waits
+  until that rename is settled. When it went through, the note is read under its
+  new name; when it was refused, both names are read.
+- A save of an unsaved note whose text is again the one the edit was made on
+  sends nothing and clears the mark.
 - A change to a note with unsaved edits here is not shown, and the reader is told
   so unless a save of the note is on its way. The note is read once it has no
   unsaved edits.

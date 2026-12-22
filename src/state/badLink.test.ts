@@ -194,6 +194,8 @@ async function disk(): Promise<Record<string, string>> {
   return files
 }
 
+/** Every note on this device's screen. */
+const shown = (): Record<string, string> => Object.fromEntries([...S().notes].map(([path, note]) => [path, note.content]))
 const type = (path: string, text: string): void => S().setNoteContent(path, text)
 /** Everything typed has been saved, and nothing is on its way. */
 const settled = (): Promise<void> =>
@@ -744,6 +746,19 @@ describe('a note changed on another PC while it has two names', () => {
     await bothKept('theirs', 'mine')
   }, 15_000)
 
+  it('shows that edit under the new name, and makes no copy, when nothing was typed here', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: aRename, before: 800 }]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await later(200)
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    await renaming
+    await settled()
+    await later(300)
+    expect(shown()).toEqual({ 'B.md': 'base\ntheirs\n' })
+    expect(await disk()).toEqual({ 'B.md': 'base\ntheirs\n' })
+  }, 15_000)
+
   it('keeps an edit saved there while its rename here is being sent again', async () => {
     await open({ 'A.md': 'base\n' }, { answerMs: 800 })
     troubles = [{ match: aRename, hang: true }]
@@ -807,8 +822,48 @@ describe('a change made elsewhere after a save landed, and heard of before its a
     await later(200)
     await change()
     await settled()
-    const shown = () => Object.fromEntries([...S().notes].map(([path, note]) => [path, note.content]))
     await vi.waitFor(() => expect(shown()).toEqual({ ...left, 'Z.md': 'z\n' }), { timeout: 2000 })
     expect(await disk()).toEqual({ ...left, 'Z.md': 'z\n' })
   })
+})
+
+describe('a rename the server refuses, with the feed down meanwhile', () => {
+  it.each([
+    [
+      'edited there, and the new name taken',
+      async () => {
+        await elsewhere.save('A.md', 'base\ntheirs\n')
+        await elsewhere.save('B.md', 'another\n')
+      },
+      { 'A.md': 'base\ntheirs\n', 'B.md': 'another\n', 'Z.md': 'z\n' },
+    ],
+    ['deleted there', () => elsewhere.remove('A.md'), { 'Z.md': 'z\n' }],
+  ])('shows what happened to the note: %s', async (_, change, left) => {
+    await open({ 'A.md': 'base\n', 'Z.md': 'z\n' })
+    troubles = [{ match: aRename, before: 2500 }]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await later(100)
+    for (const stream of streams) stream.drop()
+    await change()
+    await renaming
+    await vi.waitFor(() => expect(shown()).toEqual(left), { timeout: 3000 })
+    expect(await disk()).toEqual(left)
+  }, 15_000)
+})
+
+describe('a rename that fails after another vault was opened', () => {
+  it('leaves the notes of that vault alone', async () => {
+    // Longer than opening another vault waits for the one it replaces.
+    await open({ 'A.md': 'work\n' }, { answerMs: 6500 })
+    troubles = [{ match: aRename, hang: true }]
+    const renaming = S().renameNote('A.md', 'Todo.md')
+    await elsewhere.save('Todo.md', 'taken\n')
+    const family = createMemoryVault({ 'Todo.md': 'family todo\n' }, { name: 'Family' })
+    await S().openVault(family)
+    expect(shown()).toEqual({ 'Todo.md': 'family todo\n' })
+    await renaming
+    await S().saveAll()
+    expect(shown()).toEqual({ 'Todo.md': 'family todo\n' })
+    expect((await family.list()).map((file) => file.path)).toEqual(['Todo.md'])
+  }, 40_000)
 })
