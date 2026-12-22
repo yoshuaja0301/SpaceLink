@@ -15,7 +15,7 @@
  * name. Where what such a test checks can be seen from outside, a twin beside
  * it checks the same over HTTP or the command line, for both.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
@@ -1281,6 +1281,54 @@ describe('the change stream beats', () => {
     expect(second?.at).toBeLessThan(30_000)
     expect(text).toBe(': connected\n\nevent: ping\ndata: {}\n\nevent: ping\ndata: {}\n\n')
   }, 45_000)
+})
+
+describe('a device that stopped reading its stream', () => {
+  itInProcess('puts the clock forward and reads the server\'s own streams', 'does not take the server down once its stream is ended', async () => {
+    // A laptop asleep takes nothing more; its connection fills up. Then a
+    // flood of changes ends every stream, and the 25-second beat follows.
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-stalled-'))
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const sync = createSyncServer({ vault: folder, token: TOKEN, distDir: join(folder, '__no_dist__') })
+    const stop = new AbortController()
+    const watcher = sync.startWatching(stop.signal)
+    const listener = createServer((request, response) => void sync.handle(request, response))
+    await new Promise((resolve) => listener.listen(0, '127.0.0.1', () => resolve(undefined)))
+    const address = listener.address()
+    const socket = connect(typeof address === 'object' && address ? address.port : 0, '127.0.0.1')
+    const turn = () => new Promise((resolve) => setImmediate(resolve))
+    try {
+      socket.on('error', () => {})
+      socket.pause()
+      socket.write(`GET /api/events?token=${TOKEN} HTTP/1.1\r\nHost: x\r\n\r\n`)
+      while (sync.listeners.size === 0) await turn()
+      const [stream] = sync.listeners
+      /** @type {any[]} */
+      const errors = []
+      stream.on('error', (error) => errors.push(error.code))
+      stream.write(`: ${'x'.repeat(16 * 1024 * 1024)}\n\n`)
+      vi.advanceTimersByTime(23_000) // the next beat falls while the stream is ending
+      for (let index = 0; index < 20_000; index += 1) watcher.emit('change', 'change', '.nothing')
+      expect(stream.writableEnded).toBe(true)
+      expect(stream.writableFinished, 'the connection took it all; nothing is stalled').toBe(false)
+      vi.advanceTimersByTime(4_000)
+      for (let index = 0; index < 5; index += 1) await turn()
+      expect(errors).toEqual([])
+      expect(stream.destroyed, 'dropped before it had a moment to be read').toBe(false)
+      vi.advanceTimersByTime(2_000)
+      expect(stream.destroyed).toBe(true)
+      vi.advanceTimersByTime(60_000)
+      for (let index = 0; index < 5; index += 1) await turn()
+      expect(errors).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      socket.destroy()
+      stop.abort()
+      listener.closeAllConnections()
+      await new Promise((resolve) => listener.close(() => resolve(undefined)))
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('the id a vault goes by', () => {

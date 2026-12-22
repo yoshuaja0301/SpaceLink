@@ -125,6 +125,26 @@ const REVOCATION_CHECK_MS = 5000
 const SSE_PING_MS = 25_000
 const SSE_PING = 'event: ping\ndata: {}\n\n'
 
+/** How long a change stream that was ended may take to be written out. */
+const STREAM_END_GRACE_MS = 5000
+
+/**
+ * End a change stream, so its device reconnects and catches up.
+ *
+ * Ended is not closed: what is waiting to be sent goes out first, and a
+ * device that has stopped reading — a laptop asleep — never takes it. Such a
+ * stream is dropped after a moment, rather than kept until the connection
+ * times out with everything it was still to be sent.
+ * @param {import('node:http').ServerResponse} stream
+ */
+function endStream(stream) {
+  if (stream.writableEnded || stream.destroyed) return
+  stream.end()
+  const drop = setTimeout(() => stream.destroy(), STREAM_END_GRACE_MS)
+  drop.unref?.()
+  for (const over of ['finish', 'close']) stream.once(over, () => clearTimeout(drop))
+}
+
 /**
  * How long to wait before trying again to watch a folder that is not there.
  *
@@ -681,7 +701,7 @@ function createVault(root) {
     function endListeners() {
       for (const stream of listeners) {
         listeners.delete(stream)
-        if (!stream.writableEnded && !stream.destroyed) stream.end()
+        endStream(stream)
       }
     }
 
@@ -1291,7 +1311,17 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       context.listeners.add(response)
       // A heartbeat every 25s keeps proxies and phone radios from closing an
       // idle stream, and lets the client notice one that died (SSE_PING_MS).
-      const keepAlive = setInterval(() => response.write(SSE_PING), SSE_PING_MS)
+      const keepAlive = setInterval(() => {
+        // A stream ended by the server stays open while its device reads what
+        // is left, or forever if it has stopped reading; `close` below comes
+        // only then. A beat written meanwhile was an error nobody caught, and
+        // one sleeping laptop took the whole server down with it.
+        if (response.writableEnded || response.destroyed) clearInterval(keepAlive)
+        else response.write(SSE_PING)
+      }, SSE_PING_MS)
+      // Whatever else a write to a dying connection may raise ends that
+      // stream, never the process.
+      response.on('error', () => response.destroy())
 
       /*
        * A stream is authorised when it opens, and it can stay open for days.
@@ -1315,7 +1345,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
               // listeners set — the connection's `close` handler below already
               // owns, and ending the response is what fires it.
               if (recheck) clearInterval(recheck)
-              response.end()
+              endStream(response)
             } catch (error) {
               /*
                * A check that could not be made is not an answer of "no". An
