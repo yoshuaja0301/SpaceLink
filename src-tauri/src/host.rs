@@ -115,13 +115,14 @@ impl Host {
 
     /// Shares this PC's notes on `0.0.0.0:<port>` (0 lets the system choose).
     /// Already sharing on that port does nothing; sharing on another port
-    /// moves the listener.
+    /// moves the listener. The old listener is stopped only once the new port
+    /// is open, so a port that cannot be used leaves sharing as it was.
     pub async fn share(&mut self, port: u16) -> Result<SocketAddr, ShareError> {
-        if let Some(share) = &self.share {
-            if port != 0 && share.addr.port() == port {
-                return Ok(share.addr);
-            }
-            self.stop_sharing().await;
+        if let Some(share) = &self.share
+            && port != 0
+            && share.addr.port() == port
+        {
+            return Ok(share.addr);
         }
         if port != 0 && port == self.options.port {
             return Err(ShareError::OwnPort { port });
@@ -131,6 +132,7 @@ impl Host {
             _ => ShareError::Other { port, message: error.to_string() },
         })?;
         let addr = listener.local_addr().map_err(|error| ShareError::Other { port, message: error.to_string() })?;
+        self.stop_sharing().await;
         let state = Arc::clone(self.server.state());
         let stop = state.shutdown.child_token();
         let serving = http::serve(listener, None, state, stop.clone());

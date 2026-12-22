@@ -5,7 +5,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use spacelink_desktop::host::{Host, HostOptions};
+use spacelink_desktop::host::{Host, HostOptions, ShareError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -123,5 +123,30 @@ async fn a_new_folder_that_cannot_be_made_keeps_the_old_server() {
     assert_eq!(host.vault(), folder.path().join("Notes"));
     let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     assert_eq!(request(loopback, "GET", "/api/files", &token, "").await.unwrap().status, 200);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_sharing_to_a_port_that_cannot_be_used_keeps_the_listener_that_works() {
+    let folder = tempfile::tempdir().unwrap();
+    let token = spacelink_server::config::generate_token();
+    let mut host = Host::start(HostOptions {
+        vault: folder.path().join("Notes"),
+        token: token.clone(),
+        dist_dir: folder.path().join("dist"),
+        port: 0,
+    })
+    .await
+    .unwrap();
+    let share = host.share(0).await.unwrap();
+    let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+    assert_eq!(host.share(taken_port).await, Err(ShareError::InUse { port: taken_port }));
+    let own = host.port();
+    assert_eq!(host.share(own).await, Err(ShareError::OwnPort { port: own }));
+    assert_eq!(host.share_addr(), Some(share), "other PCs keep their connection");
+    let health = request(reach(share), "GET", "/api/health", "", "").await.unwrap();
+    assert_eq!(health.status, 200);
+    assert_eq!(request(reach(share), "GET", "/api/files", &token, "").await.unwrap().status, 200);
     host.shutdown().await;
 }

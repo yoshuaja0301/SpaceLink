@@ -202,7 +202,7 @@ async fn start_host(app: &AppHandle) {
     *state.server_error.lock().unwrap() = None;
     adopt_port(&state, host.port());
     if config.role == Role::Host && config.share.enabled {
-        apply_share(&state, &mut host, config.share.port).await;
+        let _ = apply_share(&state, &mut host, config.share.port).await;
     }
     *slot = Some(host);
 }
@@ -237,17 +237,13 @@ async fn restart_host(state: &AppState, token: String, vault: PathBuf) -> Option
     Some((restarted, moved))
 }
 
-async fn apply_share(state: &AppState, host: &mut Host, port: u16) {
-    match host.share(port).await {
-        Ok(_) => {
-            state.sharing.store(true, Ordering::SeqCst);
-            state.set_share_error(None);
-        }
-        Err(error) => {
-            state.sharing.store(false, Ordering::SeqCst);
-            state.set_share_error(Some(error.to_string()));
-        }
-    }
+/// Shares on `port`, keeping the error for the settings window. A port that
+/// cannot be used leaves sharing as it was (see [`Host::share`]).
+async fn apply_share(state: &AppState, host: &mut Host, port: u16) -> Result<(), String> {
+    let shared = host.share(port).await.map(|_| ()).map_err(|error| error.to_string());
+    state.sharing.store(host.share_addr().is_some(), Ordering::SeqCst);
+    state.set_share_error(shared.as_ref().err().cloned());
+    shared
 }
 
 /// SIGTERM (a logout, `kill`) and SIGINT (Ctrl+C in a terminal) quit the way
@@ -703,27 +699,39 @@ async fn set_role(app: AppHandle, role: Role) -> Result<SettingsView, String> {
 
 #[tauri::command]
 async fn set_share(app: AppHandle, enabled: bool, port: u16) -> Result<SettingsView, String> {
-    let state = app.state::<AppState>();
+    change_share(&app.state::<AppState>(), enabled, port).await?;
+    Ok(view(&app))
+}
+
+/// The share switch and port. A port that cannot be used is refused without
+/// saving it, and sharing stays as it was, so a mistyped port never cuts the
+/// other PCs off, now or at the next launch.
+async fn change_share(state: &AppState, enabled: bool, port: u16) -> Result<(), String> {
     if port == 0 {
         return Err("Choose a port from 1 to 65535.".into());
     }
     if enabled && state.config().role != Role::Host {
         return Err("Only the PC that keeps the notes can share them.".into());
     }
-    state.update(|c| c.share = config::Share { enabled, port })?;
+    let before = state.update(|c| c.share = config::Share { enabled, port })?;
     let mut slot = state.host.lock().await;
     let Some(host) = slot.as_mut() else {
-        return Ok(view(&app));
+        return Ok(());
     };
     if enabled {
-        apply_share(&state, host, port).await;
+        if let Err(error) = apply_share(state, host, port).await {
+            let _ = state.update(|c| c.share = before.share);
+            if state.sharing.load(Ordering::SeqCst) {
+                state.set_share_error(None);
+            }
+            return Err(error);
+        }
     } else {
         host.stop_sharing().await;
         state.sharing.store(false, Ordering::SeqCst);
         state.set_share_error(None);
     }
-    drop(slot);
-    Ok(view(&app))
+    Ok(())
 }
 
 #[tauri::command]
@@ -854,6 +862,29 @@ mod tests {
         let url = main_url(&state).unwrap();
         assert_eq!(url.port(), Some(now), "the window goes to the new server, not to whatever holds {old}: {url}");
         assert_eq!(url.as_str(), links::main_url(Role::Host, now, &state.config().token));
+        state.host.lock().await.as_mut().unwrap().shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_share_port_that_cannot_be_used_is_not_saved_and_sharing_stays_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = state_in(folder.path());
+        start(&state).await;
+        let free = std::net::TcpListener::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+        change_share(&state, true, free).await.unwrap();
+        assert!(state.sharing.load(Ordering::SeqCst));
+        let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let taken_port = taken.local_addr().unwrap().port();
+        let error = change_share(&state, true, taken_port).await.unwrap_err();
+        assert!(error.starts_with(&format!("Port {taken_port} is already in use")), "{error}");
+        let working = config::Share { enabled: true, port: free };
+        assert_eq!(state.config().share, working);
+        assert_eq!(config::load(&state.config_path).config.share, working, "the next launch shares as before");
+        assert!(state.sharing.load(Ordering::SeqCst));
+        assert_eq!(*state.share_error.lock().unwrap(), None);
+        let host = state.host.lock().await;
+        assert_eq!(host.as_ref().unwrap().share_addr().map(|addr| addr.port()), Some(free));
+        drop(host);
         state.host.lock().await.as_mut().unwrap().shutdown().await;
     }
 }
