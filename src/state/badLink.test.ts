@@ -1628,6 +1628,22 @@ describe('news of a name that is waiting for an answer here', () => {
     expect(await disk()).toEqual({ 'B.md': 'base\nmine\n' })
     expect(shown()).toEqual(await disk())
   })
+
+  it('keeps a note deleted there that a save has brought back since', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [
+      { match: aRename, before: 600 },
+      { match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), after: 600, times: 1 },
+    ]
+    const renaming = S().renameNote('A.md', 'B.md')
+    type('B.md', 'base\nmine\n')
+    await elsewhere.remove('A.md')
+    await renaming
+    await settled()
+    await later(1000)
+    expect(await disk()).toEqual({ 'A.md': 'base\nmine\n' })
+    expect(shown()).toEqual(await disk())
+  })
 })
 
 describe('a save made while the vault is being listed', () => {

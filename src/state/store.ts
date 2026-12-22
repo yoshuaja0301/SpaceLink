@@ -343,6 +343,26 @@ function outdateReads(path: NotePath): void {
   readLanded.set(path, sequence)
 }
 
+/**
+ * What the vault holds under `path`: `null` for no such note.
+ *
+ * Read again when a save of the note landed meanwhile: the answer may be the
+ * file as it was before that save. Shown, it took the saved line off the
+ * screen, and since the adapter knew the save's own version as the current one,
+ * the next autosave took it out of the file. Or it says that there is no note
+ * where that save has just put one.
+ */
+async function readVault(adapter: VaultAdapter, path: NotePath): Promise<string | null> {
+  for (;;) {
+    const landed = saveLanded.get(path)
+    const text = await adapter.read(path).catch((error: unknown) => {
+      if (isNotFound(error)) return null
+      throw error
+    })
+    if (useAppStore.getState().adapter !== adapter || saveLanded.get(path) === landed) return text
+  }
+}
+
 /** Unsubscribes the current vault's change feed; replaced when another vault opens. */
 let detachVaultWatch: (() => void) | null = null
 
@@ -1159,12 +1179,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     // say now. A note that is where this says it left was put there since.
     const gone = change.type === 'rename' ? change.from : change.type === 'remove' ? change.path : undefined
     if (pending.length > 0 && gone !== undefined) {
-      const there = await adapter.read(gone).then(
-        () => true,
-        (error: unknown) => !isNotFound(error),
-      )
+      const there = await readVault(adapter, gone).catch(() => undefined)
       if (get().adapter !== adapter) return
-      if (there) {
+      if (there !== null) {
         for (const path of [gone, change.to]) {
           if (path !== undefined) void get().applyVaultChange({ type: 'upsert', path })
         }
@@ -1333,31 +1350,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     // What the note was before the read, to tell afterwards whether anything
     // here changed it while the read was on its way.
     const before = get().notes.get(path)
-    let text: string
-    try {
-      // Read again when a save of the note landed while it was being read: the
-      // answer may be the file as it was before that save. Shown, it took the
-      // saved line off the screen, and since the adapter knew the save's own
-      // version as the current one, the next autosave took it out of the file.
-      for (;;) {
-        const landed = saveLanded.get(path)
-        text = await adapter.read(path)
-        if (get().adapter !== adapter || saveLanded.get(path) === landed) break
-      }
-    } catch (error) {
+    // A read that fails is left for the next event, or a reload, to settle.
+    const text = await readVault(adapter, path).catch(() => undefined)
+    if (text === undefined || get().adapter !== adapter) return
+    if (text === null) {
       // Gone by the time it was read: deleted on the other device right after
       // it was saved there, or refused as a conflict here and deleted there
       // meanwhile. It goes as a remove would, unless something here changed
       // it since; otherwise this device keeps showing a note no other has.
-      // Any other failure is left for the next event, or a reload, to settle.
-      // So is a note a newer read of which is on its way: that one settles it.
-      const latest = readSequence.get(path) === sequence
-      if (isNotFound(error) && latest && get().adapter === adapter && get().notes.get(path) === before) {
+      // Nor when a newer read of the note is on its way: that one settles it.
+      if (readSequence.get(path) === sequence && get().notes.get(path) === before) {
         await get().applyVaultChange({ type: 'remove', path })
       }
       return
     }
-    if (get().adapter !== adapter) return
     // A newer read of the note has already landed: this one is older news.
     if ((readLanded.get(path) ?? 0) > sequence) return
     readLanded.set(path, sequence)
