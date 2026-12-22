@@ -23,12 +23,13 @@ import { createHash } from 'node:crypto'
 import { chmod, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { accountForSession, addAccount, loadAccounts, saveAccounts, sessionId, verifyLogin } from './accounts.mjs'
 import { createSyncServer, takeKeys } from './index.mjs'
 import { VaultConflictError, VaultStore, hashOf } from './vaultStore.mjs'
 import { generateToken, parseArgs, tokensMatch } from './config.mjs'
-import { EXTERNAL, exitOf, followStream, openStream, readReady, runCli, serverCommand, spawnServer, startServer } from './testing/serverUnderTest.mjs'
+import { EXTERNAL, NODE_ENTRY, exitOf, followStream, openStream, readReady, runCli, serverCommand, spawnServer, startServer } from './testing/serverUnderTest.mjs'
 
 const TOKEN = 'a'.repeat(43)
 
@@ -1534,6 +1535,62 @@ describe('the id a vault goes by', () => {
       expect((await start('One')).id).not.toBe(id)
     } finally {
       for (const server of running) await server.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+})
+
+// Linux tells when a folder was made only through `statx`. A kernel before 4.11
+// has none and an older Docker refuses it, and Node then gives the time of the
+// last change instead. Other builds read the disk their own way.
+describe.skipIf(EXTERNAL || process.platform !== 'linux')('a system that cannot tell when a folder was made', () => {
+  it('has no id for its vault, and keeps the streams open while notes are saved into it', { timeout: 20_000 }, async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-no-birth-'))
+    const without = join(home, 'without-statx.mjs')
+    await writeFile(
+      without,
+      `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const as = (info) => {
+  if (!info) return info
+  info.birthtimeMs = info.ctimeMs
+  if (info.ctimeNs !== undefined) info.birthtimeNs = info.ctimeNs
+  return info
+}
+for (const name of ['statSync', 'lstatSync']) {
+  const real = fs[name]
+  fs[name] = (...args) => as(real(...args))
+}
+for (const name of ['stat', 'lstat']) {
+  const real = fs.promises[name]
+  fs.promises[name] = async (...args) => as(await real(...args))
+}
+syncBuiltinESMExports()
+`,
+    )
+    await mkdir(join(home, 'Notes'))
+    const child = spawnServer(['--vault', join(home, 'Notes'), '--port', '0', '--print-ready', '--token', TOKEN], {
+      command: [process.execPath, '--import', pathToFileURL(without).href, NODE_ENTRY],
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    try {
+      const { ready } = await readReady(child)
+      const at = ready.url.replace(/\/$/, '')
+      const headers = { authorization: `Bearer ${TOKEN}` }
+      const stream = await openStream(at, TOKEN)
+      // Past the look at the vault's folder, five seconds from the start.
+      for (let index = 0; index < 14; index += 1) {
+        const saved = await fetch(`${at}/api/file?path=${index}.md`, { method: 'PUT', headers, body: 'x' })
+        expect(saved.status).toBe(200)
+        await new Promise((resolve) => setTimeout(resolve, 500))
+      }
+      expect(stream.state.closed, 'the vault was taken for another one').toBe(false)
+      expect(await (await fetch(`${at}/api/vault`, { headers })).json()).toEqual({ name: 'Notes', writable: true })
+      await stream.close()
+    } finally {
+      const gone = new Promise((resolve) => child.once('exit', resolve))
+      child.kill()
+      await gone
       await rm(home, { recursive: true, force: true })
     }
   })

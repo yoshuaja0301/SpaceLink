@@ -323,7 +323,7 @@ function folderIdentityOf(path) {
  * the vault it reached next: two vaults can both have a `README.md`.
  *
  * The folder's inode and the time it was made, hashed so that neither is told
- * to anyone. A disk that keeps no such time could give a new folder the old
+ * to anyone. A system that keeps no such time could give a new folder the old
  * one's inode, so there the vault has no id, `{}`, and the device treats it as
  * another vault.
  * @param {string} root
@@ -333,7 +333,7 @@ async function vaultId(root) {
   try {
     const info = await stat(root, { bigint: true })
     const born = info.birthtimeNs / 1_000_000n
-    if (info.ino === 0n || born <= 0n) return {}
+    if (info.ino === 0n || born <= 0n || !KEEPS_BIRTH_TIMES) return {}
     return { id: createHash('sha256').update(`${info.ino}:${born}`).digest('hex') }
   } catch {
     return {}
@@ -1673,11 +1673,27 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
 }
 
 /**
+ * Whether the time a file was made is one it keeps.
+ *
+ * Linux tells it only through `statx`, which kernels before 4.11 lack and an
+ * older Docker refuses. Node then gives the time of the last change to the file
+ * in its place, which for a folder is every save into it: the vault's folder
+ * looked replaced each time, its id was another one, and every device's stream
+ * was ended. The two are never the same for all of these, except there.
+ */
+const KEEPS_BIRTH_TIMES =
+  process.platform !== 'linux' ||
+  ['/proc', '/', process.execPath].some((path) => {
+    const info = statSync(path, { throwIfNoEntry: false })
+    return info !== undefined && info.birthtimeMs !== info.ctimeMs
+  })
+
+/**
  * Which folder a path leads to, as the disk tells it: what a watch is on.
  *
  * The device and inode number name a folder while it exists; a folder made
  * the moment another was deleted can be given the same number, so its birth
- * time is part of it as well, where the filesystem keeps one. Where it does
+ * time is part of it as well, where one is kept. Where it is
  * not (`born` is 0 on both sides), a folder deleted and made again under the
  * same number cannot be told from the one before.
  * @typedef {{ dev: number, ino: number, born: number }} FolderIdentity
@@ -1685,7 +1701,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
  * @returns {FolderIdentity}
  */
 function folderIdentity(info) {
-  return { dev: info.dev, ino: info.ino, born: info.birthtimeMs }
+  return { dev: info.dev, ino: info.ino, born: KEEPS_BIRTH_TIMES ? info.birthtimeMs : 0 }
 }
 
 /**
@@ -1693,7 +1709,8 @@ function folderIdentity(info) {
  * @param {FolderIdentity} identity
  */
 function sameFolder(info, identity) {
-  return info.dev === identity.dev && info.ino === identity.ino && info.birthtimeMs === identity.born
+  const now = folderIdentity(info)
+  return now.dev === identity.dev && now.ino === identity.ino && now.born === identity.born
 }
 
 /**

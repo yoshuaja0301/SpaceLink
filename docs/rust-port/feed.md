@@ -123,7 +123,10 @@ watch is taken again when the vault's folder is replaced.
 
 Folder identity on each platform:
 - Unix: `st_dev`, `st_ino` and the birth time (`statx` on Linux; `0` where the filesystem keeps
-  none, and then a folder re-made under the same inode cannot be told apart).
+  none, and then a folder re-made under the same inode cannot be told apart). Where Linux has no
+  `statx` (a kernel before 4.11, an older Docker's seccomp filter) there is no birth time either.
+  Node reports the time of the last change instead, which moves with every save into the folder, so
+  the Node server recognises such a system and takes the birth time for unknown.
 - Windows: Node reports the volume serial as `dev` and the 64-bit file index as `ino`. Stable
   Rust has no accessor for either: use `GetFileInformationByHandle` (windows-sys) or the
   `file-id` crate, and `Metadata::created()` for the birth time.
