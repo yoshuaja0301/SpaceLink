@@ -56,11 +56,27 @@ struct AppState {
 }
 
 impl AppState {
+    fn new(config_path: PathBuf, dist_dir: PathBuf, config: Config, notice: Option<String>) -> Self {
+        AppState {
+            config_path,
+            dist_dir,
+            config: Mutex::new(config),
+            host: tokio::sync::Mutex::new(None),
+            port: Arc::new(AtomicU16::new(0)),
+            sharing: AtomicBool::new(false),
+            tray: AtomicBool::new(false),
+            share_error: Mutex::new(None),
+            server_error: Mutex::new(None),
+            notice: Mutex::new(notice),
+        }
+    }
+
     fn config(&self) -> Config {
         self.config.lock().unwrap().clone()
     }
 
-    /// Changes the settings and writes them to disk.
+    /// Changes the settings and writes them to disk. Returns the settings as
+    /// they were before the change, so a caller can put a value back.
     fn update(&self, change: impl FnOnce(&mut Config)) -> Result<Config, String> {
         let mut config = self.config.lock().unwrap();
         let mut next = config.clone();
@@ -68,8 +84,7 @@ impl AppState {
         config::save(&self.config_path, &next).map_err(|error| {
             format!("SpaceLink could not save its settings in {} ({error}).", self.config_path.display())
         })?;
-        *config = next.clone();
-        Ok(next)
+        Ok(std::mem::replace(&mut *config, next))
     }
 
     fn set_share_error(&self, error: Option<String>) {
@@ -125,18 +140,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("SpaceLink: {notice}");
     }
     let dist_dir = app.path().resource_dir()?.join("dist");
-    app.manage(AppState {
-        config_path,
-        dist_dir,
-        config: Mutex::new(loaded.config),
-        host: tokio::sync::Mutex::new(None),
-        port: Arc::new(AtomicU16::new(0)),
-        sharing: AtomicBool::new(false),
-        tray: AtomicBool::new(false),
-        share_error: Mutex::new(None),
-        server_error: Mutex::new(None),
-        notice: Mutex::new(loaded.notice),
-    });
+    app.manage(AppState::new(config_path, dist_dir, loaded.config, loaded.notice));
     let state = app.state::<AppState>();
 
     #[cfg(target_os = "macos")]
@@ -740,4 +744,31 @@ async fn new_token(app: AppHandle) -> Result<SettingsView, String> {
 #[tauri::command]
 fn open_main(app: AppHandle) {
     show_main_or_settings(&app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_in(folder: &Path) -> AppState {
+        let mut config = Config::fresh();
+        config.vault = Some(folder.join("Notes"));
+        config.port = 0;
+        let path = folder.join(config::FILE_NAME);
+        config::save(&path, &config).unwrap();
+        AppState::new(path, folder.join("dist"), config, None)
+    }
+
+    #[test]
+    fn an_update_hands_back_the_settings_from_before_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = state_in(folder.path());
+        let first = state.config().token;
+        let before = state.update(|c| c.token = "n".repeat(43)).unwrap();
+        assert_eq!(before.token, first, "the old token, so a failed restart can put it back");
+        assert_eq!(state.config().token, "n".repeat(43));
+        // Putting it back reaches the file too.
+        state.update(|c| c.token = before.token.clone()).unwrap();
+        assert_eq!(config::load(&state.config_path).config.token, first);
+    }
 }
