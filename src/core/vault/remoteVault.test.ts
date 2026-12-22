@@ -937,7 +937,9 @@ describe('catching up after the change stream was down', () => {
     try {
       const remote = await connect()
       await remote.list()
-      const stop = remote.watch!((change) => seen.push(`${change.type} ${change.path}`))
+      const stop = remote.watch!((change) =>
+        seen.push(change.type === 'rename' ? `rename ${change.from} -> ${change.to}` : `${change.type} ${change.path}`),
+      )
       streams.open(0)
       streams.fail(0)
       await whileAway(remote)
@@ -1002,6 +1004,31 @@ describe('catching up after the change stream was down', () => {
     } finally {
       streams.restore()
       await rm(join(vault, 'New.md'), { force: true })
+    }
+  })
+
+  it('announces a note renamed elsewhere while it was away as a rename, so an unsaved edit follows it', async () => {
+    // Announced as a remove of the old name and an upsert of the new, a note
+    // with an unsaved edit here kept its old name (the store ignores a remove
+    // of a note it has unsaved edits in), and its next save brought that name
+    // back beside the renamed note.
+    const { remote, seen, stop, streams } = await dropAndReturn(async () => {
+      const elsewhere = await connect()
+      await elsewhere.list()
+      await elsewhere.rename('Home.md', 'Start.md')
+    })
+    try {
+      await until(() => seen.length >= 1)
+      expect(seen).toEqual(['rename Home.md -> Start.md'])
+      // Saved under the new name against the version this device saw, as a
+      // rename heard live would have been.
+      await remote.write('Start.md', '# Home\n\nSee [[Ideas/Seed]].\nmy unsaved edit\n')
+      expect(await onDisk('Start.md')).toBe('# Home\n\nSee [[Ideas/Seed]].\nmy unsaved edit\n')
+      expect(await filesInVault()).not.toContain('Home.md')
+      stop()
+    } finally {
+      streams.restore()
+      await rm(join(vault, 'Start.md'), { force: true })
     }
   })
 

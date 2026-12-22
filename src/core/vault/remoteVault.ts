@@ -665,14 +665,55 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       }
     }
 
+    const vanished: NotePath[] = []
     for (const path of new Set([...before.keys(), ...listedBefore.keys()])) {
       if (present.has(path) || hashes.get(path) !== before.get(path) || listed.get(path) !== listedBefore.get(path)) {
+        continue
+      }
+      vanished.push(path)
+    }
+
+    // A note that went, and one that appeared with exactly its bytes, is a
+    // rename made elsewhere — announced as one, as the stream would have.
+    // As a remove and an upsert, a note with an unsaved edit here kept its old
+    // name (the store ignores a remove of a note it has unsaved edits in) and
+    // its next save brought that name back beside the renamed note. Paired
+    // only when the hash names one note on each side.
+    const appeared = new Map<string, NotePath[]>()
+    for (const file of files) {
+      if (!file.isMarkdown) continue
+      let path: NotePath
+      try {
+        path = canonicalPath(file.path)
+      } catch {
+        continue
+      }
+      if (before.has(path) || hashes.has(path)) continue
+      appeared.set(file.hash, [...(appeared.get(file.hash) ?? []), path])
+    }
+    const went = new Map<string, NotePath[]>()
+    for (const path of vanished) {
+      const hash = before.get(path)
+      if (hash !== undefined && isMarkdown(path)) went.set(hash, [...(went.get(hash) ?? []), path])
+    }
+    const renamed = new Map<NotePath, NotePath>()
+    for (const [hash, from] of went) {
+      const to = appeared.get(hash)
+      if (from.length === 1 && to?.length === 1) renamed.set(from[0]!, to[0]!)
+    }
+
+    for (const path of vanished) {
+      const to = renamed.get(path)
+      if (to !== undefined) {
+        carry(path, to)
+        emit({ type: 'rename', from: path, to })
         continue
       }
       forget(path)
       emit({ type: 'remove', path })
     }
-    for (const path of notes) emit({ type: 'upsert', path })
+    const arrived = new Set(renamed.values())
+    for (const path of notes) if (!arrived.has(path)) emit({ type: 'upsert', path })
     for (const path of attachments) emit({ type: 'upsert', path })
     return true
   }

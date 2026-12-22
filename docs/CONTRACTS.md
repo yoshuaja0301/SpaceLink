@@ -458,7 +458,8 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
 - Whenever a change stream **opens** and the adapter has a listing or the bundle
   to compare with — the first connection included — it lists the vault once and
   announces the difference as `upsert` / `remove` events, because the server
-  keeps no backlog. A catch-up that fails is tried again, with the stream's
+  keeps no backlog. A note that went and one that appeared with the same hash
+  (one of each) are announced as a `rename`, and its known hash moves with it. A catch-up that fails is tried again, with the stream's
   back-off, for as long as that stream stays open.
 - That catch-up skips a path whose hash moved while the listing was in flight
   (its own save landing, or a read), so it never announces this device's own
