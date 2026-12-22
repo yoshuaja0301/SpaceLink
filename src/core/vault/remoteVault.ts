@@ -92,6 +92,9 @@ const REACH_MS = 10_000
 const ANSWER_MS = 20_000
 const BYTES_PER_SECOND = 32 * 1024
 
+/** The waits before asking what became of a rename that was not answered. */
+const RENAME_RETRIES_MS = [250, 1000, 3000]
+
 /** A signal that gives up after `ms`, where the runtime can make one. */
 function giveUpAfter(ms: number): { signal?: AbortSignal } {
   const timeout = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout
@@ -509,6 +512,13 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     return run
   }
 
+  /**
+   * This device's renames not yet settled, old name to new. The vault can show
+   * one before its answer is here, or although its answer was lost, and that
+   * is not another device's doing.
+   */
+  const moving = new Map<NotePath, NotePath>()
+
   /** One save of a note, from when it is asked for until it is answered. */
   interface Save {
     /** What to write. A newer save replaces it for as long as this one waits. */
@@ -699,6 +709,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (stream !== opened) return false
     if (listeners.size === 0) return true
 
+    // Not news either way: the rename itself finds out what became of it.
+    const own = new Set([...moving.keys(), ...moving.values()])
     const present = new Set<NotePath>()
     const notes: NotePath[] = []
     const attachments: NotePath[] = []
@@ -710,6 +722,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         continue
       }
       present.add(path)
+      if (own.has(path)) continue
       if (file.isMarkdown) {
         if (file.hash !== before.get(path) && hashes.get(path) === before.get(path)) notes.push(path)
       } else if (file.hash !== listed.get(path) && listed.get(path) === listedBefore.get(path)) {
@@ -727,7 +740,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     const vanished: NotePath[] = []
     for (const path of new Set([...before.keys(), ...listedBefore.keys()])) {
-      if (present.has(path) || hashes.get(path) !== before.get(path) || listed.get(path) !== listedBefore.get(path)) {
+      if (present.has(path) || own.has(path) || hashes.get(path) !== before.get(path) || listed.get(path) !== listedBefore.get(path)) {
         continue
       }
       vanished.push(path)
@@ -748,7 +761,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       } catch {
         continue
       }
-      if (before.has(path) || hashes.has(path)) continue
+      if (before.has(path) || hashes.has(path) || own.has(path)) continue
       appeared.set(file.hash, [...(appeared.get(file.hash) ?? []), path])
     }
     const went = new Map<string, NotePath[]>()
@@ -1241,19 +1254,70 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     forget(target)
   }
 
-  /** A rename, once every earlier change under either name is answered. */
-  async function moveFile(source: NotePath, target: NotePath): Promise<void> {
-    const response = await request('/api/rename', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ from: source, to: target }),
-      ...answered(),
-    })
-    if (!response.ok) {
-      const body = (await response.json().catch(() => ({}))) as { error?: string }
-      throw new Error(body.error ?? `Could not rename "${source}" (${response.status}).`)
+  /**
+   * Whether the vault holds a rename this device never got an answer for: the
+   * old name is gone, and there is a file under the new one that was not there
+   * before. `null` when the server cannot be asked either.
+   */
+  async function hasMoved(source: NotePath, target: NotePath): Promise<boolean | null> {
+    if (hashes.has(target) || listed.has(target)) return false
+    try {
+      const response = await request('/api/files', answered())
+      if (!response.ok) return null
+      const there = new Set<NotePath>()
+      for (const file of ((await response.json()) as { files: RemoteFile[] }).files) {
+        try {
+          there.add(canonicalPath(file.path))
+        } catch {
+          // Not a name this device can use, so neither of these two.
+        }
+      }
+      return there.has(target) && !there.has(source)
+    } catch (error) {
+      if (error instanceof RemoteRefused) throw error
+      return null
     }
-    carry(source, target)
+  }
+
+  /**
+   * A rename, once every earlier change under either name is answered.
+   *
+   * Refused, it is over: the caller puts the note back. Not answered, nobody
+   * can tell yet. It often did happen, and putting the note back then left
+   * this device typing in a name the vault no longer had, which the next save
+   * turned into a second note, with every rewritten link undone. So it asks,
+   * and sends the rename again if it did not happen; that is safe to do twice,
+   * since a rename never replaces a file.
+   */
+  async function moveFile(source: NotePath, target: NotePath): Promise<void> {
+    moving.set(source, target)
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        let response: Response
+        try {
+          response = await request('/api/rename', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ from: source, to: target }),
+            ...answered(),
+          })
+        } catch (error) {
+          const wait = RENAME_RETRIES_MS[attempt]
+          if (error instanceof RemoteRefused || wait === undefined) throw error
+          await new Promise((resolve) => setTimeout(resolve, wait))
+          if (await hasMoved(source, target)) break
+          continue
+        }
+        if (response.ok) break
+        const body = (await response.json().catch(() => ({}))) as { error?: string }
+        // Refused the second time because the first had happened after all.
+        if (attempt > 0 && (await hasMoved(source, target))) break
+        throw new Error(body.error ?? `Could not rename "${source}" (${response.status}).`)
+      }
+      carry(source, target)
+    } finally {
+      moving.delete(source)
+    }
   }
 
   /* ---- the adapter --------------------------------------------------- */

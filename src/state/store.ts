@@ -1729,6 +1729,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         // the next save went to that other note.
         undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
         undoRewrites(rewritten, next, settled, state.dirty)
+        // What took the name was announced while it was this note's, and was
+        // passed over; it is a note in the vault, so it is shown.
+        void get().applyVaultChange({ type: 'upsert', path: target })
         get().pushToast(`Could not rename: ${error instanceof Error ? error.message : String(error)}`, 'error')
         return
       }

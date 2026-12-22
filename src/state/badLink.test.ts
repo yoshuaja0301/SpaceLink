@@ -406,3 +406,70 @@ describe('a save that is never answered', () => {
     expect({ disk: await disk(), notes: [...S().notes.keys()] }).toEqual({ disk: { 'A.md': 'base\none\n' }, notes: ['Z.md'] })
   }, 20_000)
 })
+
+describe('a rename whose answer is lost', () => {
+  it('goes through all the same, with the links it rewrote', async () => {
+    await open({ 'A.md': 'base\n', 'L.md': 'see [[A]]\n' })
+    S().openPath('A.md')
+    troubles = [{ match: aRename, lose: true }]
+    await S().renameNote('A.md', 'B.md')
+    expect(S().activeTab()?.path).toBe('B.md')
+    type('B.md', 'base\ntyped after\n')
+    await S().saveAll()
+    await settled()
+    expect(await disk()).toEqual({ 'B.md': 'base\ntyped after\n', 'L.md': 'see [[B]]\n' })
+  })
+
+  it('goes through when the change feed drops with it', async () => {
+    await open({ 'A.md': 'base\n', 'L.md': 'see [[A]]\n' })
+    S().openPath('A.md')
+    // Answered neither now nor when asked, for as long as the feed takes to
+    // come back and list the vault.
+    troubles = [
+      { match: aRename, lose: true },
+      { match: (method, address) => method === 'GET' && address.endsWith('/api/files'), hang: true },
+    ]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await later(100)
+    for (const stream of streams) stream.drop()
+    await later(150)
+    type('B.md', 'base\ntyped meanwhile\n')
+    await later(1500)
+    giveUp()
+    await renaming
+    await settled()
+    expect({ disk: await disk(), tab: S().activeTab()?.path }).toEqual({
+      disk: { 'B.md': 'base\ntyped meanwhile\n', 'L.md': 'see [[B]]\n' },
+      tab: 'B.md',
+    })
+  })
+
+  it('is sent again when it never arrived', async () => {
+    await open({ 'A.md': 'base\n' })
+    let failed = 0
+    const through = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      if (init?.method === 'POST' && failed++ === 0) throw new TypeError('no route')
+      return through(input, init)
+    }
+    await S().renameNote('A.md', 'B.md')
+    expect(await disk()).toEqual({ 'B.md': 'base\n' })
+  })
+
+  it('is undone when it turns out another PC has the name', async () => {
+    await open({ 'A.md': 'mine\n' })
+    troubles = [{ match: aRename, before: 200, lose: true }]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await elsewhere.save('B.md', 'theirs\n')
+    await renaming
+    await settled()
+    await vi.waitFor(() => expect(S().notes.has('B.md')).toBe(true))
+    expect({ disk: await disk(), notes: [...S().notes].map(([path, note]) => [path, note.content]).sort() }).toEqual({
+      disk: { 'A.md': 'mine\n', 'B.md': 'theirs\n' },
+      notes: [
+        ['A.md', 'mine\n'],
+        ['B.md', 'theirs\n'],
+      ],
+    })
+  })
+})
