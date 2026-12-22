@@ -1750,6 +1750,8 @@ describeInProcess('emits errors into the server\'s own watcher, and reads this p
           onEnd()
         })
       },
+      once: () => {},
+      destroy: () => {},
     }
     server.listeners.add(listener)
     return heard

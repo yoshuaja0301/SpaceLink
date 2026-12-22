@@ -1956,7 +1956,7 @@ describe('changes from other devices that land while this one is busy', () => {
       await gate
       await raw(copyPath, content)
       void useAppStore.getState().applyVaultChange({ type: 'upsert', path: copyPath })
-      throw new RemoteConflict(path, copyPath)
+      throw new RemoteConflict(path, copyPath, content)
     }
     return { release, copyPath }
   }
@@ -2060,7 +2060,7 @@ describe('changes from other devices that land while this one is busy', () => {
       await new Promise<void>((resolve) => gates.push(resolve))
       await raw(copy, content)
       void useAppStore.getState().applyVaultChange({ type: 'upsert', path: copy })
-      throw new RemoteConflict(path, copy)
+      throw new RemoteConflict(path, copy, content)
     }
 
     useAppStore.getState().setNoteContent('A.md', 'v1\n')
