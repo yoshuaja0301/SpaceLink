@@ -570,3 +570,37 @@ describe('a note renamed on another PC to a name with unsaved text here', () => 
     expect(await disk()).toEqual(files)
   })
 })
+
+describe('coming back to a note gone and another there with the same text', () => {
+  it.each([
+    ['empty', ''],
+    ['made from one template', '---\ntags: [meeting]\n---\n\n## Who was there\n\n## What was decided\n'],
+  ])('does not save an edit of the one into the other: %s', async (_, text) => {
+    await open({ 'Shopping.md': text })
+    await later(20)
+    goOffline()
+    type('Shopping.md', 'milk\n')
+    await later(500)
+    await elsewhere.remove('Shopping.md')
+    await elsewhere.save('Meeting.md', text)
+    offline = false
+    await vi.waitFor(() => expect(S().notes.has('Meeting.md')).toBe(true), { timeout: 8000 })
+    await S().saveAll()
+    await settled()
+    expect(await disk()).toEqual({ 'Meeting.md': text, 'Shopping.md': 'milk\n' })
+  }, 15_000)
+
+  it('still follows a note renamed there, though it was saved here before', async () => {
+    await open({ 'Shopping.md': '' })
+    type('Shopping.md', 'milk\n')
+    await S().saveAll()
+    goOffline()
+    type('Shopping.md', 'milk\nbread\n')
+    await later(500)
+    await elsewhere.rename('Shopping.md', 'Groceries.md')
+    offline = false
+    await vi.waitFor(() => expect(S().notes.has('Groceries.md')).toBe(true), { timeout: 8000 })
+    await settled()
+    expect(await disk()).toEqual({ 'Groceries.md': 'milk\nbread\n' })
+  }, 15_000)
+})

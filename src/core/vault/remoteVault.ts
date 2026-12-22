@@ -446,6 +446,13 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   const hashes = new Map<NotePath, string>()
 
   /**
+   * When each note was last written, as the server last said: the file's own
+   * time, which moving it leaves alone. It is what tells a note renamed
+   * elsewhere from a new one that only holds the same text.
+   */
+  const written = new Map<NotePath, number>()
+
+  /**
    * Paths this device knows are gone: deleted or renamed away, here or
    * elsewhere, and not seen since.
    *
@@ -575,9 +582,17 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   /** When the vault was last listed: what everything known before then dates from. */
   let listedAt = 0
 
+  /** The time of the file in `response`, as the server gives it with every read. */
+  const writtenAt = (response: Response): number | undefined => {
+    const mtime = response.headers.get('x-spacelink-mtime')
+    return mtime === null ? undefined : Number(mtime)
+  }
+
   /** What this device has now seen of `path`: its hash, and that it exists. */
-  function know(path: NotePath, hash: string, at = ++clock): void {
+  function know(path: NotePath, hash: string, mtime: number | undefined, at = ++clock): void {
     hashes.set(path, hash)
+    if (mtime !== undefined && Number.isFinite(mtime)) written.set(path, mtime)
+    else written.delete(path)
     gone.delete(path)
     learned.set(path, at)
   }
@@ -616,6 +631,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   /** A file is gone: nothing is known about it any more, except that. */
   function forget(path: NotePath): void {
     hashes.delete(path)
+    written.delete(path)
     listed.delete(path)
     uploaded.delete(path)
     unanswered.delete(path)
@@ -625,11 +641,16 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
   /** A file moved: what is known about it moves with it. */
   function carry(from: NotePath, to: NotePath): void {
-    for (const known of [hashes, listed, uploaded, unanswered]) {
+    const move = <T>(known: Map<NotePath, T>): void => {
       const value = known.get(from)
       known.delete(from)
       if (value !== undefined) known.set(to, value)
     }
+    move(hashes)
+    move(written)
+    move(listed)
+    move(uploaded)
+    move(unanswered)
     gone.add(from)
     if (hashes.has(to)) gone.delete(to)
     learned.set(from, ++clock)
@@ -724,6 +745,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       present.add(path)
       if (own.has(path)) continue
       if (file.isMarkdown) {
+        // The same text written again, with nothing else to tell of it.
+        if (file.hash === hashes.get(path)) written.set(path, file.mtime)
         if (file.hash !== before.get(path) && hashes.get(path) === before.get(path)) notes.push(path)
       } else if (file.hash !== listed.get(path) && listed.get(path) === listedBefore.get(path)) {
         listed.set(path, file.hash)
@@ -751,8 +774,11 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // As a remove and an upsert, a note with an unsaved edit here kept its old
     // name (the store ignores a remove of a note it has unsaved edits in) and
     // its next save brought that name back beside the renamed note. Paired
-    // only when the hash names one note on each side.
-    const appeared = new Map<string, NotePath[]>()
+    // only when the hash names one note on each side, and the file has the
+    // time of the one that went: two notes can hold the same text without
+    // being the same note — two empty ones, two made from one template — and
+    // an edit of the one deleted was then saved into the other.
+    const appeared = new Map<string, RemoteFile[]>()
     for (const file of files) {
       if (!file.isMarkdown) continue
       let path: NotePath
@@ -762,7 +788,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         continue
       }
       if (before.has(path) || hashes.has(path) || own.has(path)) continue
-      appeared.set(file.hash, [...(appeared.get(file.hash) ?? []), path])
+      appeared.set(file.hash, [...(appeared.get(file.hash) ?? []), { ...file, path }])
     }
     const went = new Map<string, NotePath[]>()
     for (const path of vanished) {
@@ -772,7 +798,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     const renamed = new Map<NotePath, NotePath>()
     for (const [hash, from] of went) {
       const to = appeared.get(hash)
-      if (from.length === 1 && to?.length === 1) renamed.set(from[0]!, to[0]!)
+      if (from.length !== 1 || to?.length !== 1) continue
+      if (written.get(from[0]!) === to[0]!.mtime) renamed.set(from[0]!, to[0]!.path)
     }
 
     for (const path of vanished) {
@@ -1067,8 +1094,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       status = copy.status
       if (status === 409) continue
       if (!copy.ok) break
-      const saved = (await copy.json().catch(() => ({}))) as { hash?: string }
-      if (saved.hash) know(conflictPath, saved.hash)
+      const saved = (await copy.json().catch(() => ({}))) as { hash?: string; mtime?: number }
+      if (saved.hash) know(conflictPath, saved.hash, saved.mtime)
       return conflictPath
     }
     // RemoteConflict means "your version was kept". When the copy could not
@@ -1099,7 +1126,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     const etag = response.headers.get('etag')
     if (text !== sent || !etag) return null
     const hash = etag.replace(/^"|"$/g, '')
-    know(target, hash)
+    know(target, hash, writtenAt(response))
     return hash
   }
 
@@ -1127,8 +1154,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (!response.ok) {
         throw new Error(`Could not save "${target}": it changed on another device, and the copy of this version could not be brought up to date (${response.status}).`)
       }
-      const saved = (await response.json().catch(() => ({}))) as { hash?: string }
-      if (saved.hash) know(conflictPath, saved.hash)
+      const saved = (await response.json().catch(() => ({}))) as { hash?: string; mtime?: number }
+      if (saved.hash) know(conflictPath, saved.hash, saved.mtime)
       content = newer
     }
     return new RemoteConflict(target, conflictPath, content)
@@ -1212,10 +1239,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
     unanswered.delete(target)
-    const saved = (await response.json().catch(() => ({}))) as { hash?: string }
+    const saved = (await response.json().catch(() => ({}))) as { hash?: string; mtime?: number }
     gone.delete(target)
     if (saved.hash) {
-      know(target, saved.hash)
+      know(target, saved.hash, saved.mtime)
       if (save.next) save.next.base = { match: `"${saved.hash}"` }
     } else {
       // Saved, but the connection went before it said as what: the next save
@@ -1332,6 +1359,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (!response.ok) throw new Error(`The server could not list the vault (${response.status}).`)
       const body = (await response.json()) as { files: RemoteFile[] }
       hashes.clear()
+      written.clear()
       listed.clear()
       uploaded.clear()
       gone.clear()
@@ -1342,7 +1370,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         .map((file) => {
           const path = canonicalPath(file.path)
           hashes.set(path, file.hash)
-          if (!file.isMarkdown) listed.set(path, file.hash)
+          if (file.isMarkdown) written.set(path, file.mtime)
+          else listed.set(path, file.hash)
           return {
             path,
             name: file.isMarkdown ? stemOf(path) : path.slice(path.lastIndexOf('/') + 1),
@@ -1380,7 +1409,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       /** One NDJSON line. Unparseable lines are skipped rather than failing the load. */
       const take = (line: string): void => {
         if (!line) return
-        let record: { type?: string; path?: string; text?: string; hash?: string }
+        let record: { type?: string; path?: string; text?: string; hash?: string; mtime?: number }
         try {
           record = JSON.parse(line) as typeof record
         } catch {
@@ -1393,7 +1422,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         } catch {
           return
         }
-        if (record.hash) know(path, record.hash)
+        if (record.hash) know(path, record.hash, record.mtime)
         batch.set(path, record.text)
       }
 
@@ -1429,7 +1458,9 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       const etag = response.headers.get('etag')
       // Dated from when it was sent, so a read sent later and landing first
       // still counts as the newer one; see `learned`.
-      if (etag && (learned.get(target) ?? listedAt) < sent) know(target, etag.replace(/^"|"$/g, ''), sent)
+      if (etag && (learned.get(target) ?? listedAt) < sent) {
+        know(target, etag.replace(/^"|"$/g, ''), writtenAt(response), sent)
+      }
       return text
     },
 
