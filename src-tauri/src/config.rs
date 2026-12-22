@@ -104,7 +104,7 @@ impl Config {
         let mut config = Config::fresh();
         let mut resets = Vec::new();
         let mut take = |key: &str| fields.remove(key);
-        match take("version").map(|v| serde_json::from_value::<u32>(v)) {
+        match take("version").map(serde_json::from_value::<u32>) {
             Some(Ok(version)) if version >= 1 => config.version = version,
             _ => resets.push(Reset::Other("the version is missing or not valid".into())),
         }
@@ -116,7 +116,7 @@ impl Config {
             }
             _ => resets.push(Reset::Vault("the notes folder is missing or not valid".into())),
         }
-        match take("port").map(|v| serde_json::from_value::<u16>(v)) {
+        match take("port").map(serde_json::from_value::<u16>) {
             Some(Ok(port)) => config.port = port,
             _ => resets.push(Reset::Other("the port is missing or not valid".into())),
         }
@@ -127,7 +127,7 @@ impl Config {
             },
             _ => resets.push(Reset::Token("the token is missing or not valid".into())),
         }
-        match take("role").map(|v| serde_json::from_value::<Role>(v)) {
+        match take("role").map(serde_json::from_value::<Role>) {
             Some(Ok(role)) => config.role = role,
             _ => resets.push(Reset::Other("the role is missing or not valid".into())),
         }
@@ -137,7 +137,7 @@ impl Config {
                     Some(Value::Bool(enabled)) => config.share.enabled = enabled,
                     _ => resets.push(Reset::Other("the share switch is missing or not valid".into())),
                 }
-                match share.remove("port").map(|v| serde_json::from_value::<u16>(v)) {
+                match share.remove("port").map(serde_json::from_value::<u16>) {
                     Some(Ok(port)) if port != 0 => config.share.port = port,
                     _ => resets.push(Reset::Other("the share port is missing or not valid".into())),
                 }
