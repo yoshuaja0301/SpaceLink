@@ -58,6 +58,8 @@ async function boot(): Promise<void> {
 
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
+  window.history.replaceState(null, '', '/')
   vi.mocked(createRemoteVault).mockReset()
   // The store is module state and outlives a render: a toast from the last
   // test would otherwise be read as this one's.
@@ -67,6 +69,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   localStorage.clear()
+  sessionStorage.clear()
 })
 
 describe('reopening the server this device was paired with', () => {
@@ -125,5 +128,71 @@ describe('a boot that never had a server to reopen', () => {
 
     expect(vi.mocked(createRemoteVault), 'a device with no pairing called a server').not.toHaveBeenCalled()
     expect(toasts(), 'a device that never had a server was told about one').toEqual([])
+  })
+})
+
+describe('a connection handed over by the desktop app on this PC', () => {
+  /** The desktop app opening this page with its own server's token. */
+  function handedOver(token: string): void {
+    window.history.replaceState(null, '', `/#token=${token}`)
+  }
+
+  const thisPc = (): string => window.location.origin
+
+  function opens(name: string): void {
+    vi.mocked(createRemoteVault).mockResolvedValue({
+      ...createMemoryVault({ 'Home.md': '# Home\n' }, { name }),
+      kind: 'remote',
+    })
+  }
+
+  const connectedTo = (): string[] => vi.mocked(createRemoteVault).mock.calls.map(([connection]) => connection.url)
+
+  it('does not replace the server the reader connected to', async () => {
+    pairedWithAServer()
+    handedOver('this-pc-token')
+    opens('This PC')
+
+    await boot()
+
+    expect(useAppStore.getState().vaultName).toBe('This PC')
+    expect(connectedTo()).toEqual([thisPc()])
+    // Switching this PC back to "uses another PC's notes" must still find it.
+    expect(JSON.parse(localStorage.getItem(REMOTE_KEY) ?? 'null')).toMatchObject({
+      url: 'http://mac.local:4899',
+      token: 'a session',
+    })
+  })
+
+  it('is not reopened by a later launch that hands nothing over', async () => {
+    handedOver('this-pc-token')
+    opens('This PC')
+    await boot()
+    expect(connectedTo()).toEqual([thisPc()])
+
+    // The next launch, without a token: a window meant to use another PC's
+    // notes must not open this PC's own.
+    cleanup()
+    sessionStorage.clear()
+    vi.mocked(createRemoteVault).mockClear()
+    await boot()
+
+    expect(connectedTo(), 'this PC\'s own server was reopened without being handed over').toEqual([])
+    expect(localStorage.getItem(REMOTE_KEY)).toBeNull()
+  })
+
+  it('is reopened by a reload of the same window', async () => {
+    handedOver('this-pc-token')
+    opens('This PC')
+    await boot()
+    expect(window.location.hash, 'the token was left in the address').toBe('')
+
+    cleanup()
+    vi.mocked(createRemoteVault).mockClear()
+    await boot()
+
+    expect(vi.mocked(createRemoteVault).mock.calls.map(([connection]) => connection)).toEqual([
+      { url: thisPc(), token: 'this-pc-token' },
+    ])
   })
 })

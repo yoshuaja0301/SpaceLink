@@ -10,11 +10,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
+  HANDOFF_KEY,
   REMOTE_KEY,
+  forgetHandoffConnection,
   forgetRemoteConnection,
+  loadHandoffConnection,
   isLoopbackOrigin,
   loadRemoteConnection,
   reconnectFailure,
+  saveHandoffConnection,
   saveRemoteConnection,
   takeHandoffConnection,
 } from './remoteConnection'
@@ -22,10 +26,12 @@ import { RemoteRefused } from './remoteVault'
 
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
 })
 
 afterEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
 })
 
 describe('remembering a pairing', () => {
@@ -182,6 +188,27 @@ describe('takeHandoffConnection', () => {
       },
     } as unknown as History
     expect(takeHandoffConnection(page.location, history)).toBeNull()
+  })
+})
+
+describe('a handed-over connection', () => {
+  it('is kept for this session only, apart from the pairing the reader chose', () => {
+    saveRemoteConnection({ url: 'http://mac.local:4899', token: 'chosen' })
+    saveHandoffConnection({ url: 'http://127.0.0.1:4898', token: 'handed', name: 'Notes' })
+    expect(loadHandoffConnection('http://127.0.0.1:4898')).toEqual({ url: 'http://127.0.0.1:4898', token: 'handed' })
+    expect(loadRemoteConnection()).toEqual({ url: 'http://mac.local:4899', token: 'chosen' })
+    expect(localStorage.getItem(HANDOFF_KEY)).toBeNull()
+    forgetHandoffConnection()
+    expect(loadHandoffConnection('http://127.0.0.1:4898')).toBeNull()
+  })
+
+  it('is only reopened on the page it was handed to', () => {
+    saveHandoffConnection({ url: 'http://127.0.0.1:4898', token: 'handed' })
+    expect(loadHandoffConnection('http://127.0.0.1:4900')).toBeNull()
+    for (const bad of ['{"url":"http://127.0.0.1:4898"}', '{"url":"http://127.0.0.1:4898","token":""}', 'not json']) {
+      sessionStorage.setItem(HANDOFF_KEY, bad)
+      expect(loadHandoffConnection('http://127.0.0.1:4898'), bad).toBeNull()
+    }
   })
 })
 

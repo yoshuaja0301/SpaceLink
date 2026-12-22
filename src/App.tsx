@@ -13,7 +13,13 @@ import { LAST_VAULT_KEY, useAppStore } from './state/store'
 import { createBrowserVault } from './core/vault/browserVault'
 import { createDemoVault } from './core/vault/demoVault'
 import { createDirectoryVault, restoreVaultHandle } from './core/vault/directoryVault'
-import { loadRemoteConnection, reconnectFailure, saveRemoteConnection, takeHandoffConnection } from './core/vault/remoteConnection'
+import {
+  loadHandoffConnection,
+  loadRemoteConnection,
+  reconnectFailure,
+  saveHandoffConnection,
+  takeHandoffConnection,
+} from './core/vault/remoteConnection'
 import { createRemoteVault } from './core/vault/remoteVault'
 import { CommandPalette } from './ui/CommandPalette'
 import { DialogHost } from './ui/DialogHost'
@@ -61,13 +67,16 @@ export function App(): React.JSX.Element {
     void (async () => {
       // Launched by something local that already knows the server and the
       // token — the macOS app does exactly this. It wins over whatever was
-      // remembered: the host just told us where the vault is.
-      const handoff = takeHandoffConnection(window.location, window.history)
+      // remembered: the host just told us where the vault is. A reload finds
+      // it again in this session, never in the pairing the reader chose,
+      // which it must neither replace nor stand in for.
+      const handoff =
+        takeHandoffConnection(window.location, window.history) ?? loadHandoffConnection(window.location.origin)
       if (handoff) {
         try {
           const vault = await createRemoteVault(handoff)
           if (cancelled) return
-          saveRemoteConnection({ url: handoff.url, token: handoff.token, name: vault.name })
+          saveHandoffConnection(handoff)
           await openVault(vault)
           return
         } catch {

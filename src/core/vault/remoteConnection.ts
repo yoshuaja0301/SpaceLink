@@ -29,6 +29,20 @@ export interface RemoteConnection {
 export const REMOTE_KEY = 'spacelink.remote'
 
 /**
+ * The connection the local host handed this page, in `sessionStorage`.
+ *
+ * Kept apart from {@link REMOTE_KEY}, which is the server the reader chose:
+ * a handoff saved there replaced that choice (a desktop switched from "uses
+ * another PC's notes" to "keeps the notes" forgot the other PC's address and
+ * token), and then came back as "the server this device remembers" on a load
+ * without a token, which reopened this PC's own vault in a window that was
+ * meant to use another PC's. The session is what a reload needs: the host
+ * hands the token over again at every launch, and the fragment is gone once
+ * it has been read.
+ */
+export const HANDOFF_KEY = 'spacelink.handoff'
+
+/**
  * What to tell the reader when a remembered server could not be reopened.
  *
  * There are two failures behind that one moment and the advice is opposite.
@@ -82,6 +96,36 @@ export function saveRemoteConnection(connection: RemoteConnection): void {
 export function forgetRemoteConnection(): void {
   try {
     localStorage.removeItem(REMOTE_KEY)
+  } catch {
+    /* nothing to forget */
+  }
+}
+
+/** Keeps a handed-over connection for a reload of this page. */
+export function saveHandoffConnection(connection: RemoteConnection): void {
+  try {
+    sessionStorage.setItem(HANDOFF_KEY, JSON.stringify({ url: connection.url, token: connection.token }))
+  } catch {
+    // No session storage: a reload falls back to whatever was remembered.
+  }
+}
+
+/** The connection handed to this page earlier in this session, if it was for `origin`. */
+export function loadHandoffConnection(origin: string): RemoteConnection | null {
+  try {
+    const raw = sessionStorage.getItem(HANDOFF_KEY)
+    if (!raw) return null
+    const { url, token } = JSON.parse(raw) as Record<string, unknown>
+    if (url !== origin || typeof token !== 'string' || token === '') return null
+    return { url, token }
+  } catch {
+    return null
+  }
+}
+
+export function forgetHandoffConnection(): void {
+  try {
+    sessionStorage.removeItem(HANDOFF_KEY)
   } catch {
     /* nothing to forget */
   }
