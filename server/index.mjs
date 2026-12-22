@@ -172,6 +172,9 @@ const WATCH_FIRST_RETRY_MS = 100
  */
 const WATCH_FAILING_RETRY_MS = 60_000
 
+/** How long after a flood of reports the folders are looked through again. */
+const LOOK_AGAIN_MS = 500
+
 /**
  * How many watcher reports arriving at once mean some may have been lost.
  *
@@ -712,6 +715,30 @@ function createVault(root) {
         process.stderr.write(`SpaceLink: may have missed some changes under ${root} (too many at once); devices were told to catch up.\n`)
       }
       endListeners()
+      lookAgainSoon()
+    }
+
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let settling = null
+    /** Finds the folders not watched, or watched no longer; set with the watch (`attach`). */
+    let lookAgain = async () => false
+
+    /**
+     * A folder made, or replaced by another, while reports were being dropped
+     * was not heard of, so nothing in it was announced from then on, until the
+     * server was restarted. The folders are walked again once the flood is
+     * over; a flood during the walk brings another one. The devices reconnected
+     * long before that, so where it found something they catch up once more.
+     */
+    function lookAgainSoon() {
+      if (settling !== null || closed) return
+      settling = setTimeout(async () => {
+        settling = null
+        const taken = watching
+        const found = await lookAgain()
+        if (found && !closed && watching === taken) endListeners()
+      }, LOOK_AGAIN_MS)
+      settling.unref?.()
     }
 
     /** @type {ReturnType<typeof setTimeout> | null} */
@@ -745,7 +772,9 @@ function createVault(root) {
       closed = true
       clearInterval(looking)
       if (retry) clearTimeout(retry)
+      if (settling) clearTimeout(settling)
       retry = null
+      settling = null
       watching = null
       stop()
     }
@@ -795,6 +824,7 @@ function createVault(root) {
         if (!folder.isDirectory()) throw new Error(`${store.root} is not a folder`)
         const taken = mode === 'recursive' ? watchRecursively(store.root, watcher) : watchEachFolder(store.root, watcher, refused)
         stop = taken.stop
+        lookAgain = taken.lookAgain
         const identity = folderIdentity(folder)
         watching = identity
         takenAt = performance.now()
@@ -1578,17 +1608,24 @@ function sameFolder(info, identity) {
 }
 
 /**
+ * A watch taken: what stops it, when every folder there at the start is
+ * watched, and a look for folders missed since (`missedSome`), which says
+ * whether it found any.
+ * @typedef {{ stop: () => void, walked: Promise<void>, lookAgain: () => Promise<boolean> }} Watching
+ */
+
+/**
  * The operating system's own recursive watch, relayed. Returns what stops it;
  * there is nothing to walk.
  * @param {string} root
  * @param {EventEmitter} facade
- * @returns {{ stop: () => void, walked: Promise<void> }}
+ * @returns {Watching}
  */
 function watchRecursively(root, facade) {
   const native = watchDirectory(root, { recursive: true })
   native.on('error', (error) => facade.emit('error', error))
   native.on('change', (type, name) => facade.emit('change', type, name))
-  return { stop: () => native.close(), walked: Promise.resolve() }
+  return { stop: () => native.close(), walked: Promise.resolve(), lookAgain: async () => false }
 }
 
 /**
@@ -1623,7 +1660,7 @@ function watchRecursively(root, facade) {
  *   vault's own folder is
  * @param {Set<string>} refused folders already reported as impossible to
  *   watch, so each is said once, however often the watch is taken again
- * @returns {{ stop: () => void, walked: Promise<void> }}
+ * @returns {Watching}
  */
 function watchEachFolder(root, facade, refused) {
   /**
@@ -1643,6 +1680,8 @@ function watchEachFolder(root, facade, refused) {
    */
   const forgotten = new Map()
   let closed = false
+  /** How many watches were taken so far. */
+  let watchesTaken = 0
 
   // The listing's own rule, so the watch covers exactly the folders the
   // listing shows: `Library` is skipped directly inside the vault, and watched
@@ -1678,6 +1717,15 @@ function watchEachFolder(root, facade, refused) {
    * @param {string} folder
    */
   const forget = (folder) => {
+    for (const file of drop(folder)) facade.emit('change', 'rename', relative(root, file))
+  }
+
+  /**
+   * Stop watching `folder` and everything under it. Returns every file seen
+   * there.
+   * @param {string} folder
+   */
+  const drop = (folder) => {
     const now = Date.now()
     for (const [gone, at] of forgotten) if (now - at > ECHO_WINDOW_MS) forgotten.delete(gone)
     forgotten.set(folder, now)
@@ -1690,7 +1738,7 @@ function watchEachFolder(root, facade, refused) {
         for (const name of entry.files) seen.push(join(watched, name))
       }
     }
-    for (const file of seen) facade.emit('change', 'rename', relative(root, file))
+    return seen
   }
 
   /**
@@ -1734,6 +1782,7 @@ function watchEachFolder(root, facade, refused) {
       })
     })
     watchers.set(folder, entry)
+    watchesTaken += 1
     return true
   }
 
@@ -1852,7 +1901,38 @@ function watchEachFolder(root, facade, refused) {
   const walked = walk(root, false).catch((error) => {
     process.stderr.write(`SpaceLink: could not watch every folder of the vault (${error?.message ?? error}).\n`)
   })
+  /**
+   * Make the watch fit the folders there are, after reports of them may have
+   * been dropped: every watch whose folder went or was replaced is ended,
+   * then every folder without one is watched. Nothing is announced; the
+   * caller has the devices catch up when this found anything new.
+   */
+  const lookAgain = async () => {
+    const before = watchesTaken
+    // Ended first: a folder that was renamed keeps its watch under the old
+    // name, and the system has only the one for both.
+    for (const [folder, entry] of [...watchers]) {
+      if (folder === root || watchers.get(folder) !== entry) continue
+      const info = await lstat(folder).catch(() => null)
+      if (watchers.get(folder) !== entry || (info?.isDirectory() && sameFolder(info, entry))) continue
+      drop(folder)
+    }
+    await walk(root, false)
+    return watchesTaken > before
+  }
+
+  /** @type {Promise<unknown>} */
+  let looked = walked
   return {
+    // One at a time, and after the first walk.
+    lookAgain: () => {
+      const found = looked.then(lookAgain).catch((error) => {
+        process.stderr.write(`SpaceLink: could not watch every folder of the vault (${error?.message ?? error}).\n`)
+        return false
+      })
+      looked = found
+      return found
+    },
     stop: () => {
       closed = true
       for (const entry of watchers.values()) entry.native.close()

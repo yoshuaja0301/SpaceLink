@@ -340,11 +340,7 @@ impl<N: Native> Tree<N> {
                     ));
                 }
                 self.out.missed = true;
-                // A folder made while events were being dropped would never be
-                // watched; walking again finds it. Its files are not announced:
-                // that would announce every file of the vault.
-                let root = self.root.clone();
-                self.walk(root, false);
+                self.look_again();
             }
             Report::Failed { tag, failure } => self.on_failure(tag, failure),
         }
@@ -556,6 +552,37 @@ impl<N: Native> Tree<N> {
     /// disk when it is announced: gone is a remove, still there (the folder was
     /// replaced by one holding a file of that name) is an upsert.
     fn forget(&mut self, folder: &Path) {
+        for file in self.drop_watches(folder) {
+            self.emit(&file);
+        }
+    }
+
+    /// `lookAgain()`: make the watch fit the folders there are, after reports of
+    /// them may have been dropped. Every watch whose folder went or was replaced
+    /// is ended, then every folder without one is watched. Nothing is announced,
+    /// since that would announce every file of the vault: the owner ends the
+    /// change streams after this, and the devices catch up.
+    fn look_again(&mut self) {
+        // Ended first: a folder that was renamed keeps its watch under the old
+        // name, and the system has only the one for both.
+        let watched: Vec<PathBuf> = self.watchers.keys().filter(|folder| **folder != self.root).cloned().collect();
+        for folder in watched {
+            if self.cancel.is_cancelled() {
+                return;
+            }
+            let Some(identity) = self.watchers.get(&folder).map(|entry| entry.identity) else { continue };
+            let same = fs::symlink_metadata(&folder)
+                .is_ok_and(|info| info.is_dir() && Identity::of(&folder, &info, false) == identity);
+            if !same {
+                self.drop_watches(&folder);
+            }
+        }
+        let root = self.root.clone();
+        self.walk(root, false);
+    }
+
+    /// Stops watching `folder` and everything under it. Returns every file seen there.
+    fn drop_watches(&mut self, folder: &Path) -> Vec<PathBuf> {
         let now = now_ms();
         self.forgotten.retain(|_, at| now - *at <= ECHO_WINDOW_MS);
         self.forgotten.insert(folder.to_path_buf(), now);
@@ -573,9 +600,7 @@ impl<N: Native> Tree<N> {
                 seen.extend(entry.files.iter().map(|name| watched.join(name)));
             }
         }
-        for file in seen {
-            self.emit(&file);
-        }
+        seen
     }
 
     /// `folderGone(folder, entry)` (IX:1427-1444): the watch on `folder` reported

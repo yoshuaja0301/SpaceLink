@@ -1283,6 +1283,66 @@ describe('the change stream beats', () => {
   }, 45_000)
 })
 
+describe('folders made while a flood of changes was being dropped', { timeout: 60_000 }, () => {
+  it.skipIf(process.platform !== 'linux')('are watched all the same: a new one, one replaced and one renamed', async () => {
+    // The checkout that floods the queue is also what makes and replaces the
+    // folders. Their reports are among the ones dropped, so nothing done in
+    // them was announced again until the server was restarted.
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-flood-'))
+    /** @type {import('node:child_process').ChildProcess | undefined} */
+    let child
+    /** @type {Awaited<ReturnType<typeof openStream>> | undefined} */
+    let stream
+    const pause = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms))
+    try {
+      for (const name of ['inbox', 'Project', 'Old name']) await mkdir(join(folder, name))
+      await writeFile(join(folder, 'Project/plan.md'), 'one\n')
+      await writeFile(join(folder, 'Old name/kept.md'), 'one\n')
+      child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], { stdio: ['pipe', 'pipe', 'pipe'] })
+      const launched = await readReady(child)
+      const at = `http://127.0.0.1:${launched.ready.port}`
+      stream = await openStream(at, TOKEN)
+      await pause(500)
+
+      child.kill('SIGSTOP')
+      try {
+        // Several reports for each file, and the queue holds 16384.
+        for (let index = 0; index < 20_000; index += 1) writeFileSync(join(folder, 'inbox', `n${index}.md`), 'x')
+        mkdirSync(join(folder, 'New'))
+        writeFileSync(join(folder, 'New/idea.md'), 'one\n')
+        rmSync(join(folder, 'Project'), { recursive: true })
+        mkdirSync(join(folder, 'Project'))
+        writeFileSync(join(folder, 'Project/plan.md'), 'two\n')
+        renameSync(join(folder, 'Old name'), join(folder, 'New name'))
+      } finally {
+        child.kill('SIGCONT')
+      }
+      const ended = Date.now()
+      while (!stream.state.closed && Date.now() - ended < 30_000) await pause(50)
+      expect(stream.state.closed, 'the devices were not told to catch up').toBe(true)
+
+      const wanted = ['New/idea.md', 'New name/kept.md', 'Project/plan.md']
+      /** @type {Set<string>} */
+      const heard = new Set()
+      const started = Date.now()
+      for (let round = 0; heard.size < wanted.length && Date.now() - started < 20_000; round += 1) {
+        if (stream.state.closed) stream = await openStream(at, TOKEN)
+        for (const path of wanted) writeFileSync(join(folder, path), `round ${round}\n`)
+        await pause(500)
+        for (const event of stream.events) if (event.type === 'upsert' && wanted.includes(event.path)) heard.add(event.path)
+      }
+      expect([...heard].sort()).toEqual(wanted.toSorted())
+      expect(stream.events.filter((event) => event.type === 'upsert' && event.path.startsWith('Old name')), 'announced under the old name').toEqual([])
+    } finally {
+      child?.kill('SIGCONT')
+      await stream?.close()
+      child?.kill('SIGTERM')
+      if (child) await exitOf(child)
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('a device that stopped reading its stream', () => {
   itInProcess('puts the clock forward and reads the server\'s own streams', 'does not take the server down once its stream is ended', async () => {
     // A laptop asleep takes nothing more; its connection fills up. Then a

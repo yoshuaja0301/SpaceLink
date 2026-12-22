@@ -84,7 +84,8 @@ watch is taken again when the vault's folder is replaced.
   rest, and libuv discards the notice that says so. A queue is read until empty in one turn of the
   event loop, so when one turn delivers `floor(max_queued_events / 2)` reports (8192 where the file
   cannot be read), Node logs the overflow line of §3.7 once and ends the folder's change streams,
-  as the Rust server does on a real overflow.
+  as the Rust server does on a real overflow. Half a second later it looks through the folders
+  (§3.7), and ends the streams once more if that found a folder to watch.
 - `attach()` (IX:528-546):
   1. `statSync(root)` (not a folder is an error), then the platform watch (`watchRecursively` or
      `watchEachFolder`), then remember the folder's identity `{dev, ino, born: birthtimeMs}`.
@@ -228,8 +229,9 @@ Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`)
   (FSEvents reports `/private/var/…` for `/var/…`), and drop anything under neither.
 - Queue overflow (`IN_Q_OVERFLOW`, notify's `Rescan` flag): log once
   `SpaceLink: may have missed some changes under ${root} (too many at once); devices were told to catch up.\n`,
-  walk again without announcing (to watch folders made meanwhile), and end every change stream of
-  the folder (§5.6), at every overflow: each device reconnects and catches up from a listing, which
+  look through the folders without announcing (end the watch of every folder that went or is not
+  the one the watch was taken on, then walk and watch every folder without one: those made,
+  replaced or renamed meanwhile), and end every change stream of the folder (§5.6), at every overflow: each device reconnects and catches up from a listing, which
   holds whatever was dropped. Only logging left every device stale until it happened to reconnect.
   Node cannot see the overflow (libuv drops the notice), so it ends the streams on the flood
   itself (§3.2).
@@ -493,4 +495,5 @@ tests over the context, the echo maps and `announce_change`.
    fires; a ping written in between goes to an ended response.
    - Port: stop the keep-alive, the re-check and the listener registration in the same step that
      ends the stream.
-   - Node fix: clear both timers wherever the server calls `response.end()` on a stream.
+   - Fixed in Node: the beat stops at a stream that was ended, and an ended stream not read
+     within five seconds is destroyed. A beat written to one used to end the process.
