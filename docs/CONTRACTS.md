@@ -451,9 +451,9 @@ on; a refusal becomes a conflict copy rather than an overwrite.
 - After any request that got no answer or a `5xx` (a proxy's while the server
   restarts included), the adapter catches up — as the stream opens again or,
   when it never dropped, after a back-off of 2 to 30 seconds — and then emits
-  `{ type: 'reachable' }` once, on which the store saves everything unsaved. The
-  catch-up is also what shows a delete or an upload whose answer was lost, and
-  has a note read again whose read failed.
+  `{ type: 'reachable' }` once, on which the store reads the notes it could not
+  read before and saves everything unsaved. The catch-up is also what shows a
+  delete or an upload whose answer was lost.
 - A save that got **no answer** or a `5xx` is remembered. If the next save or
   delete of that note is refused, the note is read once: when it holds exactly
   the unanswered text, that version is taken as seen and the change is sent

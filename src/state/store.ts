@@ -401,10 +401,11 @@ const replacedHere = new Map<NotePath, number>()
 const movedToCopy = new Set<NotePath>()
 
 /**
- * Notes another device changed while they had unsaved edits here, so that the
- * change was not shown. Each is read again once it has none (`readPassedOver`):
- * nothing else would, and a note changed there while a save of it was on its
- * way stayed on the screen as that save left it.
+ * Notes another device changed while they had unsaved edits here, or whose
+ * reading failed, so that the change was not shown. Each is read again once it
+ * has none and the vault can be reached (`readPassedOver`): nothing else would,
+ * and a note changed there while a save of it was on its way stayed on the
+ * screen as that save left it.
  */
 const passedOver = new Set<NotePath>()
 
@@ -1189,6 +1190,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // What could not be saved while the backend was away goes out now, rather
     // than waiting for the note to be typed in again.
     if (change.type === 'reachable') {
+      for (const path of passedOver) readPassedOver(path)
       await get().saveAll()
       return
     }
@@ -1375,9 +1377,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     // What the note was before the read, to tell afterwards whether anything
     // here changed it while the read was on its way.
     const before = get().notes.get(path)
-    // A read that fails is left for the next event, or a reload, to settle.
     const text = await readVault(adapter, path).catch(() => undefined)
-    if (text === undefined || get().adapter !== adapter) return
+    if (get().adapter !== adapter) return
+    // The read failed: it is made again when the vault can be reached. Nothing
+    // may be heard of the note until then; what was, brought this read.
+    if (text === undefined) {
+      passedOver.add(path)
+      return
+    }
     if (text === null) {
       // Gone by the time it was read: deleted on the other device right after
       // it was saved there, or refused as a conflict here and deleted there

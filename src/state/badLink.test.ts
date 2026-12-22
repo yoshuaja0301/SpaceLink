@@ -1748,6 +1748,23 @@ describe('a note made and deleted elsewhere while the vault is read again', () =
   })
 })
 
+describe('a note deleted elsewhere while something was typed in it, and taken back', () => {
+  it('goes, though the server is away when that is found out', async () => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null
+    type('A.md', 'base\ntyped\n')
+    await elsewhere.remove('A.md')
+    await S().applyVaultChange({ type: 'remove', path: 'A.md' })
+    // The adapter has found it gone too, and has no more to say of it.
+    await expect(S().adapter!.read('A.md')).rejects.toThrow('not found')
+    troubles = [{ match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), status: 503, times: 1 }]
+    type('A.md', 'base\n')
+    await S().saveNote('A.md')
+    await settled()
+    await vi.waitFor(() => expect(shown()).toEqual({}), { timeout: 6000 })
+  }, 10_000)
+})
+
 describe('a save made while the vault is being listed', () => {
   it('is not taken for another device’s', async () => {
     await open({ 'A.md': 'base\n' })
