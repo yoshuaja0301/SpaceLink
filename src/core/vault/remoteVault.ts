@@ -914,6 +914,11 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   async function catchUp(opened: EventSource): Promise<boolean> {
     const before = new Map(hashes)
     const listedBefore = new Map(listed)
+    // The hash alone does not tell that a note moved: one deleted and made
+    // again with the text it had has the same one, and a listing from between
+    // the two took it off the screen.
+    const asked = ++clock
+    const since = (path: NotePath): boolean => (learned.get(path) ?? listedAt) > asked
     let files: RemoteFile[]
     try {
       const response = await request('/api/files')
@@ -959,9 +964,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     const vanished: NotePath[] = []
     for (const path of new Set([...before.keys(), ...listedBefore.keys()])) {
-      if (present.has(path) || own.has(path) || hashes.get(path) !== before.get(path) || listed.get(path) !== listedBefore.get(path)) {
-        continue
-      }
+      if (present.has(path) || own.has(path) || since(path)) continue
+      if (hashes.get(path) !== before.get(path) || listed.get(path) !== listedBefore.get(path)) continue
       vanished.push(path)
     }
 
@@ -1014,7 +1018,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     for (const path of new Set([...hashes.keys(), ...inFlight.keys()])) {
       const known = before.get(path)
       const saving = inFlight.get(path)
-      if (!isMarkdown(path) || own.has(path) || (!saving && hashes.get(path) === known)) continue
+      if (!isMarkdown(path) || own.has(path) || (!saving && hashes.get(path) === known && !since(path))) continue
       if (known !== undefined && present.get(path) === known) continue
       void Promise.resolve(saving).then(() => {
         if (hashes.has(path) && hashes.get(path) !== present.get(path)) emit({ type: 'upsert', path })

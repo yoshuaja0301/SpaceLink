@@ -1876,6 +1876,26 @@ describe('a note read while the vault is listed again, and then not read', () =>
   }, 15_000)
 })
 
+describe('a note deleted and made again with the same text while a listing is on its way', () => {
+  it('stays, whatever the listing says', async () => {
+    await open({ 'A.md': 'base\n', 'B.md': 'same\n' })
+    goOffline()
+    await later(50)
+    // Taken between the two, and here after both.
+    troubles = [{ match: (_, address) => address.endsWith('/api/files'), after: 1200 }]
+    offline = false
+    await elsewhere.remove('B.md')
+    await vi.waitFor(() => expect(troubles[0]!.times).toBe(0), { timeout: 8000 })
+    await later(300)
+    await elsewhere.save('B.md', 'newer\n')
+    await vi.waitFor(() => expect(shown()['B.md']).toBe('newer\n'))
+    await elsewhere.save('B.md', 'same\n')
+    await vi.waitFor(() => expect(shown()['B.md']).toBe('same\n'))
+    await later(1200)
+    expect(shown()).toEqual({ 'A.md': 'base\n', 'B.md': 'same\n' })
+  }, 15_000)
+})
+
 describe('a rename refused after another note was given the old name', () => {
   it.each([
     ['typed in since', 'base\ntyped\n'],
