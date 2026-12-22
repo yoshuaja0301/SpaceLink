@@ -855,6 +855,48 @@ describe('being launched by another program', () => {
     }
   }, 30_000)
 
+  it('refuses a save whose body is still arriving when it is told to stop, rather than land it and say 200', async () => {
+    // The desktop app restarts its server onto another folder when the folder
+    // setting changes. A save from another PC still uploading at that moment
+    // used to land in the folder just left, answered 200: the PC took it as
+    // saved, then found the note missing from the new folder and dropped it.
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-late-save-'))
+    /** @type {import('node:child_process').ChildProcess | undefined} */
+    let child
+    /** @type {import('node:net').Socket | undefined} */
+    let socket
+    try {
+      const launched = await launch(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN])
+      child = launched.child
+      const body = 'text typed on PC 2\n'
+      socket = connect(launched.ready.port, '127.0.0.1')
+      await new Promise((resolvePromise, rejectPromise) => socket?.once('connect', resolvePromise).once('error', rejectPromise))
+      let answer = ''
+      socket.on('data', (chunk) => {
+        answer += String(chunk)
+      })
+      const closed = new Promise((resolvePromise) => socket?.once('close', resolvePromise))
+      socket.write(
+        `PUT /api/file?path=Typed.md HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${TOKEN}\r\n` +
+          `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body.slice(0, 5)}`,
+      )
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 300))
+      child.kill('SIGTERM')
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 300))
+      socket.write(body.slice(5))
+      await Promise.race([closed, new Promise((resolvePromise) => setTimeout(resolvePromise, 5_000))])
+
+      expect(answer.split('\r\n')[0], answer).toBe('HTTP/1.1 503 Service Unavailable')
+      expect(answer).toContain('The server is stopping.')
+      expect(existsSync(join(folder, 'Typed.md')), 'the refused save was written all the same').toBe(false)
+      expect(await exitOf(child)).toBe(0)
+    } finally {
+      socket?.destroy()
+      child?.kill('SIGKILL')
+      await rm(folder, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   it('keeps the token off stdout unless it was asked for', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'spacelink-quiet-'))
     const child = spawnServer(['--vault', folder, '--port', '0', '--token', TOKEN])

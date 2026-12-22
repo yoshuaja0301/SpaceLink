@@ -353,7 +353,8 @@ bound to `0.0.0.0`.
 ### 10.1 `shutdown()` (IX:1900-1916)
 
 Triggered by SIGINT, SIGTERM or the stdin leash:
-1. abort the watchers;
+1. abort the watchers, and refuse every change to the vault from now on (`503`, http.md §6.9
+   step 3), including a save already under way whose body is still arriving;
 2. with `--print-ready`, remove `runtime.json` synchronously, ignoring errors;
 3. `listener.close(cb)`: stop accepting; `cb` calls `process.exit(0)` once every connection is
    gone;

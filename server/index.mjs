@@ -43,7 +43,16 @@ import {
   verifyLogin,
 } from './accounts.mjs'
 import { ACCOUNTS_FILE, HELP, loadOrCreateToken, MIN_TOKEN_LENGTH, parseArgs, tightenMode, tokensMatch } from './config.mjs'
-import { TEMP_PREFIX, VaultConflictError, VaultNotFoundError, VaultPathError, VaultStore, hashOf, isSkippedDirectory } from './vaultStore.mjs'
+import {
+  TEMP_PREFIX,
+  VaultConflictError,
+  VaultNotFoundError,
+  VaultPathError,
+  VaultStore,
+  VaultUnreachableError,
+  hashOf,
+  isSkippedDirectory,
+} from './vaultStore.mjs'
 
 /**
  * Where the running server records its live address for local tools to find.
@@ -69,6 +78,7 @@ const DIST = resolve(HERE, '..', 'dist')
 
 /** Bodies larger than this are refused outright rather than buffered. */
 const MAX_BODY_BYTES = 32 * 1024 * 1024
+const STOPPING_MESSAGE = 'The server is stopping. The change was not made; try again in a moment.'
 
 /**
  * The SHA-256 of a file's bytes, read a piece at a time so that a file of any
@@ -691,6 +701,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   // the macOS app, and every device paired before accounts existed — and it is
   // what an account gets when none was chosen for it.
   const primary = createVault(vault)
+  /** Set by `beginStopping`: changes to the vault are refused from then on. */
+  let stopping = false
 
   /**
    * One context per *folder*, not per account, keyed by its resolved path.
@@ -950,6 +962,21 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   }
 
   /**
+   * A change to the vault is refused once the server has begun to stop.
+   *
+   * Stopping waits a while for requests already under way, and a save whose
+   * body was still arriving went on to land and be answered 200. When the
+   * stop is a restart onto another folder (the desktop app's folder setting)
+   * that save landed in the folder the vault had just left: the device took
+   * it as saved, then found it missing from the new folder's listing and
+   * dropped it. A 503 leaves it unsaved, and the device saves it again once
+   * the server is back.
+   */
+  function refuseWhileStopping() {
+    if (stopping) throw new VaultUnreachableError(STOPPING_MESSAGE)
+  }
+
+  /**
    * @param {import('node:http').IncomingMessage} request
    * @param {import('node:http').ServerResponse} response
    * @param {URL} url
@@ -1050,6 +1077,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announced the same write again, anonymously.
       if (request.method === 'PUT') {
         const body = await readBody(request)
+        refuseWhileStopping()
         const written = await context.store.write(path, body, ifMatchOf(request))
         // A save that changed nothing is not news: every other device would
         // read the note again to find exactly what it already has.
@@ -1061,6 +1089,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       if (request.method === 'DELETE') {
         // Conditional exactly as a save is. No header still deletes whatever is
         // there, which is what every client written before this expects.
+        refuseWhileStopping()
         const removed = await context.store.remove(path, ifMatchOf(request))
         context.broadcast({ type: 'remove', path: removed.path, origin: client })
         sendJson(response, 200, { path: removed.path, removed: true })
@@ -1085,6 +1114,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announce them as an anonymous delete and write — which the renaming
       // device, whose note is still marked unsaved, takes for somebody else's
       // edit.
+      refuseWhileStopping()
       const renamed = await context.store.rename(String(body.from ?? ''), String(body.to ?? ''))
       context.broadcast({ type: 'rename', from: renamed.from, to: renamed.to, origin: client })
       sendJson(response, 200, { from: renamed.from, to: renamed.to, renamed: true })
@@ -1304,6 +1334,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     return watcher
   }
 
+  /** From now on every change to the vault is refused (`refuseWhileStopping`). */
+  function beginStopping() {
+    stopping = true
+  }
+
   /**
    * End every open change stream, in every vault, so the server can stop.
    *
@@ -1327,7 +1362,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     return Promise.all(ended).then(() => undefined)
   }
 
-  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams }
+  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams, beginStopping }
 }
 
 /**
@@ -2045,6 +2080,7 @@ async function main() {
         // Already gone, or never ours to remove.
       }
     }
+    server.beginStopping()
     listener.close(() => process.exit(0))
     // Open change streams are ended first; once they are, their connections
     // are idle and can be closed, and nothing is left for `close` to wait on.

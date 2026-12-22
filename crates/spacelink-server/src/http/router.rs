@@ -121,7 +121,7 @@ where
     }
 
     let context = identity.context();
-    let request = ApiRequest { method, target: &target, headers: &parts.headers };
+    let request = ApiRequest { method, target: &target, headers: &parts.headers, stopping: &state.shutdown };
     match handle_api(request, body, context, &abandon).await {
         Ok(ApiOutcome::Response(response)) => Ok(response),
         Ok(ApiOutcome::Events) => {

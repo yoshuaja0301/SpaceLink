@@ -10,6 +10,7 @@ use bytes::Bytes;
 use hyper::header::HeaderMap;
 use hyper::{Method, Response};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use super::auth::{last_segment, parse_object};
 use super::body::{BodyError, read_body};
@@ -31,6 +32,28 @@ pub(super) struct ApiRequest<'a> {
     pub method: &'a Method,
     pub target: &'a Target,
     pub headers: &'a HeaderMap,
+    /// The whole server's stop (`state.shutdown`): once it fires, a change to
+    /// the vault is refused ([`refuse_while_stopping`]).
+    pub stopping: &'a CancellationToken,
+}
+
+/// What a change to the vault is refused with once the server has begun to stop.
+pub(super) const STOPPING_MESSAGE: &str = "The server is stopping. The change was not made; try again in a moment.";
+
+/// `refuseWhileStopping()`: a 503 once the server has begun to stop.
+///
+/// Stopping waits a while for requests already under way, and a save whose body
+/// was still arriving went on to land and be answered 200. When the stop is a
+/// restart onto another folder (the desktop app's folder setting, `Host::restart`)
+/// that save landed in the folder the vault had just left, after the new server
+/// was already up: the device took it as saved, then found it missing from the
+/// new folder's listing and dropped it. A 503 leaves it unsaved, and the device
+/// saves it again against the server that is there now.
+fn refuse_while_stopping(stopping: &CancellationToken) -> Result<(), ApiError> {
+    if stopping.is_cancelled() {
+        return Err(VaultError::Unreachable(STOPPING_MESSAGE.into()).into());
+    }
+    Ok(())
 }
 
 /// What `handleApi` decided.
@@ -114,6 +137,7 @@ where
                 }
                 Err(BodyError::Failed(message)) => return Err(ApiError::Internal(message)),
             };
+            refuse_while_stopping(request.stopping)?;
             let written = store.write(&path, body, if_match_of(request.headers).as_deref()).await?;
             // A save that changed nothing is not news to the other devices.
             if written.changed {
@@ -136,6 +160,7 @@ where
         }
 
         ("/api/file", &Method::DELETE) => {
+            refuse_while_stopping(request.stopping)?;
             let removed = store.remove(&path, if_match_of(request.headers).as_deref()).await?;
             context.broadcast(&ChangeEvent::Remove { path: removed.path.clone(), origin: Some(client) });
             send_json(200, format!("{{\"path\":{},\"removed\":true}}", quote(&removed.path)), &[])
@@ -161,6 +186,7 @@ where
             };
             let from = js_string_or_empty(body.get("from"));
             let to = js_string_or_empty(body.get("to"));
+            refuse_while_stopping(request.stopping)?;
             let renamed = store.rename(&from, &to).await?;
             context.broadcast(&ChangeEvent::Rename {
                 from: renamed.from.clone(),
