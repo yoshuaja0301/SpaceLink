@@ -1026,7 +1026,11 @@ describe('catching up after the change stream was down', () => {
     }
   })
 
-  it('reloads for changed attachments once, not once per attachment', async () => {
+  it('announces every attachment that changed or appeared, each under its own path', async () => {
+    // The store adds each announced attachment to its listing, and only that
+    // one. Announcing the first alone (from when the store reloaded the whole
+    // listing for any attachment) left the rest missing on this device —
+    // broken images, and a name that looked free to the next paste.
     await writeFile(join(vault, 'one.png'), 'first')
     await writeFile(join(vault, 'two.png'), 'second')
     try {
@@ -1034,11 +1038,11 @@ describe('catching up after the change stream was down', () => {
         await later(20) // a different mtime, which is what an attachment listing hashes
         await writeFile(join(vault, 'one.png'), 'first, changed')
         await writeFile(join(vault, 'two.png'), 'second, changed')
+        await writeFile(join(vault, 'three.png'), 'third, new')
       })
       try {
-        await until(() => seen.length >= 1)
-        expect(seen).toHaveLength(1)
-        expect(seen[0]).toMatch(/^upsert (one|two)\.png$/)
+        await until(() => seen.length >= 3)
+        expect(seen.sort()).toEqual(['upsert one.png', 'upsert three.png', 'upsert two.png'])
         stop()
       } finally {
         streams.restore()
@@ -1046,6 +1050,7 @@ describe('catching up after the change stream was down', () => {
     } finally {
       await rm(join(vault, 'one.png'), { force: true })
       await rm(join(vault, 'two.png'), { force: true })
+      await rm(join(vault, 'three.png'), { force: true })
     }
   })
 

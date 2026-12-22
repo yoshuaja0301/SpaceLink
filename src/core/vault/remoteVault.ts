@@ -627,7 +627,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     const present = new Set<NotePath>()
     const notes: NotePath[] = []
-    let attachment: NotePath | null = null
+    const attachments: NotePath[] = []
     for (const file of files) {
       let path: NotePath
       try {
@@ -645,8 +645,9 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           uploaded.delete(path)
           continue
         }
-        // One is enough: the store reloads the whole listing for any attachment.
-        attachment ??= path
+        // Each one: the store adds an announced attachment to its listing,
+        // and only that one.
+        attachments.push(path)
       }
     }
 
@@ -658,7 +659,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       emit({ type: 'remove', path })
     }
     for (const path of notes) emit({ type: 'upsert', path })
-    if (attachment) emit({ type: 'upsert', path: attachment })
+    for (const path of attachments) emit({ type: 'upsert', path })
     return true
   }
 
