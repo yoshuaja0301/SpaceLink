@@ -1728,6 +1728,26 @@ describe('a note made and deleted elsewhere while it is being read', () => {
   })
 })
 
+describe('a note made and deleted elsewhere while the vault is read again', () => {
+  it('is not shown', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [
+      { match: (_, address) => address.endsWith('/api/files'), after: 300, times: 1 },
+      { match: (_, address) => address.endsWith('/api/bundle'), after: 600, times: 1 },
+      { match: (method, address) => method === 'GET' && address.endsWith('path=B.md'), after: 1200 },
+    ]
+    const reloading = S().reloadVault()
+    await later(100)
+    await elsewhere.save('B.md', 'theirs\n')
+    await later(400)
+    await elsewhere.remove('B.md')
+    await reloading
+    await settled()
+    await later(1200)
+    expect(shown()).toEqual({ 'A.md': 'base\n' })
+  })
+})
+
 describe('a save made while the vault is being listed', () => {
   it('is not taken for another device’s', async () => {
     await open({ 'A.md': 'base\n' })

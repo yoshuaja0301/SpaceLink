@@ -1614,6 +1614,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
   /** The notes of the vault, a batch at a time; see `readAll`. */
   async function* everyNote(): AsyncGenerator<ReadonlyMap<NotePath, string>> {
+    const sent = ++clock
     const response = await request('/api/bundle')
     if (!response.ok || !response.body) {
       throw new Error(`The server could not send the vault (${response.status}).`)
@@ -1641,7 +1642,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       } catch {
         return
       }
-      if (record.hash) know(path, record.text, record.hash, record.mtime)
+      // Something was learned of the note since this was asked for, as a read
+      // of it would find; and one deleted meanwhile is not there to be shown.
+      if ((learned.get(path) ?? listedAt) > sent) {
+        if (!hashes.has(path)) return
+        if (record.hash) versions.set(fingerprint(record.text), record.hash)
+      } else if (record.hash) know(path, record.text, record.hash, record.mtime, sent)
       batch.set(path, record.text)
     }
 
