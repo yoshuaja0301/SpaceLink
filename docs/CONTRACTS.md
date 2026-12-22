@@ -523,8 +523,8 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   `<stem> (conflict <date> <time> <tag>).md`, with a tag of its own window), the
   tabs on the note move to the copy, and the note shows the version read. A read
   answered `File not found` removes the note, unless it changed here meanwhile.
-  Reads of one note are numbered, and one that lands after a newer one is
-  dropped. One that lands after a save of the note did is read again.
+  Reads of one note are numbered, and one that lands after a newer one, or after a
+  `remove` that came since it was sent, is dropped. One that lands after a save of the note did is read again.
 - A note `rename` moves the note, with anything unsaved in it, to the new name.
   A note without unsaved edits is then read under the new name, so an edit
   saved just before the rename (whose read of the old name finds nothing) and a

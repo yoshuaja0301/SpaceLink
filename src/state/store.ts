@@ -1221,7 +1221,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     passedOver.delete(path)
 
+    // Takes its place among the reads of the note: one that was on its way
+    // before this is older news.
+    const sequence = (readSequence.get(path) ?? 0) + 1
+    readSequence.set(path, sequence)
+
     if (change.type === 'remove') {
+      readLanded.set(path, sequence)
       // Only a note with nothing unsaved gets here (the guard above), so there
       // is no flag and no armed autosave to clean up — a write still in flight
       // for it will notice the note is gone and take its own file away again.
@@ -1272,8 +1278,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     // What the note was before the read, to tell afterwards whether anything
     // here changed it while the read was on its way.
     const before = get().notes.get(path)
-    const sequence = (readSequence.get(path) ?? 0) + 1
-    readSequence.set(path, sequence)
     let text: string
     try {
       // Read again when a save of the note landed while it was being read: the
@@ -1291,7 +1295,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       // meanwhile. It goes as a remove would, unless something here changed
       // it since; otherwise this device keeps showing a note no other has.
       // Any other failure is left for the next event, or a reload, to settle.
-      if (isNotFound(error) && get().adapter === adapter && get().notes.get(path) === before) {
+      // So is a note a newer read of which is on its way: that one settles it.
+      const latest = readSequence.get(path) === sequence
+      if (isNotFound(error) && latest && get().adapter === adapter && get().notes.get(path) === before) {
         await get().applyVaultChange({ type: 'remove', path })
       }
       return

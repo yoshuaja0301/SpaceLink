@@ -2530,3 +2530,51 @@ describe('a toast that is already on screen', () => {
     expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual(['Could not save Home.md'])
   })
 })
+
+describe('a slow read of an announced note', () => {
+  /** Reads answer when told to, with what the file held when they were asked for. */
+  async function slowReads(): Promise<{ adapter: VaultAdapter; answers: Array<() => void> }> {
+    await openSeededVault({ 'A.md': 'a\n' })
+    const adapter = useAppStore.getState().adapter!
+    const read = adapter.read.bind(adapter)
+    const answers: Array<() => void> = []
+    adapter.read = async (path) => {
+      const found = await read(path).then(
+        (text) => () => text,
+        (error: unknown) => () => {
+          throw error
+        },
+      )
+      await new Promise<void>((resolve) => answers.push(resolve))
+      return found()
+    }
+    return { adapter, answers }
+  }
+  const announce = (change: VaultChange): Promise<void> => useAppStore.getState().applyVaultChange(change)
+
+  it('does not bring back a note deleted there meanwhile', async () => {
+    const { adapter, answers } = await slowReads()
+    await adapter.write('New.md', 'new\n')
+    const reading = announce({ type: 'upsert', path: 'New.md' })
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    await adapter.remove('New.md')
+    await announce({ type: 'remove', path: 'New.md' })
+    answers[0]!()
+    await reading
+    expect(useAppStore.getState().notes.has('New.md')).toBe(false)
+  })
+
+  it('that finds it gone does not keep a newer one from showing it', async () => {
+    const { adapter, answers } = await slowReads()
+    const first = announce({ type: 'upsert', path: 'New.md' })
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    await adapter.write('New.md', 'new\n')
+    const second = announce({ type: 'upsert', path: 'New.md' })
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    answers[0]!()
+    await first
+    answers[1]!()
+    await second
+    expect(useAppStore.getState().notes.get('New.md')?.content).toBe('new\n')
+  })
+})
