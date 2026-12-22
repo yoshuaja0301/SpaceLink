@@ -397,8 +397,11 @@ const maybeSaved = new Set<NotePath>()
  */
 const replacedHere = new Map<NotePath, number>()
 
-/** The copies unsaved text was moved to (`keepAsCopy`): the only place it is in. */
-const movedToCopy = new Set<NotePath>()
+/**
+ * The copies that are the only place some text of the reader's is in: unsaved
+ * text was moved there (`keepAsCopy`), or they were told it is kept there.
+ */
+const onlyCopies = new Set<NotePath>()
 
 /**
  * Notes another device changed while they had unsaved edits here, or whose
@@ -613,7 +616,7 @@ function keepAsCopy(
     copy = moved.copy
     return moved.patch
   })
-  movedToCopy.add(copy)
+  onlyCopies.add(copy)
   editBase.delete(path)
   if (options.copyBase !== undefined) editBase.set(copy, options.copyBase)
   else editBase.delete(copy)
@@ -1062,7 +1065,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           : []
         editBase.clear()
         passedOver.clear()
-        movedToCopy.clear()
+        onlyCopies.clear()
         maybeSaved.clear()
         localRenames.clear()
         namedBy.clear()
@@ -1631,7 +1634,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           // apart, end up in the same copy.
           if (!copy) {
             get().pushToast(error.message, 'info')
-          } else if (get().adapter === adapter && !movedToCopy.has(copy)) {
+          } else if (get().adapter === adapter && !onlyCopies.has(copy)) {
             try {
               await adapter.remove(copy, kept)
               outdateReads(copy)
@@ -1670,6 +1673,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           return
         }
         get().pushToast(error.message, 'info')
+        if (copy) onlyCopies.add(copy)
         set((s) => {
           const dirty = new Set(s.dirty)
           dirty.delete(path)

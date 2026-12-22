@@ -1462,6 +1462,34 @@ describe('a copy the reader is typing in', () => {
   })
 })
 
+describe('a copy the reader was told of', () => {
+  it('is not taken back for another refused save that ended up in it', async () => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null
+    // As if within one second, which the names of the copies are made from.
+    for (const part of ['getMinutes', 'getSeconds'] as const) vi.spyOn(Date.prototype, part).mockReturnValue(7)
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    troubles = [{ match: (method, address) => method === 'GET' && address.endsWith('path=A.md'), after: 400 }]
+    type('A.md', 'base\nmine\n')
+    const first = S().saveNote('A.md')
+    await vi.waitFor(() => expect(troubles[0]!.times).toBe(0))
+    // The other device's version is on its way; until it is here, the text
+    // from before is on the screen and can be saved once more.
+    troubles = [{ match: saveOf('A.md'), after: 800 }]
+    const second = S().saveNote('A.md')
+    await first
+    expect(shown()['A.md']).toBe('base\ntheirs\n')
+    await elsewhere.remove('A.md')
+    await S().applyVaultChange({ type: 'remove', path: 'A.md' })
+    await second
+    vi.restoreAllMocks()
+    await settled()
+    await later(500)
+    expect(Object.values(await disk())).toEqual(['base\nmine\n'])
+    expect(shown()).toEqual(await disk())
+  })
+})
+
 describe('a save refused after the reader took back what was typed since', () => {
   /** A save of `mine`, refused over `theirs`, with an answer to every step that takes its time. */
   async function refused(): Promise<void> {
