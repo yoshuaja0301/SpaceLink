@@ -988,6 +988,22 @@ describe('reading the vault again', () => {
     await vi.waitFor(() => expect(shown()).toEqual({ 'A.md': 'base\nmine\ntheirs\n' }))
   }, 15_000)
 
+  it('makes no copy of what is typed on top of a save the read came before', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: theBundle, after: 900 }]
+    const reloading = S().reloadVault()
+    await later(300)
+    type('A.md', 'base\none\n')
+    await S().saveNote('A.md')
+    await later(400)
+    type('A.md', 'base\none\ntwo\n')
+    await reloading
+    await settled()
+    await later(300)
+    expect(await disk()).toEqual({ 'A.md': 'base\none\ntwo\n' })
+    expect(shown()).toEqual({ 'A.md': 'base\none\ntwo\n' })
+  }, 15_000)
+
   it('does not show a note under its old name while a rename waits', async () => {
     await open({ 'A.md': 'base\n' })
     troubles = [{ match: aRename, before: 6500 }]
@@ -1399,4 +1415,41 @@ describe('two saves of a note on their way', () => {
     await settled()
     await vi.waitFor(async () => expect(shown()).toEqual(await disk()), { timeout: 6000 })
   }, 15_000)
+})
+
+describe('a note renamed elsewhere to the name of one just made here', () => {
+  it('shows what was typed in it once that is saved', async () => {
+    await open({ 'B.md': 'base\n' })
+    troubles = [
+      { match: saveOf('C.md'), before: 400 },
+      { match: saveOf('C.md'), after: 600 },
+    ]
+    type('B.md', 'base\nmine\n')
+    const making = S().createNote('C.md', 'made here\n')
+    await later(100)
+    await elsewhere.rename('B.md', 'C.md')
+    await making
+    await settled()
+    await later(800)
+    expect((await disk())['C.md']).toBe('base\nmine\n')
+    expect(shown()).toEqual(await disk())
+  })
+})
+
+describe('a note with a save on its way behind one that fails', () => {
+  it('stays marked as saving when only the first has failed', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [
+      { match: saveOf('A.md'), before: 200, status: 502 },
+      { match: saveOf('A.md'), after: 600 },
+    ]
+    type('A.md', 'base\none\n')
+    const first = S().saveNote('A.md')
+    type('A.md', 'base\none\ntwo\n')
+    const second = S().saveNote('A.md')
+    await first
+    expect([...S().saving]).toEqual(['A.md'])
+    await second
+    expect([...S().saving]).toEqual([])
+  })
 })

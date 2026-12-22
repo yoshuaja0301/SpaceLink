@@ -832,7 +832,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     // what the read brings back, and the publish below keeps it rather than
     // putting the older text back over it.
     const reloading = get().adapter === adapter
-    const before = { notes: get().notes, attachments: get().attachments, dirty: get().dirty }
+    const before = {
+      notes: get().notes,
+      attachments: get().attachments,
+      dirty: get().dirty,
+      saveLanded: new Map(saveLanded),
+    }
     const asked = reloading ? 0 : ++opensAsked
 
     try {
@@ -934,12 +939,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         // An unsaved edit made on a version the vault no longer holds becomes
         // a conflict copy once this is published. A save still in flight is
-        // settled by its answer.
+        // settled by its answer, and one that landed meanwhile may be newer
+        // than what was read.
         for (const path of live.dirty) {
           const vault = read.get(path)?.content
           const base = editBase.get(path)
           const local = notes.get(path)?.content
           if (vault === undefined || local === undefined || live.saving.has(path)) continue
+          if (before.saveLanded.get(path) !== saveLanded.get(path)) continue
           if (vault !== base && vault !== local) diverged.push({ path, vault, local })
         }
         kept = new Set([...live.dirty].filter((path) => notes.has(path)))
@@ -1449,14 +1456,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     const sequence = (saveSequence.get(path) ?? 0) + 1
     saveSequence.set(path, sequence)
     set((s) => ({ saving: new Set(s.saving).add(path) }))
+    // Only the latest save of the note takes the mark off: an older one given
+    // up on says nothing about the one still on its way.
+    const doneSaving = (s: AppState): Partial<AppState> => {
+      if (saveSequence.get(path) !== sequence) return {}
+      const saving = new Set(s.saving)
+      saving.delete(path)
+      return { saving }
+    }
     if (get().adapter !== adapter) {
       // The vault was swapped while this save was being set up; its content
       // belongs to a vault that is no longer open.
-      set((s) => {
-        const saving = new Set(s.saving)
-        saving.delete(path)
-        return { saving }
-      })
+      set(doneSaving)
       return
     }
     try {
@@ -1471,11 +1482,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // just put the file back. Take it away again rather than resurrect it.
       if (!get().notes.has(path)) {
         await adapter.remove(path, written).catch(() => {})
-        set((s) => {
-          const saving = new Set(s.saving)
-          saving.delete(path)
-          return { saving }
-        })
+        set(doneSaving)
         return
       }
       const landedLate = (saveLanded.get(path) ?? 0) > sequence
@@ -1485,9 +1492,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Only this write's text is saved: anything typed since is still dirty,
         // and clearing the flag for it would defeat the unload guard.
         if (s.notes.get(path)?.content === written && !landedLate) dirty.delete(path)
-        const saving = new Set(s.saving)
-        saving.delete(path)
-        return { dirty, saving }
+        return { dirty, ...doneSaving(s) }
       })
       // Still marked: what is typed since is now made on the text just saved.
       if (get().dirty.has(path)) editBase.set(path, written)
@@ -1497,13 +1502,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       // holding the older text. The note is still marked, and this puts the
       // newest text back on its own.
       if (landedLate) void get().saveNote(path)
+      // The note was read again while this was on its way, for an earlier save
+      // that was refused, and shows what the vault held before this one.
+      else if (!get().dirty.has(path) && get().notes.get(path)?.content !== written) {
+        void get().applyVaultChange({ type: 'upsert', path })
+      }
     } catch (error) {
       if (get().adapter !== adapter) return
-      set((s) => {
-        const saving = new Set(s.saving)
-        saving.delete(path)
-        return { saving }
-      })
+      set(doneSaving)
 
       // A sync conflict is already resolved by the time it reaches here: the
       // backend kept this device's version as a separate note. Clearing the
