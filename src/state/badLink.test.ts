@@ -1562,6 +1562,24 @@ describe('a note deleted and made again elsewhere while the feed is down', () =>
   }, 10_000)
 })
 
+describe('a save that lands after the note was taken off the screen', () => {
+  it('stays when that was older news of another PC’s', async () => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null
+    troubles = [{ match: saveOf('A.md'), before: 200 }, { match: saveOf('A.md'), after: 600 }]
+    type('A.md', 'base\nmine\n')
+    const saves = [S().saveNote('A.md'), later(50).then(() => S().saveNote('A.md'))]
+    await saves[0]
+    await later(100)
+    await S().applyVaultChange({ type: 'remove', path: 'A.md' })
+    expect(shown()).toEqual({})
+    await Promise.all(saves)
+    await later(500)
+    expect(await disk()).toEqual({ 'A.md': 'base\nmine\n' })
+    expect(shown()).toEqual(await disk())
+  })
+})
+
 describe('a reload that lists the vault and cannot read it', () => {
   it('still has what changed shown later', async () => {
     await open({ 'A.md': 'base\n', 'B.md': 'going\n' })

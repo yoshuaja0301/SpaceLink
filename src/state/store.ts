@@ -317,6 +317,11 @@ const saveTimers = new Map<NotePath, ReturnType<typeof setTimeout>>()
 /** The number of the latest save started per note, and the latest to land. */
 const saveSequence = new Map<NotePath, number>()
 const saveLanded = new Map<NotePath, number>()
+/**
+ * The latest save started when the note was deleted here, or left the name with
+ * its text: none up to it may leave a file behind.
+ */
+const leftHere = new Map<NotePath, number>()
 
 /**
  * The same for the reads of another device's change: which read of a note
@@ -1240,6 +1245,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (get().dirty.has(to)) {
         // And read after that save, which may find nothing to send.
         passedOver.add(to)
+        leftHere.set(from, saveSequence.get(from) ?? 0)
         void get().saveNote(to)
       }
       // Otherwise the new name is read. The text moved here is what this
@@ -1518,8 +1524,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (get().adapter !== adapter) return
       // The note was deleted while this write was in flight: the write has
       // just put the file back. Take it away again rather than resurrect it.
+      // Not when another device's change took the note off the screen: that may
+      // be older than this write, and then the file is the only one with it.
       if (!get().notes.has(path)) {
-        await adapter.remove(path, written).catch(() => {})
+        if ((leftHere.get(path) ?? 0) >= sequence) await adapter.remove(path, written).catch(() => {})
+        else void get().applyVaultChange({ type: 'upsert', path })
         set(doneSaving)
         return
       }
@@ -1800,6 +1809,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // anew since, and it is that note's name now.
     const heardOf = passedOver.delete(path) || readSequence.get(path) !== reads
     outdateReads(path)
+    leftHere.set(path, saveSequence.get(path) ?? 0)
     set((s) => {
       const next = new Map(settled === notes ? s.notes : settled)
       next.delete(path)
@@ -1888,6 +1898,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (movedBase !== undefined) editBase.set(target, movedBase)
     for (const marks of [passedOver, maybeSaved]) if (marks.delete(from)) marks.add(target)
     for (const name of [from, target]) outdateReads(name)
+    leftHere.set(from, saveSequence.get(from) ?? 0)
     for (const path of rewritten) if (!state.dirty.has(path)) editBase.set(path, settled.get(path)!.content)
     set((s) => {
       const dirty = new Set(s.dirty)
