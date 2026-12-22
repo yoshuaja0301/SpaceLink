@@ -426,7 +426,9 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   the older hash behind.
 - `read` of a file that is not there rejects with `File not found: <path>`, as
   every adapter does; the store takes that, for an announced note, as the note
-  having been deleted since.
+  having been deleted since. The adapter counts the path as gone then, unless it
+  has learned something newer of it, so that a note made there again is announced
+  whatever it holds.
 - `writeBinary` replaces an attachment the adapter knows of (listed, or
   uploaded by it) as asked. Once the vault has been listed, one it has never
   seen is written create-only, and a taken name rejects with

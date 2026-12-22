@@ -1715,7 +1715,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // What every other adapter says for a file that is not there, which is
       // how the store tells a note deleted since it was announced from a read
       // that merely failed.
-      if (response.status === 404) throw new Error(`File not found: ${target}`)
+      if (response.status === 404) {
+        // One made there again with the text it had is news. This device, whose
+        // feed was down for the delete, took it for the note it knew.
+        if ((learned.get(target) ?? listedAt) < sent) forget(target)
+        throw new Error(`File not found: ${target}`)
+      }
       if (!response.ok) throw new Error(`Could not read "${target}" (${response.status}).`)
       const text = await response.text()
       const etag = response.headers.get('etag')

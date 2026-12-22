@@ -1549,6 +1549,19 @@ describe('a note typed in right before it is deleted', () => {
   })
 })
 
+describe('a note deleted and made again elsewhere while the feed is down', () => {
+  it('is shown again though it holds the same text', async () => {
+    await open({ 'A.md': 'base\n', 'B.md': 'other\n' })
+    for (const stream of streams) stream.onmessage = null
+    await elsewhere.remove('A.md')
+    await S().applyVaultChange({ type: 'upsert', path: 'A.md' })
+    expect(Object.keys(shown())).toEqual(['B.md'])
+    await elsewhere.save('A.md', 'base\n')
+    for (const stream of streams) stream.drop()
+    await vi.waitFor(async () => expect(shown()).toEqual(await disk()), { timeout: 6000 })
+  }, 10_000)
+})
+
 describe('a reload that lists the vault and cannot read it', () => {
   it('still has what changed shown later', async () => {
     await open({ 'A.md': 'base\n', 'B.md': 'going\n' })
