@@ -43,7 +43,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::common::util::{resolve_from_cwd, sha256_hex};
+use crate::common::util::resolve_from_cwd;
 use crate::common::{ChangeEvent, VaultError, WatchMode};
 use crate::vault::{ResolvedPath, VaultStore};
 
@@ -323,11 +323,20 @@ impl VaultContext {
         let mark = self.echo.mark();
         let Ok(entry) = resolve(relative).await else { return Ok(()) };
         let absolute = entry.absolute;
+        let is_note = crate::vault::is_markdown_name(&entry.relative);
         let found = tokio::task::spawn_blocking(move || match std::fs::metadata(&absolute) {
             Err(_) => Found::Absent,
             Ok(info) if !info.is_file() => Found::NotAFile,
-            Ok(_) => match std::fs::read(&absolute) {
-                Ok(body) => Found::File(sha256_hex(&body)),
+            // Hashed as it is read, never held whole: a video copied into the
+            // vault used to be read into memory on every report of it, and one
+            // larger than memory was announced to every device as gone.
+            Ok(info) => match hash_file(&absolute) {
+                Ok(hash) => Found::File(hash),
+                // An attachment that is there but cannot be read just now
+                // (locked by the program still copying it in, or not ours to
+                // read) is listed all the same, by size and mtime. So it is
+                // announced, not taken for gone.
+                Err(_) if !is_note => Found::File(crate::vault::attachment_listing_hash(&info)),
                 Err(_) => Found::Absent,
             },
         })
@@ -405,22 +414,81 @@ impl VaultContext {
     }
 }
 
+/// The SHA-256 of a file's bytes, read a piece at a time so that a file of any
+/// size is never held in memory whole.
+fn hash_file(absolute: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(absolute)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; 1024 * 1024];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&chunk[..n]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// The announcer of one context: `announce_change` for each path the watch
 /// passes on, strictly one at a time and in arrival order, since two reports
 /// about one file handled together would race over the echo filter (IX:484-491).
+///
+/// A report of a path that is still waiting its turn adds nothing: the one
+/// waiting reads the file when its turn comes, and so sees that change too.
+/// Without this, a big file copied in was reported for every chunk, each report
+/// hashed the whole file again, and a note edited meanwhile waited behind all
+/// of them, for seconds, past the echo window.
 async fn announce_in_order(
     context: Arc<VaultContext>,
     mut changes: mpsc::UnboundedReceiver<String>,
     cancel: CancellationToken,
 ) {
+    let mut waiting = Waiting::default();
     loop {
-        let next = tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            next = changes.recv() => next,
+        while let Ok(path) = changes.try_recv() {
+            waiting.push(path);
+        }
+        let path = match waiting.pop() {
+            Some(path) => path,
+            None => {
+                let next = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => None,
+                    next = changes.recv() => next,
+                };
+                let Some(path) = next else { return };
+                path
+            }
         };
-        let Some(path) = next else { return };
+        if cancel.is_cancelled() {
+            return;
+        }
         context.announce_change(&path).await;
+    }
+}
+
+/// The paths waiting their turn with the announcer, in arrival order, each once.
+#[derive(Default)]
+struct Waiting {
+    order: std::collections::VecDeque<String>,
+    queued: std::collections::HashSet<String>,
+}
+
+impl Waiting {
+    fn push(&mut self, path: String) {
+        if self.queued.insert(path.clone()) {
+            self.order.push_back(path);
+        }
+    }
+
+    fn pop(&mut self) -> Option<String> {
+        let path = self.order.pop_front()?;
+        self.queued.remove(&path);
+        Some(path)
     }
 }
 
@@ -559,6 +627,7 @@ impl Vaults {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::util::sha256_hex;
 
     #[tokio::test]
     async fn a_broadcast_reaches_every_subscriber_and_end_streams_ends_them() {
@@ -796,6 +865,20 @@ mod tests {
 
     fn remove(path: &str) -> String {
         ChangeEvent::Remove { path: path.into(), origin: None }.to_json()
+    }
+
+    #[test]
+    fn a_path_already_waiting_its_turn_is_not_queued_twice() {
+        let mut waiting = Waiting::default();
+        for path in ["big.mp4", "big.mp4", "todo.md", "big.mp4"] {
+            waiting.push(path.to_string());
+        }
+        assert_eq!(waiting.pop().as_deref(), Some("big.mp4"));
+        // Its turn has come: a report from now on is a change it may not see.
+        waiting.push("big.mp4".to_string());
+        assert_eq!(waiting.pop().as_deref(), Some("todo.md"));
+        assert_eq!(waiting.pop().as_deref(), Some("big.mp4"));
+        assert_eq!(waiting.pop(), None);
     }
 
     #[tokio::test]

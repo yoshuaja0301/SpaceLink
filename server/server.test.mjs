@@ -2315,6 +2315,85 @@ describe('what the watcher tells the other devices', { timeout: 20_000 }, () => 
   })
 })
 
+describe('a big file copied into the vault on the sharing PC', { timeout: 60_000 }, () => {
+  /** @type {Awaited<ReturnType<typeof openStream>>} */
+  let stream
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  /** @param {() => boolean} condition */
+  async function until(condition, timeoutMs = 8_000) {
+    const started = Date.now()
+    while (!condition() && Date.now() - started < timeoutMs) await sleep(25)
+    return condition()
+  }
+
+  beforeAll(async () => {
+    stream = await openStream(base, TOKEN)
+  })
+  afterAll(async () => {
+    await stream.close()
+  })
+  beforeEach(() => {
+    stream.events.length = 0
+  })
+
+  it('announces an attachment over 2 GiB as there, never as gone', async () => {
+    // Sparse, so it costs no disk: what matters is the size the watcher sees.
+    const scratch = join(vault, '.download.part')
+    await writeFile(scratch, '')
+    const { truncate } = await import('node:fs/promises')
+    await truncate(scratch, 2_300_000_000)
+    await rename(scratch, join(vault, 'lecture.mp4'))
+    try {
+      const heard = await until(() => stream.events.some((event) => event.path === 'lecture.mp4'), 30_000)
+      await sleep(500)
+      const about = stream.events.filter((event) => event.path === 'lecture.mp4')
+      expect(heard, 'nothing was announced about the new attachment').toBe(true)
+      // It is in every listing; telling every device it is gone hid it from
+      // their trees and embeds until each one reloaded.
+      expect(about.filter((event) => event.type === 'remove'), JSON.stringify(about)).toEqual([])
+      expect(about.some((event) => event.type === 'upsert')).toBe(true)
+      const { files } = await (await call('/api/files')).json()
+      expect(files.map((file) => file.path)).toContain('lecture.mp4')
+    } finally {
+      await rm(join(vault, 'lecture.mp4'), { force: true })
+      await rm(scratch, { force: true })
+    }
+  })
+
+  it('still tells the other devices about a note edited while the copy is under way', async () => {
+    const { open } = await import('node:fs/promises')
+    const chunk = Buffer.alloc(4 * 1024 * 1024, 7)
+    const video = await open(join(vault, 'video.mp4'), 'w')
+    let edited = 0
+    /** @type {Promise<number> | null} */
+    let arrival = null
+    try {
+      for (let index = 0; index < 128; index += 1) {
+        await video.write(chunk)
+        await sleep(5)
+        if (index === 20) {
+          await writeFile(join(vault, '.todo.tmp'), 'edited on the host\n')
+          await rename(join(vault, '.todo.tmp'), join(vault, 'todo.md'))
+          edited = Date.now()
+          const announced = () => stream.events.some((event) => event.type === 'upsert' && event.path === 'todo.md')
+          arrival = until(announced, 20_000).then((heard) => (heard ? Date.now() : Number.POSITIVE_INFINITY))
+        }
+      }
+      await video.close()
+      const late = (await arrival) - edited
+      expect(late, 'the note edit was never announced').toBeLessThan(Number.POSITIVE_INFINITY)
+      // Every chunk of the video used to be its own turn, each one hashing the
+      // whole file so far, and the note waited behind all of them: seconds,
+      // past the 4 s echo window, on a 512 MiB copy.
+      expect(late, `announced ${late} ms after the edit`).toBeLessThan(2_500)
+    } finally {
+      await video.close().catch(() => {})
+      await rm(join(vault, 'video.mp4'), { force: true })
+      await rm(join(vault, 'todo.md'), { force: true })
+    }
+  })
+})
+
 describe('a path that names a folder, or runs through a file', () => {
   it('is refused with a 4xx that does not reveal where the vault is on disk', async () => {
     const attempts = [

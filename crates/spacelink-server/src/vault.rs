@@ -300,8 +300,13 @@ fn hash_with_stats(absolute: &Path) -> io::Result<(String, Metadata)> {
     Ok((hex::encode(hasher.finalize()), info))
 }
 
+/// The hash a listing gives an attachment: its size and mtime, never its bytes.
+pub(crate) fn attachment_listing_hash(info: &Metadata) -> String {
+    sha256_hex(format!("{}:{}", info.len(), Mtime::of(info).millis()).as_bytes())
+}
+
 /// `/\.md$/i`: `.MD` counts; `.markdown` and `.mdx` do not.
-fn is_markdown_name(name: &str) -> bool {
+pub(crate) fn is_markdown_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.len() >= 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".md")
 }
@@ -818,7 +823,7 @@ impl Disk {
                 } else {
                     // Attachments are never read for a listing: size and mtime
                     // identify a change well enough, and cost nothing.
-                    sha256_hex(format!("{}:{}", info.len(), mtime).as_bytes())
+                    attachment_listing_hash(&info)
                 };
                 entries.push(VaultEntry { path: child_path, size: info.len(), mtime, hash, is_markdown });
             }

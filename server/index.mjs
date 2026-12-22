@@ -23,7 +23,8 @@
 import { EventEmitter } from 'node:events'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
-import { rmSync, statSync, watch as watchDirectory } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, rmSync, statSync, watch as watchDirectory } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { networkInterfaces } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
@@ -68,6 +69,18 @@ const DIST = resolve(HERE, '..', 'dist')
 
 /** Bodies larger than this are refused outright rather than buffered. */
 const MAX_BODY_BYTES = 32 * 1024 * 1024
+
+/**
+ * The SHA-256 of a file's bytes, read a piece at a time so that a file of any
+ * size is never held in memory whole.
+ * @param {string} absolute
+ * @returns {Promise<string>}
+ */
+async function hashFileOnDisk(absolute) {
+  const hasher = createHash('sha256')
+  for await (const chunk of createReadStream(absolute, { highWaterMark: 1024 * 1024 })) hasher.update(chunk)
+  return hasher.digest('hex')
+}
 /** An email and a password, and nothing like a file. Unauthenticated, so small. */
 const LOGIN_BODY_BYTES = 4 * 1024
 
@@ -484,8 +497,17 @@ function createVault(root) {
     }
     const info = await stat(entry.absolute).catch(() => null)
     if (info && !info.isFile()) return // a folder appearing is not a note going away
-    const body = info ? await readFile(entry.absolute).catch(() => null) : null
-    if (body === null) {
+    // Hashed as it is read, never held whole: a video copied into the vault
+    // used to be read into memory on every report of it, and one over 2 GiB,
+    // which `readFile` refuses, was announced to every device as gone.
+    let hash = info ? await hashFileOnDisk(entry.absolute).catch(() => null) : null
+    if (hash === null && info && !/\.md$/i.test(entry.relative)) {
+      // An attachment that is there but cannot be read just now — locked by
+      // the program still copying it in, or not ours to read — is listed all
+      // the same, by size and mtime. So it is announced, not taken for gone.
+      hash = hashOf(`${info.size}:${Math.round(info.mtimeMs)}`)
+    }
+    if (hash === null) {
       if (isOwnEcho(entry.relative, '')) return
       if (alreadyAnnouncedGone(entry.relative)) return
       // The file is gone, and with it what was last written there: a file
@@ -494,7 +516,6 @@ function createVault(root) {
       broadcast({ type: 'remove', path: entry.relative })
       return
     }
-    const hash = hashOf(body)
     if (isOwnEcho(entry.relative, hash)) return
     noteSeen(entry.relative, hash, mark)
     broadcast({ type: 'upsert', path: entry.relative, hash })
@@ -551,8 +572,23 @@ function createVault(root) {
     // One at a time, in order: two events for the same file processed
     // together would race over `isOwnEcho`.
     let queue = Promise.resolve()
+    // Paths whose turn has not come yet. A second report of one adds nothing:
+    // the one waiting reads the file when its turn comes, and so sees this
+    // change too. Without it, a big file copied in reported every chunk, each
+    // report hashed the whole file again, and a note edited meanwhile waited
+    // behind all of them — seconds, past the echo window.
+    /** @type {Set<string>} */
+    const waiting = new Set()
     watcher.on('change', (_eventType, filename) => {
-      queue = queue.then(() => announceChange(filename)).catch((error) => {
+      const key = filename ? String(filename) : null
+      if (key !== null) {
+        if (waiting.has(key)) return
+        waiting.add(key)
+      }
+      queue = queue.then(() => {
+        if (key !== null) waiting.delete(key)
+        return announceChange(filename)
+      }).catch((error) => {
         process.stderr.write(`SpaceLink: could not announce a change (${error?.message ?? error}).\n`)
       })
     })

@@ -72,7 +72,10 @@ watch is taken again when the vault's folder is replaced.
   `SpaceLink: stopped watching the vault (${message}).\n` and closes the watcher for good.
 - `change` handler (IX:484-491): queue `announceChange(filename)` on one promise chain, **strictly
   one at a time, in arrival order**. A failure logs
-  `SpaceLink: could not announce a change (${message}).\n` and the chain continues.
+  `SpaceLink: could not announce a change (${message}).\n` and the chain continues. A report of a
+  filename that is already queued and has not started yet is dropped: the queued one reads the
+  file when its turn comes. Without that, every chunk of a big file being copied in was its own
+  turn, each hashing the whole file so far, and a note edited meanwhile waited seconds behind them.
 - `attach()` (IX:528-546):
   1. `statSync(root)`, then the platform watch (`watchRecursively` or `watchEachFolder`), then
      remember the folder's identity `{dev, ino, born: birthtimeMs}`.
@@ -172,12 +175,17 @@ The platform's recursive watch, relayed as it is. See quirk 5 for what it misses
    `entry = store.resolveOnDisk(rel)`; any error (hidden, skipped, a link, outside, root missing):
    nothing.
 5. `info = stat(entry.absolute)` (an error means absent). A folder: nothing.
-6. `body = readFile` when `info` exists (an error means absent).
+6. When `info` exists, `hash` = the SHA-256 of the file's bytes, read a piece at a time (1 MiB) and
+   never held whole, with no size limit. A read error means absent for a note (`/\.md$/i`, which a
+   listing also leaves out when it cannot read it); an attachment that cannot be read (locked by the
+   program copying it in, not ours to read) gets its listing pseudo-hash `sha256("size:mtime")`
+   (vault.md §3.4) instead and is announced as present. Reading it whole once took the Rust server
+   to the file's size in memory and made Node announce a file over 2 GiB as removed.
 7. **Absent:**
    - `isOwnEcho(entry.relative, "")`: nothing;
    - `alreadyAnnouncedGone(entry.relative)`: nothing **(f67b534)**;
    - otherwise `noteSeen(rel, "", mark)` and broadcast `{"type":"remove","path":rel}`.
-8. **Present:** `hash = sha256(body)`. `isOwnEcho(rel, hash)`: nothing. Otherwise
+8. **Present:** `isOwnEcho(rel, hash)`: nothing. Otherwise
    `noteSeen(rel, hash, mark)` and broadcast `{"type":"upsert","path":rel,"hash":hash}`.
 
 Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`).
@@ -198,7 +206,8 @@ Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`)
   (FSEvents reports `/private/var/…` for `/var/…`), and drop anything under neither.
 - Queue overflow (`IN_Q_OVERFLOW`, notify's `Rescan` flag): log once. Clients reconcile on their
   next listing. Node has no handling.
-- Run `announce_change` strictly in order per context (one task and an mpsc channel).
+- Run `announce_change` strictly in order per context (one task and an mpsc channel), dropping a
+  path that is already waiting its turn, as Node does (§3.2).
 
 ---
 
@@ -334,7 +343,8 @@ No compression and no timeout on this response.
 
 - Paths: `/`-separated, relative, canonical, never with a hidden or skipped segment.
 - `hash` is the SHA-256 of the file's bytes, attachments included, so it never equals an
-  attachment's listing pseudo-hash (vault.md §3.4). The client ignores `hash` in events.
+  attachment's listing pseudo-hash (vault.md §3.4), except for an attachment the watcher could not
+  read (§3.5 step 6), which carries that pseudo-hash. The client ignores `hash` in events.
 - Escaping follows `JSON.stringify`; a newline in a name stays inside one `data:` line.
 
 ### 5.4 Lifecycle (IX:966-1029, 326-348)
