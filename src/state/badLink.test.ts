@@ -1,0 +1,249 @@
+/// <reference types="node" />
+/**
+ * The store and the sync adapter together, against a real sync server, over a
+ * connection that is slow, loses answers, hangs or drops at the worst moment.
+ *
+ * Each test says which requests go wrong and how, types as a reader would, and
+ * then looks at the files on the server's disk: whatever was typed, here or on
+ * another device, must be in one of them.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
+import { startServer } from '../../server/testing/serverUnderTest.mjs'
+import { createRemoteVault } from '../core/vault/remoteVault'
+import type { RemoteVaultOptions } from '../core/vault/remoteVault'
+import { useAppStore } from './store'
+
+const TOKEN = 'd'.repeat(43)
+const realFetch = globalThis.fetch
+const PRISTINE = useAppStore.getState()
+const S = useAppStore.getState
+const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** What goes wrong with the requests `match` picks out, `times` times (once unless said). */
+interface Trouble {
+  match: (method: string, address: string) => boolean
+  /** Wait this long before sending it. */
+  before?: number
+  /** Send it, and hold the answer back this long. */
+  after?: number
+  /** Send it, and lose the answer. */
+  lose?: boolean
+  /** Never answer, unless the request is given up on. */
+  hang?: boolean
+  times?: number
+}
+
+let troubles: Trouble[] = []
+let offline = false
+let streams: FeedStream[] = []
+let vault = ''
+let server: { base: string; stop: () => Promise<void> } | null = null
+
+/** An `EventSource` built on `fetch`: jsdom has none, and Node's needs a flag. */
+class FeedStream extends EventTarget {
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  onerror: (() => void) | null = null
+  private readonly connection = new AbortController()
+  private closed = false
+
+  constructor(private readonly address: string) {
+    super()
+    streams.push(this)
+    void this.follow()
+  }
+
+  private async follow(): Promise<void> {
+    await later(0)
+    try {
+      if (offline) throw new Error('offline')
+      const response = await realFetch(this.address, { signal: this.connection.signal })
+      if (!response.ok || !response.body) throw new Error(String(response.status))
+      this.onopen?.()
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let pending = ''
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) throw new Error('ended')
+        pending += decoder.decode(value, { stream: true })
+        for (let end = pending.indexOf('\n\n'); end !== -1; end = pending.indexOf('\n\n')) {
+          const lines = pending.slice(0, end).split('\n')
+          pending = pending.slice(end + 2)
+          const type = lines.find((line) => line.startsWith('event:'))?.slice(6).trim() ?? 'message'
+          const data = lines.find((line) => line.startsWith('data:'))?.slice(5).trim()
+          if (data === undefined || this.closed) continue
+          if (type === 'message') this.onmessage?.({ data })
+          else this.dispatchEvent(new Event(type))
+        }
+      }
+    } catch {
+      if (!this.closed) this.onerror?.()
+    }
+  }
+
+  /** The connection drops, without anybody having closed it. */
+  drop(): void {
+    this.connection.abort()
+  }
+
+  close(): void {
+    this.closed = true
+    this.connection.abort()
+  }
+}
+
+function goOffline(): void {
+  offline = true
+  for (const stream of streams) stream.drop()
+}
+
+beforeEach(async () => {
+  troubles = []
+  streams = []
+  offline = false
+  localStorage.clear()
+  vault = await mkdtemp(join(tmpdir(), 'spacelink-bad-link-'))
+  ;(globalThis as { EventSource?: unknown }).EventSource = FeedStream
+  globalThis.fetch = async (input, init) => {
+    if (offline) throw new TypeError('offline')
+    const address = decodeURIComponent(String(input))
+    const method = init?.method ?? 'GET'
+    const trouble = troubles.find((one) => (one.times ?? 1) > 0 && one.match(method, address))
+    if (!trouble) return realFetch(input, init)
+    trouble.times = (trouble.times ?? 1) - 1
+    if (trouble.hang) {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new TypeError('given up')))
+      })
+    }
+    if (trouble.before) await later(trouble.before)
+    const response = await realFetch(input, init)
+    if (trouble.after) await later(trouble.after)
+    if (trouble.lose) throw new TypeError('the answer was lost')
+    return response
+  }
+  useAppStore.setState(
+    {
+      ...PRISTINE,
+      notes: new Map(),
+      attachments: [],
+      dirty: new Set(),
+      saving: new Set(),
+      settings: { ...PRISTINE.settings, autosaveDelay: 300 },
+      panes: PRISTINE.panes.map((p) => ({ ...p, tabs: p.tabs.map((t) => ({ ...t, kind: 'note', path: null })) })),
+      recent: [],
+      starred: [],
+      toasts: [],
+    },
+    true,
+  )
+})
+
+afterEach(async () => {
+  for (const stream of streams) stream.close()
+  globalThis.fetch = realFetch
+  delete (globalThis as { EventSource?: unknown }).EventSource
+  await server?.stop()
+  server = null
+  await rm(vault, { recursive: true, force: true })
+})
+
+/** Start a server on `files` and open it as this device, its change feed connected. */
+async function open(files: Record<string, string>, options: Partial<RemoteVaultOptions> = {}): Promise<void> {
+  for (const [name, text] of Object.entries(files)) await writeFile(join(vault, name), text)
+  const started: { base: string; stop: () => Promise<void> } = await startServer({
+    vault,
+    token: TOKEN,
+    distDir: join(vault, '__no_dist__'),
+  })
+  server = started
+  await S().openVault(await createRemoteVault({ url: started.base, token: TOKEN, ...options }))
+  await later(200)
+}
+
+const headers = { authorization: `Bearer ${TOKEN}`, 'x-spacelink-client': 'the-other-pc' }
+const fileAt = (path: string): string => `${server!.base}/api/file?path=${encodeURIComponent(path)}`
+/** Another PC, on a good connection. */
+const elsewhere = {
+  save: (path: string, body: string) => realFetch(fileAt(path), { method: 'PUT', headers, body }),
+  remove: (path: string) => realFetch(fileAt(path), { method: 'DELETE', headers }),
+  rename: (from: string, to: string) =>
+    realFetch(`${server!.base}/api/rename`, { method: 'POST', headers, body: JSON.stringify({ from, to }) }),
+}
+
+/** Every note on the server's disk. */
+async function disk(): Promise<Record<string, string>> {
+  const files: Record<string, string> = {}
+  for (const name of (await readdir(vault)).sort()) {
+    if (name.endsWith('.md')) files[name] = await readFile(join(vault, name), 'utf8')
+  }
+  return files
+}
+
+const type = (path: string, text: string): void => S().setNoteContent(path, text)
+/** Everything typed has been saved, and nothing is on its way. */
+const settled = (): Promise<void> =>
+  vi.waitFor(
+    () => expect({ dirty: [...S().dirty], saving: [...S().saving] }).toEqual({ dirty: [], saving: [] }),
+    { timeout: 8000, interval: 20 },
+  )
+const saveOf = (name: string) => (method: string, address: string) =>
+  method === 'PUT' && address.endsWith(`path=${name}`)
+const aRename = (method: string, address: string): boolean => method === 'POST' && address.endsWith('/api/rename')
+
+describe('typing on right after a rename', () => {
+  it('waits for a rename whose answer is slow, rather than making a second note', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: aRename, before: 600 }]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await later(50)
+    type('B.md', 'base\ntyped\n')
+    await renaming
+    await settled()
+    expect(await disk()).toEqual({ 'B.md': 'base\ntyped\n' })
+  })
+
+  it('waits for a rename that is itself waiting for a save', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: saveOf('A.md'), after: 900 }]
+    type('A.md', 'base\none\n')
+    const saving = S().saveNote('A.md')
+    await later(50)
+    const renaming = S().renameNote('A.md', 'B.md')
+    type('B.md', 'base\none\ntwo\n')
+    await Promise.all([saving, renaming])
+    await settled()
+    expect(await disk()).toEqual({ 'B.md': 'base\none\ntwo\n' })
+  })
+
+  it('renames again in order', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: saveOf('A.md'), after: 600 }]
+    type('A.md', 'base\none\n')
+    const saving = S().saveNote('A.md')
+    await later(50)
+    await Promise.all([saving, S().renameNote('A.md', 'B.md'), later(50).then(() => S().renameNote('B.md', 'C.md'))])
+    await settled()
+    expect(await disk()).toEqual({ 'C.md': 'base\none\n' })
+  })
+
+  it('deletes the note under its new name for good', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: saveOf('A.md'), after: 600 }]
+    type('A.md', 'base\none\n')
+    const saving = S().saveNote('A.md')
+    await later(50)
+    const renaming = S().renameNote('A.md', 'B.md')
+    await later(50)
+    await S().deleteNote('B.md')
+    await Promise.all([saving, renaming])
+    await settled()
+    expect({ disk: await disk(), notes: [...S().notes.keys()] }).toEqual({ disk: {}, notes: [] })
+  })
+})

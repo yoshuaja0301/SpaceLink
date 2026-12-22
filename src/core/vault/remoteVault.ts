@@ -451,32 +451,35 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   const uploaded = new Map<NotePath, string>()
 
   /**
-   * Each note's save while it is on its way, until it is answered.
+   * The last change sent, or waiting to be sent, under each name: a save, a
+   * delete, or a rename, which counts under both of its names.
    *
-   * A delete is conditional on the hash this device last saw, and a save's
-   * hash is only known once its answer is back. A delete sent while this
-   * device's own save of the same note was still out carried the hash from
-   * before that save — which the server, already holding the save, refused —
-   * and the reader was told another device had changed a note nobody else had
-   * touched. So a delete waits for the save to be answered first.
-   *
-   * So does the next save of the same note, for the same reason: the store
-   * lets a second autosave go out while the first is still on its way (a slow
-   * link, a big note), and that second save carried the hash from before the
-   * first. The server, already holding the first, refused it, and this device
-   * made a conflict copy of its own text.
+   * Changes to one note go out one at a time, in the order they were made,
+   * because each is conditional on what the one before it left behind. A
+   * delete or a second save sent while a save was still on its way carried
+   * the hash from before that save, and was refused as another device's edit.
+   * A rename sent then left the save's hash filed under the old name. And a
+   * save, a delete or another rename of the *new* name, sent before the
+   * rename was answered, reached the server while the note still had its old
+   * one: it made a second note, or found nothing to delete, and the rename
+   * was then refused or brought the deleted note back.
    */
-  const writing = new Map<NotePath, Promise<void>>()
+  const inFlight = new Map<NotePath, Promise<void>>()
 
-  /**
-   * Each rename while it is on its way, by the name it is moving away from.
-   *
-   * A rename waits for the note's save in flight (see `rename`), and once
-   * that save is answered the store, finding the note gone from its old name,
-   * deletes the old file in case the save had put it back. That delete must
-   * come after the rename, or it takes away the note itself.
-   */
-  const moving = new Map<NotePath, Promise<void>>()
+  /** Run `operation` once every earlier change to any of `paths` is answered. */
+  function inOrder<T>(paths: readonly NotePath[], operation: () => Promise<T>): Promise<T> {
+    const earlier = paths.flatMap((path) => inFlight.get(path) ?? [])
+    const run = earlier.length > 0 ? Promise.all(earlier).then(operation) : operation()
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    for (const path of paths) inFlight.set(path, settled)
+    void settled.then(() => {
+      for (const path of paths) if (inFlight.get(path) === settled) inFlight.delete(path)
+    })
+    return run
+  }
 
   /**
    * The text of each note's last save that never got an answer: the request
@@ -1089,6 +1092,49 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (saved.hash) know(target, saved.hash)
   }
 
+  /** A delete, once every earlier change to the file is answered. */
+  async function removeFile(target: NotePath): Promise<void> {
+    // Renamed or deleted away, and not seen since: nothing of this device's
+    // is there to delete. A delete sent anyway would carry no condition and
+    // take whatever another device has made under the name since.
+    if (gone.has(target) && !hashes.has(target)) throw new Error(`File not found: ${target}`)
+    // Conditional on the version this device saw, as a save is: deleting a
+    // note another device has changed since destroyed that device's newer
+    // text, with no copy anywhere. Notes only — an attachment's known hash
+    // is the listing's size-and-mtime one, which the server would never
+    // match.
+    const known = isMarkdown(target) ? hashes.get(target) : undefined
+    const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
+      method: 'DELETE',
+      ...(known === undefined ? {} : { headers: { 'if-match': `"${known}"` } }),
+    })
+    // What every other adapter says for a file that is not there — and,
+    // since it is not, nothing about it is known any more.
+    if (response.status === 404) {
+      forget(target)
+      throw new Error(`File not found: ${target}`)
+    }
+    // Not learned from the refusal, for the reason a refused save is not:
+    // the store reads the note, which is how this device sees that version.
+    if (response.status === 409) throw new RemoteDeleteConflict(target)
+    if (!response.ok) throw new Error(`Could not delete "${target}" (${response.status}).`)
+    forget(target)
+  }
+
+  /** A rename, once every earlier change under either name is answered. */
+  async function moveFile(source: NotePath, target: NotePath): Promise<void> {
+    const response = await request('/api/rename', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ from: source, to: target }),
+    })
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string }
+      throw new Error(body.error ?? `Could not rename "${source}" (${response.status}).`)
+    }
+    carry(source, target)
+  }
+
   /* ---- the adapter --------------------------------------------------- */
 
   const adapter: VaultAdapter = {
@@ -1211,21 +1257,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     write(path: NotePath, content: string): Promise<void> {
       const target = canonicalPath(path)
-      // After this note's previous save is answered, so this one carries the
-      // hash that save left behind; see `writing`.
-      const before = writing.get(target)
-      const saving = before ? before.then(() => writeNote(target, content)) : writeNote(target, content)
-      // Kept until it is answered, so a delete of the same note, and its next
-      // save, wait for it.
-      const answered = saving.then(
-        () => undefined,
-        () => undefined,
-      )
-      writing.set(target, answered)
-      void answered.then(() => {
-        if (writing.get(target) === answered) writing.delete(target)
-      })
-      return saving
+      return inOrder([target], () => writeNote(target, content))
     },
 
     async writeBinary(path: NotePath, data: Blob): Promise<void> {
@@ -1255,66 +1287,14 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     async remove(path: NotePath): Promise<void> {
       const target = canonicalPath(path)
-      await writing.get(target)
-      await moving.get(target)
-      // Renamed or deleted away, and not seen since: nothing of this device's
-      // is there to delete. A delete sent anyway would carry no condition and
-      // take whatever another device has made under the name since.
-      if (gone.has(target) && !hashes.has(target)) throw new Error(`File not found: ${target}`)
-      // Conditional on the version this device saw, as a save is: deleting a
-      // note another device has changed since destroyed that device's newer
-      // text, with no copy anywhere. Notes only — an attachment's known hash
-      // is the listing's size-and-mtime one, which the server would never
-      // match.
-      const known = isMarkdown(target) ? hashes.get(target) : undefined
-      const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
-        method: 'DELETE',
-        ...(known === undefined ? {} : { headers: { 'if-match': `"${known}"` } }),
-      })
-      // What every other adapter says for a file that is not there — and,
-      // since it is not, nothing about it is known any more.
-      if (response.status === 404) {
-        forget(target)
-        throw new Error(`File not found: ${target}`)
-      }
-      // Not learned from the refusal, for the reason a refused save is not:
-      // the store reads the note, which is how this device sees that version.
-      if (response.status === 409) throw new RemoteDeleteConflict(target)
-      if (!response.ok) throw new Error(`Could not delete "${target}" (${response.status}).`)
-      forget(target)
+      return inOrder([target], () => removeFile(target))
     },
 
     async rename(from: NotePath, to: NotePath): Promise<void> {
       const source = canonicalPath(from)
       const target = canonicalPath(to)
       if (source === target) return // `./Home.md` is Home.md; nothing to do, as in every other adapter
-      const renaming = (async () => {
-        // After the note's own save in flight is answered, as a delete waits:
-        // moved first, the save's answer filed its hash under the old name,
-        // and the new name kept the hash from before the save — the next save
-        // of the new name was refused as another device's edit, and a note
-        // created later under the old name was refused as well.
-        await writing.get(source)
-        const response = await request('/api/rename', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ from: source, to: target }),
-        })
-        if (!response.ok) {
-          const body = (await response.json().catch(() => ({}))) as { error?: string }
-          throw new Error(body.error ?? `Could not rename "${source}" (${response.status}).`)
-        }
-        carry(source, target)
-      })()
-      const settled = renaming.then(
-        () => undefined,
-        () => undefined,
-      )
-      moving.set(source, settled)
-      void settled.then(() => {
-        if (moving.get(source) === settled) moving.delete(source)
-      })
-      return renaming
+      return inOrder([source, target], () => moveFile(source, target))
     },
 
     async exists(path: NotePath): Promise<boolean> {
