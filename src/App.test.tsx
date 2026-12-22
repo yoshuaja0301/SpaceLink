@@ -7,7 +7,7 @@
  * tests. This file is here for the boot path, which nothing else reaches.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 
 vi.mock('./core/vault/remoteVault', async () => {
   const actual = await vi.importActual<typeof import('./core/vault/remoteVault')>('./core/vault/remoteVault')
@@ -17,7 +17,7 @@ vi.mock('./core/vault/remoteVault', async () => {
 import { createMemoryVault } from './core/vault/memoryVault'
 import { App } from './App'
 import { LAST_VAULT_KEY, useAppStore } from './state/store'
-import { REMOTE_KEY } from './core/vault/remoteConnection'
+import { HANDOFF_KEY, REMOTE_KEY } from './core/vault/remoteConnection'
 import { createRemoteVault, RemoteRefused } from './core/vault/remoteVault'
 
 /** The state a device is in after it has been paired with a server. */
@@ -194,5 +194,47 @@ describe('a connection handed over by the desktop app on this PC', () => {
     expect(vi.mocked(createRemoteVault).mock.calls.map(([connection]) => connection)).toEqual([
       { url: thisPc(), token: 'this-pc-token' },
     ])
+  })
+})
+
+describe('a window the desktop app opened to use another PC\'s notes', () => {
+  /** What the desktop app opens for "This PC uses another PC's notes". */
+  function openedAsClient(): void {
+    window.history.replaceState(null, '', '/#client')
+  }
+
+  const connectedTo = (): string[] => vi.mocked(createRemoteVault).mock.calls.map(([connection]) => connection.url)
+
+  it('does not show this PC\'s own notes, and asks for the other PC', async () => {
+    // The same window was showing this PC's own vault until the reader
+    // switched: the handoff is in the session, and a version before the
+    // handoff had its own place saved it as the pairing too.
+    const ownServer = { url: window.location.origin, token: 'this-pc-token' }
+    sessionStorage.setItem(HANDOFF_KEY, JSON.stringify(ownServer))
+    localStorage.setItem(LAST_VAULT_KEY, JSON.stringify({ kind: 'remote' }))
+    localStorage.setItem(REMOTE_KEY, JSON.stringify({ ...ownServer, name: 'Notes' }))
+    openedAsClient()
+
+    await boot()
+
+    expect(connectedTo(), 'this PC\'s own server was opened').toEqual([])
+    expect(screen.getByLabelText('Server address')).toBeTruthy()
+    expect(window.location.hash).toBe('')
+    expect(sessionStorage.getItem(HANDOFF_KEY)).toBeNull()
+    expect(localStorage.getItem(REMOTE_KEY), 'the form was pre-filled with this PC\'s own token').toBeNull()
+  })
+
+  it('reconnects to the other PC it was paired with', async () => {
+    pairedWithAServer()
+    openedAsClient()
+    vi.mocked(createRemoteVault).mockResolvedValue({
+      ...createMemoryVault({ 'Home.md': '# Home\n' }, { name: 'Notebook' }),
+      kind: 'remote',
+    })
+
+    await boot()
+
+    expect(connectedTo()).toEqual(['http://mac.local:4899'])
+    expect(useAppStore.getState().vaultName).toBe('Notebook')
   })
 })

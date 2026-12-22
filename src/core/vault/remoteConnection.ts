@@ -196,3 +196,32 @@ export function takeHandoffConnection(location: Location, history: History): Rem
   if (!isLoopbackOrigin(location.origin)) return null
   return { url: location.origin, token }
 }
+
+/**
+ * Whether the local host opened this page to use another PC's notes: `#client`.
+ *
+ * The desktop app does that when the reader chose "This PC uses another PC's
+ * notes". The page is still served by this PC's own server, so without the
+ * marker it would carry on with whatever it had — this PC's own vault, after a
+ * reload of a window that was showing it. The marker names no server and no
+ * token, so a link that carries it can only make the page ask for one.
+ *
+ * Consumed either way; honoured only on a loopback origin, like the token.
+ */
+export function takeClientMarker(location: Location, history: History): boolean {
+  const hash = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash
+  if (!hash) return false
+  let client: boolean
+  try {
+    client = new URLSearchParams(hash).has('client')
+  } catch {
+    return false
+  }
+  if (!client) return false
+  try {
+    history.replaceState(null, '', `${location.pathname}${location.search}`)
+  } catch {
+    /* the marker stays in the address; it holds nothing secret */
+  }
+  return isLoopbackOrigin(location.origin)
+}

@@ -107,7 +107,7 @@ function VaultCard({ choice, icon, title, description, disabled, busy, onPick }:
   )
 }
 
-export function VaultPicker({ onReady }: { onReady?: () => void }): JSX.Element {
+export function VaultPicker({ onReady, connect = false }: { onReady?: () => void; connect?: boolean }): JSX.Element {
   const openVault = useAppStore((s) => s.openVault)
   const pushToast = useAppStore((s) => s.pushToast)
 
@@ -116,8 +116,8 @@ export function VaultPicker({ onReady }: { onReady?: () => void }): JSX.Element 
   const [error, setError] = useState<{ choice: Choice; message: string } | null>(null)
   /** `null` until the IndexedDB probe below has answered. */
   const [stored, setStored] = useState<{ present: boolean; count: number } | null>(null)
-  /** The connect-to-a-server form, opened by its card. */
-  const [connecting, setConnecting] = useState(false)
+  /** The connect-to-a-server form, opened by its card (or from the start, with `connect`). */
+  const [connecting, setConnecting] = useState(connect)
   // Re-read after a disconnect, so the card and the form stop offering a
   // pairing this device no longer has.
   const [pairings, setPairings] = useState(0)

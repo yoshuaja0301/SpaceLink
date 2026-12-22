@@ -14,10 +14,13 @@ import { createBrowserVault } from './core/vault/browserVault'
 import { createDemoVault } from './core/vault/demoVault'
 import { createDirectoryVault, restoreVaultHandle } from './core/vault/directoryVault'
 import {
+  forgetHandoffConnection,
+  forgetRemoteConnection,
   loadHandoffConnection,
   loadRemoteConnection,
   reconnectFailure,
   saveHandoffConnection,
+  takeClientMarker,
   takeHandoffConnection,
 } from './core/vault/remoteConnection'
 import { createRemoteVault } from './core/vault/remoteVault'
@@ -50,6 +53,8 @@ export function App(): React.JSX.Element {
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
+  /** Open the picker on "Connect to a server": this PC uses another PC's notes. */
+  const [connectFirst, setConnectFirst] = useState(false)
   const [booting, setBooting] = useState(true)
 
   useTheme()
@@ -65,6 +70,33 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     let cancelled = false
     void (async () => {
+      // Opened by the desktop app on this PC to use another PC's notes. Never
+      // this PC's own vault, whatever this window showed before: the other
+      // PC this device was paired with, or the form to connect to one.
+      if (takeClientMarker(window.location, window.history)) {
+        forgetHandoffConnection()
+        // This PC's own server, which versions before the handoff had its own
+        // place saved as the pairing.
+        if (loadRemoteConnection()?.url === window.location.origin) forgetRemoteConnection()
+        const connection = loadRemoteConnection()
+        let lostServer = ''
+        if (connection) {
+          try {
+            const vault = await createRemoteVault(connection)
+            if (cancelled) return
+            await openVault(vault)
+            return
+          } catch (error) {
+            lostServer = reconnectFailure(error)
+          }
+        }
+        if (cancelled) return
+        setConnectFirst(true)
+        setPickerOpen(true)
+        if (lostServer) useAppStore.getState().pushToast(lostServer, 'error')
+        return
+      }
+
       // Launched by something local that already knows the server and the
       // token — the macOS app does exactly this. It wins over whatever was
       // remembered: the host just told us where the vault is. A reload finds
@@ -263,7 +295,7 @@ export function App(): React.JSX.Element {
 
       {(pickerOpen || (!adapter && !loading)) && (
         <div className="vault-picker-layer">
-          <VaultPicker onReady={closePicker} />
+          <VaultPicker onReady={closePicker} connect={connectFirst} />
         </div>
       )}
     </div>

@@ -47,8 +47,9 @@ pub enum Role {
     /// "This PC keeps the notes": the window opens this PC's own vault, and it
     /// can share it with other PCs.
     Host,
-    /// "This PC uses another PC's notes": the window opens without a token, and
-    /// the web app reconnects to the server it remembers.
+    /// "This PC uses another PC's notes": the window opens without a token,
+    /// marked `#client`, and the web app reconnects to the other PC it
+    /// remembers or asks for one.
     Client,
 }
 

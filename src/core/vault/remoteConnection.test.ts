@@ -20,6 +20,7 @@ import {
   reconnectFailure,
   saveHandoffConnection,
   saveRemoteConnection,
+  takeClientMarker,
   takeHandoffConnection,
 } from './remoteConnection'
 import { RemoteRefused } from './remoteVault'
@@ -208,6 +209,28 @@ describe('a handed-over connection', () => {
     for (const bad of ['{"url":"http://127.0.0.1:4898"}', '{"url":"http://127.0.0.1:4898","token":""}', 'not json']) {
       sessionStorage.setItem(HANDOFF_KEY, bad)
       expect(loadHandoffConnection('http://127.0.0.1:4898'), bad).toBeNull()
+    }
+  })
+})
+
+describe('takeClientMarker', () => {
+  it('reads the desktop app\'s marker and takes it out of the address', () => {
+    const page = pageAt('http://127.0.0.1:4898/#client')
+    expect(takeClientMarker(page.location, page.history)).toBe(true)
+    expect(page.url()).toBe('http://127.0.0.1:4898/')
+  })
+
+  it('is ignored anywhere but this machine, and still taken out', () => {
+    const page = pageAt('https://notes.example.com/#client')
+    expect(takeClientMarker(page.location, page.history)).toBe(false)
+    expect(page.url()).toBe('https://notes.example.com/')
+  })
+
+  it('leaves any other fragment alone', () => {
+    for (const href of ['http://127.0.0.1:4898/', 'http://127.0.0.1:4898/#clients', 'http://127.0.0.1:4898/#token=a']) {
+      const page = pageAt(href)
+      expect(takeClientMarker(page.location, page.history), href).toBe(false)
+      expect(page.url()).toBe(href)
     }
   })
 })

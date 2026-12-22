@@ -29,14 +29,16 @@ pub fn handoff_url(port: u16, token: &str) -> String {
 }
 
 /// The address the main window opens for `role`: with the token when this PC
-/// keeps the notes; without it when it uses another PC's, so the web app
-/// restores the connection it remembers. Nothing else can be handed over
-/// here: a link that could point the app at another server would let anyone
-/// who sends the reader a link pair their app with a stranger's server.
+/// keeps the notes; with `#client` and no token when it uses another PC's, so
+/// the web app reconnects to the other PC it remembers, or asks for one, and
+/// never shows this PC's own vault (src/core/vault/remoteConnection.ts,
+/// `takeClientMarker`). Nothing else can be handed over here: a link that
+/// could point the app at another server would let anyone who sends the
+/// reader a link pair their app with a stranger's server.
 pub fn main_url(role: Role, port: u16, token: &str) -> String {
     match role {
         Role::Host => handoff_url(port, token),
-        Role::Client => format!("{}/", origin(port)),
+        Role::Client => format!("{}/#client", origin(port)),
     }
 }
 
@@ -151,7 +153,7 @@ mod tests {
     #[test]
     fn the_role_decides_whether_the_token_is_handed_over() {
         assert_eq!(main_url(Role::Host, 4898, "tok"), "http://127.0.0.1:4898/#token=tok");
-        assert_eq!(main_url(Role::Client, 4898, "tok"), "http://127.0.0.1:4898/");
+        assert_eq!(main_url(Role::Client, 4898, "tok"), "http://127.0.0.1:4898/#client");
     }
 
     #[test]
