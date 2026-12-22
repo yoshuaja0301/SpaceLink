@@ -1530,6 +1530,38 @@ describe('several devices saving against the same note', () => {
     expect(texts).toEqual(['# Home\n\nfirst\nand more\n'])
   })
 
+  it('keeps the hash of the newer read when two reads of one note come back out of order', async () => {
+    const remote = await connect()
+    await remote.list()
+    const realFetch = globalThis.fetch
+    let reads = 0
+    let releaseFirst: () => void = () => {}
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if ((init?.method ?? 'GET') === 'GET' && String(input).includes('/api/file?') && ++reads === 1) await firstHeld
+      return response
+    }
+    try {
+      expect((await saveElsewhere('Home.md', '# Home\n\nv1\n')).status).toBe(200)
+      const first = remote.read('Home.md')
+      while (reads < 1) await new Promise((resolve) => setTimeout(resolve, 5))
+      expect((await saveElsewhere('Home.md', '# Home\n\nv1\nv2\n')).status).toBe(200)
+      expect(await remote.read('Home.md')).toBe('# Home\n\nv1\nv2\n')
+      releaseFirst()
+      expect(await first).toBe('# Home\n\nv1\n')
+    } finally {
+      releaseFirst()
+      globalThis.fetch = realFetch
+    }
+    // Saved on the version this device read last.
+    await remote.write('Home.md', '# Home\n\nv1\nv2\nmine\n')
+    expect(await onDisk('Home.md')).toBe('# Home\n\nv1\nv2\nmine\n')
+    expect(await conflictCopies()).toEqual([])
+  })
+
   it('does not conflict with its own earlier save of the same note that is still on its way back', async () => {
     // A slow link: the autosave goes out, the reader types on, and the next
     // autosave fires before the first one's answer is back. Both carried the

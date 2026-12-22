@@ -308,6 +308,16 @@ const saveTimers = new Map<NotePath, ReturnType<typeof setTimeout>>()
 const saveSequence = new Map<NotePath, number>()
 const saveLanded = new Map<NotePath, number>()
 
+/**
+ * The same for the reads of another device's change: which read of a note
+ * was sent, and which has landed, so one that comes back after a newer one
+ * is dropped. Each upsert starts a read, and while another device types they
+ * overlap; over a connection whose paths differ in speed the older one could
+ * land last, and this device went on showing the older text for good.
+ */
+const readSequence = new Map<NotePath, number>()
+const readLanded = new Map<NotePath, number>()
+
 /** Unsubscribes the current vault's change feed; replaced when another vault opens. */
 let detachVaultWatch: (() => void) | null = null
 
@@ -1089,6 +1099,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     // What the note was before the read, to tell afterwards whether anything
     // here changed it while the read was on its way.
     const before = get().notes.get(path)
+    const sequence = (readSequence.get(path) ?? 0) + 1
+    readSequence.set(path, sequence)
     let content: string
     try {
       content = await adapter.read(path)
@@ -1106,6 +1118,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     // A copy this device made and has taken back again; see saveNote.
     if (discardedCopies.delete(path)) return
     if (get().adapter !== adapter) return
+    // A newer read of the note has already landed: this one is older news.
+    if ((readLanded.get(path) ?? 0) > sequence) return
+    readLanded.set(path, sequence)
     const current = get().notes.get(path)
     // Deleted or renamed away here while it was read: not to be brought back.
     if (before && !current) return

@@ -406,6 +406,10 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   copy instead of an overwrite of the other device's version. Nor does a `409`:
   the hash it carries is of a version this device has not seen, so every save
   stays refused (each its own copy) until the store reads the note.
+- A `read` teaches its hash only when nothing newer has been learned about the
+  path since it was sent (a later read that landed first, this device's own
+  save, a delete or a rename), so reads that come back out of order never leave
+  the older hash behind.
 - `read` of a file that is not there rejects with `File not found: <path>`, as
   every adapter does; the store takes that, for an announced note, as the note
   having been deleted since.

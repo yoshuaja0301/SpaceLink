@@ -2273,6 +2273,45 @@ describe('two devices on a real sync server', () => {
     })
   })
 
+  it('two reads of one note that come back out of order leave the newer version shown, and the next edit is saved on it', async () => {
+    await openAsThisDevice()
+    const other = await createRemoteVault({ url: origin, token: TOKEN })
+    await other.list()
+    const realFetch = globalThis.fetch
+    let reads = 0
+    let releaseFirst: () => void = () => {}
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    globalThis.fetch = async (input, init) => {
+      const response = await realFetch(input, init)
+      if ((init?.method ?? 'GET') === 'GET' && String(input).includes('/api/file?') && ++reads === 1) await firstHeld
+      return response
+    }
+    try {
+      await other.write('Home.md', 'line one\nv1\n')
+      const first = useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'Home.md' })
+      await vi.waitFor(() => expect(reads).toBe(1))
+      await other.write('Home.md', 'line one\nv1\nv2\n')
+      await useAppStore.getState().applyVaultChange({ type: 'upsert', path: 'Home.md' })
+      expect(useAppStore.getState().notes.get('Home.md')?.content).toBe('line one\nv1\nv2\n')
+      // The first read's answer comes back last, on a slower connection.
+      releaseFirst()
+      await first
+    } finally {
+      releaseFirst()
+      globalThis.fetch = realFetch
+    }
+    expect(useAppStore.getState().notes.get('Home.md')?.content).toBe('line one\nv1\nv2\n')
+
+    useAppStore.getState().setNoteContent('Home.md', 'line one\nv1\nv2\ntyped here\n')
+    await useAppStore.getState().saveAll()
+    expect({ disk: await onDisk(), toasts: useAppStore.getState().toasts.map((toast) => toast.message) }).toEqual({
+      disk: { 'Home.md': 'line one\nv1\nv2\ntyped here\n' },
+      toasts: [],
+    })
+  })
+
   it('a note created while the server is out of reach does not later replace the same note made on another device', async () => {
     await openAsThisDevice()
     const other = await createRemoteVault({ url: origin, token: TOKEN })

@@ -477,10 +477,29 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    */
   const unanswered = new Map<NotePath, string>()
 
+  /**
+   * When what is known about each path last changed, on `clock`: a save
+   * answered, a delete, a rename, a read. A read only teaches its hash when
+   * nothing newer has been learned about the path since it was sent.
+   *
+   * Two reads of one note — one per upsert, while another device is typing —
+   * can come back out of order over a connection whose paths differ in
+   * speed (Wi-Fi beside Tailscale, a relayed path). The older read, landing
+   * last, left this device holding the older hash, and its next save was
+   * refused as an edit from another device. A read that lands after the
+   * note's own save, or after it was renamed or deleted away, is older than
+   * those too, and is not learned either.
+   */
+  let clock = 0
+  const learned = new Map<NotePath, number>()
+  /** When the vault was last listed: what everything known before then dates from. */
+  let listedAt = 0
+
   /** What this device has now seen of `path`: its hash, and that it exists. */
-  function know(path: NotePath, hash: string): void {
+  function know(path: NotePath, hash: string, at = ++clock): void {
     hashes.set(path, hash)
     gone.delete(path)
+    learned.set(path, at)
   }
 
   const headers = (extra: Record<string, string> = {}): Record<string, string> => ({
@@ -517,6 +536,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     uploaded.delete(path)
     unanswered.delete(path)
     gone.add(path)
+    learned.set(path, ++clock)
   }
 
   /** A file moved: what is known about it moves with it. */
@@ -528,6 +548,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     }
     gone.add(from)
     if (hashes.has(to)) gone.delete(to)
+    learned.set(from, ++clock)
+    learned.set(to, ++clock)
   }
 
   /**
@@ -1026,6 +1048,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       listed.clear()
       uploaded.clear()
       gone.clear()
+      learned.clear()
+      listedAt = ++clock
       baseline = true
       return body.files
         .map((file) => {
@@ -1107,6 +1131,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     async read(path: NotePath): Promise<string> {
       const target = canonicalPath(path)
+      const sent = ++clock
       const response = await request(`/api/file?path=${encodeURIComponent(target)}`)
       // What every other adapter says for a file that is not there, which is
       // how the store tells a note deleted since it was announced from a read
@@ -1115,7 +1140,9 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (!response.ok) throw new Error(`Could not read "${target}" (${response.status}).`)
       const text = await response.text()
       const etag = response.headers.get('etag')
-      if (etag) know(target, etag.replace(/^"|"$/g, ''))
+      // Dated from when it was sent, so a read sent later and landing first
+      // still counts as the newer one; see `learned`.
+      if (etag && (learned.get(target) ?? listedAt) < sent) know(target, etag.replace(/^"|"$/g, ''), sent)
       return text
     },
 
