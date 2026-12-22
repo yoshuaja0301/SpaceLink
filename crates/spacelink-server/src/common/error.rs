@@ -109,10 +109,10 @@ impl std::error::Error for AccountsError {}
 /// bound. The command line prints the message and exits 1 (cli.md §10.3).
 ///
 /// `kind` keeps the system error's kind when there was one, so a caller can
-/// tell "that port is taken" (`AddrInUse`) from every other failure: the
-/// desktop app falls back to a port the system picks only then, because the
-/// web app's origin, and with it the reader's saved settings, includes the
-/// port. The command line ignores it.
+/// tell "that port is taken or refused" (`AddrInUse`, `PermissionDenied`) from
+/// every other failure: the desktop app moves to another port only then,
+/// because the web app's origin, and with it the reader's saved settings,
+/// includes the port. The command line ignores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartError {
     pub message: String,

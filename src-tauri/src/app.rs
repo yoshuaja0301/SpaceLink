@@ -192,10 +192,7 @@ async fn start_host(app: &AppHandle) {
     let mut host = match Host::start(options).await {
         Ok(host) => host,
         Err(error) => {
-            *state.server_error.lock().unwrap() = Some(format!(
-                "SpaceLink could not open your notes folder: {}. Choose another folder, or check that this one can be written.",
-                error.message
-            ));
+            *state.server_error.lock().unwrap() = Some(start_failure(&error));
             return;
         }
     };
@@ -205,6 +202,24 @@ async fn start_host(app: &AppHandle) {
         let _ = apply_share(&state, &mut host, config.share.port).await;
     }
     *slot = Some(host);
+}
+
+/// What the settings window says when the server could not start: a port
+/// that could not be opened (the error has a system error kind) is not a
+/// problem with the notes folder.
+fn start_failure(error: &StartError) -> String {
+    if error.kind.is_some() {
+        format!(
+            "SpaceLink could not start its server on this PC: {}. Another program may be using the port; \
+             restart your PC, then open SpaceLink again.",
+            error.message
+        )
+    } else {
+        format!(
+            "SpaceLink could not open your notes folder: {}. Choose another folder, or check that this one can be written.",
+            error.message
+        )
+    }
 }
 
 /// Makes `port` the loopback port: the one the main window's address and its
@@ -886,5 +901,18 @@ mod tests {
         assert_eq!(host.as_ref().unwrap().share_addr().map(|addr| addr.port()), Some(free));
         drop(host);
         state.host.lock().await.as_mut().unwrap().shutdown().await;
+    }
+
+    #[test]
+    fn a_port_that_cannot_be_opened_is_not_blamed_on_the_folder() {
+        let listen = StartError::io(
+            "could not listen on 127.0.0.1:4898 (permission denied)",
+            &std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+        let said = start_failure(&listen);
+        assert!(said.contains("could not listen on 127.0.0.1:4898"), "{said}");
+        assert!(!said.contains("folder"), "{said}");
+        let folder = start_failure(&StartError::new("could not make the vault folder /x (not a directory)"));
+        assert!(folder.starts_with("SpaceLink could not open your notes folder"), "{folder}");
     }
 }

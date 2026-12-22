@@ -3,8 +3,9 @@
 //! with other PCs. Plain tokio, so it is tested without Tauri (tests/host.rs).
 //!
 //! - The loopback server listens on `127.0.0.1:<port>`, the saved port. Only
-//!   when that port is taken does it fall back to one the system picks; the
-//!   caller then saves the new one (the web app's origin includes the port).
+//!   when that port is taken or refused does it fall back, to the first free
+//!   one of [`FALLBACK_PORTS`], else to one the system picks; the caller then
+//!   saves the new one (the web app's origin includes the port).
 //! - Sharing adds a listener on `0.0.0.0:<share port>` over the same server
 //!   state (the same vault, change streams and sign-in limits), with its own
 //!   stop token, so it can be turned off while the loopback server keeps
@@ -84,8 +85,8 @@ pub struct Host {
 }
 
 impl Host {
-    /// Starts the loopback server. Falls back to a port the system picks only
-    /// when `options.port` is taken; read the port actually used from
+    /// Starts the loopback server. Falls back to another port only when
+    /// `options.port` is taken or refused; read the port actually used from
     /// [`Host::port`].
     pub async fn start(options: HostOptions) -> Result<Host, StartError> {
         let server = start_server(&options).await?;
@@ -208,10 +209,41 @@ async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError
         tls: None,
         watch_mode: WatchMode::platform_default(),
     };
-    match spacelink_server::start(config(options.port)).await {
-        Err(error) if error.is_addr_in_use() && options.port != 0 => spacelink_server::start(config(0)).await,
+    let error = match spacelink_server::start(config(options.port)).await {
+        Err(error) if options.port != 0 && may_fall_back(&error) => error,
+        result => return result,
+    };
+    // A port of our own choosing first, outside the ephemeral ranges: a port
+    // the system picks is an ephemeral one, which Windows may reserve (for
+    // Hyper-V or WinNAT) at a later boot, and then the saved port fails again.
+    for port in FALLBACK_PORTS {
+        if port == options.port || std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+            continue;
+        }
+        match spacelink_server::start(config(port)).await {
+            Err(error) if may_fall_back(&error) => continue,
+            result => return result,
+        }
+    }
+    match spacelink_server::start(config(0)).await {
+        Err(_) => Err(error),
         result => result,
     }
+}
+
+/// The loopback ports tried, in order, when the saved one cannot be used:
+/// below every system's ephemeral range, and clear of the usual share port
+/// (4899).
+pub const FALLBACK_PORTS: std::ops::RangeInclusive<u16> = 4900..=4999;
+
+/// Whether a start that failed this way may be tried on another port: the
+/// port is taken (`AddrInUse`), refused (`PermissionDenied`, which is what
+/// Windows says for a port inside a reserved range, and unix for a port below
+/// 1024), or not available. A folder that cannot be made fails the same on
+/// every port.
+pub fn may_fall_back(error: &StartError) -> bool {
+    use std::io::ErrorKind::{AddrInUse, AddrNotAvailable, PermissionDenied};
+    matches!(error.kind, Some(AddrInUse | PermissionDenied | AddrNotAvailable))
 }
 
 #[cfg(test)]
@@ -228,14 +260,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_taken_port_falls_back_to_one_the_system_picks() {
+    async fn a_taken_port_falls_back_to_a_fixed_one_outside_the_ephemeral_ranges() {
         let folder = tempfile::tempdir().unwrap();
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = taken.local_addr().unwrap().port();
         let mut host = Host::start(options(folder.path(), port)).await.unwrap();
         assert_ne!(host.port(), port);
-        assert_ne!(host.port(), 0);
+        assert!(FALLBACK_PORTS.contains(&host.port()), "{}", host.port());
         host.shutdown().await;
+    }
+
+    #[test]
+    fn a_refused_or_unavailable_port_falls_back_like_a_taken_one() {
+        use std::io::ErrorKind;
+        let failed = |kind| StartError { message: "could not listen on 127.0.0.1:4898".into(), kind: Some(kind) };
+        // WSAEACCES, a port in a range Windows reserved, reads as PermissionDenied.
+        for kind in [ErrorKind::AddrInUse, ErrorKind::PermissionDenied, ErrorKind::AddrNotAvailable] {
+            assert!(may_fall_back(&failed(kind)), "{kind:?}");
+        }
+        assert!(!may_fall_back(&failed(ErrorKind::Other)));
+        assert!(!may_fall_back(&StartError::new("could not make the vault folder /x")));
     }
 
     #[tokio::test]
