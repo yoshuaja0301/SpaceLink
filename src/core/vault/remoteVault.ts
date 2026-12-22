@@ -486,6 +486,15 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   const uploaded = new Map<NotePath, string>()
 
   /**
+   * Attachments heard of on the change feed since the last listing. They are
+   * in the store's own list of files by then, so a write under one of these
+   * names means to replace the file: importing an export into the vault it
+   * came from was refused for each of them, "already exists". Kept apart from
+   * `listed`, which has to hold a listing's hash.
+   */
+  const announced = new Set<NotePath>()
+
+  /**
    * The last change sent, or waiting to be sent, under each name: a save, a
    * delete, or a rename, which counts under both of its names.
    *
@@ -634,6 +643,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     written.delete(path)
     listed.delete(path)
     uploaded.delete(path)
+    announced.delete(path)
     unanswered.delete(path)
     gone.add(path)
     learned.set(path, ++clock)
@@ -651,6 +661,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     move(listed)
     move(uploaded)
     move(unanswered)
+    if (announced.delete(from)) announced.add(to)
     gone.add(from)
     if (hashes.has(to)) gone.delete(to)
     learned.set(from, ++clock)
@@ -1039,6 +1050,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // conflict copy. Learning it here let that save pass the check and write
       // over the other device's version without a word.
       if (change.type === 'remove' && path) forget(path)
+      if (change.type === 'upsert' && path && !isMarkdown(path)) announced.add(path)
       // A rename done elsewhere: the bytes, and so the hash, travel with the
       // file. Left filed under the old name, the next save of the new one
       // would carry no If-Match and write over whatever that device did next.
@@ -1362,6 +1374,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       written.clear()
       listed.clear()
       uploaded.clear()
+      announced.clear()
       gone.clear()
       learned.clear()
       listedAt = ++clock
@@ -1501,7 +1514,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // a note is: the name was picked against what this device knew, and a
       // file another device added there since — a pasted image of the same
       // second, a camera's IMG_0001.jpg — is not this device's to replace.
-      const known = hashes.has(target) || listed.has(target) || uploaded.has(target)
+      const known = hashes.has(target) || listed.has(target) || uploaded.has(target) || announced.has(target)
       const createOnly = !known && (baseline || gone.has(target))
       const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
         method: 'PUT',

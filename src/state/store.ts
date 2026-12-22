@@ -1578,11 +1578,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Unique against notes as well as attachments: a bare `![[chart.png]]` is
     // resolved by name across the whole vault, so a second file with that name
     // anywhere would make which one you get a matter of sort order.
-    const taken = [...state.notes.keys(), ...state.attachments.map((entry) => entry.path)]
     // A name can look free here and be taken on another device this one has
     // not heard from yet; the sync backend then refuses to write over that
     // file, and the next free name is tried.
+    const refused: NotePath[] = []
     for (let attempt = 0; attempt < ATTACH_ATTEMPTS; attempt += 1) {
+      // Looked up again each time: a file heard of since the last attempt is
+      // one the backend would now let this device replace.
+      const taken = [...get().notes.keys(), ...get().attachments.map((entry) => entry.path), ...refused]
       const path = uniqueAttachmentPath(
         // `??`, not `||`: an empty folder is a real choice — the vault root —
         // and the settings field says as much in its placeholder. Only a
@@ -1595,7 +1598,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         await state.adapter.writeBinary(path, file)
       } catch (error) {
         if (error instanceof Error && error.name === 'RemoteFileExists') {
-          taken.push(path)
+          refused.push(path)
           // It is a file in the vault, so the listing shows it.
           void get().applyVaultChange({ type: 'upsert', path })
           continue

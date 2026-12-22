@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Blob as NodeBlob } from 'node:buffer'
 
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { startServer } from '../../server/testing/serverUnderTest.mjs'
@@ -603,4 +604,44 @@ describe('coming back to a note gone and another there with the same text', () =
     await settled()
     expect(await disk()).toEqual({ 'Groceries.md': 'milk\nbread\n' })
   }, 15_000)
+})
+
+describe('attachments another PC added while this one is connected', () => {
+  const picture = (bytes: string): Blob => new NodeBlob([bytes], { type: 'image/png' }) as unknown as Blob
+  const onDisk = (name: string): Promise<string> => readFile(join(vault, name), 'utf8')
+
+  it('are replaced by an import that brings them', async () => {
+    await open({ 'A.md': 'base\n' })
+    await elsewhere.save('pic.png', 'from the other PC')
+    await vi.waitFor(() => expect(S().attachments.map((file) => file.path)).toEqual(['pic.png']))
+    await elsewhere.rename('pic.png', 'moved.png')
+    await vi.waitFor(() => expect(S().attachments.map((file) => file.path)).toEqual(['moved.png']))
+    expect(await S().restoreAttachments([['moved.png', picture('from the export')]])).toBe(1)
+    expect(await onDisk('moved.png')).toBe('from the export')
+  })
+
+  it('are never replaced by one pasted here, even one heard of while a name is being found', async () => {
+    await open({ 'A.md': 'base\n' })
+    useAppStore.setState((s) => ({ settings: { ...s.settings, attachmentFolder: '' } }))
+    const [feed] = streams
+    const hear = feed!.onmessage!
+    feed!.onmessage = null // nothing is heard of here
+    await elsewhere.save('shot.png', 'first')
+    await elsewhere.save('shot 1.png', 'second')
+    const through = globalThis.fetch
+    let held = 0
+    globalThis.fetch = async (input, init) => {
+      const response = await through(input, init)
+      // Between the first refusal and the next try, the feed catches up.
+      if (init?.method === 'PUT' && held++ === 0) {
+        for (const path of ['shot.png', 'shot 1.png']) hear({ data: JSON.stringify({ type: 'upsert', path, origin: 'pc' }) })
+      }
+      return response
+    }
+    const pasted = Object.assign(picture('pasted here'), { name: 'shot.png' }) as unknown as File
+    const attached = await S().attachFile(pasted)
+    expect(await onDisk('shot.png')).toBe('first')
+    expect(await onDisk('shot 1.png')).toBe('second')
+    expect(await onDisk(attached!.path)).toBe('pasted here')
+  })
 })
