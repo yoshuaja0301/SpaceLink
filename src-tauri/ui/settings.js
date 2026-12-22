@@ -95,7 +95,9 @@ function render(next) {
   $('start-at-login').checked = state.startAtLogin
   $('tray-help').textContent =
     role === 'host' && state.tray
-      ? 'While sharing is on, closing the SpaceLink window keeps it running in the tray, so your other PCs stay connected. Quit from the tray menu.'
+      ? 'While sharing is on, closing the SpaceLink window keeps it running in the tray, so your other PCs stay connected. ' +
+        `Quit from the tray menu, or with ${state.mac ? 'Cmd' : 'Ctrl'}+Q in the window. ` +
+        'If your desktop shows no SpaceLink icon (some hide tray icons), open SpaceLink again to bring the window back.'
       : 'Closing the SpaceLink window quits SpaceLink.'
 
   show('finish', first)
