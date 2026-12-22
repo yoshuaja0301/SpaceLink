@@ -413,9 +413,10 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   text was not shown, a rename), nor on the name the note has by then. A `base`
   no hash is known for is sent as `If-Match: "unknown"`, which matches nothing;
   `null` is create-only for `write`, and `"unknown"` for `remove`. When this
-  adapter's own saves have replaced `base` since, the hash of the last of them
-  is sent. Without `base` (an adapter used on its own) what the adapter last saw
-  of the path decides.
+  adapter's own saves have replaced `base` since (one that brought back a note
+  gone from the vault included), the hash of the last of them is sent. Without
+  `base` (an adapter used on its own) what the adapter last saw of the path
+  decides.
 - What the adapter last saw comes from something this device **has seen**: a
   listing, the bundle, a read, or its own write. An `upsert` on the change stream
   does not teach a hash, nor does a `409`.
@@ -460,7 +461,9 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   `<tag>` being four characters of this adapter's `clientId`, and is written
   create-only (`If-Match: *`); a name that is taken moves on to
   `… <tag> 2)`, `… <tag> 3)` and so on. An existing file is never overwritten by
-  a copy. `RemoteConflict` is raised only once the copy is written.
+  a copy. `RemoteConflict` is raised only once the copy is written. A copy that
+  was written is announced as an `upsert` even when newer text could not be put
+  in it, and counts as not seen until the store has read it.
 - A path the adapter knows is **gone** — deleted or renamed away, here or on the
   stream — is saved create-only until it is seen again, so a note made there by
   somebody else since becomes a conflict copy rather than being overwritten. So

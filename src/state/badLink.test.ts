@@ -1232,3 +1232,42 @@ describe('a request given up on that the server gets after all, long after', () 
     await vi.waitFor(() => expect(S().attachments.map((one) => one.path)).toEqual(['scan.pdf']), { timeout: 3000 })
   }, 15_000)
 })
+
+describe('two saves of a note on their way', () => {
+  it('make no copy when the first brought back a note deleted elsewhere', async () => {
+    await open({ 'A.md': 'base\n' })
+    type('A.md', 'base\none\n')
+    await elsewhere.remove('A.md')
+    await later(200)
+    troubles = [{ match: saveOf('A.md'), after: 500 }]
+    const first = S().saveNote('A.md')
+    await later(100)
+    type('A.md', 'base\none\ntwo\n')
+    await Promise.all([first, S().saveNote('A.md')])
+    await settled()
+    expect(await disk()).toEqual({ 'A.md': 'base\none\ntwo\n' })
+  })
+
+  it.each([
+    ['could not be brought up to date', 0],
+    ['could not be brought up to date, nor read', 1],
+  ])('show the copy that was written but %s', async (_, unread) => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.onmessage = null // the reader's own changes come back late, or not at all
+    const aCopy = (method: string, address: string): boolean => method === 'PUT' && address.includes('conflict')
+    troubles = [
+      { match: aCopy, after: 400 },
+      { match: aCopy, status: 502 },
+      { match: (method, address) => method === 'GET' && address.includes('conflict'), status: 502, times: unread },
+    ]
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    type('A.md', 'base\none\n')
+    const first = S().saveNote('A.md')
+    await later(200)
+    type('A.md', 'base\none\ntwo\n')
+    await Promise.all([first, S().saveNote('A.md')])
+    await S().saveAll()
+    await settled()
+    await vi.waitFor(async () => expect(shown()).toEqual(await disk()), { timeout: 6000 })
+  }, 15_000)
+})
