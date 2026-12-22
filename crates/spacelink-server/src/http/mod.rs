@@ -37,7 +37,7 @@ pub use server::{Serving, bind, load_tls, serve};
 
 /// The limit for `PUT /api/file` and `POST /api/rename` bodies: refused only
 /// when the body is *larger* (http.md §2.4).
-pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_BODY_BYTES: usize = crate::vault::MAX_FILE_BYTES;
 /// The limit for a sign-in body (http.md §2.4).
 pub const LOGIN_BODY_BYTES: usize = 4 * 1024;
 /// An `event: ping` heartbeat on every open change stream this often, and once

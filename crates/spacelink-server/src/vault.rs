@@ -305,6 +305,17 @@ pub(crate) fn attachment_listing_hash(info: &Metadata) -> String {
     sha256_hex(format!("{}:{}", info.len(), Mtime::of(info).millis()).as_bytes())
 }
 
+/// The biggest file the API takes, and the biggest attachment read to be told apart.
+pub const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
+
+/// `tooBigToRead(rel, info)`: whether a file goes by its
+/// [`attachment_listing_hash`] wherever it changes, too. A recording of a few
+/// GiB takes seconds to read, every time it changes, and everything else in the
+/// vault waited its turn behind that.
+pub(crate) fn too_big_to_read(rel: &str, info: &Metadata) -> bool {
+    info.len() > MAX_FILE_BYTES as u64 && !is_markdown_name(rel)
+}
+
 /// `/\.md$/i`: `.MD` counts; `.markdown` and `.mdx` do not.
 pub(crate) fn is_markdown_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -992,7 +1003,11 @@ impl Disk {
         self.make_folder_for(&target.absolute, &target.relative)?;
         // Known before the move, so the watcher can be told what the new name will
         // hold before it can see it.
-        let hash = self.hash_for(&source.absolute, &info).unwrap_or_default();
+        let hash = if too_big_to_read(&source.relative, &info) {
+            attachment_listing_hash(&info) // a rename keeps the mtime
+        } else {
+            self.hash_for(&source.absolute, &info).unwrap_or_default()
+        };
         self.note(&source.relative, "");
         self.note(&target.relative, &hash);
         let moved = rename_retrying(&source.absolute, &target.absolute);

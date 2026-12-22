@@ -464,7 +464,8 @@ The web client sends `If-Match: "<hash>"` for a note it knows and treats a 409 a
 4. `stat(target)` succeeds (file or folder): 409 ‹"<target rel>" already exists.› with
    `currentHash: ""`. There is no overwrite.
 5. `makeFolderFor(target)`.
-6. `hash = hashFor(source, info) ?? ""` **(f67b534: computed before the move)**.
+6. `hash = hashFor(source, info) ?? ""` **(f67b534: computed before the move)**; for an attachment
+   over 32 MiB the listing pseudo-hash instead, as the watcher has it (feed.md §3.5).
 7. `beforeChange(source rel, "")`, then `beforeChange(target rel, hash)`.
 8. `rename(source, target)`; an error becomes `pathRefusal(error, target rel) ?? error`. A vault
    spanning mount points gives EXDEV, which is a 500: there is no copy fallback.

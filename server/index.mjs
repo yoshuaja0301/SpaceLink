@@ -50,8 +50,10 @@ import {
   VaultPathError,
   VaultStore,
   VaultUnreachableError,
-  hashOf,
+  MAX_FILE_BYTES,
+  attachmentHash,
   isSkippedDirectory,
+  tooBigToRead,
 } from './vaultStore.mjs'
 
 /**
@@ -77,7 +79,7 @@ const HERE = (() => {
 const DIST = resolve(HERE, '..', 'dist')
 
 /** Bodies larger than this are refused outright rather than buffered. */
-const MAX_BODY_BYTES = 32 * 1024 * 1024
+const MAX_BODY_BYTES = MAX_FILE_BYTES
 const STOPPING_MESSAGE = 'The server is stopping. The change was not made; try again in a moment.'
 
 /**
@@ -93,6 +95,12 @@ async function hashFileOnDisk(absolute) {
 }
 /** An email and a password, and nothing like a file. Unauthenticated, so small. */
 const LOGIN_BODY_BYTES = 4 * 1024
+
+/**
+ * How often, at most, a big attachment is announced while it changes. Each
+ * chunk of one being copied in is a change, and nothing is read to slow them.
+ */
+const BIG_FILE_EVERY_MS = 1000
 
 /** How long an API write suppresses the watcher's echo for the same content. */
 const ECHO_WINDOW_MS = 4000
@@ -469,6 +477,12 @@ function createVault(root) {
    */
   const recentRemoves = new Map()
 
+  /**
+   * When each big attachment was last announced, for `BIG_FILE_EVERY_MS`.
+   * @type {Map<string, number>}
+   */
+  const bigFiles = new Map()
+
   /** @param {{ type: string, path?: string, from?: string, to?: string, hash?: string, origin?: string }} event */
   function broadcast(event) {
     const payload = `data: ${JSON.stringify(event)}\n\n`
@@ -589,7 +603,9 @@ function createVault(root) {
 
   /**
    * Tell every listening device what one changed file now looks like.
+   * Returns how long to wait before asking again, when it is too soon.
    * @param {string | Buffer | null | undefined} filename
+   * @returns {Promise<number | void>}
    */
   async function announceChange(filename) {
     if (!filename) return
@@ -611,8 +627,15 @@ function createVault(root) {
     // Hashed as it is read, never held whole: a video copied into the vault
     // used to be read into memory on every report of it, and one over 2 GiB,
     // which `readFile` refuses, was announced to every device as gone.
+    const big = info !== null && tooBigToRead(entry.relative, info)
+    if (big) {
+      const now = performance.now()
+      for (const [path, at] of bigFiles) if (now - at >= BIG_FILE_EVERY_MS) bigFiles.delete(path)
+      const last = bigFiles.get(entry.relative)
+      if (last !== undefined) return last + BIG_FILE_EVERY_MS - now
+    }
     let gone = !info
-    let hash = info
+    let hash = big ? attachmentHash(info) : info
       ? await hashFileOnDisk(entry.absolute).catch((error) => {
           // Deleted or renamed since the `stat`, by the API as often as not.
           gone = error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
@@ -623,7 +646,7 @@ function createVault(root) {
       // An attachment that is there but cannot be read just now — locked by
       // the program still copying it in, or not ours to read — is listed all
       // the same, by size and mtime. So it is announced, not taken for gone.
-      hash = hashOf(`${info.size}:${Math.round(info.mtimeMs)}`)
+      hash = attachmentHash(info)
     }
     if (hash === null) {
       if (isOwnEcho(entry.relative, '')) return
@@ -635,6 +658,7 @@ function createVault(root) {
       return
     }
     if (isOwnEcho(entry.relative, hash)) return
+    if (big) bigFiles.set(entry.relative, performance.now())
     noteSeen(entry.relative, hash, mark)
     broadcast({ type: 'upsert', path: entry.relative, hash })
   }
@@ -700,6 +724,9 @@ function createVault(root) {
     // behind all of them — seconds, past the echo window.
     /** @type {Set<string>} */
     const waiting = new Set()
+    // Paths looked at too soon, and the timer that looks again.
+    /** @type {Map<string, ReturnType<typeof setTimeout>>} */
+    const later = new Map()
     // Reports seen in this turn of the event loop, and whether a flood of them
     // has been reported yet (`MISSED_REPORTS_AT`).
     let atOnce = 0
@@ -733,6 +760,14 @@ function createVault(root) {
       queue = queue.then(() => {
         waiting.delete(key)
         return announceChange(filename)
+      }).then((wait) => {
+        if (wait === undefined || later.has(key) || closed) return
+        const timer = setTimeout(() => {
+          later.delete(key)
+          watcher.emit('change', 'change', key)
+        }, wait)
+        timer.unref?.()
+        later.set(key, timer)
       }).catch((error) => {
         process.stderr.write(`SpaceLink: could not announce a change (${error?.message ?? error}).\n`)
       })
@@ -817,6 +852,8 @@ function createVault(root) {
       if (retry) clearTimeout(retry)
       if (settling) clearTimeout(settling)
       if (nameless) clearTimeout(nameless)
+      for (const timer of later.values()) clearTimeout(timer)
+      later.clear()
       retry = null
       settling = null
       watching = null

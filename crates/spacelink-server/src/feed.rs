@@ -38,7 +38,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -66,6 +66,9 @@ pub const WATCH_FIRST_RETRY_MS: u64 = 100;
 /// fails (a permission, the system out of watches), and how long a watch has to
 /// hold before the wait starts over.
 pub const WATCH_FAILING_RETRY_MS: u64 = 60_000;
+/// How often, at most, a big attachment is announced while it changes. Each
+/// chunk of one being copied in is a change, and nothing is read to slow them.
+const BIG_FILE_EVERY: Duration = Duration::from_millis(1_000);
 /// How many events may wait for one slow change stream before it is ended
 /// (feed.md §8, fix 1). The client reconnects and catches up, so nothing is lost.
 pub const LISTENER_QUEUE: usize = 1_024;
@@ -230,6 +233,8 @@ pub struct VaultContext {
     echo: Arc<EchoFilter>,
     listeners: Mutex<Vec<(u64, mpsc::Sender<Arc<str>>)>>,
     next_listener: AtomicU64,
+    /// `bigFiles`: when each big attachment was last announced, for [`BIG_FILE_EVERY`].
+    big_files: Mutex<HashMap<String, Instant>>,
     /// The cancellation of the watch in progress, if one was started. A context
     /// is watched once at a time: a second start while the first still runs
     /// would put two watches, and two of every announcement, on one folder.
@@ -248,6 +253,8 @@ enum Found {
     NotAFile,
     /// A file, by the SHA-256 of its bytes.
     File(String),
+    /// An attachment too big to read, by its listing hash.
+    Big(String),
 }
 
 impl VaultContext {
@@ -270,6 +277,7 @@ impl VaultContext {
             echo,
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(0),
+            big_files: Mutex::new(HashMap::new()),
             watch: Mutex::new(None),
             #[cfg(test)]
             said: Mutex::new(Vec::new()),
@@ -323,42 +331,55 @@ impl VaultContext {
 
     /// `announceChange(filename)` (feed.md §3.5): the single decision point for a
     /// watcher report. `filename` is relative to the root, with `/` or `\`.
-    pub async fn announce_change(&self, filename: &str) {
+    /// Returns how long to wait before asking again, when it is too soon.
+    pub async fn announce_change(&self, filename: &str) -> Option<Duration> {
         let resolve = |relative: String| async move { self.store.resolve_on_disk(&relative).await };
-        if let Err(message) = self.announce_with(filename, resolve).await {
+        self.announce_with(filename, resolve).await.unwrap_or_else(|message| {
             self.say(format!("SpaceLink: could not announce a change ({message})."));
-        }
+            None
+        })
+    }
+
+    /// How long until the big attachment at `path` may be announced again.
+    fn too_soon(&self, path: &str) -> Option<Duration> {
+        let mut announced = self.big_files.lock().unwrap_or_else(|e| e.into_inner());
+        announced.retain(|_, at| at.elapsed() < BIG_FILE_EVERY);
+        announced.get(path).map(|at| BIG_FILE_EVERY.saturating_sub(at.elapsed()))
     }
 
     /// [`Self::announce_change`] with the store's `resolve_on_disk` passed in, so
     /// the decision can be tested over a folder without the store. The error is
     /// a failure of the blocking read itself; every ordinary failure (a path that
     /// is not ours, a file that cannot be read) is a decision, not an error.
-    async fn announce_with<F, Fut>(&self, filename: &str, resolve: F) -> Result<(), String>
+    async fn announce_with<F, Fut>(&self, filename: &str, resolve: F) -> Result<Option<Duration>, String>
     where
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<ResolvedPath, VaultError>>,
     {
         if filename.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let relative = filename.split(['/', '\\']).collect::<Vec<_>>().join("/");
         // Dot-files are not part of the vault, and the scratch file an atomic
         // write moves into place (`.spacelink-tmp-…`) must never be announced.
         let leaf = relative.rsplit('/').next().unwrap_or_default();
         if leaf.starts_with('.') {
-            return Ok(());
+            return Ok(None);
         }
         // Hidden, inside a skipped folder, through a link, outside the root, or
         // the root missing: not ours to announce.
         // Whatever lands from here on may be a save the read below misses.
         let mark = self.echo.mark();
-        let Ok(entry) = resolve(relative).await else { return Ok(()) };
+        let Ok(entry) = resolve(relative).await else { return Ok(None) };
         let absolute = entry.absolute;
         let is_note = crate::vault::is_markdown_name(&entry.relative);
+        let name = entry.relative.clone();
         let found = tokio::task::spawn_blocking(move || match std::fs::metadata(&absolute) {
             Err(_) => Found::Absent,
             Ok(info) if !info.is_file() => Found::NotAFile,
+            Ok(info) if crate::vault::too_big_to_read(&name, &info) => {
+                Found::Big(crate::vault::attachment_listing_hash(&info))
+            }
             // Hashed as it is read, never held whole: a video copied into the
             // vault used to be read into memory on every report of it, and one
             // larger than memory was announced to every device as gone.
@@ -375,22 +396,33 @@ impl VaultContext {
             Found::NotAFile => {}
             Found::Absent => {
                 if self.echo.is_own_echo(&path, "") || self.echo.already_announced_gone(&path) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 // The file is gone, and with it what was last written there: a
                 // file that comes back with the same bytes is news, not an echo.
                 self.echo.note_seen(&path, "", mark);
                 self.broadcast(&ChangeEvent::Remove { path, origin: None });
             }
+            Found::Big(hash) => {
+                if let Some(wait) = self.too_soon(&path) {
+                    return Ok(Some(wait));
+                }
+                if self.echo.is_own_echo(&path, &hash) {
+                    return Ok(None);
+                }
+                self.big_files.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), Instant::now());
+                self.echo.note_seen(&path, &hash, mark);
+                self.broadcast(&ChangeEvent::Upsert { path, hash, origin: None });
+            }
             Found::File(hash) => {
                 if self.echo.is_own_echo(&path, &hash) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 self.echo.note_seen(&path, &hash, mark);
                 self.broadcast(&ChangeEvent::Upsert { path, hash, origin: None });
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// `startWatching(signal, mode)` for this folder (feed.md §3.2-§3.4): attach,
@@ -494,17 +526,25 @@ async fn announce_in_order(
     cancel: CancellationToken,
 ) {
     let mut waiting = Waiting::default();
+    // Paths looked at too soon, and when to look again.
+    let mut later: HashMap<String, Instant> = HashMap::new();
     loop {
         while let Ok(path) = changes.try_recv() {
+            waiting.push(path);
+        }
+        let now = Instant::now();
+        for (path, _) in later.extract_if(|_, due| *due <= now) {
             waiting.push(path);
         }
         let path = match waiting.pop() {
             Some(path) => path,
             None => {
+                let due = later.values().min().copied();
                 let next = tokio::select! {
                     biased;
                     () = cancel.cancelled() => None,
                     next = changes.recv() => next,
+                    () = tokio::time::sleep_until(due.unwrap_or(now).into()), if due.is_some() => continue,
                 };
                 let Some(path) = next else { return };
                 path
@@ -513,7 +553,9 @@ async fn announce_in_order(
         if cancel.is_cancelled() {
             return;
         }
-        context.announce_change(&path).await;
+        if let Some(wait) = context.announce_change(&path).await {
+            later.entry(path).or_insert_with(|| Instant::now() + wait);
+        }
     }
 }
 

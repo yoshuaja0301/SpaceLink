@@ -2850,6 +2850,64 @@ describe('a big file copied into the vault on the sharing PC', { timeout: 60_000
     }
   })
 
+  it('keeps nobody waiting for a big recording that is still being written', async () => {
+    // Read whole at each change, one of a few GiB took seconds at a time, and
+    // every note edited meanwhile waited behind it; past the echo window, a
+    // device's own save came back to it as somebody else's.
+    const { open, truncate } = await import('node:fs/promises')
+    await writeFile(join(vault, 'rec.mkv'), '')
+    await truncate(join(vault, 'rec.mkv'), 3 * 2 ** 30)
+    const recording = await open(join(vault, 'rec.mkv'), 'r+')
+    let on = true
+    const started = Date.now()
+    const writing = (async () => {
+      for (let index = 0; on; index += 1) {
+        await recording.write(Buffer.from([index & 255]), 0, 1, index * 4096)
+        await sleep(20)
+      }
+    })()
+    try {
+      expect(await until(() => stream.events.some((event) => event.path === 'rec.mkv'))).toBe(true)
+      for (let index = 0; index < 3; index += 1) {
+        await writeFile(join(vault, `during ${index}.md`), 'edited on the host\n')
+        const heard = await until(() => stream.events.some((event) => event.path === `during ${index}.md`), 1_000)
+        expect(heard, 'a note edited on the host waited behind the recording').toBe(true)
+        await sleep(400)
+      }
+      await call('/api/file?path=mine.md', { method: 'PUT', body: `mine ${started}`, headers: { 'x-spacelink-client': 'pc1' } })
+      await sleep(600)
+      on = false
+      await writing
+      await recording.close()
+      await sleep(1_300)
+      expect(stream.events.filter((event) => event.path === 'mine.md').map((event) => event.origin)).toEqual(['pc1'])
+
+      // Announced as it grows, but not for every chunk, and as it ended up.
+      const about = stream.events.filter((event) => event.path === 'rec.mkv')
+      expect(about.length).toBeLessThanOrEqual(Math.ceil((Date.now() - started) / 1000) + 1)
+      const { files } = await (await call('/api/files')).json()
+      expect(about.at(-1)).toEqual({ type: 'upsert', path: 'rec.mkv', hash: files.find((file) => file.path === 'rec.mkv').hash })
+
+      // Renamed by a device, it is that device's change and nobody else's.
+      stream.events.length = 0
+      const renamed = await call('/api/rename', {
+        method: 'POST',
+        body: JSON.stringify({ from: 'rec.mkv', to: 'done.mkv' }),
+        headers: { 'x-spacelink-client': 'pc1' },
+      })
+      expect(renamed.status).toBe(200)
+      await sleep(1_300)
+      expect(stream.events).toEqual([{ type: 'rename', from: 'rec.mkv', to: 'done.mkv', origin: 'pc1' }])
+    } finally {
+      on = false
+      await writing
+      await recording.close().catch(() => {})
+      for (const name of ['rec.mkv', 'done.mkv', 'mine.md', 'during 0.md', 'during 1.md', 'during 2.md']) {
+        await rm(join(vault, name), { force: true })
+      }
+    }
+  })
+
   it('still tells the other devices about a note edited while the copy is under way', async () => {
     const { open } = await import('node:fs/promises')
     const chunk = Buffer.alloc(4 * 1024 * 1024, 7)

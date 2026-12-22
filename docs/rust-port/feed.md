@@ -201,7 +201,12 @@ The platform's recursive watch, relayed as it is. See quirk 5 for what it misses
    `entry = store.resolveOnDisk(rel)`; any error (hidden, skipped, a link, outside, root missing):
    nothing.
 5. `info = stat(entry.absolute)` (an error means absent). A folder: nothing.
-6. When `info` exists, `hash` = the SHA-256 of the file's bytes, read a piece at a time (1 MiB) and
+6. An attachment over 32 MiB (the most the API takes; `tooBigToRead`) goes by its listing
+   pseudo-hash `sha256("size:mtime")` and is not read: a recording of a few GiB took seconds at each
+   change, and everything behind it in the queue waited, past the echo window. It is announced at
+   most once a second; sooner than that, `announceChange` answers how long to wait, and the report
+   is queued again then, so the last change is always announced.
+   Otherwise, when `info` exists, `hash` = the SHA-256 of the file's bytes, read a piece at a time (1 MiB) and
    never held whole, with no size limit. A read error means absent for a note (`/\.md$/i`, which a
    listing also leaves out when it cannot read it); an attachment that cannot be read (locked by the
    program copying it in, not ours to read) gets its listing pseudo-hash `sha256("size:mtime")`
@@ -293,7 +298,7 @@ isOwnEcho(path, hash) -> bool:             // IX:387-399
 | `PUT` that changed the file | `noteOwnWrite(rel, newHash)` by the store, after the temp file is written and **before** the rename (VS:617) | `{"type":"upsert","path":rel,"hash":h,"origin":client}` |
 | `PUT` with the same content | nothing | nothing |
 | `DELETE` | `noteOwnWrite(rel, "")` **before** the `rm` (VS:674) | `{"type":"remove","path":rel,"origin":client}` |
-| `rename` | `noteOwnWrite(from, "")` then `noteOwnWrite(to, hash)`, **before** the move (VS:700-701); `hash` is `hashFor(source)` (cache when size and mtime match, else read) | `{"type":"rename","from":from,"to":to,"origin":client}`, no hash |
+| `rename` | `noteOwnWrite(from, "")` then `noteOwnWrite(to, hash)`, **before** the move (VS:700-701); `hash` is `hashFor(source)` (cache when size and mtime match, else read), or the listing pseudo-hash of an attachment over 32 MiB (§3.5) | `{"type":"rename","from":from,"to":to,"origin":client}`, no hash |
 | watcher upsert | `noteSeen(rel, hash, mark)` (§4.1) | `{"type":"upsert","path":rel,"hash":h}` |
 | watcher remove | `noteSeen(rel, "", mark)`; `recentRemoves[rel]` set | `{"type":"remove","path":rel}` |
 | any of these, once the rename or `rm` is over, failed or not | `noteLanded` with the same path and hash | |

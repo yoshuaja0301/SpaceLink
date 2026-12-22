@@ -195,6 +195,28 @@ export function hashOf(content) {
 }
 
 /**
+ * The hash a listing gives an attachment: of its size and mtime, not its bytes.
+ * @param {import('node:fs').Stats} info
+ */
+export function attachmentHash(info) {
+  return hashOf(`${info.size}:${Math.round(info.mtimeMs)}`)
+}
+
+/** The biggest file the API takes, and the biggest attachment read to be told apart. */
+export const MAX_FILE_BYTES = 32 * 1024 * 1024
+
+/**
+ * Whether a file goes by its `attachmentHash` wherever it changes, too. A
+ * recording of a few GiB takes seconds to read, every time it changes, and
+ * everything else in the vault waited its turn behind that.
+ * @param {string} rel
+ * @param {import('node:fs').Stats} info
+ */
+export function tooBigToRead(rel, info) {
+  return info.size > MAX_FILE_BYTES && !/\.md$/i.test(rel)
+}
+
+/**
  * A vault-relative path, normalised to POSIX and proven to stay inside the root.
  *
  * Rejecting `..` textually is not enough — on a case-insensitive filesystem, or
@@ -492,7 +514,7 @@ export class VaultStore {
             // a whole home folder, a disk — hang. Size and mtime identify a
             // change well enough for a device to refetch, the same heuristic
             // every backup tool uses, and cost nothing: `stat` already has them.
-            hash = hashOf(`${info.size}:${Math.round(info.mtimeMs)}`)
+            hash = attachmentHash(info)
           }
           entries.push({
             path: childPath,
@@ -742,7 +764,9 @@ export class VaultStore {
       await this.makeFolderFor(target.absolute, target.relative)
       // Known before the move, so the watcher can be told what the new name
       // will hold before it can see it.
-      const hash = (await this.hashFor(source.absolute, info)) ?? ''
+      const hash = tooBigToRead(source.relative, info)
+        ? attachmentHash(info) // a rename keeps the mtime
+        : ((await this.hashFor(source.absolute, info)) ?? '')
       this.beforeChange?.(source.relative, '')
       this.beforeChange?.(target.relative, hash)
       try {

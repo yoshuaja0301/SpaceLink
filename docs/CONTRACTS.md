@@ -484,7 +484,8 @@ was editing; a refusal becomes a conflict copy rather than an overwrite.
   change back to it or removes a note it has just written. An attachment this
   adapter uploaded is recognised by its size and mtime and not announced back.
 - Attachments are compared listing-to-listing (the server hashes them from size
-  and mtime there, from their bytes elsewhere), and each changed attachment is
+  and mtime there, and in the event of one over 32 MiB; from their bytes
+  elsewhere), and each changed attachment is
   announced as an `upsert` or `remove` of its own path.
 - A stream that has gone silent is treated as failed. The server sends a named
   `ping` event as a stream opens and every `HEARTBEAT_MS` (25 s); once one has
