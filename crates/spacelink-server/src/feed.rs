@@ -85,8 +85,8 @@ struct EchoState {
     recent_writes: HashMap<String, Vec<Noted>>,
     /// `recentRemoves`: when a path was last announced as gone.
     recent_removes: HashMap<String, i64>,
-    /// `lastNote`: the `seq` of the latest note.
-    last_note: u64,
+    /// `lastLanded`: the `seq` of the change that landed last.
+    last_landed: u64,
 }
 
 /// One entry of `recentWrites`.
@@ -94,9 +94,10 @@ struct EchoState {
 struct Noted {
     hash: String,
     at: i64,
-    /// Orders the notes across every path, so the watcher can tell which were
-    /// made before it began to read a file and which since ([`EchoFilter::note_seen`]).
-    seq: u64,
+    /// When the change landed on disk, counted across every path, so the watcher
+    /// can tell which had landed before it began to read a file and which may
+    /// have since ([`EchoFilter::note_seen`]). `None` while it has not landed.
+    seq: Option<u64>,
 }
 
 impl EchoState {
@@ -121,29 +122,45 @@ impl EchoFilter {
 
     pub fn note_own_write_at(&self, path: &str, hash: &str, now: i64) {
         let mut state = self.lock();
-        state.last_note += 1;
-        let seq = state.last_note;
-        state.recent_writes.entry(path.to_string()).or_default().push(Noted { hash: hash.to_string(), at: now, seq });
+        state.recent_writes.entry(path.to_string()).or_default().push(Noted {
+            hash: hash.to_string(),
+            at: now,
+            seq: None,
+        });
         state.forget_expired(now);
         if !hash.is_empty() {
             state.recent_removes.remove(path);
         }
     }
 
-    /// `lastNote`: taken by the watcher before it reads a file, and handed back
+    /// `noteLanded(path, hash)`: that change is on disk now, or failed. The
+    /// store's after-change hook. Told nothing, the watcher took a save noted but
+    /// not in place yet for one the file it read had replaced, forgot it, and
+    /// announced it as nobody's when it did land.
+    pub fn note_landed(&self, path: &str, hash: &str) {
+        let mut state = self.lock();
+        state.last_landed += 1;
+        let seq = state.last_landed;
+        for noted in state.recent_writes.get_mut(path).into_iter().flatten() {
+            if noted.seq.is_none() && noted.hash == hash {
+                noted.seq = Some(seq);
+            }
+        }
+    }
+
+    /// `lastLanded`: taken by the watcher before it reads a file, and handed back
     /// to [`Self::note_seen`].
     pub fn mark(&self) -> u64 {
-        self.lock().last_note
+        self.lock().last_landed
     }
 
     /// `noteSeen(path, hash, mark)`: the watcher found `hash` at `path` (or
-    /// nothing, for `""`) and it was nobody's echo. What was noted for the path
+    /// nothing, for `""`) and it was nobody's echo. What had landed at the path
     /// before the watcher began to read it (`mark`) is behind what the file
     /// holds now, so it is forgotten: kept, an editor's undo back to the text an
     /// API save wrote a moment ago, or a second delete of a note the API deleted
     /// and the host put back, was taken for that save's echo and never
-    /// announced. Notes made since the read began are saves still on their way,
-    /// and stay.
+    /// announced. Saves not landed by then may still be on their way, and stay.
     pub fn note_seen(&self, path: &str, hash: &str, mark: u64) {
         self.note_seen_at(path, hash, mark, crate::common::util::now_ms())
     }
@@ -152,10 +169,10 @@ impl EchoFilter {
         let mut state = self.lock();
         let mut writes: Vec<Noted> = Vec::new();
         if !hash.is_empty() {
-            writes.push(Noted { hash: hash.to_string(), at: now, seq: mark });
+            writes.push(Noted { hash: hash.to_string(), at: now, seq: Some(mark) });
         }
         if let Some(earlier) = state.recent_writes.remove(path) {
-            writes.extend(earlier.into_iter().filter(|noted| noted.seq > mark));
+            writes.extend(earlier.into_iter().filter(|noted| noted.seq.is_none_or(|seq| seq > mark)));
         }
         if !writes.is_empty() {
             state.recent_writes.insert(path.to_string(), writes);
@@ -233,8 +250,8 @@ enum Found {
 }
 
 impl VaultContext {
-    /// A context for `root` (absolute, lexically resolved). Its store's
-    /// before-change hook is the echo filter's `note_own_write` (IX:381).
+    /// A context for `root` (absolute, lexically resolved). Its store's hooks
+    /// are the echo filter's `note_own_write` (IX:381) and `note_landed`.
     /// Nothing is watched until [`Self::start_watching`].
     pub fn new(root: PathBuf) -> Arc<Self> {
         let echo = Arc::new(EchoFilter::new());
@@ -242,8 +259,12 @@ impl VaultContext {
             let echo = Arc::clone(&echo);
             Arc::new(move |path: &str, hash: &str| echo.note_own_write(path, hash))
         };
+        let landed = {
+            let echo = Arc::clone(&echo);
+            Arc::new(move |path: &str, hash: &str| echo.note_landed(path, hash))
+        };
         Arc::new(VaultContext {
-            store: VaultStore::new(root.clone(), Some(hook)),
+            store: VaultStore::with_hooks(root.clone(), Some(hook), Some(landed)),
             root,
             echo,
             listeners: Mutex::new(Vec::new()),
@@ -329,7 +350,7 @@ impl VaultContext {
         }
         // Hidden, inside a skipped folder, through a link, outside the root, or
         // the root missing: not ours to announce.
-        // Whatever is noted from here on may be a save the read below misses.
+        // Whatever lands from here on may be a save the read below misses.
         let mark = self.echo.mark();
         let Ok(entry) = resolve(relative).await else { return Ok(()) };
         let absolute = entry.absolute;
@@ -777,6 +798,7 @@ mod tests {
         let echo = EchoFilter::new();
         echo.note_own_write_at("a.md", "A", T);
         echo.note_own_write_at("b.md", "B", T);
+        echo.note_landed("a.md", "A");
         let mark = echo.mark();
         echo.note_seen_at("a.md", "", mark, T + 1);
         assert!(!echo.is_own_echo_at("a.md", "A", T + 1));
@@ -787,6 +809,7 @@ mod tests {
     fn what_the_watcher_sees_replaces_what_was_noted_before_it_began_to_read() {
         let echo = EchoFilter::new();
         echo.note_own_write_at("a.md", "v1", T);
+        echo.note_landed("a.md", "v1");
         assert!(echo.is_own_echo_at("a.md", "v1", T + 1));
         let mark = echo.mark();
         echo.note_seen_at("a.md", "v2", mark, T + 2);
@@ -804,6 +827,21 @@ mod tests {
         echo.note_seen_at("a.md", "v2", mark, T + 2);
         assert!(echo.is_own_echo_at("a.md", "v3", T + 3), "the device's save leaked back as nobody's");
         assert!(!echo.is_own_echo_at("a.md", "v1", T + 4));
+    }
+
+    #[test]
+    fn a_save_noted_but_not_landed_when_the_watcher_reads_stays_noted() {
+        let echo = EchoFilter::new();
+        // Noted before the read begins, in place only after it.
+        echo.note_own_write_at("a.md", "v3", T);
+        let mark = echo.mark();
+        echo.note_seen_at("a.md", "v2", mark, T + 1);
+        echo.note_landed("a.md", "v3");
+        assert!(echo.is_own_echo_at("a.md", "v3", T + 2), "the device's save leaked back as nobody's");
+        // Landed, and written over since: behind the file, so forgotten.
+        let mark = echo.mark();
+        echo.note_seen_at("a.md", "v4", mark, T + 3);
+        assert!(!echo.is_own_echo_at("a.md", "v3", T + 4), "an undo back to v3 was excused as v3's echo");
     }
 
     #[test]
@@ -901,6 +939,7 @@ mod tests {
         let mut at = Announcing::new();
         at.context.echo().note_own_write("a.md", &sha256_hex(b"v1"));
         at.write("a.md", "v1");
+        at.context.echo().note_landed("a.md", &sha256_hex(b"v1"));
         at.announce("a.md").await;
         assert!(at.drain().is_empty(), "the API save's echo");
         at.write("a.md", "v2");
@@ -915,6 +954,7 @@ mod tests {
     async fn a_second_outside_delete_after_an_api_delete_is_announced() {
         let mut at = Announcing::new();
         at.context.echo().note_own_write("c.md", "");
+        at.context.echo().note_landed("c.md", "");
         at.announce("c.md").await;
         assert!(at.drain().is_empty(), "the API delete's echo");
         at.write("c.md", "restored");
@@ -1017,6 +1057,7 @@ mod tests {
         let mut at = Announcing::new();
         at.context.echo().note_own_write("a.md", &sha256_hex(b"same"));
         at.write("a.md", "same");
+        at.context.echo().note_landed("a.md", &sha256_hex(b"same"));
         at.announce("a.md").await;
         at.remove("a.md");
         at.announce("a.md").await;

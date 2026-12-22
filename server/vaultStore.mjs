@@ -249,6 +249,12 @@ export class VaultStore {
      * @type {((path: string, hash: string) => void) | null}
      */
     this.beforeChange = null
+    /**
+     * Told the same once that change has landed, or has failed to: from then
+     * on, what the disk holds instead is newer than it.
+     * @type {((path: string, hash: string) => void) | null}
+     */
+    this.afterChange = null
   }
 
   /**
@@ -653,7 +659,7 @@ export class VaultStore {
     try {
       await writeFile(temporary, body)
       this.beforeChange?.(rel, incoming)
-      await rename(temporary, absolute)
+      await rename(temporary, absolute).finally(() => this.afterChange?.(rel, incoming))
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => {})
       // Another device turning this path into a folder, or one of its folders
@@ -712,7 +718,7 @@ export class VaultStore {
         if (current !== expectedHash) throw new VaultConflictError('The file changed since you last read it.', current)
       }
       this.beforeChange?.(rel, '')
-      await rm(absolute, { force: true })
+      await rm(absolute, { force: true }).finally(() => this.afterChange?.(rel, ''))
       this.hashes.delete(absolute)
       return { path: rel }
     })
@@ -743,6 +749,9 @@ export class VaultStore {
         await rename(source.absolute, target.absolute)
       } catch (error) {
         throw pathRefusal(error, target.relative) ?? error
+      } finally {
+        this.afterChange?.(source.relative, '')
+        this.afterChange?.(target.relative, hash)
       }
       // The hash travels with the bytes; only the key it is filed under changes.
       const moved = this.hashes.get(source.absolute)

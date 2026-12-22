@@ -506,6 +506,7 @@ fn windows_file_identity(path: &Path) -> io::Result<(u32, u64)> {
 struct Disk {
     root: PathBuf,
     before_change: Option<BeforeChange>,
+    after_change: Option<BeforeChange>,
     /// `hashes` (VS:210): absolute lexical path to the last hash seen there.
     hashes: Mutex<HashMap<PathBuf, Remembered>>,
     /// `realRoot` (VS:189): set on success only, so a drive mounted again works at once.
@@ -543,6 +544,13 @@ async fn blocking<T: Send + 'static>(
 impl Disk {
     fn note(&self, rel: &str, hash: &str) {
         if let Some(hook) = &self.before_change {
+            hook(rel, hash);
+        }
+    }
+
+    /// The change told to [`Self::note`] is on disk, or failed.
+    fn landed(&self, rel: &str, hash: &str) {
+        if let Some(hook) = &self.after_change {
             hook(rel, hash);
         }
     }
@@ -911,7 +919,9 @@ impl Disk {
             file.sync_all()?;
             drop(file);
             self.note(rel, &incoming);
-            rename_retrying(&temporary, absolute)
+            let moved = rename_retrying(&temporary, absolute);
+            self.landed(rel, &incoming);
+            moved
         })();
         if let Err(error) = replaced {
             let _ = fs::remove_file(&temporary);
@@ -947,7 +957,9 @@ impl Disk {
             }
         }
         self.note(rel, "");
-        match fs::remove_file(absolute) {
+        let removed = fs::remove_file(absolute);
+        self.landed(rel, "");
+        match removed {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(internal("delete", absolute, error)),
@@ -983,7 +995,10 @@ impl Disk {
         let hash = self.hash_for(&source.absolute, &info).unwrap_or_default();
         self.note(&source.relative, "");
         self.note(&target.relative, &hash);
-        if let Err(error) = rename_retrying(&source.absolute, &target.absolute) {
+        let moved = rename_retrying(&source.absolute, &target.absolute);
+        self.landed(&source.relative, "");
+        self.landed(&target.relative, &hash);
+        if let Err(error) = moved {
             return Err(refuse("rename", &source.absolute, error, &target.relative));
         }
         if let Some(folder) = target.absolute.parent() {
@@ -1031,10 +1046,18 @@ impl VaultStore {
     /// A store for `root`, which must already be absolute and lexically resolved.
     /// Nothing is touched on disk.
     pub fn new(root: PathBuf, before_change: Option<BeforeChange>) -> Self {
+        VaultStore::with_hooks(root, before_change, None)
+    }
+
+    /// [`Self::new`], with a second hook told the same as the first once that
+    /// change has landed, or has failed to: from then on, what the disk holds
+    /// instead is newer than it.
+    pub fn with_hooks(root: PathBuf, before_change: Option<BeforeChange>, after_change: Option<BeforeChange>) -> Self {
         VaultStore {
             disk: Arc::new(Disk {
                 root,
                 before_change,
+                after_change,
                 hashes: Mutex::new(HashMap::new()),
                 real_root: Mutex::new(None),
                 locks: Mutex::new(HashMap::new()),

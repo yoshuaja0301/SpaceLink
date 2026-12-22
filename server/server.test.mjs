@@ -1373,6 +1373,65 @@ describe('a watch that says it dropped reports without naming a file', () => {
   })
 })
 
+describe('a save on its way while the watcher reads the note', () => {
+  itInProcess('holds a save between its note and its rename', 'is still known for the device that made it', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-landing-'))
+    await writeFile(join(folder, 'a.md'), 'one\n')
+    const sync = createSyncServer({ vault: folder, token: TOKEN, distDir: join(folder, '__no_dist__') })
+    const stop = new AbortController()
+    sync.startWatching(stop.signal)
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    /** @type {string[]} */
+    const heard = []
+    sync.listeners.add(/** @type {any} */ ({ writableEnded: false, destroyed: false, write: (data) => heard.push(data), end: () => {}, once: () => {} }))
+    const hash = (text) => createHash('sha256').update(text).digest('hex')
+    try {
+      await pause(200)
+      // A device's save is noted, and slow to land; an editor on the sharing
+      // PC writes the note just before it does.
+      sync.store.beforeChange?.('a.md', hash('from the device\n'))
+      await writeFile(join(folder, 'a.md'), 'from the editor\n')
+      await pause(400)
+      expect(heard.join('')).toContain(hash('from the editor\n'))
+      await writeFile(join(folder, 'a.md'), 'from the device\n')
+      sync.store.afterChange?.('a.md', hash('from the device\n'))
+      await pause(400)
+      expect(heard.join(''), 'the save was announced as nobody\'s').not.toContain(hash('from the device\n'))
+      // Landed and written over, it is behind the note: put back, it is news.
+      await writeFile(join(folder, 'a.md'), 'from the editor again\n')
+      await pause(400)
+      await writeFile(join(folder, 'a.md'), 'from the device\n')
+      await pause(400)
+      expect(heard.join('')).toContain(hash('from the device\n'))
+    } finally {
+      stop.abort()
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  itInProcess('listens to the store itself', 'is told of as landed once it is on disk, or has failed', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-landing-'))
+    const { store } = createSyncServer({ vault: folder, token: TOKEN, distDir: join(folder, '__no_dist__') })
+    /** @type {string[]} */
+    const told = []
+    const there = (path) => existsSync(join(folder, path))
+    store.beforeChange = (path, hash) => told.push(`before ${path} ${hash ? 'text' : 'gone'} ${there(path)}`)
+    store.afterChange = (path, hash) => told.push(`after ${path} ${hash ? 'text' : 'gone'} ${there(path)}`)
+    try {
+      await store.write('a.md', Buffer.from('one'))
+      await store.rename('a.md', 'b.md')
+      await store.remove('b.md')
+      expect(told).toEqual([
+        'before a.md text false', 'after a.md text true',
+        'before a.md gone true', 'before b.md text false', 'after a.md gone false', 'after b.md text true',
+        'before b.md gone true', 'after b.md gone false',
+      ])
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('a device that stopped reading its stream', () => {
   itInProcess('puts the clock forward and reads the server\'s own streams', 'does not take the server down once its stream is ended', async () => {
     // A laptop asleep takes nothing more; its connection fills up. Then a

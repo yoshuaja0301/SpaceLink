@@ -928,6 +928,37 @@ async fn the_echo_filter_is_told_after_the_temp_file_and_before_the_rename() {
 }
 
 #[tokio::test]
+async fn the_echo_filter_is_told_when_a_change_has_landed() {
+    let (_dir, store) = vault();
+    let root = store.root().to_path_buf();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let hook = |when: &'static str| -> BeforeChange {
+        let (told, root) = (Arc::clone(&told), root.clone());
+        Arc::new(move |path: &str, hash: &str| {
+            let what = if hash.is_empty() { "gone" } else { "text" };
+            told.lock().unwrap().push(format!("{when} {path} {what} {}", root.join(path).exists()));
+        })
+    };
+    let store = VaultStore::with_hooks(root.clone(), Some(hook("before")), Some(hook("after")));
+    store.write("a.md", Bytes::from("one"), None).await.unwrap();
+    store.rename("a.md", "b.md").await.unwrap();
+    store.remove("b.md", None).await.unwrap();
+    assert_eq!(
+        *told.lock().unwrap(),
+        [
+            "before a.md text false",
+            "after a.md text true",
+            "before a.md gone true",
+            "before b.md text false",
+            "after a.md gone false",
+            "after b.md text true",
+            "before b.md gone true",
+            "after b.md gone false",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_same_content_or_refused_save_tells_the_echo_filter_nothing() {
     let (_dir, plain) = vault();
     let (store, calls) = recorded(plain.root().to_path_buf());

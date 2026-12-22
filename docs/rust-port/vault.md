@@ -6,7 +6,7 @@ serialisation. The source of truth is `server/vaultStore.mjs` (VS) at 83798f1, a
 that call it in `server/index.mjs` (IX). `RV` is the web client, `src/core/vault/remoteVault.ts`.
 
 The HTTP framing of each route (status, headers, catch layers) is in [http.md](http.md). The
-change feed, and how `beforeChange` feeds echo suppression, are in [feed.md](feed.md).
+change feed, and how `beforeChange` and `afterChange` feed echo suppression, are in [feed.md](feed.md).
 
 **(f67b534)** marks behaviour that commit introduced or changed.
 
@@ -397,6 +397,8 @@ on any error in these three steps: remove tmp (ignore errors), then throw pathRe
   out of the listing, the watchers and the file API.
 - **(f67b534)** A folder or file appearing at the target, or a parent turned into a file, between
   the checks and the rename gives a 400 (EISDIR / ENOTDIR), not a 500.
+- `afterChange` is called with the same path and hash once the rename (or the `rm`) is over, whether
+  it worked or not; both servers do so for all three operations.
 - `beforeChange` throwing would also land in this catch. The server's hook does not throw.
 - The target gets a new inode: mode, owner, xattrs, ACLs, hard links and birth time are not kept.
 - Orphaned temp files from a crash are never cleaned up. They are invisible.

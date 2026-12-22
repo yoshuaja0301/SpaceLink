@@ -445,13 +445,14 @@ function createVault(root) {
    * latest, the watcher then found the first version on disk, took it for
    * nobody's, and announced it, stale, to every device.
    *
-   * `seq` orders the notes across every path, so the watcher can tell which
-   * were made before it began to read a file and which since (`noteSeen`).
-   * @type {Map<string, { hash: string, at: number, seq: number }[]>}
+   * `seq` is when the change landed on disk, counted across every path, so
+   * the watcher can tell which had landed before it began to read a file and
+   * which may have since (`noteSeen`); null while it has not landed.
+   * @type {Map<string, { hash: string, at: number, seq: number | null }[]>}
    */
   const recentWrites = new Map()
-  /** The `seq` of the latest note. */
-  let lastNote = 0
+  /** The `seq` of the change that landed last. */
+  let lastLanded = 0
   /**
    * When each path was last announced as gone, for the same few seconds.
    *
@@ -500,9 +501,23 @@ function createVault(root) {
    */
   function noteOwnWrite(path, hash) {
     const now = Date.now()
-    recentWrites.set(path, [...(recentWrites.get(path) ?? []), { hash, at: now, seq: ++lastNote }])
+    recentWrites.set(path, [...(recentWrites.get(path) ?? []), { hash, at: now, seq: null }])
     forgetExpired(now)
     if (hash !== '') recentRemoves.delete(path)
+  }
+
+  /**
+   * That change is on disk now, or failed. Told nothing, the watcher took a
+   * save noted but not in place yet for one the file it read had replaced,
+   * forgot it, and announced it as nobody's when it did land.
+   * @param {string} path
+   * @param {string} hash
+   */
+  function noteLanded(path, hash) {
+    lastLanded += 1
+    for (const write of recentWrites.get(path) ?? []) {
+      if (write.seq === null && write.hash === hash) write.seq = lastLanded
+    }
   }
 
   /** @param {number} now */
@@ -516,19 +531,19 @@ function createVault(root) {
 
   /**
    * The watcher found `hash` at `path` — or nothing, for `''` — and it was
-   * nobody's echo. What was noted for the path before the watcher began to
+   * nobody's echo. What had landed at the path before the watcher began to
    * read it (`mark`) is behind what the file holds now, so it is forgotten:
    * kept, an editor's undo back to the text an API save wrote a moment ago,
    * or a second delete of a note the API deleted and the host put back, was
-   * taken for that save's echo and never announced. Notes made since the read
-   * began are saves still on their way, and stay.
+   * taken for that save's echo and never announced. Saves not landed by then
+   * may still be on their way, and stay.
    * @param {string} path
    * @param {string} hash
-   * @param {number} mark `lastNote` when the watcher began to read
+   * @param {number} mark `lastLanded` when the watcher began to read
    */
   function noteSeen(path, hash, mark) {
     const now = Date.now()
-    const later = (recentWrites.get(path) ?? []).filter((write) => write.seq > mark)
+    const later = (recentWrites.get(path) ?? []).filter((write) => write.seq === null || write.seq > mark)
     const seen = hash === '' ? [] : [{ hash, at: now, seq: mark }]
     if (seen.length + later.length === 0) recentWrites.delete(path)
     else recentWrites.set(path, [...seen, ...later])
@@ -552,6 +567,7 @@ function createVault(root) {
   // listing uses and before the change lands on disk, so the watcher can never
   // see it first and announce it again as nobody's.
   store.beforeChange = noteOwnWrite
+  store.afterChange = noteLanded
 
   /**
    * @param {string} path
@@ -582,8 +598,8 @@ function createVault(root) {
     // write moves into place must never be announced as a note.
     const leaf = relativePath.split('/').pop() ?? ''
     if (leaf.startsWith('.') || leaf.startsWith(TEMP_PREFIX)) return
-    // Whatever is noted from here on may be a save the read below misses.
-    const mark = lastNote
+    // Whatever lands from here on may be a save the read below misses.
+    const mark = lastLanded
     let entry
     try {
       entry = await store.resolveOnDisk(relativePath)

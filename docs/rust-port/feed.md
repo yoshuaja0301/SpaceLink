@@ -33,8 +33,8 @@ watch is taken again when the vault's folder is replaced.
 `{root, store, listeners, broadcast, noteOwnWrite, isOwnEcho, announceChange, startWatching}`:
 - `store`: a `VaultStore` for `root` (vault.md);
 - `listeners`: the open SSE responses, in insertion order;
-- `recentWrites: Map<rel, {hash, at, seq}[]>`, `lastNote` and `recentRemoves: Map<rel, at>` (§4);
-- `store.beforeChange = noteOwnWrite` (IX:381) **(f67b534)**.
+- `recentWrites: Map<rel, {hash, at, seq}[]>`, `lastLanded` and `recentRemoves: Map<rel, at>` (§4);
+- `store.beforeChange = noteOwnWrite` (IX:381) **(f67b534)** and `store.afterChange = noteLanded`.
 
 ### 2.2 Registry (`byFolder`, IX:600, 657-668)
 
@@ -197,7 +197,7 @@ The platform's recursive watch, relayed as it is. See quirk 5 for what it misses
 1. No filename: nothing.
 2. `rel` = the filename split on `/` or `\` and joined with `/`.
 3. The leaf starts with `.` (the temp prefix included): nothing.
-4. `mark = lastNote` (§4.1), taken before anything is read.
+4. `mark = lastLanded` (§4.1), taken before anything is read.
    `entry = store.resolveOnDisk(rel)`; any error (hidden, skipped, a link, outside, root missing):
    nothing.
 5. `info = stat(entry.absolute)` (an error means absent). A folder: nothing.
@@ -249,19 +249,22 @@ Watcher events carry **no `origin` key**. Paths are canonical (`entry.relative`)
 
 ```
 recentWrites:  Map<rel, [{hash, at, seq}]> // every hash in the last 4 s, oldest first
-lastNote:      integer                     // the seq of the latest note, across every path
+lastLanded:    integer                     // the seq of the change that landed last, across every path
 recentRemoves: Map<rel, at>
 
 noteOwnWrite(path, hash):
     now = now_ms()
-    lastNote += 1
-    recentWrites[path] = recentWrites[path] (or []) + [{hash, at: now, seq: lastNote}]
+    recentWrites[path] = recentWrites[path] (or []) + [{hash, at: now, seq: null}]   // not landed
     for each (key, writes): keep only entries with now - at <= 4000; drop the key if none are left
     if hash != "": delete recentRemoves[path]
 
+noteLanded(path, hash):                    // the change is on disk now, or failed
+    lastLanded += 1
+    seq = lastLanded for every entry of recentWrites[path] with that hash and seq null
+
 noteSeen(path, hash, mark):                // the watcher's own finding, not an echo
     now = now_ms()
-    later = entries of recentWrites[path] with seq > mark   // saves noted since the read began
+    later = entries of recentWrites[path] with seq null or > mark   // saves the read may have missed
     recentWrites[path] = ([{hash, at: now, seq: mark}] if hash != "" else []) + later
                          (the key dropped if that is empty)
     prune every path past the window, as noteOwnWrite does
@@ -292,6 +295,7 @@ isOwnEcho(path, hash) -> bool:             // IX:387-399
 | `rename` | `noteOwnWrite(from, "")` then `noteOwnWrite(to, hash)`, **before** the move (VS:700-701); `hash` is `hashFor(source)` (cache when size and mtime match, else read) | `{"type":"rename","from":from,"to":to,"origin":client}`, no hash |
 | watcher upsert | `noteSeen(rel, hash, mark)` (§4.1) | `{"type":"upsert","path":rel,"hash":h}` |
 | watcher remove | `noteSeen(rel, "", mark)`; `recentRemoves[rel]` set | `{"type":"remove","path":rel}` |
+| any of these, once the rename or `rm` is over, failed or not | `noteLanded` with the same path and hash | |
 | any failed API call | nothing (a note made before a failing rename stays; harmless) | nothing |
 
 - `rel`, `from` and `to` are the store's canonical paths, so API and watcher use the same keys.
@@ -310,8 +314,9 @@ isOwnEcho(path, hash) -> bool:             // IX:387-399
   began to read. Without the second, an API save of v1, an outside save of v2 and an outside undo
   back to v1 within the window left `[v1, v2]`, and the undo was dropped as v1's echo; an API
   delete, an outside restore and an outside delete again left `["", restored]`, and the second
-  delete was dropped. A save noted while the watcher was reading stays, so its echo is still
-  dropped.
+  delete was dropped. A save that had not landed when the read began stays, so its echo is still
+  dropped; going by when it was noted instead, a save still on its way to disk was forgotten and
+  announced as nobody's (150 of 6000 in the Rust server, which syncs the file in between).
 - An outside delete reported several times (a folder's own watch and its parent's, `sed -i`'s
   scratch file) goes out as one remove. A file written since (by the API or seen by the watcher)
   clears the record, so delete, restore and delete again announces two removes.
