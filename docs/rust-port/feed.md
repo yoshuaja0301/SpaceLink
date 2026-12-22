@@ -18,7 +18,9 @@ watch is taken again when the vault's folder is replaced.
 |---|---|---|
 | `ECHO_WINDOW_MS` | 4 000 | IX:75 |
 | `REVOCATION_CHECK_MS` | 5 000 | IX:84 |
-| `WATCH_RETRY_MS` (retry and the folder look) | 5 000 | IX:96 |
+| `WATCH_RETRY_MS` (the folder look, and the longest wait for a missing folder) | 5 000 | IX:96 |
+| `WATCH_FIRST_RETRY_MS` (the first wait before taking a lost watch again) | 100 | IX |
+| `WATCH_FAILING_RETRY_MS` (the longest wait while the folder is there and cannot be watched) | 60 000 | IX |
 | `SSE_PING_MS` (heartbeat) | 25 000 | IX:102 |
 | `TEMP_PREFIX` | `.spacelink-tmp-` | VS:17 |
 
@@ -68,8 +70,10 @@ watch is taken again when the vault's folder is replaced.
 ### 3.2 `startWatching(signal, mode)` per context (IX:468-578) **(f67b534)**
 
 - Returns `null` if the signal is already aborted.
-- `error` handler (IX:476-482): ENOENT is ignored. Anything else logs
-  `SpaceLink: stopped watching the vault (${message}).\n` and closes the watcher for good.
+- `error` handler (IX:476-482): ENOENT is ignored. Anything else is
+  `sayFailing('stopped watching the vault')` and `rearm()`. It used to close the watcher for good,
+  the look included, while the API went on serving: that vault never announced an outside change
+  again until a restart.
 - `change` handler (IX:484-491): queue `announceChange(filename)` on one promise chain, **strictly
   one at a time, in arrival order**. A failure logs
   `SpaceLink: could not announce a change (${message}).\n` and the chain continues. A report of a
@@ -82,23 +86,36 @@ watch is taken again when the vault's folder is replaced.
   cannot be read), Node logs the overflow line of §3.7 once and ends the folder's change streams,
   as the Rust server does on a real overflow.
 - `attach()` (IX:528-546):
-  1. `statSync(root)`, then the platform watch (`watchRecursively` or `watchEachFolder`), then
-     remember the folder's identity `{dev, ino, born: birthtimeMs}`.
-  2. ENOENT: try again in 5 s (an unref'd timer).
-  3. Any other error: log `SpaceLink: could not watch the vault (${message}).\n` once and give up.
-- On start: `attach()`; if it scheduled a retry, log
-  `SpaceLink: ${root} is not there yet; watching for it.\n` (IX:572-574).
+  1. `statSync(root)` (not a folder is an error), then the platform watch (`watchRecursively` or
+     `watchEachFolder`), then remember the folder's identity `{dev, ino, born: birthtimeMs}`.
+  2. ENOENT: try again later (an unref'd timer): after 100 ms, then twice as long each time, up to
+     5 s. The first such try logs `SpaceLink: ${root} is not there yet; watching for it.\n` on
+     start, or `SpaceLink: ${root} has gone; watching for it to come back.\n` after a watch was
+     lost; the count starts over once a watch is taken.
+  3. Any other error (a permission, no inotify watches left): `sayFailing('could not watch the
+     vault')`, and try again later: after 100 ms, then twice as long each time, up to 60 s.
+- **Catching up.** Every successful `attach()` but one that succeeds at the very start follows a
+  time when nobody was watching, and nothing of what changed then is announced. So once the watch is
+  back **and the first walk has reached every folder**, every change stream of the folder is ended
+  (§5.6): each device reconnects and catches up from a listing. Ended before the walk was done, a
+  device could list the vault and then miss a change in a folder not watched yet. While the folder
+  is missing the streams are left open: there would be nothing to list (503).
+- **`sayFailing(what)`** logs `SpaceLink: ${what} (${message}); trying again until it can be watched.\n`,
+  once: not again until a watch has held for 60 s, whichever of the two reasons comes next.
 - **The look** (IX:505-506, 559-566): every 5 s (an unref'd interval), if a watch is held,
   `stat(root)`; if the result is missing, or not the same folder (`dev`, `ino` and `birthtimeMs`
   all equal, IX:1224-1226), `rearm()`. This catches a folder replaced by a copy, a drive mounted
   over an empty mount point, and a folder deleted and re-made.
-- **`rearm()`** (IX:549-556): unless closed or a retry is pending, stop the current watch and
-  `attach()` again; if that scheduled a retry, log
-  `SpaceLink: ${root} has gone; watching for it to come back.\n`.
-- A `gone` event from the per-folder watch calls `rearm()` at once (IX:570).
+- **`rearm()`** (IX:549-556): unless closed or no watch is held, stop the current watch and
+  `attach()` again after the wait of step 3 above: 100 ms, long enough for `mv` and `mkdir` to
+  both be done. A watch that held for 60 s starts that wait over; one that did not makes the next
+  wait twice as long, so a watch taken and lost again at once (or a filesystem that gives a folder
+  a new inode at every look) neither spins nor ends the streams over and over.
+- A `gone` event from the per-folder watch calls `rearm()` (IX:570).
+- The folders below the root already reported as impossible to watch (§3.3, `refused`) are kept
+  from one watch to the next, so each is said once however often the watch is taken again.
 - `close()` (IX:507-514): stop the look, the retry and the watch.
-- Changes made while no watch was held are not announced; a device's next listing reconciles
-  them (§5.5).
+- In the port, the platform's thread ending (its channel closing) is a watch failure too.
 
 Folder identity on each platform:
 - Unix: `st_dev`, `st_ino` and the birth time (`statx` on Linux; `0` where the filesystem keeps
@@ -401,6 +418,8 @@ No compression and no timeout on this response.
 - The black-box harness's reader (`server/testing/serverUnderTest.mjs`, `openStream`) splits on
   `\n\n`, trims each chunk and keeps those starting with `data: `. Comments must never start with
   `data:`, and the heartbeat's chunk starts with `event:`, so it is skipped there too.
+  `followStream` beside it is a whole device: it reopens a stream the server ends after 1 s, lists
+  the vault, and counts the differences as events (`caughtUp: true`).
 
 ### 5.6 Shutdown (IX:1188-1199)
 
@@ -422,7 +441,10 @@ Black-box (they run against any binary through `SPACELINK_SERVER_CMD`):
 - Delete then recreate with the same bytes: `remove`, then `upsert`.
 - A changed note in an existing subfolder is announced within seconds.
 - The stream stays open while the re-check throws.
-- A replaced vault folder is watched again; outside deletes are announced once.
+- A replaced vault folder is watched again, and what changed while it was being replaced reaches
+  the device; the stream stays open while the folder is missing and is ended once it is back.
+- A vault folder the server may not read is said once, tried again, and caught up on once it may.
+- Outside deletes are announced once.
 
 In-process only (`it.skipIf(EXTERNAL)`; they use JS internals such as `watcher.emit` or
 `server.listeners`): the vanishing-folder-while-scanning test and similar. Port them as Rust unit
@@ -450,7 +472,8 @@ tests over the context, the echo maps and `announce_change`.
 6. **Lexical context keys** (fixed in both servers, §2.2): one real folder under two spellings
    was watched twice and had two sets of per-file locks. A new spelling now joins the context
    of the folder it leads to, if that folder is already open.
-7. **Changes while the root is away are not announced.**
+7. **Changes while the root is away are not announced** one by one; the streams are ended once it is
+   watched again, and each device finds them in a listing (§3.2).
 
 ## 8. Node bugs the port fixes (and the Node fix that should follow)
 

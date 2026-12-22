@@ -134,8 +134,23 @@ const SSE_PING = 'event: ping\ndata: {}\n\n'
  * owner's first request came in. Without a retry the first failure was final —
  * that vault was read and written correctly for the rest of the run and never
  * announced a change again.
+ *
+ * The wait starts at `WATCH_FIRST_RETRY_MS` and doubles up to this: a folder
+ * swapped for another in two steps (`mv`, then `mkdir` or `cp`) is missing for
+ * a moment only, and is picked up as soon as it is back. This is also how
+ * often the server looks whether the folder it watches is still the vault's.
  */
 const WATCH_RETRY_MS = 5000
+const WATCH_FIRST_RETRY_MS = 100
+
+/**
+ * The longest wait between tries when the folder is there and watching it
+ * fails: a permission, the system out of watches, a drive that hiccuped. It
+ * starts at `WATCH_FIRST_RETRY_MS` and doubles up to this. A watch has to hold
+ * this long before the wait starts over, so one that is taken and lost again
+ * at once cannot keep the server, or the devices told to catch up, busy.
+ */
+const WATCH_FAILING_RETRY_MS = 60_000
 
 /**
  * How many watcher reports arriving at once mean some may have been lost.
@@ -577,9 +592,13 @@ function createVault(root) {
    * copy — left the watch on the old folder, or on nothing: reads found the new
    * folder at once, and the change feed stayed silent until a restart. So the
    * watch is taken again whenever the folder at the vault's path is no longer
-   * the one being watched: at once when the watch itself reports its folder
-   * gone, and otherwise at the next look, one `stat` every few seconds, which
-   * also catches a drive mounted over an empty mount point without a word.
+   * the one being watched: when the watch itself reports its folder gone, and
+   * otherwise at the next look, one `stat` every few seconds, which also
+   * catches a drive mounted over an empty mount point without a word. A watch
+   * that fails for any other reason is taken again the same way.
+   *
+   * Whatever changed while there was no watch was seen by nobody, so once it
+   * is back every device is made to catch up (`endListeners`).
    *
    * @param {AbortSignal} [signal]
    * @param {'folders' | 'recursive'} [mode]
@@ -596,8 +615,7 @@ function createVault(root) {
       // A folder that went away mid-scan. There is nothing to do about it and
       // nothing is lost: the watch on the rest of the vault carries on.
       if (error?.code === 'ENOENT') return
-      process.stderr.write(`SpaceLink: stopped watching the vault (${error?.message ?? error}).\n`)
-      watcher.close()
+      rearm(error)
     })
 
     // One at a time, in order: two events for the same file processed
@@ -632,21 +650,25 @@ function createVault(root) {
     })
 
     /**
-     * Some changes may never have been reported. Every change stream of this
-     * folder is ended: each device reconnects and catches up from a listing,
-     * which holds whatever was missed. Left open, the streams stayed quiet
-     * about thousands of new, changed and deleted notes until each device
-     * happened to reconnect.
+     * End every change stream of this folder: each device reconnects and
+     * catches up from a listing, which holds whatever the watch did not see.
+     * Left open, the streams stayed quiet about it until each device happened
+     * to reconnect.
      */
+    function endListeners() {
+      for (const stream of listeners) {
+        listeners.delete(stream)
+        if (!stream.writableEnded && !stream.destroyed) stream.end()
+      }
+    }
+
+    /** Some changes may never have been reported: thousands at once. */
     function missedSome() {
       if (!saidMissed) {
         saidMissed = true
         process.stderr.write(`SpaceLink: may have missed some changes under ${root} (too many at once); devices were told to catch up.\n`)
       }
-      for (const stream of listeners) {
-        listeners.delete(stream)
-        if (!stream.writableEnded && !stream.destroyed) stream.end()
-      }
+      endListeners()
     }
 
     /** @type {ReturnType<typeof setTimeout> | null} */
@@ -658,6 +680,19 @@ function createVault(root) {
      * @type {FolderIdentity | null}
      */
     let watching = null
+    /** When that watch was taken, by a clock that only goes forward. */
+    let takenAt = 0
+    /** Whether there was a time without a watch that no device has caught up on. */
+    let behind = false
+    /** Tries since the folder was last there, and since a watch last held. */
+    let missing = 0
+    let failing = 0
+    let saidFailing = false
+    /**
+     * Folders below the vault's own already reported as impossible to watch.
+     * @type {Set<string>}
+     */
+    const refused = new Set()
     let closed = false
     // Nothing should be kept alive by the look: a server with nothing else to
     // do must still be able to exit.
@@ -673,51 +708,103 @@ function createVault(root) {
     }
 
     /**
+     * Say why there is no watch, once until one has held for a while: a limit
+     * or a permission stays as it is for hours, and each try would say it again.
+     * @param {string} what
+     * @param {any} error
+     */
+    const sayFailing = (what, error) => {
+      if (saidFailing) return
+      saidFailing = true
+      process.stderr.write(`SpaceLink: ${what} (${error?.message ?? error}); trying again until it can be watched.\n`)
+    }
+
+    /**
+     * Take the watch later: after a moment at first, then half as often each time.
+     * @param {number} tries
+     * @param {number} longest
+     */
+    const attachLater = (tries, longest) => {
+      retry = setTimeout(attach, Math.min(WATCH_FIRST_RETRY_MS * 2 ** tries, longest))
+      // Nothing should be kept alive by the wait: a server with nothing else
+      // to do must still be able to exit.
+      retry.unref?.()
+    }
+
+    /**
      * Take the watch, or arrange to take it later.
      *
-     * A folder that is not there yet is the one failure worth waiting on, and
-     * the only one that comes back by itself. Anything else — a permission, a
-     * filesystem that cannot watch at all — would repeat forever without
-     * getting anywhere, so it is reported once and left.
-     *
-     * What happened while the folder was away is not announced: there was no
-     * watch to see it. A device's next listing is what reconciles that, which
-     * is the same thing that reconciles a device that was simply offline.
+     * What happened while there was no watch is not announced: nothing was
+     * there to see it. So the devices are made to catch up, and only once
+     * every folder is watched again: one that listed the vault before that
+     * could still miss a change made in a folder not reached yet. While the
+     * folder is missing their streams are left alone, since there would be
+     * nothing to list.
      */
     const attach = () => {
+      const starting = !behind
       retry = null
+      behind = true
       try {
         // Which folder this is, taken before the watch: one swapped in between
         // is then told apart at the next look, and the watch taken again.
         const folder = statSync(store.root)
-        stop = mode === 'recursive' ? watchRecursively(store.root, watcher) : watchEachFolder(store.root, watcher)
-        watching = folderIdentity(folder)
-      } catch (error) {
-        if (error?.code !== 'ENOENT') {
-          process.stderr.write(`SpaceLink: could not watch the vault (${error?.message ?? error}).\n`)
+        if (!folder.isDirectory()) throw new Error(`${store.root} is not a folder`)
+        const taken = mode === 'recursive' ? watchRecursively(store.root, watcher) : watchEachFolder(store.root, watcher, refused)
+        stop = taken.stop
+        const identity = folderIdentity(folder)
+        watching = identity
+        takenAt = performance.now()
+        missing = 0
+        if (starting) {
+          behind = false
           return
         }
-        retry = setTimeout(attach, WATCH_RETRY_MS)
-        // Nothing should be kept alive by the wait: a server with nothing else
-        // to do must still be able to exit.
-        retry.unref?.()
+        void taken.walked.then(() => {
+          if (watching !== identity) return // lost again: the next one tells them
+          behind = false
+          endListeners()
+        })
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          sayFailing('could not watch the vault', error)
+          attachLater(failing++, WATCH_FAILING_RETRY_MS)
+          return
+        }
+        if (missing === 0) {
+          process.stderr.write(
+            starting
+              ? `SpaceLink: ${store.root} is not there yet; watching for it.\n`
+              : `SpaceLink: ${store.root} has gone; watching for it to come back.\n`,
+          )
+        }
+        attachLater(missing++, WATCH_RETRY_MS)
       }
     }
 
-    /** Let go of a watch on a folder that is no longer the vault's, and take it again. */
-    const rearm = () => {
-      if (closed || retry) return
+    /**
+     * Let go of a watch that failed, or that is on a folder no longer the
+     * vault's, and take it again in a moment.
+     * @param {any} [error] why it failed, if it did
+     */
+    const rearm = (error) => {
+      if (closed || !watching) return
       stop()
       stop = () => {}
+      if (performance.now() - takenAt >= WATCH_FAILING_RETRY_MS) {
+        failing = 0
+        saidFailing = false
+      }
+      if (error) sayFailing('stopped watching the vault', error)
       watching = null
-      attach()
-      if (retry) process.stderr.write(`SpaceLink: ${store.root} has gone; watching for it to come back.\n`)
+      behind = true
+      attachLater(failing++, WATCH_FAILING_RETRY_MS)
     }
 
     /** Whether the vault's path still leads to the folder being watched. */
     const checkFolder = async () => {
       const taken = watching
-      if (!taken) return // not watching: waiting for the folder, or given up on it
+      if (!taken) return // not watching: waiting to take it again
       const now = await stat(store.root).catch(() => null)
       if (watching !== taken) return // taken again meanwhile
       if (now && sameFolder(now, taken)) return
@@ -725,12 +812,10 @@ function createVault(root) {
     }
 
     // The per-folder watch saying its own folder went: deleted, moved away, or
-    // its drive unmounted. Taken again at once, whatever is there now.
-    watcher.on('gone', rearm)
+    // its drive unmounted.
+    watcher.on('gone', () => rearm())
 
-    const first = store.root
     attach()
-    if (retry) process.stderr.write(`SpaceLink: ${first} is not there yet; watching for it.\n`)
 
     signal?.addEventListener('abort', () => watcher.close(), { once: true })
     return watcher
@@ -1436,20 +1521,22 @@ function sameFolder(info, identity) {
 }
 
 /**
- * The operating system's own recursive watch, relayed. Returns what stops it.
+ * The operating system's own recursive watch, relayed. Returns what stops it;
+ * there is nothing to walk.
  * @param {string} root
  * @param {EventEmitter} facade
+ * @returns {{ stop: () => void, walked: Promise<void> }}
  */
 function watchRecursively(root, facade) {
   const native = watchDirectory(root, { recursive: true })
   native.on('error', (error) => facade.emit('error', error))
   native.on('change', (type, name) => facade.emit('change', type, name))
-  return () => native.close()
+  return { stop: () => native.close(), walked: Promise.resolve() }
 }
 
 /**
  * One plain watch per folder, folders that appear included. Returns what
- * stops them all.
+ * stops them all, and when every folder there at the start is watched.
  *
  * A folder that goes takes its files with it, and inotify says nothing about
  * those: the ones this watch has seen in it — every file, attachments as well
@@ -1477,8 +1564,11 @@ function watchRecursively(root, facade) {
  * @param {string} root
  * @param {EventEmitter} facade `change` for each entry, and `gone` when the
  *   vault's own folder is
+ * @param {Set<string>} refused folders already reported as impossible to
+ *   watch, so each is said once, however often the watch is taken again
+ * @returns {{ stop: () => void, walked: Promise<void> }}
  */
-function watchEachFolder(root, facade) {
+function watchEachFolder(root, facade, refused) {
   /**
    * Every folder watched: its watch, which folder it is on disk, so another
    * folder under the same name is told apart from it, and the names of the
@@ -1487,8 +1577,6 @@ function watchEachFolder(root, facade) {
    * @type {Map<string, Watched>}
    */
   const watchers = new Map()
-  /** Folders already reported as impossible to watch, so each is said once. */
-  const refused = new Set()
   /**
    * Folders whose watch was ended a moment ago because they went, and when.
    * A folder's going is reported twice, by its own watch and by its parent's,
@@ -1572,7 +1660,7 @@ function watchEachFolder(root, facade) {
     native.on('error', (/** @type {NodeJS.ErrnoException} */ error) => {
       if (watchers.get(folder) !== entry) return
       if (folder === root) {
-        // The vault's own folder went: the caller takes the watch again.
+        // Either way the caller takes the watch again.
         if (error?.code === 'ENOENT') facade.emit('gone')
         else facade.emit('error', error)
         return
@@ -1704,13 +1792,16 @@ function watchEachFolder(root, facade) {
   // The root is watched now, so a failure there is a failure to start; the
   // rest of the tree follows as fast as it can be read.
   watchFolder(root, statSync(root))
-  void walk(root, false).catch((error) => {
+  const walked = walk(root, false).catch((error) => {
     process.stderr.write(`SpaceLink: could not watch every folder of the vault (${error?.message ?? error}).\n`)
   })
-  return () => {
-    closed = true
-    for (const entry of watchers.values()) entry.native.close()
-    watchers.clear()
+  return {
+    stop: () => {
+      closed = true
+      for (const entry of watchers.values()) entry.native.close()
+      watchers.clear()
+    },
+    walked,
   }
 }
 

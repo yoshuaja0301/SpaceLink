@@ -1,8 +1,9 @@
 //! A vault's watch over time: Node's `startWatching` per context (feed.md
 //! §3.2). It takes the watch, waits for a vault folder that is not there yet,
-//! takes the watch again when the folder at the vault's path is no longer the
-//! one being watched, and stops for good when the server stops or the watch
-//! fails in a way that will not mend.
+//! and takes the watch again when the folder at the vault's path is no longer
+//! the one being watched, or when the watch fails. Whatever changed while there
+//! was no watch was seen by nobody, so once it is back every device is made to
+//! catch up. It stops for good only when the server stops.
 //!
 //! One task per context does all of it, so nothing here needs a lock: it holds
 //! the [`Tree`] and the platform's watch, drains the watch's reports in order,
@@ -11,6 +12,7 @@
 //! on its own thread, and the callback only forwards into an unbounded channel:
 //! a burst of reports must never be lost or block the platform's reader.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,11 +34,17 @@ const BATCH: usize = 4_096;
 
 type Reports = mpsc::UnboundedReceiver<notify::Result<notify::Event>>;
 
-/// The two waits of feed.md §3.2, both 5 s in the server. Tests shorten them.
+/// The waits of feed.md §3.2. Tests shorten them.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Timing {
-    /// How long to wait before looking for a missing vault folder again.
-    pub retry: Duration,
+    /// The first wait before taking a lost watch again; it doubles from there.
+    pub first: Duration,
+    /// The longest wait while the vault folder is missing.
+    pub missing: Duration,
+    /// The longest wait while the folder is there and cannot be watched, and how
+    /// long a watch has to hold before the wait starts over: one taken and lost
+    /// again at once must not keep the server, or the devices, busy.
+    pub failing: Duration,
     /// How often to check that the folder at the vault's path is still the one watched.
     pub look: Duration,
 }
@@ -50,20 +58,7 @@ pub(super) fn spawn(
     announce: mpsc::UnboundedSender<String>,
     timing: Timing,
 ) {
-    let supervisor = Supervisor {
-        root: context.root().to_path_buf(),
-        context,
-        cancel,
-        mode,
-        announce,
-        timing,
-        tree: None,
-        reports: None,
-        watching: None,
-        retry_at: None,
-        closed: false,
-    };
-    tokio::spawn(supervisor.run());
+    tokio::spawn(Supervisor::new(context, cancel, mode, announce, timing).run());
 }
 
 /// The platform's watch, through `notify`.
@@ -130,12 +125,13 @@ fn reports_of(result: notify::Result<notify::Event>, into: &mut Vec<Report>) {
 
 /// Takes the watch on a blocking thread: `stat` the root, start the platform's
 /// watch and the tree, and walk every folder (IX:528-546). The error says
-/// whether the folder is missing, which is the one failure worth waiting on,
-/// and what to say otherwise.
+/// whether the folder is missing, and what to say otherwise. `refused` are the
+/// folders already reported as impossible to watch.
 fn attach_blocking(
     root: PathBuf,
     mode: WatchMode,
     cancel: CancellationToken,
+    refused: HashSet<PathBuf>,
     sink: mpsc::UnboundedSender<notify::Result<notify::Event>>,
 ) -> Result<(Tree<NotifyNative>, Identity, Output), (bool, String)> {
     // Which folder this is, taken before the watch: one swapped in between is
@@ -153,6 +149,7 @@ fn attach_blocking(
     let watcher = RecommendedWatcher::new(handler, config).map_err(|error| (false, error.to_string()))?;
     let recursive = mode == WatchMode::Recursive;
     let mut tree = Tree::new(root, NotifyNative { watcher, recursive }, !recursive, cancel);
+    tree.refused = refused;
     tree.start(identity).map_err(|failure| (failure == WatchFailure::Missing, failure.describe()))?;
     let output = tree.take_output();
     Ok((tree, identity, output))
@@ -178,21 +175,59 @@ struct Supervisor {
     reports: Option<Reports>,
     /// Which folder the watch was taken on, while there is one.
     watching: Option<Identity>,
-    /// When to look for the missing folder again, while waiting for it.
+    /// When that watch was taken.
+    taken_at: Instant,
+    /// When to take the watch again, while there is none.
     retry_at: Option<Instant>,
-    closed: bool,
+    /// Whether there was a time without a watch that no device has caught up on.
+    behind: bool,
+    /// Tries since the folder was last there, and since a watch last held.
+    missing: u32,
+    failing: u32,
+    said_failing: bool,
+    /// Folders below the vault's own already reported as impossible to watch.
+    refused: HashSet<PathBuf>,
 }
 
 impl Supervisor {
+    fn new(
+        context: Arc<VaultContext>,
+        cancel: CancellationToken,
+        mode: WatchMode,
+        announce: mpsc::UnboundedSender<String>,
+        timing: Timing,
+    ) -> Self {
+        Supervisor {
+            root: context.root().to_path_buf(),
+            context,
+            cancel,
+            mode,
+            announce,
+            timing,
+            tree: None,
+            reports: None,
+            watching: None,
+            taken_at: Instant::now(),
+            retry_at: None,
+            behind: false,
+            missing: 0,
+            failing: 0,
+            said_failing: false,
+            refused: HashSet::new(),
+        }
+    }
+
     async fn run(mut self) {
         self.attach().await;
-        if self.retry_at.is_some() {
-            self.say(format!("SpaceLink: {} is not there yet; watching for it.", path_text(&self.root)));
-        }
+        self.follow().await;
+    }
+
+    /// Acts on whatever comes, until the server stops.
+    async fn follow(mut self) {
         let mut look = tokio::time::interval_at(Instant::now() + self.timing.look, self.timing.look);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let cancel = self.cancel.clone();
-        while !self.closed {
+        loop {
             let retry_at = self.retry_at;
             let step = tokio::select! {
                 biased;
@@ -204,13 +239,12 @@ impl Supervisor {
             match step {
                 Step::Stop => break,
                 Step::Reports(Some(first)) => self.on_reports(first).await,
-                Step::Reports(None) => self.reports = None,
+                // The platform's own thread is gone, and the watch with it.
+                Step::Reports(None) => self.rearm(Some("its reports ended".to_string())),
                 Step::Retry => self.attach().await,
                 Step::Look => self.check_folder().await,
             }
         }
-        self.closed = true;
-        self.retry_at = None;
         self.release();
     }
 
@@ -218,14 +252,36 @@ impl Supervisor {
         self.context.say(line);
     }
 
-    /// Take the watch, or arrange to take it later. A folder that is not there
-    /// is the one failure that comes back by itself; anything else would repeat
-    /// forever, so it is said once and left.
+    /// Say why there is no watch, once until one has held for a while: a limit
+    /// or a permission stays as it is for hours, and each try would say it again.
+    fn say_failing(&mut self, what: &str, message: &str) {
+        if !self.said_failing {
+            self.said_failing = true;
+            self.say(format!("SpaceLink: {what} ({message}); trying again until it can be watched."));
+        }
+    }
+
+    /// Take the watch later, the wait growing with every try that failed.
+    fn attach_later(&mut self) {
+        self.retry_at = Some(Instant::now() + wait(self.timing.first, self.failing, self.timing.failing));
+        self.failing = self.failing.saturating_add(1);
+    }
+
+    /// Take the watch, or arrange to take it later.
+    ///
+    /// What happened while there was no watch is not announced: nothing was
+    /// there to see it. So the devices are made to catch up, and only once every
+    /// folder is watched again: one that listed the vault before that could
+    /// still miss a change made in a folder not reached yet. While the folder is
+    /// missing their streams are left alone, since there would be nothing to list.
     async fn attach(&mut self) {
+        let starting = !self.behind;
         self.retry_at = None;
+        self.behind = true;
         let (sink, reports) = mpsc::unbounded_channel();
         let (root, mode, cancel) = (self.root.clone(), self.mode, self.cancel.clone());
-        let attached = tokio::task::spawn_blocking(move || attach_blocking(root, mode, cancel, sink)).await;
+        let refused = self.refused.clone();
+        let attached = tokio::task::spawn_blocking(move || attach_blocking(root, mode, cancel, refused, sink)).await;
         if self.cancel.is_cancelled() || attached.as_ref().is_err_and(|join| join.is_cancelled()) {
             // The server is stopping, or never got as far as listening (the
             // runtime is going away under the walk): nothing to tell anyone.
@@ -236,14 +292,37 @@ impl Supervisor {
                 self.tree = Some(tree);
                 self.reports = Some(reports);
                 self.watching = Some(identity);
+                self.taken_at = Instant::now();
+                self.missing = 0;
+                self.behind = false;
                 // The first walk announces nothing; it may have refused folders.
                 for line in output.said {
                     self.say(line);
                 }
+                if !starting {
+                    self.context.end_streams();
+                }
             }
-            Ok(Err((true, _))) => self.retry_at = Some(Instant::now() + self.timing.retry),
-            Ok(Err((false, message))) => self.say(format!("SpaceLink: could not watch the vault ({message}).")),
-            Err(join) => self.say(format!("SpaceLink: could not watch the vault ({join}).")),
+            Ok(Err((true, _))) => {
+                if self.missing == 0 {
+                    let root = path_text(&self.root);
+                    self.say(if starting {
+                        format!("SpaceLink: {root} is not there yet; watching for it.")
+                    } else {
+                        format!("SpaceLink: {root} has gone; watching for it to come back.")
+                    });
+                }
+                self.retry_at = Some(Instant::now() + wait(self.timing.first, self.missing, self.timing.missing));
+                self.missing = self.missing.saturating_add(1);
+            }
+            Ok(Err((false, message))) => {
+                self.say_failing("could not watch the vault", &message);
+                self.attach_later();
+            }
+            Err(join) => {
+                self.say_failing("could not watch the vault", &join.to_string());
+                self.attach_later();
+            }
         }
     }
 
@@ -293,15 +372,9 @@ impl Supervisor {
             // reconnects and catches up from a listing, which holds them all.
             self.context.end_streams();
         }
-        if let Some(message) = output.failed {
-            self.say(format!("SpaceLink: stopped watching the vault ({message})."));
-            self.closed = true;
-            return;
-        }
-        if output.gone {
-            // The watch saying the vault's own folder went: taken again at once,
-            // whatever is there now.
-            self.rearm().await;
+        if output.failed.is_some() || output.gone {
+            // The watch failed, or says the vault's own folder went.
+            self.rearm(output.failed);
         }
     }
 
@@ -318,20 +391,25 @@ impl Supervisor {
         if now == Some(taken) {
             return;
         }
-        self.rearm().await;
+        self.rearm(None);
     }
 
-    /// `rearm()` (IX:549-556): let go of a watch on a folder that is no longer
-    /// the vault's, and take it again.
-    async fn rearm(&mut self) {
-        if self.closed || self.retry_at.is_some() {
-            return;
+    /// `rearm(error)`: let go of a watch that failed (`failed` says why), or that
+    /// is on a folder no longer the vault's, and take it again in a moment.
+    fn rearm(&mut self, failed: Option<String>) {
+        if self.watching.is_none() {
+            return; // let go of already, and about to be taken again
+        }
+        if self.taken_at.elapsed() >= self.timing.failing {
+            self.failing = 0;
+            self.said_failing = false;
+        }
+        if let Some(message) = failed {
+            self.say_failing("stopped watching the vault", &message);
         }
         self.release();
-        self.attach().await;
-        if self.retry_at.is_some() {
-            self.say(format!("SpaceLink: {} has gone; watching for it to come back.", path_text(&self.root)));
-        }
+        self.behind = true;
+        self.attach_later();
     }
 
     /// Drops the watch. Dropping `notify`'s watcher ends every native watch at
@@ -340,7 +418,8 @@ impl Supervisor {
     fn release(&mut self) {
         self.reports = None;
         self.watching = None;
-        if let Some(tree) = self.tree.take() {
+        if let Some(mut tree) = self.tree.take() {
+            self.refused = std::mem::take(&mut tree.refused);
             tokio::task::spawn_blocking(move || {
                 let mut tree = tree;
                 tree.close();
@@ -348,6 +427,12 @@ impl Supervisor {
             });
         }
     }
+}
+
+/// The wait after `tries` tries that got nowhere: `first`, twice as long each
+/// time, and never past `longest`.
+fn wait(first: Duration, tries: u32, longest: Duration) -> Duration {
+    first.saturating_mul(2u32.saturating_pow(tries)).min(longest)
 }
 
 async fn next_report(reports: &mut Option<Reports>) -> Option<notify::Result<notify::Event>> {
@@ -368,6 +453,132 @@ async fn sleep_until(at: Option<Instant>) {
 mod tests {
     use super::*;
     use notify::event::{CreateKind, DataChange, RemoveKind};
+
+    #[test]
+    fn the_wait_doubles_up_to_its_longest_and_stays_there() {
+        let waits = |longest: u64| -> Vec<u128> {
+            (0..8)
+                .map(|tries| wait(Duration::from_millis(100), tries, Duration::from_millis(longest)).as_millis())
+                .collect()
+        };
+        assert_eq!(waits(5_000), [100, 200, 400, 800, 1_600, 3_200, 5_000, 5_000]);
+        assert_eq!(waits(60_000)[7], 12_800);
+        assert_eq!(wait(Duration::from_millis(100), u32::MAX, Duration::from_secs(60)), Duration::from_secs(60));
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn until(condition: impl Fn() -> bool) -> bool {
+        for _ in 0..320 {
+            if condition() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        condition()
+    }
+
+    /// A supervisor with its watch taken, the context it watches for, and the
+    /// paths it passes on.
+    #[cfg(target_os = "linux")]
+    async fn watching(
+        root: &Path,
+        mode: WatchMode,
+        timing: Timing,
+    ) -> (Supervisor, Arc<VaultContext>, mpsc::UnboundedReceiver<String>, CancellationToken) {
+        let context = VaultContext::new(root.to_path_buf());
+        let cancel = CancellationToken::new();
+        let (announce, changes) = mpsc::unbounded_channel();
+        let mut supervisor = Supervisor::new(Arc::clone(&context), cancel.clone(), mode, announce, timing);
+        supervisor.attach().await;
+        assert!(supervisor.watching.is_some());
+        (supervisor, context, changes, cancel)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn failure() -> notify::Result<notify::Event> {
+        Err(notify::Error::io(std::io::Error::other("the drive hiccuped")))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watch_that_fails_is_said_once_and_taken_again_and_the_devices_catch_up() {
+        for mode in [WatchMode::Folders, WatchMode::Recursive] {
+            let home = tempfile::tempdir().unwrap();
+            let timing = Timing {
+                first: Duration::from_millis(200),
+                missing: Duration::from_secs(5),
+                failing: Duration::from_secs(60),
+                look: Duration::from_secs(5),
+            };
+            let (mut supervisor, context, mut changes, cancel) = watching(home.path(), mode, timing).await;
+            let _device = context.subscribe();
+            supervisor.on_reports(failure()).await;
+            supervisor.on_reports(failure()).await;
+            assert_eq!(context.listener_count(), 1, "told to catch up before anything was watching again");
+            let running = tokio::spawn(supervisor.follow());
+
+            assert!(until(|| context.listener_count() == 0).await, "the devices were not told to catch up");
+            std::fs::write(home.path().join("Seen.md"), "# Seen\n").unwrap();
+            let seen = tokio::time::timeout(Duration::from_secs(8), changes.recv()).await;
+            assert_eq!(seen.expect("the watch was not taken again").as_deref(), Some("Seen.md"));
+            assert_eq!(
+                *context.said.lock().unwrap(),
+                ["SpaceLink: stopped watching the vault (the drive hiccuped); trying again until it can be watched."]
+            );
+            cancel.cancel();
+            running.await.unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watch_whose_reports_end_is_taken_again() {
+        let home = tempfile::tempdir().unwrap();
+        let fast = Duration::from_millis(100);
+        let timing = Timing { first: fast, missing: fast, failing: fast, look: Duration::from_secs(5) };
+        let (mut supervisor, context, mut changes, cancel) = watching(home.path(), WatchMode::Folders, timing).await;
+        let _device = context.subscribe();
+        // A channel whose other end is gone, as the platform's thread leaves it.
+        supervisor.reports = Some(mpsc::unbounded_channel().1);
+        tokio::spawn(supervisor.follow());
+        assert!(until(|| context.listener_count() == 0).await, "the devices were not told to catch up");
+        std::fs::write(home.path().join("Seen.md"), "# Seen\n").unwrap();
+        let seen = tokio::time::timeout(Duration::from_secs(8), changes.recv()).await;
+        assert_eq!(seen.expect("the watch was not taken again").as_deref(), Some("Seen.md"));
+        cancel.cancel();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_wait_grows_while_the_watch_keeps_failing_and_starts_over_once_one_has_held() {
+        let home = tempfile::tempdir().unwrap();
+        let mut timing = Timing {
+            first: Duration::from_millis(100),
+            missing: Duration::from_secs(5),
+            failing: Duration::from_secs(60),
+            look: Duration::from_secs(5),
+        };
+        let (mut supervisor, context, _changes, _cancel) = watching(home.path(), WatchMode::Folders, timing).await;
+        let mut waits = Vec::new();
+        for _ in 0..3 {
+            let before = Instant::now();
+            supervisor.on_reports(failure()).await;
+            waits.push(supervisor.retry_at.expect("not tried again") - before);
+            supervisor.attach().await;
+        }
+        for (wait, least) in waits.iter().zip([100, 200, 400]) {
+            assert!(*wait >= Duration::from_millis(least), "{waits:?}");
+        }
+        assert_eq!(context.said.lock().unwrap().len(), 1);
+
+        // Held for as long as it takes to count: the next failure is news.
+        timing.failing = Duration::from_millis(50);
+        supervisor.timing = timing;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        supervisor.on_reports(failure()).await;
+        assert_eq!(supervisor.failing, 1);
+        assert_eq!(context.said.lock().unwrap().len(), 2);
+    }
 
     #[test]
     fn reads_and_paired_renames_are_left_out() {
