@@ -10,7 +10,9 @@
 //!   stop token, so it can be turned off while the loopback server keeps
 //!   running (docs/rust-port/tauri.md §3.3).
 //! - A new token, or a new folder, restarts the server on the same port and
-//!   brings sharing back if it was on.
+//!   brings sharing back if it was on. If another program took the port while
+//!   the server was down, it falls back as at launch; the caller reads
+//!   [`Host::port`] again and moves the window.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -146,7 +148,8 @@ impl Host {
         }
     }
 
-    /// Restarts the server with `token` and `vault` on the same port, and
+    /// Restarts the server with `token` and `vault` on the same port (or, if
+    /// that was taken meanwhile, another one: read [`Host::port`] again), and
     /// shares again on the same port if sharing was on. Every client of the
     /// old token is signed out. If the new server cannot start, the old one is
     /// started again and the error is returned.

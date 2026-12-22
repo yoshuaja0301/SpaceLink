@@ -3,12 +3,14 @@
 //! [`crate::config`], [`crate::host`], [`crate::links`] and [`crate::net`];
 //! this file only wires them to Tauri.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
+use spacelink_server::StartError;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
@@ -19,7 +21,7 @@ use tauri_plugin_opener::OpenerExt as _;
 use url::Url;
 
 use crate::config::{self, Config, Role};
-use crate::host::{Host, HostOptions};
+use crate::host::{Host, HostOptions, ShareError};
 use crate::links;
 use crate::net::{self, ShareAddress};
 
@@ -198,16 +200,41 @@ async fn start_host(app: &AppHandle) {
         }
     };
     *state.server_error.lock().unwrap() = None;
-    state.port.store(host.port(), Ordering::SeqCst);
-    if host.port() != config.port
-        && let Err(error) = state.update(|c| c.port = host.port())
-    {
-        eprintln!("SpaceLink: {error}");
-    }
+    adopt_port(&state, host.port());
     if config.role == Role::Host && config.share.enabled {
         apply_share(&state, &mut host, config.share.port).await;
     }
     *slot = Some(host);
+}
+
+/// Makes `port` the loopback port: the one the main window's address and its
+/// navigation policy use, and the one saved for the next launch. Returns
+/// whether it changed. The server may have had to move off the saved port
+/// (it was taken), at launch or in a restart.
+fn adopt_port(state: &AppState, port: u16) -> bool {
+    let moved = state.port.swap(port, Ordering::SeqCst) != port;
+    if port != state.config().port
+        && let Err(error) = state.update(|c| c.port = port)
+    {
+        eprintln!("SpaceLink: {error}");
+    }
+    moved
+}
+
+/// What [`Host::restart`] gives back.
+type Restarted = Result<Option<Result<SocketAddr, ShareError>>, StartError>;
+
+/// Restarts the running server with `token` and `vault` (see
+/// [`Host::restart`]), then adopts the port it ended up on: the new server,
+/// or the old one brought back after a failure, can land on another port if
+/// the old one was taken in between. Returns the restart's result and whether
+/// the port moved; `None` when no server runs.
+async fn restart_host(state: &AppState, token: String, vault: PathBuf) -> Option<(Restarted, bool)> {
+    let mut slot = state.host.lock().await;
+    let host = slot.as_mut()?;
+    let restarted = host.restart(token, vault).await;
+    let moved = adopt_port(state, host.port());
+    Some((restarted, moved))
 }
 
 async fn apply_share(state: &AppState, host: &mut Host, port: u16) {
@@ -618,20 +645,16 @@ async fn set_folder(app: AppHandle, vault: String) -> Result<SettingsView, Strin
     let folder = ready_folder(&vault)?;
     let state = app.state::<AppState>();
     let before = state.update(|c| c.vault = Some(folder.clone()))?;
-    let restarted = {
-        let mut slot = state.host.lock().await;
-        match slot.as_mut() {
-            Some(host) => Some(host.restart(before.token.clone(), folder.clone()).await),
-            None => None,
-        }
-    };
-    match restarted {
-        Some(Err(error)) => {
+    match restart_host(&state, before.token.clone(), folder.clone()).await {
+        Some((Err(error), moved)) => {
             // The old server is back; so are the old settings.
             let _ = state.update(|c| c.vault = before.vault.clone());
+            if moved {
+                reload_main(&app);
+            }
             return Err(format!("SpaceLink could not open {}: {}", folder.display(), error.message));
         }
-        Some(Ok(share)) => after_restart(&state, share),
+        Some((Ok(share), _)) => after_restart(&state, share),
         None => {
             start_host(&app).await;
             if let Some(error) = state.server_error.lock().unwrap().clone() {
@@ -644,7 +667,7 @@ async fn set_folder(app: AppHandle, vault: String) -> Result<SettingsView, Strin
     Ok(view(&app))
 }
 
-fn after_restart(state: &AppState, share: Option<Result<std::net::SocketAddr, crate::host::ShareError>>) {
+fn after_restart(state: &AppState, share: Option<Result<SocketAddr, ShareError>>) {
     match share {
         Some(Ok(_)) => {
             state.sharing.store(true, Ordering::SeqCst);
@@ -713,26 +736,26 @@ async fn set_start_at_login(app: AppHandle, enabled: bool) -> Result<SettingsVie
 }
 
 /// A new token: every other PC is signed out and must be given the new one.
-/// The server restarts on the same port, and the main window is handed the
-/// new token.
+/// The server restarts (on the same port unless it was taken meanwhile), and
+/// the main window is handed the new token.
 #[tauri::command]
 async fn new_token(app: AppHandle) -> Result<SettingsView, String> {
     let state = app.state::<AppState>();
     let token = config::new_token();
     let before = state.update(|c| c.token = token.clone())?;
-    let restarted = {
-        let mut slot = state.host.lock().await;
-        match (slot.as_mut(), before.vault.clone()) {
-            (Some(host), Some(vault)) => Some(host.restart(token, vault).await),
-            _ => None,
-        }
+    let restarted = match before.vault.clone() {
+        Some(vault) => restart_host(&state, token, vault).await,
+        None => None,
     };
     match restarted {
-        Some(Err(error)) => {
+        Some((Err(error), moved)) => {
             let _ = state.update(|c| c.token = before.token.clone());
+            if moved {
+                reload_main(&app);
+            }
             Err(format!("SpaceLink could not restart with the new token: {}", error.message))
         }
-        Some(Ok(share)) => {
+        Some((Ok(share), _)) => {
             after_restart(&state, share);
             reload_main(&app);
             Ok(view(&app))
@@ -770,5 +793,67 @@ mod tests {
         // Putting it back reaches the file too.
         state.update(|c| c.token = before.token.clone()).unwrap();
         assert_eq!(config::load(&state.config_path).config.token, first);
+    }
+
+    /// Starts the host for `state` the way `start_host` does, without a window.
+    async fn start(state: &AppState) {
+        let config = state.config();
+        let options = HostOptions {
+            vault: config.vault.clone().unwrap(),
+            token: config.token.clone(),
+            dist_dir: state.dist_dir.clone(),
+            port: config.port,
+        };
+        let host = Host::start(options).await.unwrap();
+        adopt_port(state, host.port());
+        *state.host.lock().await = Some(host);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_that_lands_on_another_port_takes_the_window_with_it() {
+        use std::sync::atomic::AtomicBool;
+        let folder = tempfile::tempdir().unwrap();
+        let state = state_in(folder.path());
+        start(&state).await;
+        let vault = state.config().vault.unwrap();
+        // Another program takes the loopback port while the server restarts.
+        // It has to win a race with the restart, so try a few times.
+        let mut taken = None;
+        for _ in 0..20 {
+            let old = state.port.load(Ordering::SeqCst);
+            let stop = Arc::new(AtomicBool::new(false));
+            let grabber = {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", old)) {
+                            return Some(listener);
+                        }
+                    }
+                    None
+                })
+            };
+            let token = config::new_token();
+            state.update(|c| c.token = token.clone()).unwrap();
+            let (restarted, moved) = restart_host(&state, token, vault.clone()).await.unwrap();
+            assert_eq!(restarted, Ok(None));
+            stop.store(true, Ordering::SeqCst);
+            let listener = grabber.join().unwrap();
+            let now = state.host.lock().await.as_ref().unwrap().port();
+            if now != old {
+                assert!(listener.is_some(), "the port moved although nothing took it");
+                assert!(moved);
+                taken = Some((old, now, listener));
+                break;
+            }
+        }
+        let (old, now, _listener) = taken.expect("the other program never won the race");
+        assert_eq!(state.port.load(Ordering::SeqCst), now, "the navigation policy follows the server");
+        assert_eq!(state.config().port, now, "the next launch asks for the new port");
+        assert_eq!(config::load(&state.config_path).config.port, now);
+        let url = main_url(&state).unwrap();
+        assert_eq!(url.port(), Some(now), "the window goes to the new server, not to whatever holds {old}: {url}");
+        assert_eq!(url.as_str(), links::main_url(Role::Host, now, &state.config().token));
+        state.host.lock().await.as_mut().unwrap().shutdown().await;
     }
 }
