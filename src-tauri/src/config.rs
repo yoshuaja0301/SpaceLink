@@ -12,14 +12,19 @@
 //! - The port is the one the loopback server got last time. The web app's
 //!   origin (`http://127.0.0.1:<port>`), and with it everything the web app
 //!   remembers, depends on it, so it is reused every launch.
-//! - A file that cannot be read as valid settings never stops the app: it is
-//!   moved aside, fresh settings are used, and the reader is told.
+//! - The file is read leniently, so a file written by a newer version, or
+//!   edited by hand, keeps working: keys this version does not know are kept
+//!   as they are, a newer version number is kept, and a value that is not
+//!   valid resets only that setting (the file is copied aside first, and the
+//!   reader is told). Only a file that is not a JSON object at all is
+//!   replaced by fresh settings.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// The settings format written by this version.
 pub const CONFIG_VERSION: u32 = 1;
@@ -49,7 +54,6 @@ pub enum Role {
 
 /// The "share with other PCs" switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Share {
     pub enabled: bool,
     pub port: u16,
@@ -57,8 +61,10 @@ pub struct Share {
 
 /// Everything the app remembers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Config {
+    /// The format the file was written in: [`CONFIG_VERSION`], or a newer one
+    /// read from a file a newer version wrote, which is kept.
     pub version: u32,
     /// The notes folder. `None` until the reader has chosen one (first run).
     pub vault: Option<PathBuf>,
@@ -68,6 +74,10 @@ pub struct Config {
     pub role: Role,
     pub share: Share,
     pub start_at_login: bool,
+    /// Keys this version does not know, kept so that saving does not drop
+    /// what a newer version (or the reader) put there.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl Config {
@@ -82,30 +92,93 @@ impl Config {
             role: Role::Host,
             share: Share { enabled: false, port: DEFAULT_SHARE_PORT },
             start_at_login: false,
+            extra: Map::new(),
         }
     }
 
-    /// Why these settings cannot be used, if they cannot.
-    pub fn problem(&self) -> Option<String> {
-        if self.version != CONFIG_VERSION {
-            return Some(format!("it is version {}, and this app reads version {CONFIG_VERSION}", self.version));
+    /// Reads settings from the file's top-level object, one setting at a
+    /// time: a value that is missing or not valid is replaced by the fresh
+    /// one and described in the returned list; everything else is kept.
+    fn from_fields(mut fields: Map<String, Value>) -> (Config, Vec<Reset>) {
+        let mut config = Config::fresh();
+        let mut resets = Vec::new();
+        let mut take = |key: &str| fields.remove(key);
+        match take("version").map(|v| serde_json::from_value::<u32>(v)) {
+            Some(Ok(version)) if version >= 1 => config.version = version,
+            _ => resets.push(Reset::Other("the version is missing or not valid".into())),
         }
-        if let Some(vault) = &self.vault
-            && !vault.is_absolute()
-        {
-            return Some(format!("the notes folder {} is not a full path", vault.display()));
+        match take("vault") {
+            Some(Value::Null) => {}
+            Some(Value::String(vault)) if Path::new(&vault).is_absolute() => config.vault = Some(vault.into()),
+            Some(Value::String(vault)) => {
+                resets.push(Reset::Vault(format!("the notes folder {vault} is not a full path")))
+            }
+            _ => resets.push(Reset::Vault("the notes folder is missing or not valid".into())),
         }
-        if self.token.chars().count() < MIN_TOKEN_LENGTH {
-            return Some(format!("the token is shorter than {MIN_TOKEN_LENGTH} characters"));
+        match take("port").map(|v| serde_json::from_value::<u16>(v)) {
+            Some(Ok(port)) => config.port = port,
+            _ => resets.push(Reset::Other("the port is missing or not valid".into())),
         }
-        if !self.token.chars().all(|c| c.is_ascii_graphic()) {
-            return Some("the token has characters other than letters, digits and punctuation".into());
+        match take("token") {
+            Some(Value::String(token)) => match token_problem(&token) {
+                None => config.token = token,
+                Some(problem) => resets.push(Reset::Token(problem)),
+            },
+            _ => resets.push(Reset::Token("the token is missing or not valid".into())),
         }
-        if self.share.port == 0 {
-            return Some("the share port is 0".into());
+        match take("role").map(|v| serde_json::from_value::<Role>(v)) {
+            Some(Ok(role)) => config.role = role,
+            _ => resets.push(Reset::Other("the role is missing or not valid".into())),
         }
-        None
+        match take("share") {
+            Some(Value::Object(mut share)) => {
+                match share.remove("enabled") {
+                    Some(Value::Bool(enabled)) => config.share.enabled = enabled,
+                    _ => resets.push(Reset::Other("the share switch is missing or not valid".into())),
+                }
+                match share.remove("port").map(|v| serde_json::from_value::<u16>(v)) {
+                    Some(Ok(port)) if port != 0 => config.share.port = port,
+                    _ => resets.push(Reset::Other("the share port is missing or not valid".into())),
+                }
+            }
+            _ => resets.push(Reset::Other("the share settings are missing or not valid".into())),
+        }
+        match take("startAtLogin") {
+            Some(Value::Bool(start)) => config.start_at_login = start,
+            _ => resets.push(Reset::Other("the start-at-login switch is missing or not valid".into())),
+        }
+        config.extra = fields;
+        (config, resets)
     }
+}
+
+/// A setting [`Config::from_fields`] had to reset, and why.
+#[derive(Debug)]
+enum Reset {
+    /// The token: other PCs need the new one.
+    Token(String),
+    /// The notes folder: the reader chooses it again.
+    Vault(String),
+    Other(String),
+}
+
+impl Reset {
+    fn why(&self) -> &str {
+        match self {
+            Reset::Token(why) | Reset::Vault(why) | Reset::Other(why) => why,
+        }
+    }
+}
+
+/// Why `token` cannot be the access token, if it cannot.
+fn token_problem(token: &str) -> Option<String> {
+    if token.chars().count() < MIN_TOKEN_LENGTH {
+        return Some(format!("the token is shorter than {MIN_TOKEN_LENGTH} characters"));
+    }
+    if !token.chars().all(|c| c.is_ascii_graphic()) {
+        return Some("the token has characters other than letters, digits and punctuation".into());
+    }
+    None
 }
 
 /// A new access token: 32 bytes from the system's CSPRNG, base64url (43 characters).
@@ -125,8 +198,12 @@ pub struct Loaded {
 }
 
 /// Reads the settings at `path`. A missing file gives fresh settings. A file
-/// that is not valid settings is renamed to `settings.json.broken-<n>` (the
-/// first free n), and fresh settings are returned with a notice saying so.
+/// that is not a JSON object is renamed to `settings.json.broken-<n>` (the
+/// first free n), and fresh settings are returned with a notice saying so. In
+/// a JSON object, each setting that is missing or not valid is reset on its
+/// own (see [`Config::from_fields`]): the file is then copied aside the same
+/// way, the repaired settings are written in its place, and the notice names
+/// what was reset. Unknown keys and a newer version are not problems.
 /// Never fails: a folder that cannot be read is treated as a missing file.
 pub fn load(path: &Path) -> Loaded {
     let text = match fs::read(path) {
@@ -144,13 +221,37 @@ pub fn load(path: &Path) -> Loaded {
             };
         }
     };
-    let problem = match serde_json::from_slice::<Config>(&text) {
-        Ok(config) => match config.problem() {
-            None => return Loaded { config, notice: None, fresh: false },
-            Some(problem) => problem,
-        },
-        Err(error) => format!("it is not valid ({error})"),
+    let fields = match serde_json::from_slice::<Value>(&text) {
+        Ok(Value::Object(fields)) => fields,
+        Ok(_) => return broken(path, "it is not a JSON object".into()),
+        Err(error) => return broken(path, format!("it is not valid ({error})")),
     };
+    let (config, resets) = Config::from_fields(fields);
+    if resets.is_empty() {
+        return Loaded { config, notice: None, fresh: false };
+    }
+    let kept = match copy_aside(path) {
+        Ok(backup) => format!("The old file was kept as {}.", backup.display()),
+        Err(error) => format!("The old file could not be copied aside ({error})."),
+    };
+    let saved = save(path, &config);
+    let why: Vec<&str> = resets.iter().map(Reset::why).collect();
+    let mut notice =
+        format!("SpaceLink reset part of its settings because {}; everything else was kept. {kept}", why.join(", "));
+    if resets.iter().any(|reset| matches!(reset, Reset::Vault(_))) {
+        notice.push_str(" Choose your notes folder again.");
+    }
+    if resets.iter().any(|reset| matches!(reset, Reset::Token(_))) {
+        notice.push_str(" There is a new token: if other PCs used this one, they need the new token.");
+    }
+    if let Err(error) = &saved {
+        notice.push_str(&format!(" The repaired settings could not be saved ({error})."));
+    }
+    Loaded { config, notice: Some(notice), fresh: saved.is_err() }
+}
+
+/// A settings file that cannot be read at all: kept aside, fresh settings.
+fn broken(path: &Path, problem: String) -> Loaded {
     let kept = match move_aside(path) {
         Ok(backup) => format!("The old file was kept as {}.", backup.display()),
         Err(error) => format!("The old file could not be moved aside ({error}) and will be replaced."),
@@ -165,17 +266,27 @@ pub fn load(path: &Path) -> Loaded {
     }
 }
 
+/// Copies `path` to the first free `<name>.broken-<n>` beside it.
+fn copy_aside(path: &Path) -> io::Result<PathBuf> {
+    let backup = free_backup(path)?;
+    fs::copy(path, &backup)?;
+    Ok(backup)
+}
+
 /// Renames `path` to the first free `<name>.broken-<n>` beside it.
 fn move_aside(path: &Path) -> io::Result<PathBuf> {
+    let backup = free_backup(path)?;
+    fs::rename(path, &backup)?;
+    Ok(backup)
+}
+
+/// The first `<name>.broken-<n>` beside `path` that does not exist.
+fn free_backup(path: &Path) -> io::Result<PathBuf> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| FILE_NAME.into());
-    for n in 1..1000 {
-        let backup = path.with_file_name(format!("{name}.broken-{n}"));
-        if !backup.exists() {
-            fs::rename(path, &backup)?;
-            return Ok(backup);
-        }
-    }
-    Err(io::Error::other("too many old settings files"))
+    (1..1000)
+        .map(|n| path.with_file_name(format!("{name}.broken-{n}")))
+        .find(|backup| !backup.exists())
+        .ok_or_else(|| io::Error::other("too many old settings files"))
 }
 
 /// Writes `config` to `path` whole: to a temporary file beside it (mode 0600
@@ -221,7 +332,7 @@ mod tests {
         assert_eq!(a.share, Share { enabled: false, port: 4899 });
         assert!(a.token.len() >= 32, "{}", a.token);
         assert_ne!(a.token, b.token);
-        assert_eq!(a.problem(), None);
+        assert_eq!(token_problem(&a.token), None);
     }
 
     #[test]
@@ -311,10 +422,14 @@ mod tests {
     }
 
     #[test]
-    fn invalid_values_count_as_broken() {
-        let good = serde_json::to_value(Config::fresh()).unwrap();
+    fn a_value_that_is_not_valid_resets_that_setting_only() {
+        let mut good = Config::fresh();
+        good.vault = Some(PathBuf::from("/home/you/Notes"));
+        good.port = 48721;
+        good.share = Share { enabled: true, port: 48722 };
+        let good_json = serde_json::to_value(&good).unwrap();
         let cases: Vec<(&str, serde_json::Value)> = vec![
-            ("version", serde_json::json!(2)),
+            ("version", serde_json::json!(0)),
             ("vault", serde_json::json!("relative/notes")),
             ("token", serde_json::json!("short")),
             ("token", serde_json::json!(format!("{} with a space", "x".repeat(40)))),
@@ -322,19 +437,70 @@ mod tests {
             ("port", serde_json::json!(-1)),
             ("role", serde_json::json!("server")),
             ("share", serde_json::json!({ "enabled": true, "port": 0 })),
-            ("share", serde_json::json!({ "enabled": "yes", "port": 4899 })),
+            ("share", serde_json::json!({ "enabled": "yes", "port": 48722 })),
             ("startAtLogin", serde_json::json!(null)),
-            ("extra", serde_json::json!(1)),
         ];
         for (key, value) in cases {
-            let mut text = good.clone();
+            let mut text = good_json.clone();
             text[key] = value.clone();
-            let (_folder, loaded) = broken(&text.to_string());
-            assert!(loaded.notice.is_some(), "{key} = {value} was accepted");
-            assert!(loaded.fresh);
+            let (folder, loaded) = broken(&text.to_string());
+            let notice = loaded.notice.unwrap_or_else(|| panic!("{key} = {value} was accepted"));
+            assert!(notice.contains("settings.json.broken-1"), "{notice}");
+            // The file is kept aside as it was, and the repaired settings replace it.
+            let backup = fs::read_to_string(folder.path().join("settings.json.broken-1")).unwrap();
+            assert_eq!(backup, text.to_string());
+            let reloaded = load(&folder.path().join(FILE_NAME));
+            assert!(reloaded.notice.is_none(), "{key}: {:?}", reloaded.notice);
+            assert_eq!(reloaded.config, loaded.config);
+            // Every other setting is kept.
+            let config = loaded.config;
+            if key != "token" {
+                assert_eq!(config.token, good.token, "{key} = {value}");
+                assert!(!notice.contains("new token"), "{notice}");
+            } else {
+                assert_ne!(config.token, good.token);
+                assert!(notice.contains("new token"), "{notice}");
+            }
+            if key != "vault" {
+                assert_eq!(config.vault, good.vault, "{key} = {value}");
+            }
+            if key != "port" {
+                assert_eq!(config.port, good.port, "{key} = {value}");
+            }
+            if key != "share" {
+                assert_eq!(config.share, good.share, "{key} = {value}");
+            }
         }
-        let mut missing = good.clone();
+        let mut missing = good_json.clone();
         missing.as_object_mut().unwrap().remove("token");
-        assert!(broken(&missing.to_string()).1.notice.is_some());
+        let (_folder, loaded) = broken(&missing.to_string());
+        assert!(loaded.notice.unwrap().contains("new token"));
+        assert_eq!(loaded.config.vault, good.vault);
+    }
+
+    #[test]
+    fn a_file_from_a_newer_version_or_with_an_extra_key_is_used_as_it_is() {
+        let mut good = Config::fresh();
+        good.vault = Some(PathBuf::from("/home/you/Notes"));
+        good.port = 48721;
+        good.share = Share { enabled: true, port: 48722 };
+        for (key, value) in [("windowSize", serde_json::json!([1200, 800])), ("version", serde_json::json!(2))] {
+            let mut text = serde_json::to_value(&good).unwrap();
+            text[key] = value.clone();
+            let (folder, loaded) = broken(&text.to_string());
+            assert!(loaded.notice.is_none(), "{key}: {:?}", loaded.notice);
+            assert!(!loaded.fresh);
+            assert_eq!(loaded.config.token, good.token, "{key}: other PCs keep their token");
+            assert_eq!(loaded.config.port, good.port, "{key}: the web app keeps its origin");
+            assert_eq!(loaded.config.vault, good.vault);
+            assert_eq!(loaded.config.share, good.share);
+            assert!(!folder.path().join("settings.json.broken-1").exists());
+            assert_eq!(fs::read_to_string(folder.path().join(FILE_NAME)).unwrap(), text.to_string());
+            // Saving keeps what this version does not know.
+            save(&folder.path().join(FILE_NAME), &loaded.config).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(folder.path().join(FILE_NAME)).unwrap()).unwrap();
+            assert_eq!(saved[key], value, "{key}");
+        }
     }
 }
