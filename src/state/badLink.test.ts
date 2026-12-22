@@ -867,3 +867,120 @@ describe('a rename that fails after another vault was opened', () => {
     expect((await family.list()).map((file) => file.path)).toEqual(['Todo.md'])
   }, 40_000)
 })
+
+/** The same vault, by another address of the server. */
+const otherAddress = (): ReturnType<typeof createRemoteVault> =>
+  createRemoteVault({ url: server!.base.replace('127.0.0.1', 'localhost'), token: TOKEN })
+/** The first address stops answering, for good. */
+const loseFirstAddress = (): void => {
+  const through = globalThis.fetch
+  globalThis.fetch = (input, init) =>
+    String(input).includes('127.0.0.1') ? Promise.reject(new TypeError('no route')) : through(input, init)
+  for (const stream of streams) stream.drop()
+}
+const theBundle = (method: string, address: string): boolean => method === 'GET' && address.endsWith('/api/bundle')
+
+describe('reading the vault again', () => {
+  it('does not let a save made meanwhile replace what another PC saved', async () => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.close()
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    troubles = [{ match: theBundle, after: 500 }]
+    const reloading = S().reloadVault()
+    await later(250)
+    type('A.md', 'base\nmine\n')
+    await S().saveNote('A.md')
+    await reloading
+    await settled()
+    const files = await disk()
+    expect(files['A.md']).toBe('base\ntheirs\n')
+    expect(Object.values(files).sort()).toEqual(['base\nmine\n', 'base\ntheirs\n'])
+    await vi.waitFor(() => expect(shown()).toEqual(files))
+  })
+
+  it('shows a save that landed after the note was read', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: theBundle, after: 600 }]
+    type('A.md', 'base\nmine\n')
+    troubles.push({ match: saveOf('A.md'), before: 5300 })
+    await S().reloadVault()
+    await settled()
+    await later(100)
+    expect(shown()).toEqual({ 'A.md': 'base\nmine\n' })
+    expect(await disk()).toEqual({ 'A.md': 'base\nmine\n' })
+  }, 15_000)
+
+  it('shows what another PC made of such a save while the feed was down', async () => {
+    await open({ 'A.md': 'base\n' })
+    for (const stream of streams) stream.close()
+    troubles = [
+      { match: saveOf('A.md'), before: 5200 },
+      { match: theBundle, before: 900 },
+    ]
+    type('A.md', 'base\nmine\n')
+    const reloading = S().reloadVault()
+    await vi.waitFor(async () => expect(await disk()).toEqual({ 'A.md': 'base\nmine\n' }), { timeout: 7000 })
+    await elsewhere.save('A.md', 'base\nmine\ntheirs\n')
+    await reloading
+    await vi.waitFor(() => expect(shown()).toEqual({ 'A.md': 'base\nmine\ntheirs\n' }))
+  }, 15_000)
+
+  it('does not show a note under its old name while a rename waits', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: aRename, before: 6500 }]
+    const renaming = S().renameNote('A.md', 'B.md')
+    await S().reloadVault()
+    expect(shown()).toEqual({ 'B.md': 'base\n' })
+    // Leaving now would lose the rename, so the window still has to ask.
+    expect([...S().dirty]).toEqual(['B.md'])
+    await renaming
+    await later(300)
+    expect(shown()).toEqual({ 'B.md': 'base\n' })
+  }, 15_000)
+})
+
+describe('opening the same vault at another address', () => {
+  it('takes along a note made while the server was away', async () => {
+    await open({ 'A.md': 'base\n' })
+    loseFirstAddress()
+    await S().createNote('Idea.md', '# Idea\n')
+    type('Idea.md', '# Idea\nan hour of words\n')
+    await S().openVault(await otherAddress())
+    await settled()
+    expect(await disk()).toEqual({ 'A.md': 'base\n', 'Idea.md': '# Idea\nan hour of words\n' })
+    expect(S().dialog).toBeNull()
+  }, 15_000)
+
+  it('is not undone by an opening that was asked for before it', async () => {
+    await open({ 'A.md': 'base\n' })
+    const [slow, quick] = [await otherAddress(), await otherAddress()]
+    troubles = [{ match: theBundle, after: 900 }]
+    const first = S().openVault(slow)
+    await S().openVault(quick)
+    type('A.md', 'base\nmine\n')
+    await first
+    expect(S().adapter).toBe(quick)
+    await settled()
+    expect(shown()).toEqual({ 'A.md': 'base\nmine\n' })
+    expect(await disk()).toEqual({ 'A.md': 'base\nmine\n' })
+  })
+})
+
+describe('the offer to download what a vault could not take', () => {
+  it('comes back when another question takes its place, and goes when it is declined', async () => {
+    await open({ 'A.md': 'base\n' })
+    loseFirstAddress()
+    type('A.md', 'base\nmine\n')
+    await S().openVault(createMemoryVault({ 'Z.md': 'z\n' }, { name: 'Other' }))
+    expect(S().dialog?.title).toBe('Unsaved changes')
+    const asked = S().askText('New note', 'Untitled')
+    expect(S().dialog?.title).toBe('New note')
+    await later(20)
+    S().resolveDialog(null)
+    await asked
+    await vi.waitFor(() => expect(S().dialog?.title).toBe('Unsaved changes'))
+    S().resolveDialog(false)
+    await later(20)
+    expect(S().dialog).toBeNull()
+  })
+})

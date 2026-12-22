@@ -555,17 +555,19 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   is carried over only when the new adapter says it is the same vault
   (`sameVault`: the server's `id` for the folder, or the same picked folder):
   unsaved, and saved there, when the vault still holds the version the edit was
-  made on; as a conflict copy when it holds another. Any other vault gets none
-  of it: the notes are named in an error toast, and their text is offered as a
-  download. A save the outgoing vault answers later changes nothing in the store.
+  made on or has no such note (one made while it was out of reach); as a conflict
+  copy when it holds another version. Any other vault gets none of it: the notes
+  are named in an error toast, and their text is offered as a download, an offer
+  made again when another dialog takes its place. A save the outgoing vault
+  answers later changes nothing in the store. An opening that another one, asked
+  for later, has overtaken is not published.
 - `reloadVault` (`openVault` with the adapter already open) keeps the change feed
-  subscribed, holds saves until it publishes (until the last of them does, when
-  a second reload starts before the first is published), and publishes what
-  changed in the store while the vault was read — typed text with its unsaved
-  mark, notes saved, changes applied from the feed — over what the read
-  returned. An unsaved edit to
-  a note whose read text is no longer the one the edit was made on becomes a
-  conflict copy, as above; the held saves then go out.
+  subscribed, and publishes what changed in the store while the vault was read —
+  typed text with its unsaved mark, notes saved or being renamed, changes applied
+  from the feed — over what the read returned. Of those, a note without unsaved
+  edits that was read otherwise is read once more. An unsaved edit to a note
+  whose read text is no longer the one the edit was made on becomes a conflict
+  copy, as above. Saves go out during a reload as at any other time.
 
 Two credentials reach the same API and are not interchangeable in what they
 *mean*: an access token is the server's, a session belongs to one account and
