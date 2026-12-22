@@ -232,6 +232,12 @@ export interface AppState {
    * navigation, and only the store knows which it was.
    */
   renamed: { from: NotePath; to: NotePath; seq: number } | null
+  /**
+   * The last time the reader's tabs were moved off a note onto a copy of their
+   * own text (a conflict), numbered. The editor carries on in the same
+   * document, caret and undo history included, rather than starting afresh.
+   */
+  retargeted: { from: NotePath; to: NotePath; seq: number } | null
 
   /* actions: vault --------------------------------------------------- */
   /**
@@ -447,6 +453,7 @@ function moveToCopy(
         ...pane,
         tabs: pane.tabs.map((tab) => (tab.kind === 'note' && tab.path === path ? { ...tab, path: target } : tab)),
       })),
+      retargeted: { from: path, to: target, seq: (s.retargeted?.seq ?? 0) + 1 },
       revision: s.revision + 1,
     },
   }
@@ -724,6 +731,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   hoveredPath: null,
   revision: 0,
   renamed: null,
+  retargeted: null,
 
   /* ------------------------------------------------------------------ */
 

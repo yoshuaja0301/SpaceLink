@@ -156,6 +156,9 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
   pathRef.current = path
   /** Cancels the queued `editor-scroll` emit, so one is sent per frame at most. */
   const scrollFrameRef = useRef<(() => void) | null>(null)
+  /** The last rename and copy move this editor has looked at (see the document swap). */
+  const seenRename = useRef(useAppStore.getState().renamed?.seq ?? 0)
+  const seenRetarget = useRef(useAppStore.getState().retargeted?.seq ?? 0)
   /** Clears the reveal flash. Reset by a second reveal, cancelled on unmount. */
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -247,6 +250,30 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     const view = viewRef.current
     const extensions = extensionsRef.current
     if (!view || !extensions || loadedRef.current === path) return
+
+    // The same document under another name — renamed, here or on another
+    // device, or the reader's own text moved to a conflict copy — goes on in
+    // the same editor state. A fresh one put the caret at the top, where the
+    // next keystrokes landed, and dropped everything that could be undone.
+    // Each move is followed once, by the swap that comes right after it.
+    const { renamed, retargeted, notes } = useAppStore.getState()
+    const moved = (move: { from: NotePath; to: NotePath; seq: number } | null, seen: { current: number }): boolean => {
+      const fresh = move !== null && move.seq > seen.current
+      if (move) seen.current = move.seq
+      return fresh && move.from === loadedRef.current && move.to === path
+    }
+    const followsRename = moved(renamed, seenRename)
+    const followsCopy = moved(retargeted, seenRetarget)
+    if (followsRename || followsCopy) {
+      loadedRef.current = path
+      const shown = view.state.doc.toString()
+      const content = notes.get(path)?.content
+      if (content !== undefined && content !== shown) {
+        view.dispatch({ changes: changedStretch(shown, content), annotations: Transaction.addToHistory.of(false) })
+      }
+      return
+    }
+
     remember(view, loadedRef.current)
     loadedRef.current = path
 
@@ -280,6 +307,12 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
         if (!view) return
         const content = state.notes.get(loadedRef.current)?.content
         if (content === undefined) return
+        // The pane's tab has just moved off this note (a conflict moved the
+        // reader to a copy of their text): what the note now holds is not
+        // for this editor, which follows the tab in the swap above.
+        const pane = state.panes.find((candidate) => candidate.id === paneId)
+        const tab = pane?.tabs.find((candidate) => candidate.id === pane.activeTabId)
+        if (tab?.kind === 'note' && tab.path !== null && tab.path !== loadedRef.current) return
         const shown = view.state.doc.toString()
         // Our own keystrokes arrive here first, already in agreement.
         if (content === shown) return
@@ -296,7 +329,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
           annotations: Transaction.addToHistory.of(false),
         })
       }),
-    [],
+    [paneId],
   )
 
   /* ---- reveal a line asked for by search / backlinks / the outline ----- */
