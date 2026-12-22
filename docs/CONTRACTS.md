@@ -501,7 +501,9 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   keeps no backlog. A note that went and one that appeared with the same hash
   and the same `mtime` (one of each) are announced as a `rename`, and its known
   hash moves with it. A catch-up that fails is tried again, with the stream's
-  back-off, for as long as that stream stays open.
+  back-off, for as long as that stream stays open. A reload that lists the vault
+  and then cannot read it puts back what was known before, so that the next one
+  still announces what the store has not shown.
 - That catch-up skips a path whose hash moved while the listing was in flight
   (its own save landing, or a read), so it never announces this device's own
   change back to it or removes a note it has just written. An attachment this

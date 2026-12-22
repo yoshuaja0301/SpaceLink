@@ -1524,6 +1524,25 @@ describe('text taken back after a save whose answer was lost', () => {
   }, 15_000)
 })
 
+describe('a reload that lists the vault and cannot read it', () => {
+  it('still has what changed shown later', async () => {
+    await open({ 'A.md': 'base\n', 'B.md': 'going\n' })
+    for (const stream of streams) stream.onmessage = null
+    await elsewhere.save('A.md', 'base\ntheirs\n')
+    await elsewhere.save('scan.pdf', '%PDF')
+    await elsewhere.remove('B.md')
+    troubles = [{ match: (_, address) => address.endsWith('/api/bundle'), status: 502 }]
+    await S().openVault(S().adapter!).catch(() => {})
+    await vi.waitFor(
+      () => {
+        expect(shown()).toEqual({ 'A.md': 'base\ntheirs\n' })
+        expect(S().attachments.map((one) => one.path)).toEqual(['scan.pdf'])
+      },
+      { timeout: 8000 },
+    )
+  }, 15_000)
+})
+
 describe('a rename refused after another note was given the old name', () => {
   it.each([
     ['typed in since', 'base\ntyped\n'],

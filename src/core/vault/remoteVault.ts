@@ -643,6 +643,30 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   /** When the vault was last listed: what everything known before then dates from. */
   let listedAt = 0
 
+  /**
+   * What was known before the vault was listed to be read, until it has been.
+   *
+   * A listing says how the vault stands, not what the store shows. One whose
+   * texts never came (`readAll` cut off) left this device taking notes and
+   * attachments for known that it had never shown, and no later listing had
+   * anything new to say of them.
+   */
+  let unread: { hashes: Map<NotePath, string>; listed: Map<NotePath, string>; written: Map<NotePath, number> } | null = null
+
+  /** The vault was listed and not read: only what was learned since counts. */
+  function unlist(): void {
+    if (!unread) return
+    const back = <T>(now: Map<NotePath, T>, old: Map<NotePath, T>): void => {
+      for (const path of now.keys()) if (!old.has(path) && !learned.has(path)) now.delete(path)
+      for (const [path, value] of old) if (!learned.has(path)) now.set(path, value)
+    }
+    back(hashes, unread.hashes)
+    back(listed, unread.listed)
+    back(written, unread.written)
+    unread = null
+    owe()
+  }
+
   /** The time of the file in `response`, as the server gives it with every read. */
   const writtenAt = (response: Response): number | undefined => {
     const mtime = response.headers.get('x-spacelink-mtime')
@@ -1570,6 +1594,58 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     }
   }
 
+  /** The notes of the vault, a batch at a time; see `readAll`. */
+  async function* everyNote(): AsyncGenerator<ReadonlyMap<NotePath, string>> {
+    const response = await request('/api/bundle')
+    if (!response.ok || !response.body) {
+      throw new Error(`The server could not send the vault (${response.status}).`)
+    }
+    baseline = true
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let pending = ''
+    let batch = new Map<NotePath, string>()
+
+    /** One NDJSON line. Unparseable lines are skipped rather than failing the load. */
+    const take = (line: string): void => {
+      if (!line) return
+      let record: { type?: string; path?: string; text?: string; hash?: string; mtime?: number }
+      try {
+        record = JSON.parse(line) as typeof record
+      } catch {
+        return
+      }
+      if (record.type !== 'note' || typeof record.path !== 'string' || typeof record.text !== 'string') return
+      let path: NotePath
+      try {
+        path = canonicalPath(record.path)
+      } catch {
+        return
+      }
+      if (record.hash) know(path, record.text, record.hash, record.mtime)
+      batch.set(path, record.text)
+    }
+
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      pending += decoder.decode(value, { stream: true })
+      let newline = pending.indexOf('\n')
+      while (newline !== -1) {
+        take(pending.slice(0, newline))
+        pending = pending.slice(newline + 1)
+        newline = pending.indexOf('\n')
+      }
+      if (batch.size >= READ_ALL_BATCH) {
+        yield batch
+        batch = new Map()
+      }
+    }
+    take(pending + decoder.decode())
+    if (batch.size > 0) yield batch
+  }
+
   /* ---- the adapter --------------------------------------------------- */
 
   const adapter: VaultAdapter = {
@@ -1585,6 +1661,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       const response = await request('/api/files')
       if (!response.ok) throw new Error(`The server could not list the vault (${response.status}).`)
       const body = (await response.json()) as { files: RemoteFile[] }
+      unread ??= { hashes: new Map(hashes), listed: new Map(listed), written: new Map(written) }
       hashes.clear()
       written.clear()
       listed.clear()
@@ -1623,54 +1700,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
      * can show progress instead of a frozen splash.
      */
     async *readAll(): AsyncGenerator<ReadonlyMap<NotePath, string>> {
-      const response = await request('/api/bundle')
-      if (!response.ok || !response.body) {
-        throw new Error(`The server could not send the vault (${response.status}).`)
+      try {
+        yield* everyNote()
+        unread = null
+      } finally {
+        unlist()
       }
-      baseline = true
-
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let pending = ''
-      let batch = new Map<NotePath, string>()
-
-      /** One NDJSON line. Unparseable lines are skipped rather than failing the load. */
-      const take = (line: string): void => {
-        if (!line) return
-        let record: { type?: string; path?: string; text?: string; hash?: string; mtime?: number }
-        try {
-          record = JSON.parse(line) as typeof record
-        } catch {
-          return
-        }
-        if (record.type !== 'note' || typeof record.path !== 'string' || typeof record.text !== 'string') return
-        let path: NotePath
-        try {
-          path = canonicalPath(record.path)
-        } catch {
-          return
-        }
-        if (record.hash) know(path, record.text, record.hash, record.mtime)
-        batch.set(path, record.text)
-      }
-
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        pending += decoder.decode(value, { stream: true })
-        let newline = pending.indexOf('\n')
-        while (newline !== -1) {
-          take(pending.slice(0, newline))
-          pending = pending.slice(newline + 1)
-          newline = pending.indexOf('\n')
-        }
-        if (batch.size >= READ_ALL_BATCH) {
-          yield batch
-          batch = new Map()
-        }
-      }
-      take(pending + decoder.decode())
-      if (batch.size > 0) yield batch
     },
 
     async read(path: NotePath): Promise<string> {
