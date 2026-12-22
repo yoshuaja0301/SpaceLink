@@ -115,6 +115,15 @@ function fingerprint(text: string): string {
   return `${plain.length} ${a >>> 0} ${b >>> 0}`
 }
 
+/**
+ * How many changes are sent at once. A browser holds six connections to one
+ * server, of which the change feed has one; it takes a request with none free,
+ * and sends it when there is. The time a change may wait for its answer ran
+ * meanwhile: renaming a note many others link to, over a slow connection, had
+ * most of those saves given up on before they were sent.
+ */
+const BOUNDED_AT_ONCE = 4
+
 /** A signal that gives up after `ms`, where the runtime can make one. */
 function giveUpAfter(ms: number): { signal?: AbortSignal } {
   const timeout = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout
@@ -669,22 +678,44 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   })
 
   /** How long a change carrying `bytes` may wait for its answer; see `ANSWER_MS`. */
-  const answered = (bytes = 0): { signal?: AbortSignal } =>
+  const answered = (bytes: number): { signal?: AbortSignal } =>
     giveUpAfter((options.answerMs ?? ANSWER_MS) + Math.ceil((bytes / BYTES_PER_SECOND) * 1000))
 
+  /** Requests under way that may only wait so long for an answer, and the ones waiting for their turn. */
+  let bounding = 0
+  const waiting: (() => void)[] = []
+
   /**
-   * Ask the server. No answer, or one that something between here and there
+   * Ask the server. `carries`, the bytes of a change, bounds how long it may
+   * take, from when it is sent and not from when it is asked for.
+   *
+   * No answer, or one that something between here and there
    * gave for it (a proxy says 502 or 504 while the server restarts, and may
    * say so of a change that was made), leaves this device not knowing: it
    * looks again by itself; see `owe`.
    */
-  async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  async function request(path: string, init: RequestInit & { carries?: number } = {}): Promise<Response> {
+    const { carries, ...rest } = init
+    const bounded = carries !== undefined
+    if (bounded) {
+      while (bounding >= BOUNDED_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve))
+      bounding += 1
+    }
     let response: Response
     try {
-      response = await fetch(`${origin}${path}`, { ...init, headers: { ...headers(), ...(init.headers ?? {}) } })
+      response = await fetch(`${origin}${path}`, {
+        ...rest,
+        ...(bounded ? answered(carries) : {}),
+        headers: { ...headers(), ...(init.headers ?? {}) },
+      })
     } catch {
       owe()
       throw new Error(`Could not reach ${origin}. Your notes are safe; the change will be saved when it is back.`)
+    } finally {
+      if (bounded) {
+        bounding -= 1
+        waiting.shift()?.()
+      }
     }
     if (response.status === 401) throw new RemoteRefused(refused(options.email ? 'account' : 'token'))
     if (response.status >= 500) owe()
@@ -1216,7 +1247,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         method: 'PUT',
         headers: { 'content-type': 'text/markdown; charset=utf-8', 'if-match': '*' },
         body: content,
-        ...answered(utf8Length(content)),
+        carries: utf8Length(content),
       })
       status = copy.status
       if (status === 409) continue
@@ -1247,7 +1278,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (sent === undefined) return false
     // Asked once: kept until there is an answer, so a check the network cuts
     // off is made again on the next save rather than lost.
-    const response = await request(`/api/file?path=${encodeURIComponent(target)}`, answered())
+    const response = await request(`/api/file?path=${encodeURIComponent(target)}`, { carries: 0 })
     unanswered.delete(target)
     if (!response.ok) return false
     const text = await response.text()
@@ -1276,7 +1307,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           ...(known === undefined ? {} : { 'if-match': `"${known}"` }),
         },
         body: newer,
-        ...answered(utf8Length(newer)),
+        carries: utf8Length(newer),
       })
       if (!response.ok) {
         throw new Error(`Could not save "${target}": it changed on another device, and the copy of this version could not be brought up to date (${response.status}).`)
@@ -1330,7 +1361,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           ...(match === undefined ? {} : { 'if-match': match }),
         },
         body: content,
-        ...answered(utf8Length(content)),
+        carries: utf8Length(content),
       })
     } catch (error) {
       // No answer: the server may or may not hold this text now.
@@ -1388,7 +1419,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
       method: 'DELETE',
       ...(match === undefined ? {} : { headers: { 'if-match': match } }),
-      ...answered(),
+      carries: 0,
     })
     // What every other adapter says for a file that is not there — and,
     // since it is not, nothing about it is known any more.
@@ -1414,7 +1445,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   async function hasMoved(source: NotePath, target: NotePath): Promise<boolean | null> {
     if (hashes.has(target) || listed.has(target)) return false
     try {
-      const response = await request('/api/files', answered())
+      const response = await request('/api/files', { carries: 0 })
       if (!response.ok) return null
       const there = new Set<NotePath>()
       for (const file of ((await response.json()) as { files: RemoteFile[] }).files) {
@@ -1451,7 +1482,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ from: source, to: target }),
-            ...answered(),
+            carries: 0,
           })
         } catch (error) {
           const wait = RENAME_RETRIES_MS[attempt]
@@ -1636,7 +1667,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         method: 'PUT',
         headers: { 'content-type': data.type || 'application/octet-stream', ...(createOnly ? { 'if-match': '*' } : {}) },
         body: data,
-        ...answered(data.size),
+        carries: data.size,
       })
       if (response.status === 409 && createOnly) {
         await response.text().catch(() => '')

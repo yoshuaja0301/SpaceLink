@@ -435,7 +435,9 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   saves waiting behind another one of the same note become one save of the newest
   text.
 - A save, a delete or a rename waits 20 seconds for its answer, plus one for
-  every 32 KB it carries, and is then taken for unanswered.
+  every 32 KB it carries, and is then taken for unanswered. At most four are sent
+  at once, and the time runs from when one is sent: a browser has six connections
+  to a server, and holds back what is asked for beyond them.
 - A **rename** that got no answer is looked up in a listing, up to three times:
   the old name gone and the new one there means it happened. Otherwise it is
   sent again. Only a refusal, or no answer to any of that, rejects. A catch-up

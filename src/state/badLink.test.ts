@@ -1076,3 +1076,33 @@ describe('a request that gets no answer, or a proxy’s instead of the server’
     await vi.waitFor(() => expect(shown()).toEqual({ 'A.md': 'base\ntheirs\n' }), { timeout: 4000 })
   }, 15_000)
 })
+
+describe('many saves at once', () => {
+  it('are sent a few at a time, and wait for their answers only from then on', async () => {
+    const names = Array.from({ length: 12 }, (_, at) => `N${at}.md`)
+    await open(Object.fromEntries(names.map((name) => [name, 'base\n'])), { answerMs: 700 })
+    const through = globalThis.fetch
+    let busy = 0
+    let most = 0
+    // As a browser does: six connections, one of them the feed's.
+    const free: (() => void)[] = []
+    globalThis.fetch = async (input, init) => {
+      if (init?.method !== 'PUT') return through(input, init)
+      if (busy >= 5) await new Promise<void>((resolve) => free.push(resolve))
+      busy += 1
+      most = Math.max(most, busy)
+      try {
+        init.signal?.throwIfAborted()
+        await later(400)
+        return await through(input, init)
+      } finally {
+        busy -= 1
+        free.shift()?.()
+      }
+    }
+    for (const name of names) type(name, 'base\nmine\n')
+    await S().saveAll()
+    expect([...S().dirty]).toEqual([])
+    expect(most).toBeLessThan(5)
+  }, 15_000)
+})
