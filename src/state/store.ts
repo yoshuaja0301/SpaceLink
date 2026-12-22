@@ -613,30 +613,30 @@ function undoRename(rename: { from: NotePath; target: NotePath; moved: string; o
 /**
  * Give back the links a refused rename rewrote, in every note nobody has
  * touched since. `rewrote` holds the text each was given, `original` the text
- * before, and `wasDirty` which of them had unsaved edits already.
+ * before. One of them may have been saved with its new link while the rename
+ * waited, so each is an unsaved edit of what the vault holds now, and is saved;
+ * that sends nothing for one the vault still has as it was.
  */
 function undoRewrites(
   paths: readonly NotePath[],
   rewrote: ReadonlyMap<NotePath, Note>,
   original: ReadonlyMap<NotePath, Note>,
-  wasDirty: ReadonlySet<NotePath>,
 ): void {
-  if (paths.length === 0) return
+  const undone: NotePath[] = []
   useAppStore.setState((s) => {
     const notes = new Map(s.notes)
     const dirty = new Set(s.dirty)
     for (const path of paths) {
       const before = original.get(path)
       if (!before || notes.get(path)?.content !== rewrote.get(path)?.content) continue
+      if (!dirty.has(path)) editBase.set(path, notes.get(path)!.content)
       notes.set(path, before)
-      if (!wasDirty.has(path)) {
-        dirty.delete(path)
-        editBase.delete(path)
-      }
+      dirty.add(path)
+      undone.push(path)
     }
-    return { notes, index: buildIndex(notes), dirty, revision: s.revision + 1 }
+    return undone.length > 0 ? { notes, index: buildIndex(notes), dirty, revision: s.revision + 1 } : {}
   })
-  for (const path of paths) readPassedOver(path)
+  for (const path of undone) void useAppStore.getState().saveNote(path)
 }
 
 /** Disarm every autosave debounce — used when the vault underneath them goes away. */
@@ -1852,7 +1852,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // somebody else's note, unsaved, with every link rewritten to it, and
         // the next save went to that other note.
         undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
-        undoRewrites(rewritten, next, settled, state.dirty)
+        undoRewrites(rewritten, next, settled)
         settle()
         // What took the name is a note in the vault, so it is shown; and the
         // old name may not be there any more, or hold something newer.

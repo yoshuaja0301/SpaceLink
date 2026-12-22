@@ -1106,3 +1106,21 @@ describe('many saves at once', () => {
     expect(most).toBeLessThan(5)
   }, 15_000)
 })
+
+describe('links rewritten for a rename that is then refused', () => {
+  it('are taken back in the vault too, where they had been saved already', async () => {
+    await open({ 'A.md': 'a\n', 'L.md': 'see [[A]]\n', 'M.md': 'and [[A]]\n' })
+    troubles = [{ match: aRename, before: 600 }]
+    await elsewhere.save('B.md', 'taken\n')
+    // Not heard of here yet: the name looks free.
+    useAppStore.setState((s) => ({ notes: new Map([...s.notes].filter(([path]) => path !== 'B.md')) }))
+    const renaming = S().renameNote('A.md', 'B.md')
+    await S().saveNote('L.md')
+    expect((await disk())['L.md']).toBe('see [[B]]\n')
+    await renaming
+    await settled()
+    const files = { 'A.md': 'a\n', 'B.md': 'taken\n', 'L.md': 'see [[A]]\n', 'M.md': 'and [[A]]\n' }
+    await vi.waitFor(() => expect(shown()).toEqual(files))
+    expect(await disk()).toEqual(files)
+  })
+})
