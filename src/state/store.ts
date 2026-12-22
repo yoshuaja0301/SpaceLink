@@ -396,6 +396,12 @@ function readPassedOver(path: NotePath): void {
  */
 const localRenames = new Map<NotePath, Promise<void>>()
 
+/**
+ * This device's deletes the vault has not answered yet. A save of the note
+ * waits for that: sent behind the delete, it put the file back.
+ */
+const localDeletes = new Map<NotePath, Promise<void>>()
+
 /** Openings of a vault asked for, and the latest of them that has been published. */
 let opensAsked = 0
 let openPublished = 0
@@ -1007,6 +1013,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         movedToCopy.clear()
         maybeSaved.clear()
         localRenames.clear()
+        localDeletes.clear()
         for (const { path, note, base } of stranded) {
           const vault = notes.get(path)?.content
           // Another vault's: it is offered as a download below rather than
@@ -1454,6 +1461,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Not before the vault has settled which name the note has.
     const renaming = localRenames.get(path)
     if (renaming) await renaming
+    const deleting = localDeletes.get(path)
+    if (deleting) await deleting
     const { adapter, notes } = get()
     const note = notes.get(path)
     if (!adapter || !note || !adapter.writable) return
@@ -1750,9 +1759,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (adapter?.writable) {
       // Remove the file first: a workspace that has forgotten a note the vault
       // still holds reads as data loss the moment the note comes back.
+      let answered = (): void => {}
+      const answer = new Promise<void>((resolve) => {
+        answered = resolve
+      })
+      localDeletes.set(path, answer)
+      const settle = (): void => {
+        if (localDeletes.get(path) === answer) localDeletes.delete(path)
+        answered()
+      }
       try {
         await adapter.remove(path, baseOf(path))
+        settle()
       } catch (error) {
+        settle()
         // Another vault was opened meanwhile, and its note of that name stays.
         if (get().adapter !== adapter) return
         if (error instanceof Error && error.name === 'RemoteDeleteConflict') {

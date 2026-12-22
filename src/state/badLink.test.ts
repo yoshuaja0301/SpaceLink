@@ -1524,6 +1524,31 @@ describe('text taken back after a save whose answer was lost', () => {
   }, 15_000)
 })
 
+describe('a note typed in right before it is deleted', () => {
+  const aDelete = (method: string): boolean => method === 'DELETE'
+
+  it('is not put back by the autosave', async () => {
+    await open({ 'A.md': 'base\n' })
+    // Were the file put back, it would have to be deleted once more.
+    troubles = [{ match: aDelete, after: 600 }, { match: aDelete, status: 502 }]
+    type('A.md', 'base\ntyped\n')
+    await S().deleteNote('A.md')
+    await later(500)
+    expect(await disk()).toEqual({})
+    expect(shown()).toEqual({})
+  })
+
+  it('is saved when the delete is given up on', async () => {
+    await open({ 'A.md': 'base\n' })
+    troubles = [{ match: aDelete, before: 600, status: 502 }]
+    type('A.md', 'base\ntyped\n')
+    await Promise.all([S().deleteNote('A.md'), later(500)])
+    await settled()
+    expect(await disk()).toEqual({ 'A.md': 'base\ntyped\n' })
+    expect(shown()).toEqual(await disk())
+  })
+})
+
 describe('a reload that lists the vault and cannot read it', () => {
   it('still has what changed shown later', async () => {
     await open({ 'A.md': 'base\n', 'B.md': 'going\n' })
