@@ -150,3 +150,69 @@ async fn moving_sharing_to_a_port_that_cannot_be_used_keeps_the_listener_that_wo
     assert_eq!(request(reach(share), "GET", "/api/files", &token, "").await.unwrap().status, 200);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_save_from_another_pc_that_ends_while_the_folder_is_changed_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let (old, new) = (home.path().join("Old"), home.path().join("New"));
+    let token = "first-token-".repeat(3);
+    let options =
+        HostOptions { vault: old.clone(), token: token.clone(), dist_dir: home.path().join("no-dist"), port: 0 };
+    let mut host = Host::start(options).await.unwrap();
+    let share = reach(host.share(0).await.unwrap());
+
+    // Half a save is in when the folder is changed; the rest comes while the
+    // share listener is still letting its connections finish. Saved into the
+    // folder just left, with a 200, the note would be gone from that PC at its
+    // next look at the new one.
+    let mut stream = TcpStream::connect(share).await.unwrap();
+    let body = "text typed on PC 2";
+    let head = format!(
+        "PUT /api/file?path=Typed.md HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&body.as_bytes()[..5]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let finish = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        stream.write_all(&body.as_bytes()[5..]).await.unwrap();
+        let mut answer = vec![0u8; 4096];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut answer)).await.unwrap().unwrap();
+        String::from_utf8_lossy(&answer[..read]).into_owned()
+    };
+    let (shared, answer) = tokio::join!(host.restart(token.clone(), new.clone()), finish);
+    shared.unwrap().unwrap().unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    assert!(!old.join("Typed.md").exists(), "saved into the folder just left");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn turning_sharing_off_refuses_nobody_a_save_under_way() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("Notes");
+    let token = "first-token-".repeat(3);
+    let options =
+        HostOptions { vault: vault.clone(), token: token.clone(), dist_dir: home.path().join("no-dist"), port: 0 };
+    let mut host = Host::start(options).await.unwrap();
+    let share = reach(host.share(0).await.unwrap());
+    let mut stream = TcpStream::connect(share).await.unwrap();
+    let head = format!(
+        "PUT /api/file?path=Typed.md HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Length: 4\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(b"te").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let finish = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stream.write_all(b"xt").await.unwrap();
+        let mut answer = vec![0u8; 4096];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut answer)).await.unwrap().unwrap();
+        String::from_utf8_lossy(&answer[..read]).into_owned()
+    };
+    let ((), answer) = tokio::join!(host.stop_sharing(), finish);
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    assert_eq!(std::fs::read_to_string(vault.join("Typed.md")).unwrap(), "text");
+    host.shutdown().await;
+}

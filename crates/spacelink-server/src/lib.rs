@@ -108,12 +108,19 @@ impl RunningServer {
         &self.state
     }
 
+    /// The first step of [`Self::shutdown`], without waiting for anything: every
+    /// listener over this state, a second one too, stops accepting, and from now
+    /// on a change to the vault is answered 503.
+    pub fn begin_stopping(&self) {
+        self.state.shutdown.cancel();
+    }
+
     /// Stops the server (cli.md §10.1, tauri.md §3.3): the watchers stop and the
     /// listener stops accepting; every open change stream is ended cleanly; idle
     /// keep-alive connections close at once and busy ones are given up to 2 s.
     /// Safe to call more than once (cli.md quirk 7).
     pub async fn shutdown(&self) {
-        self.state.shutdown.cancel();
+        self.begin_stopping();
         self.state.vaults.end_streams();
         let grace = Duration::from_millis(http::SHUTDOWN_GRACE_MS);
         let _ = tokio::time::timeout(grace, self.serving.closed()).await;

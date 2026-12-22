@@ -165,8 +165,7 @@ impl Host {
         vault: PathBuf,
     ) -> Result<Option<Result<SocketAddr, ShareError>>, StartError> {
         let share_port = self.share_addr().map(|addr| addr.port());
-        self.stop_sharing().await;
-        self.server.shutdown().await;
+        self.stop_all().await;
         let wanted = HostOptions { token, vault, ..self.options.clone() };
         match start_server(&wanted).await {
             Ok(server) => {
@@ -193,6 +192,15 @@ impl Host {
 
     /// Stops everything: sharing, then the server (each bounded by 2 s).
     pub async fn shutdown(&mut self) {
+        self.stop_all().await;
+    }
+
+    /// Sharing's connections are given time to finish first, and a save ending
+    /// in that time would land in a folder that is being left, with a 200: the
+    /// device then drops the note when it next looks at the new folder. So
+    /// changes are refused before anything is waited for.
+    async fn stop_all(&mut self) {
+        self.server.begin_stopping();
         self.stop_sharing().await;
         self.server.shutdown().await;
     }
