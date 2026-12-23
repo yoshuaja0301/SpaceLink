@@ -105,7 +105,9 @@
           down what to remember for the next conversation. It works while SpaceLink is closed too.
           What such an app reads goes to the company that runs its AI.
         </p>
+        <p id="assistant-error" class="banner error" role="alert" hidden></p>
         <div id="assistant-remote" class="fields" hidden>
+          <p id="assistant-missing" class="banner warning" hidden></p>
           <label for="assistant-address">Address of the PC that keeps the notes</label>
           <input type="text" id="assistant-address" placeholder="http://192.168.1.20:4899" spellcheck="false" autocomplete="off" />
           <label for="assistant-token">Its access token</label>
@@ -122,7 +124,8 @@
             <label for="assistant-folder">Memory folder</label>
             <input type="text" id="assistant-folder" spellcheck="false" autocomplete="off" />
             <label for="assistant-hidden">Folders AI apps never see, one on each line</label>
-            <textarea id="assistant-hidden" rows="2" spellcheck="false" placeholder="Private"></textarea>
+            <textarea id="assistant-hidden" rows="2" spellcheck="false" placeholder="Private" aria-describedby="assistant-unmatched"></textarea>
+            <p id="assistant-unmatched" class="banner warning" role="status" hidden></p>
           </div>
           <h3>Connect an AI app</h3>
           <p id="assistant-warning" class="banner warning" hidden></p>
@@ -131,6 +134,10 @@
             <code id="assistant-command" class="path"></code>
             <button type="button" id="copy-command">Copy</button>
           </div>
+          <p class="muted">
+            Connecting again, after SpaceLink moved or an AppImage got a new name? Run
+            <code>claude mcp remove --scope user spacelink</code> first.
+          </p>
           <p class="muted">
             Claude Desktop: open Settings, Developer, <em>Edit Config</em>, add this to the file, then quit Claude and
             open it again. Cursor: the same, in the file <code>.cursor/mcp.json</code> in your home folder. If the file

@@ -1,7 +1,7 @@
 //! The notes an assistant may see, held in memory and searched. Kept fresh by
 //! hash: a call lists the vault, and only what changed is read again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::access::{Access, fold, key};
 use crate::client::{Entry, Text, Vault, VaultError};
@@ -24,6 +24,8 @@ pub struct Note {
     counts: Vec<HashMap<u32, f32>>,
     /// Words of the name, tags and aliases.
     about: Vec<u32>,
+    /// Words of the name.
+    title: Vec<u32>,
 }
 
 /// A note's name, without folder and `.md`.
@@ -71,7 +73,7 @@ impl Index {
             if self.notes.is_empty() {
                 self.words.clear();
             }
-            let missing: std::collections::HashSet<String> = missing.iter().map(|e| e.path.clone()).collect();
+            let missing: HashSet<String> = missing.iter().map(|e| e.path.clone()).collect();
             vault.every_note(|path, text| {
                 if missing.contains(&path) {
                     self.put(path, text);
@@ -129,6 +131,7 @@ impl Index {
                 tags.push(tag);
             }
         }
+        let title_words = text::words(title(&path)).into_iter().map(|word| self.number(word)).collect();
         let named = [title(&path)].into_iter().chain(tags.iter().chain(&front.aliases).map(String::as_str));
         let named: Vec<String> = named.flat_map(text::words).collect();
         let about = named.into_iter().map(|word| self.number(word)).collect();
@@ -144,6 +147,7 @@ impl Index {
             aliases: front.aliases,
             counts,
             about,
+            title: title_words,
         };
         self.notes.insert(path, note);
     }
@@ -156,6 +160,10 @@ impl Index {
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.notes.len()
+    }
+
+    pub fn get(&self, path: &str) -> Option<&Note> {
+        self.notes.get(path)
     }
 
     pub fn notes(&self) -> impl Iterator<Item = &Note> {
@@ -210,12 +218,10 @@ impl Index {
     /// tags and headings counting for more, and the memory folder and recent
     /// notes for a little more). A word also finds longer words that start with
     /// it and, from five letters on, words that hold it, so `simpan` finds
-    /// `disimpan`.
+    /// `disimpan`. Words every sentence has are not looked for, except as a
+    /// note's name.
     pub fn search(&self, query: &str, access: &Access, now: i64, within: &dyn Fn(&str) -> bool) -> Vec<Hit<'_>> {
-        let mut asked = text::words(query);
-        asked.sort();
-        asked.dedup();
-        asked.truncate(32);
+        let asked = asked(query);
         if asked.is_empty() || self.notes.is_empty() {
             return Vec::new();
         }
@@ -229,6 +235,16 @@ impl Index {
                 }
             }
         }
+        let said: HashSet<u32> = text::words(query).iter().filter_map(|word| self.words.get(word)).copied().collect();
+        let common: HashSet<u32> = COMMON.iter().filter_map(|word| self.words.get(*word)).copied().collect();
+        // `to do list` means the note `To do`, though none of its words is looked for.
+        let is_named = |note: &Note| {
+            note.title.len() > 1
+                && note.title.iter().all(|word| said.contains(word))
+                && note.title.iter().any(|word| common.contains(word))
+        };
+        // One place more than there are words: for the whole name.
+        let places = asked.len() + 1;
         struct Found<'a> {
             note: &'a Note,
             passage: usize,
@@ -238,17 +254,21 @@ impl Index {
         }
         let mut found: Vec<Found<'_>> = Vec::new();
         let (mut passages, mut length) = (0_usize, 0.0_f32);
-        let mut holding = vec![0_usize; asked.len()];
+        let mut holding = vec![0_usize; places];
         for note in self.notes.values().filter(|note| within(&note.path)) {
-            let mut named = vec![0.0_f32; asked.len()];
+            let mut by_name = vec![0.0_f32; places];
+            by_name[asked.len()] = f32::from(u8::from(is_named(note)));
             for (nth, w) in note.about.iter().filter_map(|number| worth.get(number)).flatten() {
-                named[*nth] = named[*nth].max(*w);
+                by_name[*nth] = by_name[*nth].max(*w);
             }
             for (passage, count) in note.counts.iter().enumerate() {
                 let long: f32 = count.values().sum();
                 passages += 1;
                 length += long;
-                let mut times = vec![0.0_f32; asked.len()];
+                let mut times = vec![0.0_f32; places];
+                // The properties of a note with text are found by what they say.
+                let beside = note.passages[passage].front && note.passages.len() > 1;
+                let named = if beside { vec![0.0; places] } else { by_name.clone() };
                 // The smaller side is walked.
                 if count.len() < worth.len() {
                     for (number, n) in count {
@@ -268,15 +288,18 @@ impl Index {
                     *holds += usize::from(times[nth] > 0.0 || named[nth] > 0.0);
                 }
                 if times.iter().chain(&named).any(|n| *n > 0.0) {
-                    found.push(Found { note, passage, times, named: named.clone(), length: long });
+                    found.push(Found { note, passage, times, named, length: long });
                 }
             }
         }
         let average = (length / passages.max(1) as f32).max(1.0);
-        let rare: Vec<f32> = holding
+        let mut rare: Vec<f32> = holding
             .iter()
             .map(|n| (1.0 + (passages as f32 - *n as f32 + 0.5) / (*n as f32 + 0.5)).ln().max(0.05))
             .collect();
+        if holding[asked.len()] == 0 {
+            rare[asked.len()] = 0.0;
+        }
         let whole: f32 = rare.iter().sum();
         let mut hits: Vec<Hit<'_>> = found
             .into_iter()
@@ -307,6 +330,165 @@ impl Index {
     }
 }
 
+/// Words that say how something is asked, not what about, in English and
+/// Indonesian. Words with a meaning of their own (`will`, `may`, `not`) are not here.
+const COMMON: &[&str] = &[
+    "a",
+    "about",
+    "am",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "at",
+    "be",
+    "been",
+    "being",
+    "but",
+    "by",
+    "can",
+    "could",
+    "did",
+    "do",
+    "does",
+    "for",
+    "from",
+    "had",
+    "has",
+    "have",
+    "he",
+    "her",
+    "here",
+    "him",
+    "his",
+    "how",
+    "i",
+    "if",
+    "in",
+    "into",
+    "is",
+    "it",
+    "its",
+    "ll",
+    "many",
+    "me",
+    "much",
+    "my",
+    "of",
+    "on",
+    "or",
+    "our",
+    "please",
+    "re",
+    "s",
+    "she",
+    "should",
+    "so",
+    "some",
+    "t",
+    "than",
+    "that",
+    "the",
+    "their",
+    "them",
+    "then",
+    "there",
+    "these",
+    "they",
+    "this",
+    "those",
+    "to",
+    "ve",
+    "was",
+    "we",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "whom",
+    "whose",
+    "why",
+    "with",
+    "would",
+    "you",
+    "your", // Indonesian
+    "ada",
+    "adalah",
+    "agar",
+    "aku",
+    "anda",
+    "apa",
+    "apakah",
+    "atau",
+    "bagaimana",
+    "bahwa",
+    "berapa",
+    "bisa",
+    "dalam",
+    "dan",
+    "dari",
+    "dengan",
+    "di",
+    "dia",
+    "gimana",
+    "gue",
+    "ialah",
+    "ini",
+    "itu",
+    "jika",
+    "juga",
+    "kalau",
+    "kami",
+    "kamu",
+    "kapan",
+    "karena",
+    "ke",
+    "kenapa",
+    "kita",
+    "mana",
+    "mengapa",
+    "mereka",
+    "nya",
+    "oleh",
+    "pada",
+    "para",
+    "saja",
+    "saya",
+    "seperti",
+    "siapa",
+    "sudah",
+    "supaya",
+    "tapi",
+    "telah",
+    "tentang",
+    "tetapi",
+    "tolong",
+    "untuk",
+    "yang",
+];
+
+/// The words of a question to look for, each once, in its order: the common
+/// ones only when there are no others.
+pub fn asked(query: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let all: Vec<String> = text::words(query).into_iter().filter(|word| seen.insert(word.clone())).collect();
+    let mut asked: Vec<String> = all.iter().filter(|word| !COMMON.contains(&word.as_str())).cloned().collect();
+    if asked.is_empty() {
+        asked = all;
+    }
+    asked.truncate(32);
+    asked
+}
+
+/// How much of what was asked a piece of text holds.
+pub fn answers(asked: &[String], piece: &str) -> f32 {
+    let words = text::words(piece);
+    asked.iter().map(|want| words.iter().map(|word| alike(want, word)).fold(0.0, f32::max)).sum()
+}
+
 /// How well a word in a note answers a word asked: 1 for the same word.
 fn alike(want: &str, word: &str) -> f32 {
     if want == word {
@@ -327,6 +509,11 @@ fn alike(want: &str, word: &str) -> f32 {
         return 0.4;
     }
     if there >= 5 && asked - there.min(asked) <= 5 && want.contains(word) {
+        return 0.3;
+    }
+    // `allergy` and `allergic`: most of the shorter one is the start of both.
+    let same = want.chars().zip(word.chars()).take_while(|(a, b)| a == b).count();
+    if same >= 5 && same * 5 >= asked.min(there) * 4 {
         return 0.3;
     }
     0.0
@@ -377,6 +564,39 @@ mod tests {
         let found = found(&index, "kitchen budget");
         assert_eq!(found[0], "Both.md", "{found:?}");
         assert!(found.contains(&"Kitchen.md".to_string()), "found by its name");
+    }
+
+    #[test]
+    fn a_question_is_answered_by_what_it_is_about() {
+        let index = index(&[
+            ("Memory/About me.md", "- Married to Sari; two children, Dito (7) and Rani (4).\n- Allergic to peanuts."),
+            ("Books/Deep Work.md", "How many hours do I have in a day? What do I have to do with them?"),
+            ("To do.md", "Buy paint."),
+            ("People/Ana.md", "---\nphone: 0813-1111\nbirthday: 1990-05-17\n---\n"),
+            ("People/Budi.md", "---\nphone: 0899-7777\ntags: [family]\n---\nBrother."),
+            ("Empty zebra.md", ""),
+            ("Ideas.md", "Some.\n## Barcode scanner\n## Points\n"),
+            ("Router.md", "The wifi password is on the fridge."),
+        ]);
+        assert_eq!(found(&index, "how many children do I have"), ["Memory/About me.md"]);
+        assert_eq!(found(&index, "berapa children yang saya punya"), ["Memory/About me.md"]);
+        assert_eq!(found(&index, "how many dogs do I have"), Vec::<String>::new());
+        assert_eq!(found(&index, "to do list")[0], "To do.md");
+        for query in ["food allergy", "allergies"] {
+            assert_eq!(found(&index, query), ["Memory/About me.md"], "{query}");
+        }
+        assert_eq!(found(&index, "Ana birthday"), ["People/Ana.md"]);
+        assert_eq!(found(&index, "0899"), ["People/Budi.md"]);
+        assert_eq!(found(&index, "family")[0], "People/Budi.md");
+        assert_eq!(found(&index, "zebra"), ["Empty zebra.md"]);
+        assert_eq!(found(&index, "barcode"), ["Ideas.md"]);
+        assert_eq!(found(&index, "wi-fi"), ["Router.md"]);
+        assert_eq!(found(&index, "what"), ["Books/Deep Work.md"], "all there is to go by");
+        // The word that matters comes late, and late in the alphabet too.
+        let long = format!("{} zebra", (0..31).map(|n| format!("so the word{n} is")).collect::<Vec<_>>().join(" "));
+        assert_eq!(found(&index, &long), ["Empty zebra.md"]);
+        assert_eq!(alike("contract", "contrast"), 0.0);
+        assert_eq!(alike("membaca", "membayar"), 0.0);
     }
 
     #[test]

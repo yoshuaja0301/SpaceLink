@@ -17,6 +17,11 @@ let busy = false
 let chosenVault = null
 let chosenRole = 'host'
 let confirmTimer = null
+// The AI memory's last change was refused: its fields keep what was typed.
+let refused = false
+// Changes to the hidden folders, saved while they are typed (see typeHidden).
+let typing = null
+let quiet = Promise.resolve()
 
 function show(id, visible) {
   $(id).hidden = !visible
@@ -96,12 +101,23 @@ function render(next) {
   $('assistant-enabled').checked = assistant.enabled
   show('assistant-remote', role === 'client')
   show('assistant-details', assistant.enabled)
+  const missing = [!assistant.address && 'the address', !assistant.hasToken && 'the access token'].filter(Boolean)
+  say(
+    'assistant-missing',
+    assistant.enabled && missing.length > 0 &&
+      `Enter ${missing.join(' and ')} of the PC that keeps the notes. AI apps have no memory until then.`,
+  )
   fill('assistant-address', assistant.address)
   fill('assistant-token', '')
   $('assistant-token').placeholder = assistant.hasToken ? 'Saved' : ''
   fill('assistant-access', assistant.access)
   fill('assistant-folder', assistant.folder)
   fill('assistant-hidden', assistant.hidden.join('\n'))
+  const unmatched = assistant.unmatched.map((path) => `"${path}"`).join(', ')
+  say(
+    'assistant-unmatched',
+    unmatched && `There is no ${unmatched} in your notes now, so this hides nothing. Write one folder on each line, as the notes show it.`,
+  )
   say('assistant-warning', assistant.warning)
   $('assistant-command').textContent = assistant.command
   $('assistant-json').textContent = assistant.json
@@ -120,9 +136,11 @@ function render(next) {
   setBusy(false)
 }
 
-/** Shows a saved value, unless the reader is typing another one there. */
+/** Shows a saved value, unless the reader is typing another one there, or has
+ *  one there that was refused and can still be corrected. */
 function fill(id, value) {
-  if (document.activeElement !== $(id)) $(id).value = value
+  const kept = refused && id !== 'assistant-access'
+  if (document.activeElement !== $(id) && !kept) $(id).value = value
 }
 
 function setBusy(value) {
@@ -130,17 +148,23 @@ function setBusy(value) {
   for (const control of document.querySelectorAll('button, input, select, textarea')) control.disabled = value
 }
 
-/** Runs a command that returns the new state, showing any refusal. */
-async function act(command, args) {
+/** Runs a command that returns the new state, showing any refusal, in the
+ *  banner `banner`: near what was changed. */
+async function act(command, args, banner = 'error') {
   if (busy) return
-  say('error', '')
+  say(banner, '')
   // A field that is switched off while the command runs loses the focus.
   const field = document.activeElement
   setBusy(true)
+  await quiet
+  const ours = command === 'set_assistant'
   try {
-    render(await invoke(command, args))
+    const next = await invoke(command, args)
+    if (ours) refused = false
+    render(next)
   } catch (error) {
-    say('error', String(error))
+    if (ours) refused = true
+    say(banner, ours ? `Not saved. ${error}` : String(error))
     setBusy(false)
     await refresh()
   }
@@ -246,18 +270,58 @@ $('new-token').addEventListener('click', () => {
 })
 
 function changeAssistant() {
-  act('set_assistant', {
-    assistant: {
-      enabled: $('assistant-enabled').checked,
-      access: $('assistant-access').value,
-      folder: $('assistant-folder').value,
-      hidden: $('assistant-hidden').value.split('\n'),
-      address: $('assistant-address').value,
-      // Blank keeps the saved one.
-      token: $('assistant-token').value,
-    },
-  })
+  clearTimeout(typing)
+  const assistant = {
+    enabled: $('assistant-enabled').checked,
+    access: $('assistant-access').value,
+    folder: $('assistant-folder').value,
+    hidden: $('assistant-hidden').value.split('\n'),
+    address: $('assistant-address').value,
+    // Blank keeps the saved one.
+    token: $('assistant-token').value,
+  }
+  act('set_assistant', { assistant }, 'assistant-error')
 }
+
+/**
+ * Saves the hidden folders as they are typed. `change` waits for the reader to
+ * go to another field, and closing the window or switching to the AI app is
+ * not that: the folder would look hidden and be read. Nothing is switched off
+ * or shown meanwhile, which would eat what is being typed; what is wrong is
+ * told once the field is left.
+ */
+function typeHidden() {
+  clearTimeout(typing)
+  typing = setTimeout(() => {
+    if (busy) {
+      typeHidden()
+      return
+    }
+    quiet = quiet.then(async () => {
+      const { enabled, access, folder, address } = state.assistant
+      const hidden = $('assistant-hidden').value.split('\n')
+      try {
+        state = await invoke('set_assistant', { assistant: { enabled, access, folder, hidden, address, token: '' } })
+      } catch {
+        // The same is sent again, and told, when the field is left.
+      }
+    })
+  }, 250)
+}
+$('assistant-hidden').addEventListener('input', typeHidden)
+
+// Another window does not take the focus from the field either.
+window.addEventListener('blur', () => {
+  const saved = state && state.assistant
+  const field = document.activeElement
+  const now = {
+    'assistant-folder': () => saved.folder,
+    'assistant-hidden': () => saved.hidden.join('\n'),
+    'assistant-address': () => saved.address,
+    'assistant-token': () => '',
+  }[field.id]
+  if (saved && now && field.value !== now()) changeAssistant()
+})
 
 for (const id of ['enabled', 'access', 'folder', 'hidden', 'address', 'token']) {
   // Once the focus is in the next field, so that it comes back there.

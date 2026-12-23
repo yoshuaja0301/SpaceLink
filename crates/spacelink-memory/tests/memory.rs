@@ -2,10 +2,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use spacelink_memory::access::{Access, Level};
-use spacelink_memory::{Memory, Place, Settings};
+use spacelink_memory::{Memory, Place, Settings, turn};
 use spacelink_server::{RunningServer, ServerConfig, WatchMode};
 
 const TOKEN: &str = "a-token-that-is-long-enough-0123456789";
@@ -100,6 +102,16 @@ struct App {
 impl App {
     fn quit(self) {
         self.runtime.block_on(self.server.shutdown());
+    }
+
+    /// Adds a line the way the app's window saves: over the version it has.
+    fn window_adds(&self, path: &str, line: &str) -> bool {
+        let url = format!("http://{}/api/file?path={path}", self.server.local_addr());
+        let allowed = format!("Bearer {TOKEN}");
+        let Ok(mut there) = ureq::get(&url).header("authorization", &allowed).call() else { return false };
+        let version = there.headers()["etag"].to_str().unwrap().to_string();
+        let text = format!("{}{line}\n", there.body_mut().read_to_string().unwrap());
+        ureq::put(&url).header("authorization", &allowed).header("if-match", &version).send(&text).is_ok()
     }
 }
 
@@ -203,6 +215,202 @@ fn assistants_at_the_same_note_at_once_lose_nothing() {
         if let Some(app) = app {
             app.quit();
         }
+    }
+}
+
+/// The app starts and stops in a turn of its own (`src-tauri/src/app.rs`): else
+/// one assistant is still writing through a server of its own when the next,
+/// or the app's window, writes through the app's.
+#[test]
+fn nothing_is_lost_while_the_app_starts_and_stops() {
+    let bench = Bench::new(Level::Read);
+    let lock = bench.folder.path().join("config/assistant.lock");
+    bench.put("Memory/Busy.md", "# Busy\n");
+    let done = AtomicBool::new(false);
+    let facts: Vec<String> = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..3)
+            .map(|who| {
+                let (memory, done) = (bench.memory(), &done);
+                scope.spawn(move || {
+                    let mut saved = Vec::new();
+                    for n in 0.. {
+                        if done.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let fact = format!("fact {who}-{n}.");
+                        if memory.remember(&fact, Some("Busy")).is_ok() {
+                            saved.push(fact);
+                        }
+                        // No model is quicker, and the app gets its turn.
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    saved
+                })
+            })
+            .collect();
+        let (mut typed, mut by_hand) = (Vec::new(), 0);
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until {
+            let held = turn::take(&lock, Duration::from_secs(30)).unwrap().unwrap();
+            let app = bench.app();
+            drop(held);
+            for _ in 0..12 {
+                by_hand += 1;
+                let line = format!("by hand {by_hand}.");
+                if app.window_adds("Memory/Busy.md", &line) {
+                    typed.push(line);
+                }
+            }
+            let held = turn::take(&lock, Duration::from_secs(30)).unwrap().unwrap();
+            app.quit();
+            drop(held);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        done.store(true, Ordering::SeqCst);
+        assert!(typed.len() > 30, "{}", typed.len());
+        writers.into_iter().flat_map(|writer| writer.join().unwrap()).chain(typed).collect()
+    });
+    assert!(facts.len() > 30, "{}", facts.len());
+    let text = bench.get("Memory/Busy.md");
+    let lost: Vec<&String> = facts.iter().filter(|fact| !text.contains(fact.as_str())).collect();
+    assert!(lost.is_empty(), "{} of {} lost: {lost:?}", lost.len(), facts.len());
+}
+
+#[test]
+fn a_note_is_replaced_whole_only_when_all_of_it_was_read() {
+    let bench = Bench::new(Level::Full);
+    let memory = bench.memory();
+    // An edit lands in newer text than was read, and says so.
+    bench.put("Plan.md", "step one\nstep two\n");
+    memory.read_note("Plan.md", 0, None).unwrap();
+    bench.put("Plan.md", "step one\nstep two\nby the reader\n");
+    let said = memory.edit_note("Plan.md", "step one", "step 1", false).unwrap();
+    assert!(!said.contains("version") && said.contains("read it before you replace it"), "{said}");
+    // Another assistant tells the version.
+    let known = version(&bench.memory().read_note("Plan.md", 0, None).unwrap());
+    assert!(memory.write_note("Plan.md", "x", Some(&known)).unwrap_err().contains("not read all"));
+    assert_eq!(bench.get("Plan.md"), "step 1\nstep two\nby the reader\n");
+    // Read, edited, replaced: nothing in it is unknown.
+    memory.read_note("Plan.md", 0, None).unwrap();
+    let said = memory.edit_note("Plan.md", "step two", "step 2", false).unwrap();
+    let said = memory.write_note("Plan.md", "new\n", Some(&version(&said))).unwrap();
+    memory.write_note("Plan.md", "newer\n", Some(&version(&said))).unwrap();
+    assert_eq!(bench.get("Plan.md"), "newer\n");
+
+    let whole: String = (0..2000).map(|n| format!("A line of the diary, {n}.\n")).collect();
+    bench.put("Long.md", &whole);
+    let read = memory.read_note("Long.md", 0, None).unwrap();
+    let why = memory.write_note("Long.md", "short", Some(&version(&read))).unwrap_err();
+    assert!(why.contains("not read all"), "{why}");
+    // The end alone does not make it whole, nor do parts of two versions.
+    memory.read_note("Long.md", whole.len() - 20, None).unwrap();
+    assert!(memory.write_note("Long.md", "short", Some(&version(&read))).is_err());
+    assert_eq!(bench.get("Long.md"), whole);
+    let mut at = 0;
+    while let Some(next) = memory.read_note("Long.md", at, None).unwrap().split("again with offset ").nth(1) {
+        at = next.split(' ').next().unwrap().parse().unwrap();
+    }
+    memory.write_note("Long.md", "short", Some(&version(&read))).unwrap();
+    assert_eq!(bench.get("Long.md"), "short");
+}
+
+#[test]
+fn a_topic_is_found_as_the_overview_shows_it() {
+    let bench = Bench::new(Level::Read);
+    bench.put("Memory/About me.md", "# About me\n");
+    bench.put("Memory/Work/Plan.md", "# Plan\n");
+    bench.put("Plan.md", "not in the memory\n");
+    let memory = bench.memory();
+    for (nth, topic) in ["About me", "Memory/About me.md", "memory/about me", "/Memory/About me"].iter().enumerate() {
+        let said = memory.remember(&format!("fact {nth}"), Some(topic)).unwrap();
+        assert_eq!(said, "Remembered in Memory/About me.md.", "{topic}");
+    }
+    for (nth, topic) in ["Memory/Work/Plan.md", "Work/Plan"].iter().enumerate() {
+        let said = memory.remember(&format!("fact {nth}"), Some(topic)).unwrap();
+        assert_eq!(said, "Remembered in Memory/Work/Plan.md.", "{topic}");
+    }
+    assert_eq!(memory.remember("x", Some("Memory/Trip: Bali")).unwrap(), "Remembered in Memory/Trip Bali.md.");
+    assert!(bench.get("Memory/Trip Bali.md").starts_with("# Trip Bali\n"));
+    assert_eq!(memory.remember("x", Some("Plan")).unwrap(), "Remembered in Memory/Plan.md.");
+    assert_eq!(memory.remember("x", Some("../..")).unwrap(), "Remembered in Memory/General.md.");
+    assert_eq!(memory.remember("y", None).unwrap(), "Remembered in Memory/General.md.");
+    assert_eq!(bench.get("Plan.md"), "not in the memory\n");
+}
+
+#[test]
+fn what_was_true_can_be_true_again() {
+    let bench = Bench::new(Level::Read);
+    let memory = bench.memory();
+    for fact in ["Lives in Jakarta.", "Lives in Bandung.", "Lives in Jakarta.", "Lives in Jakarta."] {
+        memory.remember(fact, None).unwrap();
+    }
+    let text = bench.get("Memory/General.md");
+    assert!(text.ends_with(": Lives in Jakarta.\n") && text.lines().count() == 5, "{text}");
+
+    for summary in ["We take the flat.", "We do not. It was said: We take the flat. No more.", "We take the flat."] {
+        memory.save_conversation("Flat", summary).unwrap();
+    }
+    let said = memory.save_conversation("Flat", "We take the flat.").unwrap();
+    let path = said.strip_prefix("It is saved there already: ").unwrap().trim_end_matches('.');
+    let text = bench.get(path);
+    assert!(text.ends_with("\n\nWe take the flat.\n") && text.matches("\n## ").count() == 2, "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn of_two_names_that_differ_in_case_the_one_asked_is_changed() {
+    let bench = Bench::new(Level::Full);
+    for name in ["Todo.md", "todo.md", "Memory/Kir.md", "Memory/K\u{131}r.md"] {
+        bench.put(name, format!("- of {name}\n"));
+    }
+    let memory = bench.memory();
+    memory.edit_note("todo.md", "of", "changed in", false).unwrap();
+    memory.remember("Trip", Some("K\u{131}r")).unwrap();
+    assert_eq!(
+        (bench.get("Todo.md"), bench.get("todo.md")),
+        ("- of Todo.md\n".into(), "- changed in todo.md\n".into())
+    );
+    assert_eq!(bench.get("Memory/Kir.md"), "- of Memory/Kir.md\n");
+    assert!(bench.get("Memory/K\u{131}r.md").ends_with(": Trip\n"));
+    let read = memory.read_note("todo.md", 0, None).unwrap();
+    memory.write_note("todo.md", "x", Some(&version(&read))).unwrap();
+    assert_eq!(bench.get("todo.md"), "x");
+}
+
+#[test]
+fn an_answer_says_where_it_looked_and_shows_what_matched() {
+    let bench = Bench::new(Level::Read);
+    bench.put("Work/Plan.md", "Launch in May.\n");
+    bench.put("Empty zebra.md", "");
+    let facts: String = (0..18).map(|n| format!("- 2026-01-02: an ordinary fact, number {n}.\n")).collect();
+    bench.put("Memory/About me.md", format!("{facts}- 2026-01-03: Allergic to peanuts.\n"));
+    let memory = bench.memory();
+    for folder in ["Works", "Plan"] {
+        let said = memory.recall("launch", Some(folder), None).unwrap();
+        assert!(said.contains(&format!("no notes in \"{folder}\" you can read")), "{said}");
+    }
+    assert!(memory.recall("zebra", Some("Work"), None).unwrap().contains("in that folder"));
+    assert!(memory.recall("zebra", None, None).unwrap().starts_with("## Empty zebra.md ("));
+    for budget in [200, 300, 400, 2000] {
+        let said = memory.recall("peanuts", None, Some(budget)).unwrap();
+        assert!(said.contains("Allergic to peanuts."), "{budget}: {said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_the_system_keeps_closed_is_not_called_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let bench = Bench::new(Level::Read);
+    let mode = |mode| fs::set_permissions(bench.root(), fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o311);
+    // Root reads it all the same.
+    let closed = fs::read_dir(bench.root()).is_err();
+    let said = bench.memory().overview(None);
+    mode(0o755);
+    if closed {
+        let why = said.unwrap_err();
+        assert!(why.contains("does not let this AI app read") && !why.contains(".."), "{why}");
     }
 }
 

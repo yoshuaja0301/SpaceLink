@@ -74,7 +74,7 @@ fn tools() -> Vec<Tool> {
             "Recall",
             "Searches the notes and returns the passages that answer best, within a size limit, with the notes linked to them. Words may be in any order.",
             json!({
-                "query": text("What to look for, in a few words, in the language of the notes."),
+                "query": text("The key words of what to look for, such as `children names`, not a whole question; in the language of the notes."),
                 "folder": text("Only look in this folder."),
                 "max_tokens": max_tokens(),
             }),
@@ -163,6 +163,37 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
+/// Models send `"500"`, `500.0` and `"false"` too: taken for what they mean,
+/// or refused in words that name the argument.
+fn tidy(arguments: &mut JsonObject) -> Result<(), String> {
+    for (name, value) in arguments.iter_mut() {
+        match name.as_str() {
+            "max_tokens" | "offset" | "limit" => {
+                let text = value.as_str().map(str::trim);
+                if text == Some("") {
+                    *value = Value::Null;
+                    continue;
+                }
+                match text.map_or_else(|| value.as_f64(), |text| text.parse().ok()) {
+                    None if value.is_null() => {}
+                    Some(n) if n >= 0.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX) => *value = json!(n as u64),
+                    _ => return Err(format!("`{name}` must be a whole number, 0 or more.")),
+                }
+            }
+            "replace_all" => match value.as_str().map(|text| text.trim().to_ascii_lowercase()).as_deref() {
+                Some("true") => *value = json!(true),
+                Some("false" | "") => *value = json!(false),
+                None if value.is_boolean() || value.is_null() => {}
+                _ => return Err("`replace_all` must be true or false.".into()),
+            },
+            _ if value.is_number() || value.is_boolean() => *value = json!(value.to_string()),
+            _ if value.is_string() || value.is_null() => {}
+            _ => return Err(format!("`{name}` must be text.")),
+        }
+    }
+    Ok(())
+}
+
 /// Every tool's arguments. What a tool needs is checked where it is called.
 #[derive(Deserialize, Default)]
 struct Arguments {
@@ -184,9 +215,12 @@ struct Arguments {
 }
 
 /// `None` for a tool there is not.
-fn call(memory: &Memory, name: &str, arguments: JsonObject) -> Option<Answer> {
+fn call(memory: &Memory, name: &str, mut arguments: JsonObject) -> Option<Answer> {
     if !tools().iter().any(|tool| tool.name == name) {
         return None;
+    }
+    if let Err(why) = tidy(&mut arguments) {
+        return Some(Err(why));
     }
     let a: Arguments = match serde_json::from_value(Value::Object(arguments)) {
         Ok(arguments) => arguments,
@@ -336,5 +370,31 @@ mod tests {
             }
         }
         assert!(call(&memory, "delete_note", JsonObject::new()).is_none());
+    }
+
+    #[test]
+    fn numbers_and_switches_are_read_as_they_are_meant() {
+        let memory = Memory::new(Box::new(|| Err("off".into())));
+        let with = |name: &str, value: Value| {
+            let Value::Object(arguments) = json!({ "path": "a", "old_text": "a", "new_text": "b", name: value }) else {
+                unreachable!()
+            };
+            call(&memory, if name == "replace_all" { "edit_note" } else { "read_note" }, arguments)
+                .unwrap()
+                .unwrap_err()
+        };
+        for value in [json!(500), json!("500"), json!(500.0), json!(null), json!(" ")] {
+            assert_eq!(with("max_tokens", value), "off");
+        }
+        for value in [json!(-1), json!("many"), json!(1.5), json!([])] {
+            assert_eq!(with("offset", value), "`offset` must be a whole number, 0 or more.");
+        }
+        for value in [json!("False"), json!(true), json!(null)] {
+            assert_eq!(with("replace_all", value), "off");
+        }
+        assert_eq!(with("replace_all", json!("some")), "`replace_all` must be true or false.");
+        assert_eq!(with("path", json!(["a"])), "`path` must be text.");
+        assert_eq!(with("path", json!(2026)), "off");
+        assert_eq!(with("reason", json!("extra")), "off");
     }
 }

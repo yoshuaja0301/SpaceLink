@@ -21,6 +21,7 @@ export default defineConfig({
       'macos/**/*.test.mjs',
       'build/**/*.test.mjs',
       'mcp/**/*.test.mjs',
+      'src-tauri/tests/**/*.test.mjs',
     ],
   },
 })

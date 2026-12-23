@@ -23,6 +23,15 @@ impl Local {
         if !root.is_dir() {
             return Err(format!("the notes folder {} is not there right now", root.display()));
         }
+        // Asked here, for the server cannot tell it from a folder that is gone.
+        if let Err(error) = std::fs::read_dir(root)
+            && error.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            return Err(format!(
+                "the system does not let this AI app read the notes folder {}. On a Mac, the user can allow it in System Settings, Privacy & Security, Files and Folders; or keep SpaceLink open",
+                root.display()
+            ));
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -39,7 +48,9 @@ impl Local {
             tls: None,
             watch_mode: WatchMode::platform_default(),
         };
-        let server = runtime.block_on(spacelink_server::start(config)).map_err(|error| error.message)?;
+        let server = runtime
+            .block_on(spacelink_server::start(config))
+            .map_err(|error| error.message.trim_end_matches('.').to_string())?;
         Ok(Local { root: root.to_path_buf(), token, runtime: Some(runtime), server: Some(server) })
     }
 

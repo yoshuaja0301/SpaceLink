@@ -2,26 +2,27 @@
 //! the vault anew, so a switch turned off, or a note edited, a moment ago
 //! counts at once.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, Local as Zone};
 
 use crate::access::{Access, Level, clean, key};
 use crate::client::{Over, Text, Vault, VaultError};
-use crate::index::{Index, Note, strip_md};
+use crate::index::{Index, Note, answers, asked, strip_md, title};
 use crate::local::Local;
-use crate::text;
+use crate::{text, turn};
 
 /// Where the notes are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
     /// A folder on this PC, served on this loopback port while the app runs.
     /// While it does not, every assistant app has a server of its own on the
-    /// folder, and `lock` is the file that keeps their changes in turn.
+    /// folder, and `lock` is the file that keeps changes in turn (`turn`).
     Here { root: PathBuf, port: u16, token: String, lock: PathBuf },
     /// Another PC that shares its notes.
     Elsewhere { address: String, token: String },
@@ -52,6 +53,9 @@ const READ: usize = 6000;
 const LARGEST: usize = 20_000;
 const SMALLEST: usize = 200;
 
+/// How long a change waits for the others.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// Tries at a change while someone else is changing the same note.
 const TRIES: usize = 5;
 
@@ -64,13 +68,22 @@ pub struct Memory {
 struct State {
     local: Option<Local>,
     index: Index,
+    shown: RefCell<HashMap<String, Shown>>,
+}
+
+/// What this assistant has read of a note: the version, and how far from the
+/// start without a gap. Only a version read to its end may be replaced whole.
+struct Shown {
+    hash: String,
+    to: usize,
 }
 
 /// One call's view: where, how far, and the notes as they are now.
 struct View<'a> {
     vault: Vault,
     access: Access,
-    index: &'a mut Index,
+    index: &'a Index,
+    shown: &'a RefCell<HashMap<String, Shown>>,
 }
 
 impl Memory {
@@ -78,27 +91,34 @@ impl Memory {
         Memory { source, state: Mutex::default() }
     }
 
-    fn reading(&self, act: impl FnOnce(&mut View<'_>) -> Answer) -> Answer {
+    fn reading(&self, act: impl FnOnce(&View<'_>) -> Answer) -> Answer {
         self.with(false, act)
     }
 
-    fn changing(&self, act: impl FnOnce(&mut View<'_>) -> Answer) -> Answer {
+    fn changing(&self, act: impl FnOnce(&View<'_>) -> Answer) -> Answer {
         self.with(true, act)
     }
 
-    fn with(&self, changes: bool, act: impl FnOnce(&mut View<'_>) -> Answer) -> Answer {
-        let settings = (self.source)()?;
+    fn with(&self, changes: bool, act: impl FnOnce(&View<'_>) -> Answer) -> Answer {
+        let mut settings = (self.source)()?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let state = &mut *state;
+        // Before looking whether the app runs, which it starts and stops in a
+        // turn of its own, so that the answer holds until the change is made.
+        let mut _turn = None;
+        if let (true, Place::Here { lock, .. }) = (changes, &settings.place) {
+            let taken = turn::take(lock, PATIENCE)
+                .map_err(|error| format!("Could not save safely ({error}). Nothing was changed."))?;
+            _turn = Some(taken.ok_or("Another AI app is still saving. Nothing was changed; try again in a moment.")?);
+            // The port may be another one since.
+            settings = (self.source)()?;
+        }
         let vault = connect(&settings.place, &mut state.local)?;
-        let _turn = match (&settings.place, &state.local) {
-            (Place::Here { lock, .. }, Some(_)) if changes => Some(
-                take_turn(lock).map_err(|error| format!("Could not save safely ({error}). Nothing was changed."))?,
-            ),
-            _ => None,
-        };
-        state.index.refresh(&vault, &settings.access).map_err(|error| format!("Could not read the notes: {error}."))?;
-        act(&mut View { vault, access: settings.access, index: &mut state.index })
+        state
+            .index
+            .refresh(&vault, &settings.access)
+            .map_err(|error| format!("Could not read the notes: {}.", said(&error)))?;
+        act(&View { vault, access: settings.access, index: &state.index, shown: &state.shown })
     }
 
     pub fn overview(&self, max_tokens: Option<usize>) -> Answer {
@@ -119,8 +139,7 @@ impl Memory {
         if what.is_empty() {
             return Err("There is nothing to remember in `text`.".into());
         }
-        let topic = file_name(topic.unwrap_or_default());
-        self.changing(|view| view.remember(what, if topic.is_empty() { GENERAL } else { &topic }))
+        self.changing(|view| view.remember(what, topic.unwrap_or_default()))
     }
 
     pub fn read_note(&self, path: &str, offset: usize, max_tokens: Option<usize>) -> Answer {
@@ -191,17 +210,6 @@ fn connect(place: &Place, local: &mut Option<Local>) -> Result<Vault, String> {
     }
 }
 
-/// Waits for the other assistant apps to finish their changes. The lock ends
-/// with the file, and with the program that holds it.
-fn take_turn(lock: &Path) -> io::Result<File> {
-    if let Some(folder) = lock.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    let file = File::options().create(true).truncate(false).write(true).open(lock)?;
-    file.lock()?;
-    Ok(file)
-}
-
 impl View<'_> {
     fn overview(&self, budget: usize) -> Answer {
         let access = &self.access;
@@ -256,10 +264,21 @@ impl View<'_> {
 
     fn recall(&self, query: &str, folder: Option<&str>, budget: usize) -> Answer {
         let inside = folder_filter(folder)?;
+        if let Some(folder) = folder.map(str::trim)
+            && self.index.len() > 0
+            && !self.index.notes().any(|note| inside(&note.path))
+        {
+            return Ok(format!(
+                "There are no notes in \"{folder}\" you can read. Leave `folder` out to look everywhere."
+            ));
+        }
         let hits = self.index.search(query, &self.access, Zone::now().timestamp_millis(), &inside);
         let Some(best) = hits.first().map(|hit| hit.score) else {
-            return Ok(format!("Nothing about \"{}\" in the notes. Other words may find it.", query.trim()));
+            let place =
+                if folder.is_some_and(|folder| !folder.trim().is_empty()) { "that folder" } else { "the notes" };
+            return Ok(format!("Nothing about \"{}\" in {place}. Other words may find it.", query.trim()));
         };
+        let asked = asked(query);
         let mut out = String::new();
         let mut shown: Vec<(&Note, usize)> = Vec::new();
         let mut left_out = 0;
@@ -276,8 +295,8 @@ impl View<'_> {
             }
             let passage = &hit.note.passages[hit.passage];
             let whole = hit.note.text[passage.range.clone()].trim();
-            let part = text::within(whole, left).trim_end();
-            if part.is_empty() {
+            let part = around(whole, left, &asked);
+            if part.is_empty() && !whole.is_empty() {
                 left_out += 1;
                 continue;
             }
@@ -286,8 +305,10 @@ impl View<'_> {
             for heading in &passage.headings {
                 let _ = write!(head, " > {heading}");
             }
-            let more = if part.len() < whole.len() { " […]" } else { "" };
-            let _ = write!(out, "{head} ({})\n{part}{more}\n\n", day(hit.note.mtime));
+            let before = if whole.starts_with(part) { "" } else { "[…] " };
+            let after = if whole.ends_with(part) { "" } else { " […]" };
+            let part = if whole.is_empty() { "(the note is empty)" } else { part };
+            let _ = write!(out, "{head} ({})\n{before}{part}{after}\n\n", day(hit.note.mtime));
         }
         let related = self.related(&shown);
         if !related.is_empty() {
@@ -319,8 +340,30 @@ impl View<'_> {
         found
     }
 
+    /// The note of a topic: the one that is meant when it is there, named by
+    /// itself or by its path, as the overview shows it; else a new one.
+    fn topic(&self, asked: &str) -> Result<String, String> {
+        let folder = self.access.folder();
+        let bare = strip_md(asked.trim()).trim_matches('/');
+        for path in [format!("{bare}.md"), format!("{folder}/{bare}.md")] {
+            if self.access.in_memory(&path) {
+                match self.spelled(&path) {
+                    Ok(path) if self.index.get(&path).is_some() => return Ok(path),
+                    _ => {}
+                }
+            }
+        }
+        let inside = self.access.in_memory(bare).then(|| clean(bare)).flatten();
+        let bare = inside.map_or(bare.to_string(), |path| {
+            path.split('/').skip(folder.split('/').count()).collect::<Vec<_>>().join("/")
+        });
+        let name = file_name(&bare);
+        self.spelled(&format!("{folder}/{}.md", if name.is_empty() { GENERAL } else { &name }))
+    }
+
     fn remember(&self, what: &str, topic: &str) -> Answer {
-        let path = self.spelled(&format!("{}/{topic}.md", self.access.folder()))?;
+        let path = self.topic(topic)?;
+        let topic = title(&path);
         let entry = entry(what, &Zone::now().format("%Y-%m-%d").to_string());
         let mut known = false;
         self.change(&path, |now| {
@@ -337,16 +380,24 @@ impl View<'_> {
         let now = Zone::now();
         let date = now.format("%Y-%m-%d").to_string();
         let path = self.spelled(&format!("{}/{CONVERSATIONS}/{date} {name}.md", self.access.folder()))?;
-        let mut added = false;
+        let (mut added, mut said) = (false, false);
         self.change(&path, |there| {
             let Some(there) = there else {
                 return Ok(Some(format!("---\ndate: {date}\ntags: [conversation]\n---\n# {name}\n\n{summary}\n")));
             };
             added = true;
-            let said = there.text.replace("\r\n", "\n").contains(&summary.replace("\r\n", "\n"));
+            // Said again, as after an answer that got lost.
+            let now_there = there.text.replace("\r\n", "\n");
+            said = now_there.trim_end().ends_with(&format!("\n\n{}", summary.replace("\r\n", "\n")));
             Ok((!said).then(|| append(&there.text, &format!("\n## {}\n\n{summary}", now.format("%H:%M")))))
         })?;
-        Ok(if added { format!("Added to {path}, which was there already.") } else { format!("Saved as {path}.") })
+        Ok(if said {
+            format!("It is saved there already: {path}.")
+        } else if added {
+            format!("Added to {path}, which was there already.")
+        } else {
+            format!("Saved as {path}.")
+        })
     }
 
     fn read_note(&self, path: &str, offset: usize, budget: usize) -> Answer {
@@ -359,12 +410,30 @@ impl View<'_> {
             let _ = write!(out, ", from offset {start}");
         }
         let end = start + part.len();
+        self.show(note, start, end);
         if end < note.text.len() {
             let _ =
                 write!(out, ", cut at offset {end} of {}: call again with offset {end} for the rest", note.text.len());
         }
         let _ = write!(out, "\n---\n{part}");
         Ok(out)
+    }
+
+    /// Notes down that the assistant has read this part.
+    fn show(&self, note: &Note, start: usize, end: usize) {
+        let mut shown = self.shown.borrow_mut();
+        let known = shown.entry(note.path.clone()).or_insert(Shown { hash: String::new(), to: 0 });
+        if known.hash != note.hash {
+            *known = Shown { hash: note.hash.clone(), to: 0 };
+        }
+        if start <= known.to {
+            known.to = known.to.max(end);
+        }
+    }
+
+    /// How far the assistant has read this version.
+    fn read_to(&self, path: &str, hash: &str) -> Option<usize> {
+        self.shown.borrow().get(path).filter(|shown| shown.hash == hash).map(|shown| shown.to)
     }
 
     fn write_note(&self, path: &str, content: &str, version: Option<&str>) -> Answer {
@@ -383,12 +452,21 @@ impl View<'_> {
                     "{path} exists already. Read it with read_note and pass its `version` to replace it, or change a part with edit_note."
                 ));
             }
-            (Some(there), Some(version)) if is_version(version, &there.hash) => Over::Version(&there.hash),
+            (Some(there), Some(version)) if is_version(version, &there.hash) => {
+                let to = self.read_to(&path, &there.hash).unwrap_or(0);
+                if to < there.text.len() {
+                    return Err(format!(
+                        "You have not read all of {path}. Nothing was saved. Go on with read_note from offset {to}, or change a part with edit_note."
+                    ));
+                }
+                Over::Version(&there.hash)
+            }
             (Some(_), Some(_)) => return Err(changed(&path)),
         };
         match self.vault.write(&path, content, over) {
             Ok(hash) => {
                 let done = if there.is_some() { "Replaced" } else { "Created" };
+                self.shown.borrow_mut().insert(path.clone(), Shown { hash: hash.clone(), to: content.len() });
                 Ok(format!("{done} {path} (version {}).", short(&hash)))
             }
             Err(VaultError::Conflict) => Err(changed(&path)),
@@ -399,14 +477,27 @@ impl View<'_> {
     fn edit_note(&self, path: &str, old: &str, new: &str, every: bool) -> Answer {
         let path = self.spelled(&self.note(path)?.path)?;
         let mut times = 0;
+        // The length of the new text, when the old one was read to its end.
+        let mut read = None;
         let hash = self.change(&path, |now| {
             let Some(now) = now else { return Err(format!("{path} is not there any more.")) };
             let (text, n) = replace(&now.text, old, new, every).map_err(|why| format!("{path}: {why}"))?;
             times = n;
+            read = self.read_to(&path, &now.hash).filter(|to| *to >= now.text.len()).map(|_| text.len());
             Ok(Some(text))
         })?;
-        let version = hash.map(|hash| format!(" (version {})", short(&hash))).unwrap_or_default();
-        Ok(format!("Changed {} in {path}{version}.", many(times, "place")))
+        let done = format!("Changed {} in {path}", many(times, "place"));
+        Ok(match (hash, read) {
+            (Some(hash), Some(to)) => {
+                let done = format!("{done} (version {}).", short(&hash));
+                self.shown.borrow_mut().insert(path, Shown { hash, to });
+                done
+            }
+            // Its version would pass for one that was read.
+            _ => format!(
+                "{done}. The rest of the note may differ from what you know: read it before you replace it whole."
+            ),
+        })
     }
 
     fn list_notes(&self, folder: Option<&str>, offset: usize, limit: usize) -> Answer {
@@ -468,12 +559,17 @@ impl View<'_> {
     /// The path to write to, as the vault spells it if the note is there in
     /// other capitals, once it is known to be allowed.
     fn spelled(&self, path: &str) -> Result<String, String> {
-        let path = clean(path.trim()).ok_or_else(|| format!("\"{path}\" is not a path a note can have."))?;
+        let path = clean(path.trim()).ok_or_else(|| {
+            format!("SpaceLink cannot save to \"{path}\". No name in a path may be `..` or end with a dot or a space.")
+        })?;
         if !self.access.can_write(&path) {
             return Err(match self.access.level() {
                 Level::Full => format!("You may not write \"{path}\"."),
                 _ => format!("You may write only in the folder `{}/`, not \"{path}\".", self.access.folder()),
             });
+        }
+        if self.index.get(&path).is_some() {
+            return Ok(path);
         }
         let wanted = key(&path);
         let there = self.index.notes().find(|note| key(&note.path) == wanted);
@@ -516,7 +612,12 @@ fn many(n: usize, what: &str) -> String {
 }
 
 fn failed(path: &str, error: &VaultError) -> String {
-    format!("{path} could not be read or saved: {error}.")
+    format!("{path} could not be read or saved: {}.", said(error))
+}
+
+/// An error, to go on after: the server's own sentences end with a full stop.
+fn said(error: &VaultError) -> String {
+    error.to_string().trim_end_matches('.').to_string()
 }
 
 fn changed(path: &str) -> String {
@@ -576,7 +677,8 @@ fn entry(what: &str, date: &str) -> String {
     out
 }
 
-/// Whether a note has this very memory already, whatever day it is from.
+/// Whether a note ends with this very memory, whatever day it is from. One
+/// further up does not count: what was so, and then was not, can be so again.
 fn holds(note: &str, what: &str) -> bool {
     let wanted = entry(what, "");
     let wanted = wanted.trim_start_matches("- : ");
@@ -588,7 +690,7 @@ fn holds(note: &str, what: &str) -> bool {
         let starts = before.strip_prefix("- ").is_some_and(|b| {
             b.is_empty() || (b.ends_with(": ") && b[..b.len() - 2].chars().all(|c| c.is_ascii_digit() || c == '-'))
         });
-        starts && (after.is_empty() || (after.starts_with('\n') && !after.starts_with("\n  ")))
+        starts && after.trim().is_empty()
     })
 }
 
@@ -612,7 +714,43 @@ fn ending(text: &str, budget: usize) -> (bool, &str) {
         }
         start = line;
     }
-    if start < text.len() { (true, &text[start..]) } else { (true, text::within(text, budget)) }
+    if start == text.len() {
+        // Not even the last line fits: its start, not that of the text.
+        let last = text.trim_end().rfind('\n').map_or(0, |at| at + 1);
+        return (true, text::within(&text[last..], budget));
+    }
+    (true, &text[start..])
+}
+
+/// The part of `text` that fits and holds the most of what was asked, from its
+/// start when that will do.
+fn around<'a>(text: &'a str, budget: usize, asked: &[String]) -> &'a str {
+    if text::tokens(text) <= budget {
+        return text;
+    }
+    // Sentences, for a paragraph is one line.
+    let mut pieces = vec![0];
+    for (at, c) in text.char_indices() {
+        let next = at + c.len_utf8();
+        if c == '\n' || (c == ' ' && text[..at].ends_with(['.', '!', '?'])) {
+            pieces.push(next);
+        }
+    }
+    pieces.push(text.len());
+    let mut best = (0.0, 0);
+    for nth in 0..pieces.len() - 1 {
+        let answer = answers(asked, &text[pieces[nth]..pieces[nth + 1]]);
+        if answer > best.0 {
+            best = (answer, nth);
+        }
+    }
+    let (_, nth) = best;
+    if text::tokens(&text[..pieces[nth + 1]]) <= budget {
+        return text::within(text, budget).trim_end();
+    }
+    // Back as far as the rest still fits.
+    let start = (0..=nth).rev().take_while(|n| *n == nth || text::tokens(&text[pieces[*n]..]) <= budget).last();
+    text::within(&text[pieces[start.unwrap_or(nth)]..], budget).trim_end()
 }
 
 /// Puts `new` in the place of `old`, which has to be there once, unless every
@@ -668,12 +806,13 @@ mod tests {
     fn a_memory_is_a_dated_item_once() {
         assert_eq!(entry("likes tea\n\nwith milk", "2026-01-02"), "- 2026-01-02: likes tea\n\n  with milk");
         let note = "# T\n\n- 2026-01-02: likes tea\n- 2026-01-03: likes tea with milk\n- plain\n";
-        assert!(holds(note, "likes tea"));
-        assert!(holds(note, "- likes tea with milk"));
-        assert!(holds(note, "plain"));
-        assert!(!holds(note, "likes"));
-        assert!(!holds(note, "tea"));
-        assert!(holds(&note.replace('\n', "\r\n"), "likes tea"));
+        assert!(holds(note, "plain") && holds(note, "- plain"));
+        let note = note.strip_suffix("- plain\n").unwrap();
+        assert!(holds(note, "likes tea with milk"));
+        assert!(!holds(note, "likes tea"), "not the newest: said again, it is true again");
+        assert!(!holds(note, "tea with milk"));
+        assert!(holds(&note.replace('\n', "\r\n"), "likes tea with milk"));
+        assert!(!holds("- 2026-01-02: a\n\n  b\n", "a"));
         assert!(!holds("- 2026-01-02: a\n  b\n", "a"));
     }
 
@@ -708,6 +847,20 @@ mod tests {
         let text = "- one two three\n- four five six\n- seven eight nine";
         assert_eq!(ending(text, 100), (false, text));
         assert_eq!(ending(text, 7), (true, "- seven eight nine"));
-        assert!(ending(text, 2).0);
+        assert!(ending(text, 3).1.starts_with("- seven"), "the start of the newest line");
+    }
+
+    #[test]
+    fn what_was_asked_is_in_the_part_that_is_shown() {
+        let text: String = (0..40).map(|n| format!("- fact {n} is about nothing much\n")).collect();
+        let text = format!("{text}- Allergic to peanuts. {}", "And so on. ".repeat(30));
+        let asked = asked("peanuts");
+        for budget in [30, 100, 300] {
+            let part = around(&text, budget, &asked);
+            assert!(part.contains("peanuts") && text::tokens(part) <= budget, "{budget}: {part}");
+        }
+        assert!(text.ends_with(around(text.trim_end(), 250, &asked)) || around(&text, 250, &asked).contains("fact 39"));
+        assert!(around(&text, 60, &["fact".into()]).starts_with("- fact 0"));
+        assert_eq!(around("short", 60, &asked), "short");
     }
 }

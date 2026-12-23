@@ -11,9 +11,10 @@
  * It speaks the Model Context Protocol over stdio (newline-delimited JSON-RPC
  * 2.0) and has no dependencies, so it runs with a bare `node` and nothing to
  * install. The desktop app has a fuller one built in, `spacelink-desktop mcp`
- * (docs/DESKTOP.md, "AI memory"); this one is for a server run by hand. It finds the running server through the discovery file the server
- * writes on start — `~/.spacelink/runtime.json` — so nobody has to hand it a
- * port or a token.
+ * (docs/DESKTOP.md, "AI memory"); this one is for a server run by hand. It
+ * finds the running server through the discovery file the server writes on
+ * start — `~/.spacelink/runtime.json` — so nobody has to hand it a port or a
+ * token.
  */
 import { readFile as fsReadFile, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -113,12 +114,28 @@ async function listFiles() {
  */
 const seen = new Map()
 
+/**
+ * Text that is UTF-8 to the last byte, or null: text put back with its odd
+ * bytes replaced would be damage.
+ * @param {Buffer} bytes
+ */
+function strictText(bytes) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    return null
+  }
+}
+
 /** @param {string} path @param {boolean} [shown] whether the assistant gets the whole text */
 async function readNote(path, shown = false) {
   const response = await request(`/api/file?path=${encodeURIComponent(path)}`, {})
-  const text = Buffer.from(await response.arrayBuffer()).toString('utf8')
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (!shown) return bytes.toString('utf8')
+  const text = strictText(bytes)
+  if (text === null) throw new Error(`${path} is not text in UTF-8, so it cannot be read here.`)
   const etag = response.headers.get('etag')
-  if (shown && etag) seen.set(path, etag)
+  if (etag) seen.set(path, etag)
   return text
 }
 
@@ -173,6 +190,10 @@ async function importPath(source, into) {
     // A NUL byte means binary; it cannot be shown as Markdown, so it is left out.
     if (raw.includes(0)) {
       skipped.push({ path: destRelative, reason: 'binary' })
+      return
+    }
+    if (strictText(raw) === null) {
+      skipped.push({ path: destRelative, reason: 'not UTF-8 text' })
       return
     }
     const ext = extname(filePath).toLowerCase()
@@ -276,7 +297,7 @@ const TOOLS = [
   },
   {
     name: 'write_note',
-    description: 
+    description:
       'Create a note in the vault, or replace one you read with read_note. Refused when the note has changed since you read it. Never touches files outside the vault.',
     inputSchema: {
       type: 'object',
@@ -288,9 +309,10 @@ const TOOLS = [
       required: ['path', 'content'],
     },
     run: async (args) => {
+      if (typeof args.content !== 'string') throw new Error('`content` is missing.')
       const path = vaultPath(args.path)
       const over = args.create_only ? undefined : seen.get(path)
-      const result = await writeNote(path, String(args.content ?? ''), over).catch((error) => {
+      const result = await writeNote(path, args.content, over).catch((error) => {
         if (!(error instanceof ConflictError)) throw error
         throw new Error(
           over

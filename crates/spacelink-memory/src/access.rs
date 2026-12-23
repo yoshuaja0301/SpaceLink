@@ -2,6 +2,10 @@
 //! an assistant passes through [`Access`], and what it refuses is never told
 //! apart from what does not exist.
 
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 use spacelink_server::common::rules::fold_name;
@@ -40,7 +44,7 @@ impl Access {
             level,
             folder_key: key(&folder).unwrap_or_default(),
             folder,
-            hidden: hidden.iter().filter_map(|path| key(&clean(path.trim())?)).collect(),
+            hidden: hidden.iter().filter_map(|path| key(path.trim())).map(bare).collect(),
         }
     }
 
@@ -63,13 +67,13 @@ impl Access {
     }
 
     pub fn can_write(&self, path: &str) -> bool {
-        !self.is_hidden(path) && (self.level == Level::Full || self.in_memory(path))
+        clean(path).is_some() && !self.is_hidden(path) && (self.level == Level::Full || self.in_memory(path))
     }
 
     /// A path that cannot be compared is hidden: nothing is let through for
     /// being spelled oddly.
     fn is_hidden(&self, path: &str) -> bool {
-        let Some(path) = key(path) else { return true };
+        let Some(path) = key(path).map(bare) else { return true };
         self.hidden.iter().any(|hidden| {
             if path.starts_with(hidden) {
                 return true;
@@ -83,19 +87,59 @@ impl Access {
 }
 
 /// A path as the vault writes it: forward slashes, no empty parts. `None` for
-/// one that is empty, climbs (`..`), or has a part Windows would read as
-/// another name (`Private.`), which would get round the rules above.
-pub fn clean(path: &str) -> Option<String> {
+/// one that is empty or climbs (`..`).
+pub fn tidy(path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    let odd = |part: &&str| part.ends_with('.') || part.ends_with(' ') || part.contains('\0');
+    let odd = |part: &&str| part.trim_matches(['.', ' ']).is_empty() || part.contains('\0');
     (!parts.is_empty() && !parts.iter().any(odd)).then(|| parts.join("/"))
+}
+
+/// A path that may be written to: [`tidy`], and without a part Windows would
+/// read as another name (`Private.`), which would get round the rules above.
+/// A folder `Acme Inc.` made on another system is still read.
+pub fn clean(path: &str) -> Option<String> {
+    tidy(path).filter(|path| !path.split('/').any(|part| part.ends_with(['.', ' '])))
+}
+
+/// A [`key`] with every part as Windows reads it, for comparing with what is hidden.
+fn bare(key: Vec<String>) -> Vec<String> {
+    key.into_iter().map(|part| part.trim_end_matches(['.', ' ']).to_string()).collect()
 }
 
 /// A path as a disk that ignores letter case compares it, whatever way its
 /// accents are composed.
 pub fn key(path: &str) -> Option<Vec<String>> {
-    Some(clean(path)?.split('/').map(fold).collect())
+    Some(tidy(path)?.split('/').map(fold).collect())
+}
+
+/// Whether hiding `path` hides anything in the folder of notes at `root`, by
+/// the same rules. What cannot be looked into counts as there.
+pub fn hides_something(root: &Path, path: &str) -> bool {
+    let Some(parts) = key(path).map(bare) else { return false };
+    let mut at: Vec<PathBuf> = vec![root.to_path_buf()];
+    for (nth, part) in parts.iter().enumerate() {
+        let last = nth + 1 == parts.len();
+        let mut next = Vec::new();
+        for folder in &at {
+            let entries = match fs::read_dir(folder) {
+                Ok(entries) => entries,
+                // A note, where a folder was meant.
+                Err(error) if matches!(error.kind(), ErrorKind::NotADirectory | ErrorKind::NotFound) => continue,
+                Err(_) => return true,
+            };
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(|name| bare(vec![fold(name)]).remove(0)) else {
+                    continue;
+                };
+                if name == *part || (last && name.strip_suffix(".md") == Some(part)) {
+                    next.push(entry.path());
+                }
+            }
+        }
+        at = next;
+    }
+    !at.is_empty()
 }
 
 /// One name, folded for comparing.
@@ -152,6 +196,30 @@ mod tests {
         assert!(access.can_read("Private notes.md"));
         assert!(access.can_read("Work/Salaries and more.md"));
         assert!(access.can_read("Notes/Private/Diary.md"));
+    }
+
+    #[test]
+    fn a_folder_that_ends_with_a_dot_is_read_and_not_written() {
+        let access = Access::new(Level::Full, "Memory", &["Old Inc.".into()]);
+        assert!(access.can_read("Acme Inc./Plan.md") && !access.can_write("Acme Inc./Plan.md"));
+        assert!(!access.can_read("Old Inc./Plan.md") && !access.can_read("Old Inc/Plan.md"));
+        assert!(!access.in_memory("Memory./Tea.md"));
+        for path in ["... /Plan.md", "a/./b.md", "a/../b.md"] {
+            assert!(!access.can_read(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn what_hides_nothing_is_told() {
+        let vault = tempfile::tempdir().unwrap();
+        fs::create_dir_all(vault.path().join("Work/Old Inc.")).unwrap();
+        fs::write(vault.path().join("Work/Salaries.md"), "x").unwrap();
+        for there in ["work", "/Work/", "Work/Salaries", "work/salaries.md", "Work/Old Inc.", "Work\\Old Inc"] {
+            assert!(hides_something(vault.path(), there), "{there}");
+        }
+        for not in ["Privat", "Work, Home", "Work/*", "\"Work\"", "Work/Salaries/2026", "Work/Sal", "..", ""] {
+            assert!(!hides_something(vault.path(), not), "{not}");
+        }
     }
 
     #[test]

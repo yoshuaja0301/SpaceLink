@@ -36,6 +36,8 @@ const HIDDEN_ARG: &str = "--hidden";
 const SETTINGS_ARG: &str = "--settings";
 /// The longest quitting waits for the server to stop.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
+/// The longest the server waits for an AI app that is saving ([`turn`]).
+const TURN: Duration = Duration::from_secs(10);
 
 /// What the app holds while it runs.
 struct AppState {
@@ -194,6 +196,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 /// window to show.
 async fn start_host(app: &AppHandle) {
     let state = app.state::<AppState>();
+    let _turn = turn(&state, TURN).await;
     let config = state.config();
     let Some(vault) = config.vault.clone() else { return };
     let mut slot = state.host.lock().await;
@@ -216,6 +219,17 @@ async fn start_host(app: &AppHandle) {
         let _ = apply_share(&state, &mut host, config.share.port).await;
     }
     *slot = Some(host);
+}
+
+/// Waits for AI apps to finish the change they are making. While the app is
+/// closed they save through servers of their own, and a server that starts,
+/// stops or moves in the middle of that would be a second one writing. Has to
+/// be taken before anything a call of theirs reads (the port, the folder, the
+/// token) is saved. One that does not finish is not waited for forever.
+async fn turn(state: &AppState, patience: Duration) -> Option<std::fs::File> {
+    let lock = assistant::lock(&state.config_path);
+    let taken = tokio::task::spawn_blocking(move || spacelink_memory::turn::take(&lock, patience)).await;
+    taken.ok().and_then(Result::ok).flatten()
 }
 
 /// What the settings window says when the server could not start: a port
@@ -303,6 +317,7 @@ fn quit_on_signal(app: &AppHandle) {
 fn shutdown(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else { return };
     tauri::async_runtime::block_on(async {
+        let _turn = turn(&state, EXIT_GRACE / 2).await;
         let _ = tokio::time::timeout(EXIT_GRACE, async {
             if let Some(host) = state.host.lock().await.as_mut() {
                 host.shutdown().await;
@@ -671,6 +686,7 @@ async fn finish_setup(app: AppHandle, vault: String, role: Role) -> Result<Setti
 async fn set_folder(app: AppHandle, vault: String) -> Result<SettingsView, String> {
     let folder = ready_folder(&vault)?;
     let state = app.state::<AppState>();
+    let turn = turn(&state, TURN).await;
     let before = state.update(|c| c.vault = Some(folder.clone()))?;
     match restart_host(&state, before.token.clone(), folder.clone()).await {
         Some((Err(error), moved)) => {
@@ -683,6 +699,7 @@ async fn set_folder(app: AppHandle, vault: String) -> Result<SettingsView, Strin
         }
         Some((Ok(share), _)) => after_restart(&state, share),
         None => {
+            drop(turn);
             start_host(&app).await;
             if let Some(error) = state.server_error.lock().unwrap().clone() {
                 return Err(error);
@@ -731,13 +748,11 @@ async fn set_role(app: AppHandle, role: Role) -> Result<SettingsView, String> {
 /// The "AI memory" settings. A blank token keeps the one that is saved, which
 /// the settings window is never given.
 #[tauri::command]
-async fn set_assistant(app: AppHandle, mut assistant: Assistant) -> Result<SettingsView, String> {
+async fn set_assistant(app: AppHandle, assistant: Assistant) -> Result<SettingsView, String> {
     let state = app.state::<AppState>();
     let config = state.config();
-    if assistant.token.trim().is_empty() {
-        assistant.token = config.assistant.token;
-    }
-    let assistant = assistant.checked(config.role)?;
+    let vault = config.vault.as_deref().filter(|_| config.role == Role::Host);
+    let assistant = assistant.checked(vault)?.keeping_token(&config.assistant);
     state.update(|c| c.assistant = assistant)?;
     Ok(view(&app))
 }
@@ -795,6 +810,7 @@ async fn set_start_at_login(app: AppHandle, enabled: bool) -> Result<SettingsVie
 async fn new_token(app: AppHandle) -> Result<SettingsView, String> {
     let state = app.state::<AppState>();
     let token = config::new_token();
+    let _turn = turn(&state, TURN).await;
     let before = state.update(|c| c.token = token.clone())?;
     let restarted = match before.vault.clone() {
         Some(vault) => restart_host(&state, token, vault).await,

@@ -409,8 +409,10 @@ outside it, and hands over only the passages that fit the question.
    - *See and change only the memory folder*;
    - *Read all notes, change only the memory folder* (what you start with);
    - *Read and change all notes*.
-3. List any folders they must never see, one on each line. A hidden folder does
-   not show up in searches, lists or links.
+3. List any folders they must never see, one on each line, as your notes name
+   them (`Private`, `Work/Salaries`). A hidden folder does not show up in
+   searches, lists or links. The settings window tells you when a line hides
+   nothing, for example because it is misspelled.
 4. Connect the app. The settings window has the text to copy:
    - **Claude Code:** run the `claude mcp add …` line once in a terminal.
    - **Claude Desktop:** Settings → Developer → *Edit Config*, add the JSON, quit
@@ -439,9 +441,10 @@ long as the AI app runs.
 | `read_note`, `list_notes`, `links` | Read a note, list notes, follow `[[links]]` both ways |
 | `edit_note`, `write_note` | Change a piece of a note; create a note, or replace one |
 
-It has no tool for deleting a note. It never saves over a version it has not
-read: when you, or another PC, changed the note meanwhile, its change is refused
-and it has to read the note again.
+It has no tool for deleting a note. It replaces a note only when it has read all
+of the version that is there: when you, or another PC, changed the note
+meanwhile, it has to read it again first. Changing a piece of a note, or adding
+to it, leaves the rest as it is.
 
 ### What to know first
 
@@ -452,8 +455,12 @@ and it has to read the note again.
 - An AI app decides by itself when to remember and when to look something up. If
   it does not, ask it to; adding "use SpaceLink as your memory" to its own
   instructions helps.
-- Moving the AppImage or the app to another folder breaks the connection: copy
-  the text from settings again.
+- Moving the app to another folder breaks the connection, and so does a new
+  AppImage, whose file has another name. Copy the text from settings again; for
+  Claude Code, first run `claude mcp remove --scope user spacelink`.
+- On a Mac, the AI app may have to be allowed to read your notes folder: *System
+  Settings → Privacy & Security → Files and Folders*. While SpaceLink is open it
+  need not be.
 
 ---
 
@@ -661,7 +668,9 @@ mendukung MCP) bisa memakai catatan Anda sebagai ingatannya.
 1. Di pengaturan, nyalakan **AI memory**.
 2. Pilih seberapa jauh aksesnya. Awalnya AI boleh membaca semua catatan, tetapi
    hanya menulis di folder `Memory`.
-3. Tulis folder yang tidak boleh dilihat AI, satu per baris.
+3. Tulis folder yang tidak boleh dilihat AI, satu per baris, sesuai namanya di
+   catatan (`Private`, `Work/Salaries`). Jika ada nama yang salah, pengaturan
+   memberi tahu.
 4. Sambungkan aplikasinya dengan teks yang tersedia di situ:
    - **Claude Code:** jalankan perintah `claude mcp add …` sekali di terminal.
    - **Claude Desktop:** Settings → Developer → *Edit Config*, tempel JSON-nya,
@@ -671,6 +680,10 @@ mendukung MCP) bisa memakai catatan Anda sebagai ingatannya.
 Di PC yang memakai catatan PC lain, isi juga alamat dan token PC itu di bagian
 yang sama. Ingatannya berupa file Markdown biasa di folder `Memory`, bisa Anda
 baca dan ubah, dan ikut tersinkron. SpaceLink boleh dalam keadaan tertutup.
+
+Jika SpaceLink dipindah atau AppImage diganti versi baru, salin lagi teksnya dari
+pengaturan. Untuk Claude Code, jalankan dulu
+`claude mcp remove --scope user spacelink`.
 
 Isi catatan yang dibaca AI dikirim ke perusahaan penyedia AI tersebut, jadi
 sembunyikan folder yang bersifat pribadi. AI di browser belum bisa memakainya.

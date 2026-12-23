@@ -15,6 +15,8 @@ pub struct Passage {
     pub headings: Vec<String>,
     /// Where it is in the note's text.
     pub range: Range<usize>,
+    /// Whether it is the note's properties, not its text.
+    pub front: bool,
 }
 
 /// The front matter's end (0 when there is none), and what matters of it.
@@ -23,6 +25,10 @@ pub struct FrontMatter {
     pub end: usize,
     pub tags: Vec<String>,
     pub aliases: Vec<String>,
+    /// The lines between the `---`.
+    pub inside: Range<usize>,
+    /// Whether it says more than tags, aliases and a date.
+    pub tells: bool,
 }
 
 /// Every line with its line break, and where it starts.
@@ -38,14 +44,16 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 pub fn front_matter(text: &str) -> FrontMatter {
     let mut found = FrontMatter::default();
     let mut all = lines(text);
-    if all.next().is_none_or(|(_, line)| line.trim_start_matches('\u{feff}').trim_end() != "---") {
-        return found;
+    match all.next() {
+        Some((_, line)) if line.trim_start_matches('\u{feff}').trim_end() == "---" => found.inside.start = line.len(),
+        _ => return found,
     }
     // The key a `- item` line belongs to.
     let mut list = "";
     for (start, line) in all {
         let bare = line.trim();
         if bare == "---" {
+            found.inside.end = start;
             found.end = start + line.len();
             return found;
         }
@@ -65,7 +73,8 @@ pub fn front_matter(text: &str) -> FrontMatter {
         match name.to_ascii_lowercase().as_str() {
             "tags" | "tag" => found.tags.extend(values),
             "aliases" | "alias" => found.aliases.extend(values),
-            _ => {}
+            "date" => {}
+            _ => found.tells |= values.count() > 0,
         }
     }
     // Never closed: it is a line across the page, not front matter.
@@ -111,37 +120,52 @@ impl Fence {
     }
 }
 
-/// Cuts a note into passages: one per section, and a long section at its lines.
+/// Cuts a note into passages: its properties, one per section, and a long
+/// section at its lines. Every note has one, if only an empty one, so that it
+/// is found by its name.
 pub fn passages(text: &str) -> Vec<Passage> {
     let mut found = Vec::new();
     let mut trail: Vec<(usize, String)> = Vec::new();
     let mut fence = Fence::default();
-    let body = front_matter(text).end;
+    let front = front_matter(text);
+    let body = front.end;
     let mut start = body;
-    let close = |found: &mut Vec<Passage>, trail: &[(usize, String)], range: Range<usize>| {
-        let headings: Vec<String> = trail.iter().map(|(_, name)| name.clone()).collect();
-        for range in split(text, range) {
-            if !text[range.clone()].trim().is_empty() {
-                found.push(Passage { headings: headings.clone(), range });
+    // The line of the innermost heading.
+    let mut line_of = 0..0;
+    let close =
+        |found: &mut Vec<Passage>, trail: &[(usize, String)], range: Range<usize>, line_of: Range<usize>, next| {
+            let mut headings: Vec<String> = trail.iter().map(|(_, name)| name.clone()).collect();
+            let before = found.len();
+            for range in split(text, range) {
+                if !text[range.clone()].trim().is_empty() {
+                    found.push(Passage { headings: headings.clone(), range, front: false });
+                }
             }
-        }
-    };
+            // A heading with nothing under it, not even a smaller one, says it all itself.
+            if found.len() == before && trail.last().is_some_and(|(level, _)| next <= *level) {
+                headings.pop();
+                found.push(Passage { headings, range: line_of, front: false });
+            }
+        };
     for (at, line) in lines(&text[body..]) {
         let at = at + body;
         if fence.holds(line) {
             continue;
         }
         if let Some((level, name)) = heading(line) {
-            close(&mut found, &trail, start..at);
+            close(&mut found, &trail, start..at, line_of, level);
+            line_of = at..at + line.len();
             trail.retain(|(above, _)| *above < level);
             trail.push((level, name.to_string()));
             start = at + line.len();
         }
     }
-    close(&mut found, &trail, start..text.len());
-    // A note that is only headings is still found by them.
-    if found.is_empty() && !text[body..].trim().is_empty() {
-        found.push(Passage { headings: Vec::new(), range: body..text.len() });
+    close(&mut found, &trail, start..text.len(), line_of, 0);
+    if front.tells || (found.is_empty() && !text[front.inside.clone()].trim().is_empty()) {
+        found.push(Passage { headings: Vec::new(), range: front.inside, front: true });
+    }
+    if found.is_empty() {
+        found.push(Passage { headings: Vec::new(), range: text.len()..text.len(), front: false });
     }
     found
 }
@@ -183,7 +207,8 @@ fn unspaced(c: char) -> bool {
 }
 
 /// The words of `text`, folded: lower case, without accents. Text written
-/// without spaces gives each pair of neighbouring characters.
+/// without spaces gives each pair of neighbouring characters, and words with a
+/// hyphen are there apart and as one: `wi-fi` is also `wifi`.
 pub fn words(text: &str) -> Vec<String> {
     let bare = DecomposingNormalizerBorrowed::new_nfd().normalize(text).to_lowercase();
     let bare: String = bare.chars().filter(|c| !matches!(u32::from(*c), 0x0300..=0x036F)).collect();
@@ -192,6 +217,22 @@ pub fn words(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut word = String::new();
     let mut run: Vec<char> = Vec::new();
+    // The parts of a hyphenated word, all but the one being read.
+    let mut joined = String::new();
+    let end_word = |word: &mut String, joined: &mut String, found: &mut Vec<String>, hyphen: bool| {
+        if !word.is_empty() {
+            joined.push_str(word);
+            let parts = joined.len() > word.len();
+            found.push(std::mem::take(word));
+            if hyphen {
+                return;
+            }
+            if parts && joined.chars().any(char::is_alphabetic) {
+                found.push(std::mem::take(joined));
+            }
+        }
+        joined.clear();
+    };
     let end_run = |run: &mut Vec<char>, found: &mut Vec<String>| {
         match run.len() {
             0 => {}
@@ -202,23 +243,19 @@ pub fn words(text: &str) -> Vec<String> {
     };
     for c in folded.chars() {
         if unspaced(c) {
-            if !word.is_empty() {
-                found.push(std::mem::take(&mut word));
-            }
+            end_word(&mut word, &mut joined, &mut found, false);
             run.push(c);
             continue;
         }
         end_run(&mut run, &mut found);
         if c.is_alphanumeric() {
             word.push(c);
-        } else if !word.is_empty() {
-            found.push(std::mem::take(&mut word));
+        } else {
+            end_word(&mut word, &mut joined, &mut found, matches!(c, '-' | '\u{2010}' | '\u{2011}'));
         }
     }
     end_run(&mut run, &mut found);
-    if !word.is_empty() {
-        found.push(word);
-    }
+    end_word(&mut word, &mut joined, &mut found, false);
     found
 }
 
@@ -337,7 +374,25 @@ mod tests {
         );
         assert_eq!(front_matter(text).tags, ["a", "b c"]);
         assert_eq!(shown("# Only\n"), [("".into(), "# Only".into())]);
-        assert_eq!(shown(""), []);
+        assert_eq!(shown(""), [("".into(), "".into())]);
+    }
+
+    #[test]
+    fn a_heading_alone_and_properties_are_passages_too() {
+        assert_eq!(
+            shown("# Ideas\n## Scanner\n\n## Points\ntext\n### Last\n"),
+            [
+                ("Ideas".into(), "## Scanner".into()),
+                ("Ideas > Points".into(), "text".into()),
+                ("Ideas > Points".into(), "### Last".into()),
+            ]
+        );
+        let person = "---\nphone: 0813\ntags: [family]\n---\n";
+        assert_eq!(shown(person), [("".into(), "phone: 0813\ntags: [family]".into())]);
+        assert_eq!(shown("---\nphone:\n  - 0813\n---\nSister.\n").len(), 2);
+        // What a saved conversation starts with is no passage beside its text.
+        assert_eq!(shown("---\ndate: 2026-01-02\ntags: [conversation]\n---\nText.").len(), 1);
+        assert_eq!(shown("---\ntags: [family]\n---\n"), [("".into(), "tags: [family]".into())]);
     }
 
     #[test]
@@ -365,6 +420,10 @@ mod tests {
         assert_eq!(words("茶が好き tea"), ["茶が", "が好", "好き", "tea"]);
         assert_eq!(words("茶"), ["茶"]);
         assert_eq!(words("  "), Vec::<String>::new());
+        assert_eq!(
+            words("wi-fi, e-mail - x 2026-12-23 a-"),
+            ["wi", "fi", "wifi", "e", "mail", "email", "x", "2026", "12", "23", "a"]
+        );
     }
 
     #[test]

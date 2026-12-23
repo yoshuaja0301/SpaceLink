@@ -56,8 +56,9 @@ Tailscale. Never forward the share port on a router.
   start by themselves (`src/assistant.rs`, and `crates/spacelink-memory` for what
   it does). It reads `settings.json` for every call and never writes it. While
   the app runs it goes through the app's loopback server; while the app is closed
-  it runs one of its own, and `assistant.lock` beside the settings keeps the
-  changes of several AI apps in turn.
+  it runs one of its own. `assistant.lock` beside the settings keeps all of them
+  in turn: an AI app holds it for each change, and the app while its server
+  starts, stops or moves, so that never two servers write to the folder.
 
 ## Settings file
 
