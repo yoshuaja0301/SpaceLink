@@ -23,6 +23,10 @@
 #if canImport(FoundationNetworking)
 @_exported import FoundationNetworking
 #endif
+// On a Mac the initialisers of CGRect are CoreGraphics', which AppKit brings too.
+#if canImport(CoreGraphics)
+@_exported import CoreGraphics
+#endif
 
 // MARK: - Geometry
 //
