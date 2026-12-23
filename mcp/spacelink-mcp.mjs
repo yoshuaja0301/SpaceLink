@@ -21,7 +21,7 @@ import { homedir } from 'node:os'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 
 const NAME = 'spacelink'
-const VERSION = '0.1.1'
+const VERSION = '0.2.0'
 
 /** Files that can be read as Markdown when imported. */
 const TEXT_EXTENSIONS = new Set([
