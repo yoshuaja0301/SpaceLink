@@ -325,8 +325,8 @@ async function walk(browser, { name, width, height, touch }) {
       const text = await onDisk(LOGO)
       must(property(text, 'claimed_by') === holder.name, `it is held by ${property(text, 'claimed_by')}`)
       must(text.split('): Claimed.').length === 2, `claimed more than once: ${JSON.stringify(text)}`)
-      // Without a reload.
-      await (await card('Doing', 'Choose a logo')).getByText(new RegExp(`${holder.name}, until \\d\\d:\\d\\d`)).waitFor()
+      // Without a reload. Four hours on is another day in the evening.
+      await (await card('Doing', 'Choose a logo')).getByText(new RegExp(`${holder.name}, until (\\d+ \\w+ )?\\d\\d:\\d\\d`)).waitFor()
       return `${holder.name} has it`
     })
 

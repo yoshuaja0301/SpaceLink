@@ -2459,7 +2459,10 @@ describe('a connection that freezes without a word, against the real server', ()
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
       listings = countListings()
       const seen: string[] = []
-      const stop = laptop.watch!((change) => seen.push(`${change.type} ${change.path ?? ''}`.trim()))
+      const stop = laptop.watch!((change) => {
+        // Not what this test's own files make the server say, which comes late on a busy PC.
+        if (change.path !== 'Ideas/Seed.md') seen.push(`${change.type} ${change.path ?? ''}`.trim())
+      })
       // The real server's first heartbeat, which tells the client it beats.
       await untilReal(() => (sources[0]?.pings ?? 0) > 0)
       expect(sources[0]?.pings, 'the server never sent a heartbeat').toBeGreaterThan(0)
