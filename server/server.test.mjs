@@ -6427,8 +6427,14 @@ describe.skipIf(process.platform === 'win32')('two accounts whose folders meet, 
     for (let round = 0; round < 40; round += 1) {
       await writeFile(onDiskAt, `round ${round}\n`)
       const etag = `"${hashOf(await readFile(onDiskAt))}"`
-      const put = (who, path, name) =>
-        who.ask(`/api/file?path=${path}`, { method: 'PUT', headers: { 'if-match': etag }, body: `${name} ${round}\n`.repeat(2000) })
+      const put = async (who, path, name) => {
+        const send = () =>
+          who.ask(`/api/file?path=${path}`, { method: 'PUT', headers: { 'if-match': etag }, body: `${name} ${round}\n`.repeat(2000) })
+        const answer = await send()
+        // The server found out during this very save that the two folders are
+        // one: nothing was written, and a device sends it again.
+        return answer.status === 503 && /has just changed/.test(await answer.clone().text()) ? send() : answer
+      }
       const statuses = (await Promise.all([put(a, pathA, 'a'), put(b, pathB, 'b')])).map((response) => response.status).sort()
       if (statuses.join() !== '200,409') both.push({ round, statuses })
     }
