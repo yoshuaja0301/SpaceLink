@@ -54,6 +54,7 @@ import DOMPurify from 'dompurify'
 import type { Config as PurifyConfig } from 'dompurify'
 
 import type { NoteFrontmatter, NotePath } from '../../types'
+import { mediaKindOf } from '../mediaKinds'
 import {
   backtickRuns,
   blockElementId,
@@ -73,6 +74,12 @@ export interface RenderContext {
   resolveLink(target: string, fromPath: NotePath): NotePath | null
   /** Resolve an embedded image/attachment to a URL usable in `<img src>`. */
   resolveAsset?(target: string, fromPath: NotePath): string | null
+  /**
+   * Resolve a target to a file of the vault that is not a note. With it, a PDF, a
+   * sound, a film, a base and a canvas get a place in the page (see
+   * `renderLiveEmbed`); without it, nothing would ever be drawn there.
+   */
+  resolveFile?(target: string, fromPath: NotePath): NotePath | null
   /** Raw markdown of an embedded note for `![[Note]]` transclusion. */
   getEmbedContent?(path: NotePath): string | null
   /** Recursion guard used internally by embeds. */
@@ -187,6 +194,19 @@ function safeResolveAsset(ctx: RenderContext, target: string): string | null {
   } catch {
     return null
   }
+}
+
+function safeResolveFile(ctx: RenderContext, target: string): NotePath | null {
+  try {
+    return ctx.resolveFile ? ctx.resolveFile(target, ctx.currentPath) : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether a link leads somewhere: to a note, or to another file. */
+function leadsSomewhere(ctx: RenderContext, target: string): boolean {
+  return safeResolveLink(ctx, target) !== null || safeResolveFile(ctx, target) !== null
 }
 
 function safeEmbedContent(ctx: RenderContext, path: NotePath): string | null {
@@ -320,7 +340,7 @@ function renderWikiLink(tokens: Token[], idx: number, _options: unknown, env: un
   const t = parseWikiTarget(tokens[idx]!.content)
   // An empty target means "this note" (`[[#Heading]]`), which always resolves.
   const href = t.target || sf.ctx.currentPath
-  const resolved = t.target ? safeResolveLink(sf.ctx, t.target) !== null : true
+  const resolved = t.target ? leadsSomewhere(sf.ctx, t.target) : true
   const unresolved = sf.resolves && !resolved
 
   const cls = unresolved ? 'internal-link is-unresolved' : 'internal-link'
@@ -344,12 +364,53 @@ function renderWikiLink(tokens: Token[], idx: number, _options: unknown, env: un
 const embedStack: NotePath[] = []
 
 function renderEmbed(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
-  const sf = sfOf(env)
   const token = tokens[idx]!
+  const html = embedHtml(token, sfOf(env))
+  const alone = (token.meta as { alone?: boolean } | null)?.alone === true
+  return alone && !html.startsWith('<div') ? `<p>${html}</p>` : html
+}
+
+function embedHtml(token: Token, sf: SfEnv): string {
   const raw = token.markup || `![[${token.content}]]`
   const t = parseWikiTarget(token.content)
   if (IMAGE_EXTENSIONS.has(extensionOf(t.target))) return renderImageEmbed(t, raw, sf)
+  // A note called `Report.pdf.md` comes first, as it does for a click on the link.
+  const file = t.target && safeResolveLink(sf.ctx, t.target) === null ? safeResolveFile(sf.ctx, t.target) : null
+  if (file !== null) return renderLiveEmbed(t, file, sf)
   return renderNoteEmbed(t, raw, sf)
+}
+
+/** The kinds of file that are drawn in a note; of another there is a link. */
+function liveKindOf(path: NotePath): string | null {
+  const extension = extensionOf(path)
+  if (extension === 'base' || extension === 'canvas') return extension
+  const kind = mediaKindOf(path)
+  return kind === 'pdf' || kind === 'audio' || kind === 'video' ? kind : null
+}
+
+/** `300` or `300x200`, after the `|` of an embed. */
+const EMBED_SIZE = /^(\d+)(?:x(\d+))?$/
+
+/**
+ * A file that has to be read first, or a view of its own, cannot be drawn by a
+ * function that answers at once with text. So this gives the place for it, and
+ * `LiveEmbeds` draws there. What stands in the place meanwhile, and in HTML
+ * that leaves the app, is a link with the name of the file.
+ */
+function renderLiveEmbed(t: WikiTarget, path: NotePath, sf: SfEnv): string {
+  const sized = EMBED_SIZE.test(t.alias)
+  const name = t.alias && !sized ? t.alias : basenameOf(path)
+  const heading = t.heading ? ` data-heading="${escapeHtml(t.heading)}"` : ''
+  const link = `<a class="internal-link" data-href="${escapeHtml(path)}"${heading} href="#">${escapeHtml(name)}</a>`
+  const kind = liveKindOf(path)
+  if (kind === null) return link
+  return (
+    `<div class="live-embed" data-kind="${kind}" data-path="${escapeHtml(path)}"` +
+    (t.heading ? ` data-subpath="${escapeHtml(t.heading)}"` : '') +
+    ` data-from="${escapeHtml(sf.ctx.currentPath)}"` +
+    (sized ? ` data-size="${escapeHtml(t.alias)}"` : '') +
+    `>${link}</div>`
+  )
 }
 
 function missingEmbed(raw: string): string {
@@ -361,7 +422,7 @@ function renderImageEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
   if (!url) return missingEmbed(raw)
 
   // For image embeds the `|…` slot carries a size: `300` or `300x200`.
-  const size = /^(\d+)(?:x(\d+))?$/.exec(t.alias)
+  const size = EMBED_SIZE.exec(t.alias)
   let dims = ''
   if (size) {
     dims = ` width="${size[1]}"`
@@ -420,6 +481,7 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
     resolveLink: (target, fromPath) => parent.resolveLink(target, fromPath),
     resolveAsset: (target, fromPath) =>
       parent.resolveAsset ? parent.resolveAsset(target, fromPath) : null,
+    ...(parent.resolveFile && { resolveFile: (target, fromPath) => parent.resolveFile?.(target, fromPath) ?? null }),
     getEmbedContent: (p) => (parent.getEmbedContent ? parent.getEmbedContent(p) : null),
   }
   const inner = renderBody(slice.text, childCtx, lineOffset)
@@ -862,15 +924,27 @@ function idAttribute(token: Token): string {
   return id === null ? '' : ` id="${escapeHtml(String(id))}"`
 }
 
-function renderFence(tokens: Token[], idx: number): string {
+/** A longer base in a note is shown as its text. */
+const MAX_BASE_BLOCK = 100 * 1024
+
+function renderFence(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
   const token = tokens[idx]!
   const info = token.info.trim()
   const lang = info.split(/\s+/, 1)[0] ?? ''
   const codeClass = lang ? ` class="language-${escapeHtml(lang)}"` : ''
-  return (
-    `<pre class="code-block" data-lang="${escapeHtml(lang)}"${idAttribute(token)}>` +
-    `<code${codeClass}>${escapeHtml(token.content)}</code></pre>\n`
-  )
+  const code = (id: string): string =>
+    `<pre class="code-block" data-lang="${escapeHtml(lang)}"${id}>` +
+    `<code${codeClass}>${escapeHtml(token.content)}</code></pre>`
+  const { ctx } = sfOf(env)
+  if (lang === 'base' && ctx.resolveFile && token.content.length <= MAX_BASE_BLOCK) {
+    // The text is in the place and not in an attribute: DOMPurify drops an
+    // attribute with `]>` in it, as in `scores[0]>3`, and here it can be read.
+    return (
+      `<div class="live-embed" data-kind="base" data-from="${escapeHtml(ctx.currentPath)}"${idAttribute(token)}>` +
+      `${code('')}</div>\n`
+    )
+  }
+  return `${code(idAttribute(token))}\n`
 }
 
 function renderCodeBlock(tokens: Token[], idx: number): string {
@@ -884,6 +958,23 @@ function renderCodeBlock(tokens: Token[], idx: number): string {
 
 function isExternalHref(href: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//')
+}
+
+const APP_LINK = /^spacelink:/i
+
+/** What a `spacelink:` link may ask of the app. It opens something, and never changes anything. */
+export type AppLink = { open: 'search'; query: string } | { open: 'folder'; path: string } | { open: 'graph' }
+
+/** The three links there are, or null: `search?q=…`, `folder?path=…` and `graph`. */
+export function readAppLink(href: string): AppLink | null {
+  const [, what = '', asked = ''] = /^spacelink:([a-z]+)(?:\?(.*))?$/is.exec(href) ?? []
+  const given = new URLSearchParams(asked)
+  if (what === 'graph') return { open: 'graph' }
+  const query = given.get('q')
+  if (what === 'search' && query !== null) return { open: 'search', query }
+  const path = given.get('path')
+  if (what === 'folder' && path !== null) return { open: 'folder', path: path.replace(/^\/+|\/+$/g, '') }
+  return null
 }
 
 function decodeHref(href: string): string {
@@ -907,14 +998,26 @@ function renderLinkOpen(
   // or a re-render must not stack duplicate classes.
   if (!cls.includes('external-link') && !cls.includes('internal-link')) {
     const href = String(token.attrGet('href') ?? '')
-    if (isExternalHref(href)) {
+    if (APP_LINK.test(href)) {
+      const asked = dropGaps(href.replace(/%EF%B7%90/gi, ''))
+      if (readAppLink(asked) === null) {
+        // Not one of ours: the text alone. Links do not nest, so the next end is its own.
+        let end = idx + 1
+        while (end < tokens.length && tokens[end]!.type !== 'link_close') end += 1
+        if (tokens[end]) tokens[end]!.hidden = true
+        return ''
+      }
+      token.attrJoin('class', 'internal-link')
+      token.attrSet('data-app', asked)
+      token.attrSet('href', '#')
+    } else if (isExternalHref(href)) {
       token.attrJoin('class', 'external-link')
       token.attrSet('target', '_blank')
       token.attrSet('rel', 'noopener noreferrer')
     } else if (href && !href.startsWith('#')) {
       const sf = sfOf(env)
       const target = dropGaps(decodeHref(href))
-      const resolved = safeResolveLink(sf.ctx, target) !== null
+      const resolved = leadsSomewhere(sf.ctx, target)
       token.attrJoin('class', sf.resolves && !resolved ? 'internal-link is-unresolved' : 'internal-link')
       token.attrSet('data-href', target)
       token.attrSet('href', '#')
@@ -1187,6 +1290,8 @@ function blockEmbedRule(state: StateCore): void {
       close.tag = 'div'
       continue
     }
+    // What turns out to be a line of text after all gets its paragraph back.
+    if (!open.hidden) for (const child of children) if (child.type === 'sf_embed') child.meta = { alone: true }
     open.hidden = true
     close.hidden = true
   }
@@ -1720,6 +1825,12 @@ const PURIFY_CONFIG: PurifyConfig = {
     'data-lang',
     'data-callout',
     'data-callout-fold',
+    'data-app',
+    'data-kind',
+    'data-path',
+    'data-subpath',
+    'data-from',
+    'data-size',
   ],
   FORBID_TAGS: [
     'script',

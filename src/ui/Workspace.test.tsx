@@ -957,9 +957,12 @@ describe('files that are not notes', () => {
     return vault
   }
 
-  it('shows a base and a canvas as text, and any other file as what it is', async () => {
+  it('shows a base as a table, a canvas as text, and any other file as what it is', async () => {
     await open('Books.base')
     render(<Workspace />)
+    // The view is fetched first.
+    expect(await screen.findByRole('grid', {}, { timeout: 10_000 })).toBeTruthy()
+    act(() => useAppStore.getState().setViewMode('edit'))
     expect(((await screen.findByRole('textbox', { name: 'Text of Books' })) as HTMLTextAreaElement).value).toBe('views: []\n')
     act(() => useAppStore.getState().openFile('Plan.canvas'))
     expect(((await screen.findByRole('textbox', { name: 'Text of Plan' })) as HTMLTextAreaElement).value).toBe('{}')
@@ -982,6 +985,7 @@ describe('files that are not notes', () => {
 
   it('marks a tab whose text is not saved yet', async () => {
     await open('Books.base')
+    useAppStore.getState().setViewMode('edit')
     render(<Workspace />)
     const box = await screen.findByRole('textbox', { name: 'Text of Books' })
     const dirtyTab = (): Element | null => document.querySelector('.tab-dirty-dot')?.closest('.tab') ?? null

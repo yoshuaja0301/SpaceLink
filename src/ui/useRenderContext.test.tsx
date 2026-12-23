@@ -8,7 +8,8 @@
  * a broken one, until the page is reloaded.
  */
 import { act, cleanup, renderHook } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { toVaultFile } from '../core/vault/paths'
 import { useAppStore } from '../state/store'
@@ -94,5 +95,27 @@ describe('useRenderContext, when an attachment changes on another device', () =>
     hook.rerender()
     expect((await resolveBoth(hook)).b).not.toBeNull()
     expect(reads.filter((path) => path === 'b.png')).toHaveLength(2)
+  })
+})
+
+describe('useRenderContext, drawn a moment before its effects run', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('shows a picture that came before it could hear of it', async () => {
+    const { adapter } = sharedVault(new Map([['a.png', 'A']]), new Set())
+    await act(async () => {
+      await useAppStore.getState().openVault(adapter)
+    })
+    // As in the browser: the effects of a page run after it is drawn, and a quick read is done by then.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:a', revokeObjectURL: () => {} }))
+    const Picture = () => <p>{useRenderContext('Note.md').resolveAsset!('a.png', 'Note.md') ?? 'nothing'}</p>
+    const box = document.createElement('div')
+    const root = createRoot(box)
+    root.render(<Picture />)
+    await vi.waitFor(() => expect(box.textContent).toBe('blob:a'))
+    root.unmount()
   })
 })

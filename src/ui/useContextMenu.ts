@@ -30,6 +30,8 @@ export interface ContextMenuItem {
   danger?: boolean
   /** Greyed out and inert, but still announced. */
   disabled?: boolean
+  /** Said when the pointer rests on the row, and read aloud: why it is greyed out. */
+  title?: string
   /** Draw a divider rather than a row. */
   separator?: boolean
   onSelect?: () => void

@@ -1,1 +1,180 @@
 /* SpaceLink — the layouts of a base. */
+
+/* What a layout has around it: it fills the pane, or in a note it is as high as it needs. */
+.base-cards, .base-board, .base-calendar { position: relative; height: 100%; min-height: 0; background: var(--bg-primary); color: var(--text-normal); font-size: var(--font-size-ui); }
+.base-cards { padding: var(--space-2) var(--space-4) var(--space-8); overflow: hidden auto; overscroll-behavior: contain; }
+.base-cards h2, .base-board h2, .base-calendar h2, .base-calendar h3 { margin: 0; padding: 0; font-size: 14px; line-height: 24px; }
+.base-cards ul, .base-board ul, .base-calendar ul, .base-choose ul, .base-pick { margin: 0; padding: 0; list-style: none; }
+.base-cards :is(button, select, input):focus-visible, .base-board button:focus-visible, .base-calendar button:focus-visible, .base-choose button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.base-count { color: var(--text-muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.base-hint, .base-when { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.base-board > .base-note, .base-calendar > .base-note { flex: none; margin: 0; padding: var(--space-2) var(--space-4); color: var(--text-muted); line-height: 1.5; }
+/* Said by a screen reader; to the eye the card has moved. */
+.base-spoken { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.base-more { display: flex; margin: var(--space-3) auto 0; }
+
+.base-settings { margin-bottom: var(--space-2); }
+.base-settings-fields { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-2) var(--space-3) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.base-settings-fields label { display: flex; flex-direction: column; gap: 2px; min-width: 130px; max-width: 100%; color: var(--text-muted); font-size: 12px; }
+.base-settings-fields input { height: 30px; margin: 0; accent-color: var(--accent); }
+.base-settings-fields .select { max-width: 220px; }
+
+.base-choose { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-8) var(--space-4); color: var(--text-muted); text-align: center; }
+.base-choose p { margin: 0; color: var(--text-normal); font-size: 14px; }
+.base-choose ul { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); max-width: 560px; }
+.base-choose .btn, .base-pick .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.base-pick { display: flex; flex-direction: column; gap: var(--space-1); }
+.base-pick .btn { width: 100%; min-height: 40px; justify-content: flex-start; }
+
+/* ---- a card --------------------------------------------------------------- */
+
+/* Not under its layout: the copy that follows the pointer is outside of it. */
+.base-card {
+  padding: var(--space-2) var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-normal);
+  font-size: var(--font-size-ui);
+  line-height: 1.5;
+  overflow: hidden;
+  list-style: none;
+}
+.base-card:focus-within { border-color: var(--accent); }
+.base-card-top { display: flex; align-items: flex-start; gap: var(--space-1); }
+.base-card-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-normal);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.base-card-title:hover { color: var(--accent-text); }
+.base-card-more, .base-turn { flex: none; width: 28px; height: 28px; padding: 0; }
+.base-lines { margin: 2px var(--space-1) 0 0; font-size: 12px; }
+.base-lines > div { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.base-lines dt { display: inline; color: var(--text-muted); }
+.base-lines dd { display: inline; margin: 0; }
+.base-lines .is-wrong { color: var(--text-error); }
+.base-picture { margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) var(--space-2) calc(-1 * var(--space-3)); overflow: hidden; background-color: var(--bg-tertiary); }
+.base-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.base-picture.is-whole img { object-fit: contain; }
+.base-picture .base-web { display: block; width: 100%; height: 100%; border: 0; border-radius: 0; font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
+
+/* What can be taken: a long press neither selects its text nor opens the menu of the browser. */
+[data-drag] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.base-card[data-drag] { cursor: grab; }
+[data-dragging], [data-dragging] * { cursor: grabbing !important; }
+[data-held] { opacity: 0.45; }
+.base-ghost { position: fixed; top: 0; left: 0; z-index: 100; margin: 0; opacity: 0.95; box-shadow: var(--shadow-lg); pointer-events: none; }
+
+/* ---- cards ---------------------------------------------------------------- */
+
+.base-card-grid { display: grid; gap: var(--space-3); }
+.base-cards section + section { margin-top: var(--space-5); }
+.base-group { display: inline-flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); padding: 2px var(--space-2) 2px 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+
+/* ---- the board ------------------------------------------------------------- */
+
+.base-board { display: flex; flex-direction: column; }
+.base-columns { display: flex; flex: 1 1 auto; align-items: flex-start; gap: var(--space-3); min-height: 0; padding: var(--space-3) var(--space-4) var(--space-4); overflow: auto hidden; overscroll-behavior: contain; }
+.base-column { display: flex; flex: 0 0 272px; flex-direction: column; min-width: 0; max-height: 100%; border: 1px solid transparent; border-radius: var(--radius-md); }
+.base-column[data-over] { border-color: var(--accent); background: var(--accent-soft); }
+.base-column-head { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: 0 var(--space-1); }
+.base-column-head h2 { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+/* Room for an empty one too: a card has to be put down somewhere. */
+.base-column-cards { flex: 0 1 auto; min-height: 48px; padding: var(--space-1); overflow: hidden auto; overscroll-behavior-y: contain; }
+.base-column-cards ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.base-new { flex: none; align-self: stretch; justify-content: flex-start; padding: 0 var(--space-3); }
+.base-column.is-last { gap: var(--space-2); align-items: flex-start; }
+.base-add { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.base-add label { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.base-add .input { width: 100%; min-width: 0; }
+.base-add > div { display: flex; gap: var(--space-2); }
+.base-wrong { margin: 0; color: var(--text-error); font-size: 12px; line-height: 1.5; }
+
+.base-jump { display: flex; flex: none; gap: var(--space-1); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--divider); overflow: auto hidden; overscroll-behavior: contain; }
+.base-jump button { flex: none; min-height: 40px; padding: 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: transparent; color: var(--text-muted); font-size: var(--font-size-ui); font-weight: 550; cursor: pointer; }
+.base-jump button[data-over] { border-color: var(--accent); background: var(--accent-soft); color: var(--text-normal); }
+.is-narrow .base-columns { scroll-snap-type: x mandatory; scroll-padding: 0 var(--space-3); padding: var(--space-3); }
+.is-narrow .base-column { flex-basis: 85%; scroll-snap-align: start; }
+/* A list that jumps from column to column cannot be scrolled bit by bit under a card. */
+.is-narrow[data-dragging] .base-columns { scroll-snap-type: none; }
+
+/* ---- the calendar ------------------------------------------------------------ */
+
+.base-calendar { display: flex; flex-direction: column; }
+.base-calendar-bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: var(--space-2) var(--space-4); }
+.base-calendar-bar h2 { min-width: 9.5em; font-size: 16px; }
+.base-span { display: inline-flex; }
+.base-span [aria-pressed='true'] { background: var(--bg-active); color: var(--text-normal); }
+.base-calendar-bar .base-settings-fields { flex: 1 0 100%; }
+.base-calendar-body { display: flex; flex: 1 1 auto; min-height: 0; }
+.base-grid { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; border-top: 1px solid var(--divider); overflow: hidden auto; overscroll-behavior: contain; }
+.base-week { display: grid; flex: 1 0 118px; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.is-week .base-week { flex-basis: 260px; }
+.base-week.base-weekdays { position: sticky; top: 0; z-index: 1; flex: none; background: var(--bg-primary); color: var(--text-muted); font-size: 12px; font-weight: 600; line-height: 24px; text-align: center; }
+.base-day { min-width: 0; padding: 2px 0 var(--space-1); border-right: 1px solid var(--divider); border-bottom: 1px solid var(--divider); }
+.base-day:last-child { border-right-color: transparent; }
+.base-day:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.base-day.is-outside { background: var(--bg-secondary); }
+.base-day.is-outside .base-date { color: var(--text-faint); }
+.base-day[data-over] { background: var(--accent-soft); }
+.base-date { display: block; width: 22px; margin: 0 2px 2px; border-radius: 999px; color: var(--text-muted); font-size: 12px; line-height: 22px; text-align: center; font-variant-numeric: tabular-nums; }
+.base-day.is-today .base-date { background: var(--accent); color: var(--text-on-accent); font-weight: 600; }
+/* Every entry has the same row on each of its days, so that a long one is one bar. */
+.base-entries { display: grid; grid-auto-rows: 22px; grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
+.base-entry, .base-rest { min-width: 0; margin: 0 3px; padding: 0 6px; border: 0; border-radius: var(--radius-sm); font-size: 12px; line-height: 22px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.base-entry { background: var(--bg-tertiary); color: var(--text-normal); }
+.base-entry:hover { color: var(--accent-text); }
+.base-entry.is-long { background: var(--tag-bg); color: var(--tag-text); }
+.base-entry.goes-on { margin-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+/* Over the line between two days. */
+.base-entry.has-more { margin-right: -1px; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.base-entry.has-more { overflow: visible; }
+/* What is taken is the day under it. */
+.base-entry-text { position: relative; z-index: 1; display: block; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.base-time { margin-right: 4px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.base-rest { background: transparent; color: var(--text-muted); }
+.base-rest:hover { color: var(--text-normal); }
+
+.base-day-list { display: flex; flex: 0 0 280px; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-3) var(--space-4); border-top: 1px solid var(--divider); border-left: 1px solid var(--divider); overflow: hidden auto; overscroll-behavior: contain; }
+.base-day-list ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.base-day-head { display: flex; align-items: center; gap: var(--space-1); }
+.base-day-head h3 { flex: 1 1 auto; min-width: 0; outline: none; }
+
+.base-calendar.is-narrow { overflow: hidden auto; overscroll-behavior: contain; }
+.base-calendar.is-narrow .base-calendar-body { flex: none; flex-direction: column; }
+.base-calendar.is-narrow .base-grid { flex: none; overflow: visible; }
+.base-calendar.is-narrow .base-week { flex: none; }
+.base-calendar.is-narrow .base-day { min-height: 48px; text-align: center; cursor: pointer; }
+.base-calendar.is-narrow .base-day[aria-selected='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
+.base-calendar.is-narrow .base-date { margin: 2px auto; }
+.base-dots { display: flex; justify-content: center; gap: 3px; min-height: 6px; }
+.base-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.base-calendar.is-narrow .base-day-list { flex: none; border-left: 0; overflow: visible; }
+
+/* ---- a finger ------------------------------------------------------------------- */
+
+@media (max-width: 800px) {
+  .base-cards .btn, .base-board .btn, .base-calendar .btn, .base-choose .btn, .base-group,
+  .base-cards .select, .base-calendar .select, .base-add .input, .base-settings-fields input { min-height: 40px; }
+  .base-card-more, .base-turn { min-width: 40px; }
+  .base-card-title { min-height: 40px; }
+  .base-settings-fields label { flex: 1 1 40%; }
+  .base-settings-fields .select { width: 100%; max-width: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .base-column, .base-day { transition: background-color 0.12s ease; }
+}

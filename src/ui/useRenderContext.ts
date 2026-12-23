@@ -24,6 +24,7 @@ import type { Note, NotePath, VaultAdapter, VaultFile, VaultIndex } from '../typ
 import type { RenderContext } from '../core/markdown/render'
 import { onMathReady } from '../core/markdown/render'
 import { resolveLinkTarget } from '../core/graph/index'
+import { extensionOf, mimeTypeOf } from '../core/vault/paths'
 import { useAppStore } from '../state/store'
 
 /* ------------------------------------------------------------------ *
@@ -54,12 +55,6 @@ function dirOf(path: string): string {
 
 function fileOf(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1)
-}
-
-function extensionOf(path: string): string {
-  const name = fileOf(path)
-  const dot = name.lastIndexOf('.')
-  return dot <= 0 ? '' : name.slice(dot + 1).toLowerCase()
 }
 
 /* ------------------------------------------------------------------ *
@@ -195,18 +190,6 @@ function activateVault(adapter: VaultAdapter | null): string {
   return prefix
 }
 
-const MIME_BY_EXTENSION: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  avif: 'image/avif',
-  bmp: 'image/bmp',
-  svg: 'image/svg+xml',
-  ico: 'image/x-icon',
-}
-
 function canCreateObjectURL(): boolean {
   return typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
 }
@@ -248,23 +231,25 @@ function cacheAsset(key: string, url: string): void {
 }
 
 /**
- * Turn a blob into something usable in `<img src>`. Object URLs are preferred;
- * environments without them (jsdom, older embedded webviews) fall back to an
- * inline data URL, which DOMPurify allows for image MIME types.
+ * Turn the bytes of a picture into something usable in `<img src>`.
+ *
+ * The type is the one its name says, and never the one it came with: a page of
+ * HTML called `cat.png` would run at the address of the app once somebody chose
+ * "Open image in new tab". An SVG may hold a script by right. In an `<img>` it
+ * is never run, but in a tab of its own it would be, with the saved sign-in in
+ * reach; so an SVG is given as a data URL, which has no part in the app wherever
+ * it is opened. So is every picture where there are no object URLs, as in jsdom
+ * and older embedded webviews.
  */
-async function blobToUrl(blob: Blob, path: NotePath): Promise<string> {
-  if (canCreateObjectURL()) return URL.createObjectURL(blob)
+export async function pictureUrl(blob: Blob, path: NotePath): Promise<string> {
+  const picture = new Blob([blob], { type: mimeTypeOf(path) })
+  if (extensionOf(path) !== 'svg' && canCreateObjectURL()) return URL.createObjectURL(picture)
   if (typeof FileReader !== 'function') throw new Error('no way to address a blob here')
-
-  // A typeless blob would encode as `application/octet-stream`, which the
-  // sanitizer strips — recover the MIME type from the file extension.
-  const guessed = MIME_BY_EXTENSION[extensionOf(path)] ?? ''
-  const source = blob.type || !guessed ? blob : new Blob([blob], { type: guessed })
   return await new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result ?? ''))
     reader.onerror = () => reject(reader.error ?? new Error('could not read attachment'))
-    reader.readAsDataURL(source)
+    reader.readAsDataURL(picture)
   })
 }
 
@@ -280,7 +265,7 @@ function loadAsset(adapter: VaultAdapter, key: string, path: NotePath): void {
   void (async () => {
     try {
       const blob = await adapter.readBinary(path)
-      const url = await blobToUrl(blob, path)
+      const url = await pictureUrl(blob, path)
       // The vault can be swapped while the read is in flight; that URL now
       // belongs to a vault nobody is looking at, so it is revoked, not kept.
       if (key.startsWith(activePrefix)) cacheAsset(key, url)
@@ -355,8 +340,12 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
   // and hands the consumer a fresh context that now resolves the asset.
   const [assetTick, bumpAssetTick] = useReducer((n: number) => n + 1, 0)
 
+  /** What the latest render asked for and was not there. */
+  const waiting = useRef<Set<string>>(new Set())
   useEffect(() => {
     listeners.add(bumpAssetTick)
+    // A view that is fetched first is drawn up to 300 ms before this runs, and a quick read has ended by then.
+    if ([...waiting.current].some((key) => !inFlight.has(key))) bumpAssetTick()
     return () => {
       listeners.delete(bumpAssetTick)
     }
@@ -399,12 +388,23 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
     noticeListing(attachments)
     const asked = new Set<string>()
     used.current = asked
+    const missing = new Set<string>()
+    waiting.current = missing
     return {
       currentPath,
       resolveLink: (target, fromPath) => resolveLinkTarget(target, fromPath, index),
       // Read live rather than closing over the map: `embeds` above already
       // decides when a transclusion has actually changed.
       getEmbedContent: (path) => useAppStore.getState().notes.get(path)?.content ?? null,
+      resolveFile: (target, fromPath) => {
+        // `C# notes.pdf` before the `C` that a heading would be in. A name
+        // without an extension is a note's: a click on it makes one.
+        for (const path of [target, target.split('#', 1)[0]!]) {
+          const file = extensionOf(path) === '' ? null : resolveAttachment(path, fromPath, attachmentIndex)
+          if (file) return file
+        }
+        return null
+      },
       resolveAsset: (target, fromPath) => {
         const raw = target.trim()
         if (!raw) return null
@@ -426,6 +426,7 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
           assetCache.set(key, cached)
           return cached
         }
+        missing.add(key)
         if (adapter) loadAsset(adapter, key, path)
         return null
       },

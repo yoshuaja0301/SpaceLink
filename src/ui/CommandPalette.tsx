@@ -136,7 +136,7 @@ function commandRows(commands: Command[], query: string): Row[] {
 
 /** The files somebody looks for by name: not the stylesheets and archives a folder also holds. */
 function isSwitchable(path: NotePath): boolean {
-  if (['base', 'canvas', 'pdf'].includes(extensionOf(path))) return true
+  if (['base', 'canvas', 'pdf', 'csv', 'txt', 'json', 'html', 'htm'].includes(extensionOf(path))) return true
   return /^(image|audio|video)\//.test(mimeTypeOf(path))
 }
 

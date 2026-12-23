@@ -350,6 +350,10 @@ export function useHotkeys(commands: Command[]): void {
         // An editor command aimed from another input — a search box, a rename
         // field — would land in an editor that is not where the caret is.
         if (typing && !inEditor && command.id.startsWith('editor:')) continue
+        // A card, a day and the head of a column move with Alt and the arrows.
+        if (parsed.alt && parsed.key.startsWith('arrow') && event.target instanceof Element && event.target.closest('[data-alt-arrows]')) continue
+        // On a cell of a table F2 changes that, and not the name of the base around it.
+        if (parsed.key === 'f2' && event.target instanceof Element && event.target.closest('[data-f2]')) continue
         if (!matchesShortcut(event, parsed)) continue
         if (command.enabled && !command.enabled()) continue
         event.preventDefault()

@@ -59,6 +59,14 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - Sortable by any column, filterable across every value, and nothing is stored
   — the table is computed from the notes, so it is never out of date
 
+**Bases: tables, lists, cards, boards and calendars**
+- Right-click a folder → *New base here*: its notes by their properties, with
+  filters, sorting, groups, formulas and sums. A changed cell, or a card moved on
+  a board, changes the note
+- A base is a small `.base` text file; `![[Library.base#Board]]` shows it in a note
+- PDF, audio and video open in tabs and in notes. HTML is only offered for download
+- Guide, also in Bahasa Indonesia: [docs/BASES.md](docs/BASES.md)
+
 **Linking**
 - `[[Note]]`, `[[Note|alias]]`, `[[Note#Heading]]`, `[[Note#^block]]` and
   `![[Note]]` transclusion
@@ -206,7 +214,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 3681 unit and component tests
+npm test         # vitest — 4849 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -244,8 +252,8 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 222 real
-user flows — 165 of them in desktop Chromium, 41 on phone-sized screens (Pixel 7
+`npm run e2e` starts the preview server, opens a real browser and walks 293 real
+user flows — 202 of them in desktop Chromium, 75 on phone-sized screens (Pixel 7
 and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
@@ -305,6 +313,12 @@ They exist because a whole class of defect passes every unit test and still
 breaks the app: a keymap CodeMirror swallows before the app sees it, a panel
 that never receives a height, a dialog the browser blocks outright. Each of
 those was found here, not by the unit suite.
+
+Three go through the **bases** and the media, each on a desktop and on a phone:
+that a changed cell or a moved card changes one line of one note, on both devices;
+that a picture out of a formula asks its website for nothing before it is clicked;
+and that sound, film and PDF play where they are embedded while no script in any of
+them runs.
 
 One reads the built bundle off disk and fails if the editor, KaTeX or
 the graph reappear in the chunk the first screen has to download, or if it grows

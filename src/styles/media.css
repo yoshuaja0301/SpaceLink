@@ -1,1 +1,98 @@
 /* SpaceLink — files in a tab and media in notes. */
+
+/* ---- the tab ------------------------------------------------------------- */
+
+.file-view { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+.file-frame { display: block; flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: var(--bg-secondary); }
+/* A frame keeps the mouse to itself: the edge of a pane that is dragged over a PDF would stop there. */
+:root:has(.is-dragging) .file-frame { pointer-events: none; }
+.file-view > .file-audio { width: min(100% - 2 * var(--space-4), 40rem); margin: var(--space-6) auto; }
+.file-view > .file-video { flex: 1 1 auto; width: 100%; min-height: 0; background: #000; }
+.file-open-pdf { flex: none; margin: var(--space-2) var(--space-4); text-align: center; }
+
+.file-plain {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-4);
+  overflow: auto;
+  color: var(--text-normal);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.file-picture {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  cursor: grab;
+}
+.file-picture:active { cursor: grabbing; }
+/* Auto margins and not `center`: what is larger than the box is reached on every side. */
+.file-picture > img { flex: none; margin: auto; max-width: none; user-select: none; }
+.file-picture.is-fitted { padding: var(--space-3); overflow: hidden; cursor: default; }
+.file-picture.is-fitted > img { flex: 0 1 auto; min-width: 0; max-width: 100%; max-height: 100%; object-fit: contain; }
+.file-picture:focus-visible, .file-plain:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.file-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.file-zoom output { min-width: 4em; color: var(--text-muted); font-size: 0.82em; text-align: center; font-variant-numeric: tabular-nums; }
+.file-zoom .btn[aria-pressed='true'] { border-color: var(--accent); color: var(--text-normal); }
+
+/* ---- in a note ------------------------------------------------------------ */
+
+.live-embed { margin: 0 0 1.2em; }
+.file-embed { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-primary); overflow: hidden; }
+.file-embed-name {
+  display: block;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  background: var(--bg-secondary);
+  color: var(--accent-text);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-ui);
+  font-weight: 600;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.file-embed-name:hover { text-decoration: underline; }
+.file-embed-name:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A base has a frame of its own, and menus that reach out of it. */
+.file-embed.is-base { border: 0; background: none; overflow: visible; }
+.file-embed.is-base .file-embed-name { padding: 0; background: none; }
+.file-embed-content { display: flex; flex-direction: column; min-width: 0; height: var(--embed-height, auto); }
+.file-embed.is-pdf .file-embed-content { height: var(--embed-height, 600px); }
+.file-embed.is-audio .file-audio { width: 100%; padding: var(--space-3); }
+.file-embed .file-video { width: 100%; max-height: 80vh; min-height: 0; background: #000; }
+.file-message.is-embedded { padding: var(--space-4); }
+
+@media (max-width: 800px) {
+  .file-embed-name { min-height: 40px; }
+  .file-zoom { padding: var(--space-2); }
+  .file-zoom .btn { min-width: 40px; min-height: 40px; }
+  .file-embed.is-pdf .file-embed-content { height: var(--embed-height, 70vh); }
+  /* The name on a line of its own: beside the buttons there is room for three letters. */
+  .file-view .file-bar { flex-wrap: wrap; }
+  .file-view .file-bar h2 { flex-basis: 100%; }
+  .file-view .file-bar-note { margin-right: auto; }
+}
+
+/* A sentence in the place of a PDF is not as high as a page. Last, so that it holds on a phone too. */
+.file-embed .file-embed-content:has(> .file-message), .file-embed.is-audio .file-embed-content { height: auto; }

@@ -314,6 +314,9 @@ details.callout > summary.callout-title:focus-visible {
 /* A cycle or a too-deep transclusion renders as a stub, not a crash. */
 .embed-body:empty::before { content: 'Embedded note omitted'; color: var(--text-faint); font-style: italic; }
 
+/* A file or a note that is not there: as it was written, but not mistaken for text. */
+.embed-missing { color: var(--text-muted); border-bottom: 1px dashed var(--text-faint); }
+
 /* ---- frontmatter property table ------------------------------------------ */
 
 .frontmatter {

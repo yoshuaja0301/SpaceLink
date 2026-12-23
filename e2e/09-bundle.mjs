@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url'
 
 import { boot, must, report, step } from './lib.mjs'
 
-const DIST = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'assets')
+const BUILD = process.env.SPACELINK_E2E_DIST ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+const DIST = join(BUILD, 'assets')
 
 /** Every built JS chunk, with the sources that went into it. */
 function chunks() {
@@ -39,12 +40,13 @@ function chunks() {
   return out.sort((a, b) => b.bytes - a.bytes)
 }
 
-/** The chunk the HTML loads directly — everything else is fetched on demand. */
+/** What the HTML loads directly, as one: a script and the chunks it shares. Everything else is fetched on demand. */
 function entryChunk(all) {
-  const html = readFileSync(join(DIST, '..', 'index.html'), 'utf8')
-  const named = all.find((chunk) => html.includes(chunk.name))
-  if (!named) throw new Error('no chunk in dist/assets is referenced by index.html')
-  return named
+  const html = readFileSync(join(BUILD, 'index.html'), 'utf8')
+  const named = all.filter((chunk) => html.includes(chunk.name))
+  if (named.length === 0) throw new Error('no chunk in dist/assets is referenced by index.html')
+  const sum = (key) => named.reduce((total, chunk) => total + chunk[key], 0)
+  return { bytes: sum('bytes'), gzip: sum('gzip'), sources: named.flatMap((chunk) => chunk.sources) }
 }
 
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} kB`
@@ -89,6 +91,11 @@ try {
     const css = readdirSync(DIST).filter((name) => name.startsWith('katex-') && name.endsWith('.css'))
     must(css.length === 1, `expected KaTeX's stylesheet in its own file, found ${css.length}`)
     return `${kb(statSync(join(DIST, css[0])).size)} of stylesheet, deferred with it`
+  })
+
+  await step('bases and the YAML library are not in it', async () => {
+    const found = inEntry(/\/src\/(ui|core)\/bases\/|node_modules\/yaml\//).filter((source) => !source.endsWith('/baseEvents.ts'))
+    must(found.length === 0, `${found.length} of their modules are in the entry chunk, e.g. ${found[0]}`)
   })
 
   await step('the graph is not in it', async () => {

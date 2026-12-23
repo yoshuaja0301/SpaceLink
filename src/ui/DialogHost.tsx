@@ -35,7 +35,8 @@ export function DialogHost(): JSX.Element | null {
   }
 
   return (
-    <Modal open title={dialog.title} onClose={() => resolveDialog(isPrompt ? null : false)} width={420}>
+    // By its kind: a yes or no right after a prompt takes its field away, and the focus would go with that.
+    <Modal key={dialog.kind} open title={dialog.title} onClose={() => resolveDialog(isPrompt ? null : false)} width={420}>
       <form
         className="dialog-form"
         onSubmit={(event) => {

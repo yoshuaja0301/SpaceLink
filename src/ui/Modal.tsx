@@ -57,7 +57,9 @@ export function Modal({ open, title, onClose, children, footer, width }: ModalPr
   const dialogRef = useRef<HTMLDivElement | null>(null)
   /** Whatever had focus when the modal opened, so it can be handed back. */
   const restoreRef = useRef<HTMLElement | null>(null)
-  /** The same, noted before anything in the modal could take the focus. */
+  /** The field with `autoFocus`. Kept, as a check of the development build runs the effect below twice. */
+  const fieldRef = useRef<HTMLElement | null>(null)
+  /** What had the focus, noted before anything in the modal could take it. */
   const beforeRef = useRef<Element | null>(null)
   /**
    * Whether the pointer went *down* on the backdrop. A click whose mousedown
@@ -71,6 +73,7 @@ export function Modal({ open, title, onClose, children, footer, width }: ModalPr
   // The modal then took that field for what to hand the focus back to, and it
   // was gone with the modal. Insertion effects run before any such field gets it.
   useInsertionEffect(() => {
+    fieldRef.current = null
     if (open) beforeRef.current = document.activeElement
   }, [open])
 
@@ -84,9 +87,14 @@ export function Modal({ open, title, onClose, children, footer, width }: ModalPr
     const active = dialogRef.current?.contains(document.activeElement) ? beforeRef.current : document.activeElement
     restoreRef.current = active instanceof HTMLElement ? active : null
 
+    // A field that asked for the focus keeps it, so that one can type at once.
+    // A button does not: with Enter still down from the menu that opened this,
+    // it would answer the question before it was read.
+    const field = fieldRef.current ?? dialogRef.current?.querySelector<HTMLElement>('input:focus, textarea:focus, select:focus')
+    fieldRef.current = field ?? null
     // The dialog container carries `tabIndex={-1}`, so focusing it parks the
     // caret at the top of the dialog rather than on an arbitrary control.
-    dialogRef.current?.focus()
+    ;(field?.isConnected ? field : dialogRef.current)?.focus()
 
     const body = document.body
     const previousOverflow = body.style.overflow

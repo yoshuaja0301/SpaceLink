@@ -211,6 +211,21 @@ describe('useHotkeys', () => {
     input.remove()
   })
 
+  it('leaves F2 to a cell that is changed with it', () => {
+    const run = vi.fn()
+    renderHook(() => useHotkeys([command({ run, shortcut: 'F2' })]))
+    const table = document.createElement('div')
+    document.body.appendChild(table)
+
+    press({ key: 'F2' }, table)
+    expect(run).toHaveBeenCalledTimes(1)
+    table.setAttribute('data-f2', '')
+    expect(press({ key: 'F2' }, table).defaultPrevented).toBe(false)
+    expect(run).toHaveBeenCalledTimes(1)
+
+    table.remove()
+  })
+
   it('lets chorded shortcuts through inside a contenteditable surface', () => {
     const run = vi.fn()
     renderHook(() => useHotkeys([command({ run })]))
@@ -325,6 +340,22 @@ describe('what the third bug hunt found', () => {
     // What every browser on macOS delivers for ⌥B on a US layout.
     press({ key: '∫', code: 'KeyB', metaKey: true, altKey: true })
     expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves Alt and the arrows to what moves with them, and there only', () => {
+    const run = vi.fn()
+    renderHook(() => useHotkeys([command({ id: 'nav:back', shortcut: 'Alt+ArrowLeft', run }), command({ id: 'a', shortcut: 'Alt+X', run })]))
+    const board = document.createElement('div')
+    board.dataset.altArrows = ''
+    const card = board.appendChild(document.createElement('button'))
+    document.body.appendChild(board)
+    press({ key: 'ArrowLeft', altKey: true }, card)
+    expect(run).not.toHaveBeenCalled()
+    press({ key: 'x', code: 'KeyX', altKey: true }, card)
+    expect(run).toHaveBeenCalledTimes(1)
+    press({ key: 'ArrowLeft', altKey: true })
+    expect(run).toHaveBeenCalledTimes(2)
+    board.remove()
   })
 
   it('lets nothing through to the commands while the palette is open', () => {

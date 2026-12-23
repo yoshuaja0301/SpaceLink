@@ -136,6 +136,34 @@ describe('mergeFile', () => {
   })
 })
 
+describe('mergeFile, for a base', () => {
+  const base = 'views:\n  - type: table\n    name: Shelf\n    order:\n      - file.name\n      - status\n    limit: 5\n'
+
+  it('merges what two have changed in other places', () => {
+    const merge = mergeFile('Books.base', base, base.replace('Shelf', 'Books'), base.replace('5', '9'))
+    expect(merge.conflicts).toBe(0)
+    expect(mergedText(merge)).toBe(base.replace('Shelf', 'Books').replace('5', '9'))
+  })
+
+  it('takes one that could not be read any more for one conflict', () => {
+    // Each adds a limit in its own place: apart they are read, together the key is there twice.
+    const plain = base.replace('    limit: 5\n', '')
+    const ours = plain.replace('    order:', '    limit: 5\n    order:')
+    const theirs = `${plain}    limit: 9\n`
+    for (const path of ['Books.base', 'Lists/BOOKS.BASE']) {
+      expect(mergeFile(path, plain, ours, theirs)).toEqual({ pieces: [{ conflict: { ours, theirs, base: plain } }], conflicts: 1 })
+    }
+    // The same in a note is nobody's business.
+    expect(mergeFile('Books.md', plain, ours, theirs).conflicts).toBe(0)
+  })
+
+  it('leaves a choice line by line only where either choice can be read', () => {
+    const merge = mergeFile('Books.base', base, base.replace('5', '6'), base.replace('5', '7'))
+    expect(merge.conflicts).toBe(1)
+    expect(merge.pieces.length).toBeGreaterThan(1)
+  })
+})
+
 describe('mergeFile, when a side has all its lines end another way', () => {
   const crlf = (text: string): string => text.replace(/\n/g, '\r\n')
   // An AI wrote the whole note anew with `\n`, as most do, and a person wrote on in that.

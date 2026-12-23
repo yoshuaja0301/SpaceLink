@@ -958,3 +958,10 @@ describe('inline footnotes and block ids in the index', () => {
     expect(toPlainText('a^[note] b ^x\n\nc')).toBe('a b\n\nc')
   })
 })
+
+describe('spacelink: links', () => {
+  it('open something in the app and are no links to a note', () => {
+    const links = extractMarkdownLinks('[a](spacelink:graph) [b](spacelink:folder?path=Books.md)', 0)
+    expect(links.map((link) => link.internal)).toEqual([false, false])
+  })
+})

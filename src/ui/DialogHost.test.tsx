@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { act } from 'react'
+import { StrictMode, act } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { useAppStore } from '../state/store'
@@ -100,6 +100,15 @@ describe('DialogHost', () => {
       await act(async () => resolveDialog(null))
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Before' }))
     }
+  })
+
+  it('has the caret in the field of a question, and no yes under a key that is still down', async () => {
+    render(<DialogHost />, { wrapper: StrictMode })
+    const { askConfirm, askText } = useAppStore.getState()
+    await act(async () => void askText('Rename file', 'Old name', { inputLabel: 'New name' }))
+    expect(document.activeElement).toBe(screen.getByLabelText('New name'))
+    await act(async () => void askConfirm('Delete "B"?'))
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
   })
 
   it('settles a pending question when a second one opens', async () => {

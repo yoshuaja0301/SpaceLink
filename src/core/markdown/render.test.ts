@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { loadMath, renderInline, renderMarkdown } from './render'
+import { loadMath, readAppLink, renderInline, renderMarkdown } from './render'
 import type { RenderContext } from './render'
 import { extractHeadings, headingElementId, parseNote, slugOfHeadingId, slugifyHeading } from './parse'
 
@@ -1406,11 +1406,135 @@ describe('^block-ids', () => {
   })
 })
 
+describe('files of the vault that are not notes', () => {
+  /** A vault with these files, whatever a note calls them. */
+  const files: Partial<RenderContext> = { resolveLink: () => null, resolveFile: (target) => (/^gone/.test(target) ? null : `Docs/${target.split('#')[0]}`) }
+  const place = (source: string, patch = files): HTMLElement => {
+    const found = render(source, patch).querySelector<HTMLElement>('.live-embed')
+    if (!found) throw new Error('no place')
+    return found
+  }
+
+  it.each([
+    ['![[Report.pdf]]', 'pdf'],
+    ['![[talk.mp3]]', 'audio'],
+    ['![[talk.OGG]]', 'audio'],
+    ['![[film.mkv]]', 'video'],
+    ['![[Books.base]]', 'base'],
+    ['![[Board.canvas]]', 'canvas'],
+  ])('%s gets a place of the kind %s, with a link in it', (source, kind) => {
+    const found = place(source)
+    expect(found.dataset.kind).toBe(kind)
+    expect(found.dataset.from).toBe('Note.md')
+    expect(found.dataset.path).toBe(`Docs/${source.slice(3, -2)}`)
+    expect(found.textContent).toBe(source.slice(3, -2))
+    expect(found.querySelector('a.internal-link')?.getAttribute('data-href')).toBe(found.dataset.path)
+    // A block in a paragraph would be thrown out of it by the browser.
+    expect(found.closest('p')).toBeNull()
+  })
+
+  it('passes on the page, the view and the size', () => {
+    expect(place('![[Report.pdf#page=3&height=400]]').dataset.subpath).toBe('page=3&height=400')
+    expect(place('![[Books.base#To read]]').dataset.subpath).toBe('To read')
+    const sized = place('![[Report.pdf|600x400]]')
+    expect([sized.dataset.size, sized.textContent]).toEqual(['600x400', 'Report.pdf'])
+    const named = place('![[Report.pdf|The report]]')
+    expect([named.dataset.size, named.textContent]).toEqual([undefined, 'The report'])
+  })
+
+  it('says it is missing when the file is, and when nobody can tell', () => {
+    for (const el of [render('![[gone.pdf]]', files), render('![[Report.pdf]]', { resolveLink: () => null })]) {
+      expect(el.querySelector('.live-embed')).toBeNull()
+      expect(el.querySelector('.embed-missing')).not.toBeNull()
+    }
+  })
+
+  it('is only a link for a file that cannot be shown in a note', () => {
+    const el = render('![[page.html]] ![[data.csv]]', files)
+    expect(el.querySelector('.live-embed')).toBeNull()
+    expect([...el.querySelectorAll('a.internal-link')].map((link) => link.textContent)).toEqual(['page.html', 'data.csv'])
+  })
+
+  it('keeps the paragraph of what is only a line of text', () => {
+    const el = render('![[gone.pdf]]\n\n![[page.html]]\n\n![[Report.pdf]]', files)
+    expect([...el.children].map((one) => `${one.tagName} ${one.textContent}`)).toEqual(['P ![[gone.pdf]]', 'P page.html', 'DIV Report.pdf'])
+  })
+
+  it('leaves a note called Report.pdf.md in front, as a click on the link does', () => {
+    const el = render('![[Report.pdf]]', { ...files, resolveLink: () => 'Report.pdf.md', getEmbedContent: () => 'the note' })
+    expect(el.querySelector('.live-embed')).toBeNull()
+    expect(el.textContent).toContain('the note')
+  })
+
+  it('is found in a note that is embedded, from where that note is', () => {
+    const asked: string[] = []
+    const found = place('![[Inner]]', {
+      resolveLink: (target) => (target === 'Inner' ? 'Deep/Inner.md' : null),
+      getEmbedContent: () => '![[Report.pdf]]',
+      resolveFile: (target, from) => (asked.push(from), target.endsWith('.pdf') ? target : null),
+    })
+    expect(found.dataset.from).toBe('Deep/Inner.md')
+    expect(asked).toContain('Deep/Inner.md')
+  })
+
+  it.each(['- ![[a.mp3]]', '> [!note]\n> ![[a.mp3]]', '| a |\n| - |\n| ![[a.mp3]] |', 'before ![[a.mp3]] after'])('has its place in %j', (source) => {
+    expect(place(source).dataset.kind).toBe('audio')
+  })
+
+  it('links to a file that is there are not shown as missing', () => {
+    const classOf = (source: string): string => render(source, files).querySelector('a')!.className
+    expect(classOf('[[Report.pdf]]')).not.toContain('is-unresolved')
+    expect(classOf('[the report](Report.pdf)')).not.toContain('is-unresolved')
+    expect(classOf('[[gone.pdf]]')).toContain('is-unresolved')
+  })
+
+  it('does not let a name break out of the place', () => {
+    const el = render('![[a"><img src=x onerror=alert(1)>.pdf]]', { ...files, resolveFile: (target) => target })
+    expect(el.querySelector('img')).toBeNull()
+    expect(el.querySelector<HTMLElement>('.live-embed')?.dataset.path).toContain('onerror')
+  })
+
+  it('a base in a code block keeps every sign of its text', () => {
+    const text = 'filters: "scores[0]>3 && a --> b"\nviews:\n  - type: table # <b> & "x"\n'
+    const found = place(`\`\`\`base\n${text}\`\`\``)
+    expect([found.dataset.kind, found.dataset.path]).toEqual(['base', undefined])
+    expect(found.textContent).toBe(text)
+  })
+
+  it('a base in a code block stays code without a vault, and when it is very long', () => {
+    expect(render('```base\nviews: []\n```').querySelector('.live-embed')).toBeNull()
+    expect(render(`\`\`\`base\n${'#'.repeat(100 * 1024)}\n\`\`\``, files).querySelector('.live-embed')).toBeNull()
+  })
+})
+
+describe('spacelink: links', () => {
+  it.each([
+    ['spacelink:search?q=tag%3Aidea%20red', { open: 'search', query: 'tag:idea red' }],
+    ['spacelink:folder?path=Books%2FNew', { open: 'folder', path: 'Books/New' }],
+    ['SpaceLink:graph', { open: 'graph' }],
+  ])('%s opens something', (href, asked) => {
+    const link = render(`[go](${href})`).querySelector<HTMLElement>('a')!
+    expect(link.getAttribute('href')).toBe('#')
+    expect(link.className).toContain('internal-link')
+    expect(readAppLink(link.dataset.app!)).toEqual(asked)
+  })
+
+  it.each(['spacelink:delete?path=a.md', 'spacelink:', 'spacelink:search', 'spacelink://graph', 'spacelink:javascript:alert(1)'])(
+    '%s is plain text, with what stands around it',
+    (href) => {
+      const el = render(`a [**go**](${href}) and [next](https://x.test)`)
+      expect(el.textContent?.trim()).toBe('a go and next')
+      expect([...el.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['next'])
+      expect(el.querySelector('strong')?.textContent).toBe('go')
+    },
+  )
+})
+
 describe('time to render a hostile note', () => {
   const HOSTILE: Array<[name: string, source: string]> = [
     ['1 MB with one open %%', `${'word '.repeat(200_000)}%% word`],
     ['1 MB in one comment', `%%${'word\n'.repeat(200_000)}%%`],
-    ...['%%a%% b\n\n', '%%', '%% ` ', '^[a ', ' ^a', '^a\n\n', '==a '].map((piece): [string, string] => [
+    ...['%%a%% b\n\n', '%%', '%% ` ', '^[a ', ' ^a', '^a\n\n', '==a ', '[a](spacelink:b) ', '![[a.pdf]] '].map((piece): [string, string] => [
       `${JSON.stringify(piece)} over and over`,
       piece.repeat(200_000 / piece.length),
     ]),
@@ -1419,7 +1543,7 @@ describe('time to render a hostile note', () => {
   for (const [name, source] of HOSTILE) {
     it(name, { timeout: 30_000 }, () => {
       const from = performance.now()
-      renderMarkdown(source, ctx())
+      renderMarkdown(source, ctx({ resolveFile: (target) => target }))
       expect(performance.now() - from).toBeLessThan(8_000)
     })
   }

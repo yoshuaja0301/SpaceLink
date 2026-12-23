@@ -27,11 +27,12 @@
  * screen.
  */
 import type { JSX, ReactNode } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { BacklinkGroup, Note, NotePath } from '../types'
 import { useAppStore } from '../state/store'
 import { Icon } from './Icon'
+import { openAtLine } from './openAtLine'
 
 /* ------------------------------------------------------------------ *
  * Masking — what the unlinked scan is allowed to see
@@ -413,40 +414,6 @@ function saveCollapse(state: BacklinksCollapse): void {
 }
 
 /* ------------------------------------------------------------------ *
- * Reveal
- * ------------------------------------------------------------------ */
-
-/**
- * Ask the editor to scroll a note to a line.
- *
- * Fired twice: once for an editor already showing the note, and once on the
- * next tick for the editor React mounts when the note was not open yet.
- */
-function useReveal(): (path: NotePath, line: number) => void {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(
-    () => () => {
-      if (timer.current !== null) clearTimeout(timer.current)
-    },
-    [],
-  )
-
-  return useCallback((path: NotePath, line: number): void => {
-    if (typeof window === 'undefined' || typeof window.CustomEvent !== 'function') return
-    const fire = (): void => {
-      window.dispatchEvent(new CustomEvent('spacelink:reveal-line', { detail: { path, line } }))
-    }
-    fire()
-    if (timer.current !== null) clearTimeout(timer.current)
-    timer.current = setTimeout(() => {
-      timer.current = null
-      fire()
-    }, 0)
-  }, [])
-}
-
-/* ------------------------------------------------------------------ *
  * Section shell
  * ------------------------------------------------------------------ */
 
@@ -527,7 +494,6 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
   const notes = useAppStore((state) => state.notes)
   const index = useAppStore((state) => state.index)
   const openPath = useAppStore((state) => state.openPath)
-  const reveal = useReveal()
 
   const [collapse, setCollapse] = useState<BacklinksCollapse>(loadCollapse)
   // The note map the scan last ran against. It trails `notes`, catching up only
@@ -591,14 +557,6 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
     })
   }, [])
 
-  const openContext = useCallback(
-    (source: NotePath, line: number): void => {
-      openPath(source)
-      reveal(source, line)
-    },
-    [openPath, reveal],
-  )
-
   /** Turn one recorded mention into a wiki link inside its source note. */
   const linkUp = useCallback(
     (source: NotePath, mention: UnlinkedMention): void => {
@@ -654,7 +612,7 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
                     className="backlink-context"
                     key={`${edge.line}:${position}`}
                     title={`${group.source}:${edge.line}`}
-                    onClick={() => openContext(group.source, edge.line)}
+                    onClick={() => openAtLine(group.source, edge.line)}
                   >
                     {parts.before}
                     {parts.match && <mark className="backlink-match">{parts.match}</mark>}
@@ -704,7 +662,7 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
                       type="button"
                       className="backlink-context"
                       title={`${group.source}:${mention.line}`}
-                      onClick={() => openContext(group.source, mention.line)}
+                      onClick={() => openAtLine(group.source, mention.line)}
                     >
                       {parts.before}
                       {parts.match && <mark className="backlink-match">{parts.match}</mark>}

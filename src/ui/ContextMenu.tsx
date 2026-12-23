@@ -50,7 +50,7 @@ function stepIndex(items: ContextMenuItem[], from: number, step: number): number
 
 export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMenuProps): JSX.Element | null {
   const ref = useRef<HTMLDivElement | null>(null)
-  /** Element that had focus when the menu opened, restored on Escape. */
+  /** Element that had focus when the menu opened, and gets it back when the menu goes by itself. */
   const openerRef = useRef<HTMLElement | null>(null)
   const [selected, setSelected] = useState(-1)
   const [placement, setPlacement] = useState<{ left: number; top: number } | null>(null)
@@ -68,6 +68,17 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
     },
     [onClose],
   )
+
+  /**
+   * Close with nothing chosen. The menu holds the focus, and what is removed
+   * takes it along: the next key would go nowhere. A reader who has put it
+   * somewhere else meanwhile keeps it there.
+   */
+  const leave = useCallback((): void => {
+    // Not brought into view: that would undo the scroll that closed the menu.
+    if (ref.current?.contains(document.activeElement)) openerRef.current?.focus({ preventScroll: true })
+    onClose()
+  }, [onClose])
 
   // Reset, position and focus — all in one layout effect so that nothing can
   // undo the placement between the measurement and the paint.
@@ -113,8 +124,7 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
         case 'Escape': {
           event.preventDefault()
           event.stopPropagation()
-          onClose()
-          openerRef.current?.focus?.()
+          leave()
           break
         }
         case 'ArrowDown':
@@ -143,8 +153,9 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
           break
         }
         case 'Tab':
-          // Tabbing out of a context menu dismisses it everywhere else, too.
-          onClose()
+          // Tabbing out of a context menu dismisses it everywhere else, too;
+          // the browser goes on from where the menu was opened.
+          leave()
           break
         default:
           break
@@ -152,7 +163,7 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
     }
     document.addEventListener('keydown', onKeyDown, true)
     return () => document.removeEventListener('keydown', onKeyDown, true)
-  }, [menu, items, selected, activate, onClose])
+  }, [menu, items, selected, activate, leave])
 
   // Dismiss on anything that invalidates the anchor point.
   useEffect(() => {
@@ -162,21 +173,20 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
       if (element && event.target instanceof Node && element.contains(event.target)) return
       onClose()
     }
-    const onLeave = (): void => onClose()
     document.addEventListener('mousedown', onPointerDown, true)
     document.addEventListener('contextmenu', onPointerDown, true)
     // Capture phase: scrolling happens on inner containers, not just the window.
-    window.addEventListener('scroll', onLeave, true)
-    window.addEventListener('resize', onLeave)
-    window.addEventListener('blur', onLeave)
+    window.addEventListener('scroll', leave, true)
+    window.addEventListener('resize', leave)
+    window.addEventListener('blur', leave)
     return () => {
       document.removeEventListener('mousedown', onPointerDown, true)
       document.removeEventListener('contextmenu', onPointerDown, true)
-      window.removeEventListener('scroll', onLeave, true)
-      window.removeEventListener('resize', onLeave)
-      window.removeEventListener('blur', onLeave)
+      window.removeEventListener('scroll', leave, true)
+      window.removeEventListener('resize', leave)
+      window.removeEventListener('blur', leave)
     }
-  }, [menu, onClose])
+  }, [menu, onClose, leave])
 
   if (!menu) return null
 
@@ -212,6 +222,7 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
               .join(' ')}
             disabled={item.disabled === true}
             aria-disabled={item.disabled === true}
+            title={item.title}
             tabIndex={-1}
             onMouseEnter={() => setSelected(index)}
             onClick={() => activate(item)}

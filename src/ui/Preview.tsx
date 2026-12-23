@@ -8,15 +8,25 @@
  * handlers into the generated markup. That keeps the render path a pure
  * string-in / string-out step, which is what makes it cheap enough to redo on
  * every keystroke in split view.
+ *
+ * What a string cannot hold, a PDF or a player, has a place in the HTML and is
+ * drawn there by `LiveEmbeds`, which is fetched when a note first has one.
  */
-import type { JSX, MouseEvent as ReactMouseEvent } from 'react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { JSX, MouseEvent as ReactMouseEvent, RefObject } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { NotePath } from '../types'
 import { blockElementId, headingElementId, slugOfHeadingId, slugifyHeading } from '../core/markdown/parse'
-import { renderMarkdown } from '../core/markdown/render'
+import { readAppLink, renderMarkdown } from '../core/markdown/render'
 import { useAppStore } from '../state/store'
+import { Guard } from './Guard'
 import { useRenderContext } from './useRenderContext'
+
+const LiveEmbeds = lazy(() => import('./LiveEmbeds'))
+
+/** The places for them in the HTML; see `renderLiveEmbed`. */
+const LIVE = '.live-embed[data-kind]'
+const LIVE_CLASS = 'class="live-embed"'
 
 /** How long the pointer must rest on a link before its preview card appears. */
 const HOVER_DELAY_MS = 400
@@ -55,6 +65,28 @@ function escapeHtml(text: string): string {
 /** `event.target` narrowed to something we can call `closest()` on. */
 function asElement(target: EventTarget | null): Element | null {
   return target && typeof (target as Element).closest === 'function' ? (target as Element) : null
+}
+
+/** The same, of the note itself: null in what `LiveEmbeds` drew, which sees to its own links. */
+function noteElement(target: EventTarget | null): Element | null {
+  const element = asElement(target)
+  return element?.closest('.live-embed-body') ? null : element
+}
+
+/** Follow a `spacelink:` link. */
+function openAppLink(link: string): void {
+  const store = useAppStore.getState()
+  const asked = readAppLink(link)
+  if (asked?.open === 'graph') store.openView('graph')
+  else if (asked?.open === 'folder') store.openTable(asked.path)
+  else if (asked) searchFor(asked.query)
+}
+
+function searchFor(query: string): void {
+  const store = useAppStore.getState()
+  // `setSidebarPanel` toggles, so only call it when search is not showing.
+  if (store.sidebarPanel !== 'search') store.setSidebarPanel('search')
+  store.setSearchQuery(query)
 }
 
 /** Attribute selector rather than `#id`: heading slugs are not CSS identifiers. */
@@ -99,6 +131,58 @@ function updateHash(slug: string): void {
   }
 }
 
+/** What each block of the page was, as HTML, when it was put there: `LiveEmbeds` draws in some of them since. */
+const sources = new WeakMap<Element, string>()
+
+/**
+ * Put `html` in `page`. A block with something live in it that has not changed
+ * stays where it is, and only what is around it is replaced: a PDF that is taken
+ * out of the page and put back begins anew at its first page, and in split view
+ * that would be at every key.
+ */
+function fillPage(page: HTMLElement, html: string): void {
+  const liveBlocks = (root: ParentNode): Element[] =>
+    [...root.children].filter((block) => block.matches(LIVE) || block.querySelector(LIVE) !== null)
+  const remember = (blocks: Element[]): void => blocks.forEach((block) => void sources.set(block, block.outerHTML))
+
+  if (page.querySelector(LIVE) === null) {
+    page.innerHTML = html
+    if (html.includes(LIVE_CLASS)) remember(liveBlocks(page))
+    return
+  }
+  const next = document.createElement('template')
+  next.innerHTML = html
+  const fresh = liveBlocks(next.content)
+  remember(fresh)
+
+  /** The new block, and the old one that stays in its stead. */
+  const stays = new Map<Node, Element>()
+  let old = liveBlocks(page)
+  for (const block of fresh) {
+    const at = old.findIndex((one) => sources.get(one) === sources.get(block))
+    if (at === -1) continue
+    stays.set(block, old[at]!)
+    // Never one from further up: what stays must not be moved.
+    old = old.slice(at + 1)
+  }
+  const kept = new Set<Node>(stays.values())
+  for (const block of [...page.childNodes]) if (!kept.has(block)) block.remove()
+  let here = page.firstChild
+  for (const block of [...next.content.childNodes]) {
+    const same = stays.get(block)
+    if (same) here = same.nextSibling
+    else page.insertBefore(block, here)
+  }
+}
+
+/** The rendered note. A component of its own, so that it is in place before `LiveEmbeds` beside it looks for places. */
+function Page({ html, pageRef }: { html: string; pageRef: RefObject<HTMLDivElement | null> }): JSX.Element {
+  useLayoutEffect(() => {
+    if (pageRef.current) fillPage(pageRef.current, html)
+  }, [html, pageRef])
+  return <div className="markdown-preview" ref={pageRef} />
+}
+
 interface HoverCard {
   path: NotePath
   title: string
@@ -122,6 +206,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
   const ctx = useRenderContext(path)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const pageRef = useRef<HTMLDivElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hoveredLink = useRef<Element | null>(null)
@@ -150,14 +235,6 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       return `<p class="preview-error">This note could not be rendered: ${escapeHtml(message)}</p>`
     }
   }, [note, content, revision, ctx])
-
-  // React 19 compares the `dangerouslySetInnerHTML` prop by object identity, and
-  // then assigns `innerHTML` unconditionally. A fresh `{ __html }` literal on
-  // every render therefore rebuilds the whole rendered note — which replaces the
-  // element under the pointer (restarting the hover-card timer forever), drops
-  // scroll anchoring, and throws away a 16 KB DOM tree for nothing. Memoising
-  // the wrapper on `html` lets React skip the write when the markup is unchanged.
-  const innerHtml = useMemo(() => ({ __html: html }), [html])
 
   // The renderer emits `disabled` checkboxes (a preview is not a form), and
   // browsers do not dispatch mouse events on disabled controls. Re-enable them
@@ -275,7 +352,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
 
   const handleMouseOver = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
-      const link = asElement(event.target)?.closest('.internal-link') ?? null
+      const link = noteElement(event.target)?.closest('.internal-link') ?? null
       if (!link) {
         if (hoveredLink.current) hideHover()
         return
@@ -519,7 +596,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       store.setActivePane(paneId) // clicking anywhere in the pane focuses it
       hideHover()
 
-      const target = asElement(event.target)
+      const target = noteElement(event.target)
       if (!target) return
       const newTab = event.metaKey || event.ctrlKey
 
@@ -535,10 +612,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       if (tag) {
         event.preventDefault()
         const name = (tag as HTMLElement).dataset.tag ?? (tag.textContent ?? '').replace(/^#/, '')
-        if (!name) return
-        // `setSidebarPanel` toggles, so only call it when search is not showing.
-        if (store.sidebarPanel !== 'search') store.setSidebarPanel('search')
-        store.setSearchQuery(`tag:${name}`)
+        if (name) searchFor(`tag:${name}`)
         return
       }
 
@@ -546,6 +620,10 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       if (link) {
         event.preventDefault()
         const anchor = link as HTMLElement
+        if (anchor.dataset.app) {
+          openAppLink(anchor.dataset.app)
+          return
+        }
         const href = anchor.dataset.href ?? ''
         if (!href) return
         const heading = anchor.dataset.heading ?? ''
@@ -639,7 +717,15 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       onMouseOut={handleMouseOut}
       onMouseLeave={hideHover}
     >
-      <div className="markdown-preview" dangerouslySetInnerHTML={innerHtml} />
+      <Page html={html} pageRef={pageRef} />
+      {html.includes(LIVE_CLASS) ? (
+        // Without it, the links with the names of the files are still there.
+        <Guard quiet>
+          <Suspense fallback={null}>
+            <LiveEmbeds pageRef={pageRef} html={html} />
+          </Suspense>
+        </Guard>
+      ) : null}
       {hover ? (
         <div
           className="hover-preview"

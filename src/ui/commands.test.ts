@@ -664,8 +664,8 @@ describe('commands on a file that is not a note', () => {
       expect(find(list, id).title).toContain('current file')
       expect(find(list, id).enabled?.()).toBe(true)
     }
-    // Without a view of its own, a base is text already.
-    expect(find(list, 'file:edit-as-text').enabled?.()).toBe(false)
+    // It has a view of its own, and what is under that is text.
+    expect(find(list, 'file:edit-as-text').enabled?.()).toBe(true)
   })
 
   it('save it, alone and with all others', async () => {

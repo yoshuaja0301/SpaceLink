@@ -6,6 +6,7 @@
  * conflict, unless both made the same of it.
  */
 import { diffOf, splitLines, type Hunk } from './diff'
+import { readBase } from '../bases/baseFile'
 import { extensionOf } from '../vault/paths'
 
 export interface Conflict {
@@ -96,13 +97,26 @@ export function mergedText(merge: Merge, theirs: ReadonlySet<number> = new Set()
  * `merge3` for the file at `path`. A canvas is one piece of JSON, and lines
  * from two sides can fit together and still be none: that is one conflict
  * about the whole of it, since no program could open the result. So is one with
- * conflicts of its own: what comes out depends on what is chosen for each.
+ * conflicts of its own: what comes out depends on what is chosen for each. A
+ * base may be chosen place by place, as long as it can be read either way.
  */
 export function mergeFile(path: string, base: string, ours: string, theirs: string): Merge {
   const merge = mergeLines(base, ours, theirs)
-  if (extensionOf(path) !== 'canvas') return merge
-  if (merge.conflicts === 0 && readsAsJson(mergedText(merge))) return merge
+  const extension = extensionOf(path)
+  if (extension === 'canvas' && merge.conflicts === 0 && readsAsJson(mergedText(merge))) return merge
+  if (extension === 'base' && everyChoiceReads(merge)) return merge
+  if (extension !== 'canvas' && extension !== 'base') return merge
   return { pieces: [{ conflict: { ours, theirs, base } }], conflicts: 1 }
+}
+
+/**
+ * Whether the base can be read when all places are taken from one side, and
+ * from the other. A base is YAML, where a line that is fine by itself can be a
+ * second key of the same name, or belong to another view.
+ */
+function everyChoiceReads(merge: Merge): boolean {
+  const all = new Set(Array.from({ length: merge.conflicts }, (_, index) => index))
+  return readBase(mergedText(merge)).ok && (merge.conflicts === 0 || readBase(mergedText(merge, all)).ok)
 }
 
 /**

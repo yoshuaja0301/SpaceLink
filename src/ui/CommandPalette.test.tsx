@@ -46,7 +46,7 @@ function selectedTitle(): string {
 
 /** Enough of an editor for `enabled()`; no editor command is run here. */
 function withStubEditor(): void {
-  registerEditor('palette-test-pane', {} as EditorView)
+  registerEditor('palette-test-pane', { state: { readOnly: false } } as EditorView)
 }
 
 function emptyText(): string {
@@ -438,7 +438,7 @@ describe('files in the quick switcher', () => {
   it('are found by name, after a note that fits as well, and open in a tab', () => {
     seed({ 'Books.md': '# Books' })
     useAppStore.setState({
-      attachments: [file('Lists/Books.base'), file('Books.canvas'), file('img/books.png'), file('site/books.css')],
+      attachments: [file('Lists/Books.base'), file('Books.canvas'), file('img/books.png'), file('books.csv'), file('site/books.css')],
     })
     open('quickswitch')
     render(<CommandPalette />)
@@ -447,7 +447,7 @@ describe('files in the quick switcher', () => {
 
     type('books')
     expect(titles()[0]).toBe('Books')
-    expect(titles()).toEqual(expect.arrayContaining(['Books.base', 'Books.canvas', 'books.png']))
+    expect(titles()).toEqual(expect.arrayContaining(['Books.base', 'Books.canvas', 'books.png', 'books.csv']))
     expect(titles()).not.toContain('books.css')
 
     fireEvent.click(options()[titles().indexOf('Books.base')]!)

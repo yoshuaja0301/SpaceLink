@@ -116,3 +116,26 @@ self.addEventListener('fetch', (event) => {
     })(),
   )
 })
+
+/*
+ * Chrome on Android shows a notification through this worker only, and a tap on
+ * it does nothing but close it unless something is done here. The page itself
+ * still shows the reminder, with its button, so it only has to be brought up.
+ */
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  event.waitUntil(
+    (async () => {
+      const { scope } = self.registration
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+      const pages = windows.filter((page) => page.url.startsWith(scope))
+      const page = pages.find((one) => one.visibilityState === 'visible') ?? pages[0]
+      try {
+        if (page) return await page.focus()
+      } catch {
+        // The browser would not bring that one up: another is better than none.
+      }
+      return self.clients.openWindow(scope)
+    })(),
+  )
+})

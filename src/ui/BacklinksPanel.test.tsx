@@ -362,7 +362,8 @@ describe('BacklinksPanel — linked mentions', () => {
 
     window.removeEventListener('spacelink:reveal-line', listen)
     expect(openPath).toHaveBeenCalledWith('Method.md')
-    expect((listen.mock.calls[0]![0] as CustomEvent).detail).toEqual({ path: 'Method.md', line: 5 })
+    // The fifth line: the views count from 0.
+    expect((listen.mock.calls[0]![0] as CustomEvent).detail).toEqual({ path: 'Method.md', line: 4 })
   })
 })
 

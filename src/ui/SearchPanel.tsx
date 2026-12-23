@@ -15,8 +15,7 @@
  * one per shown line match — which keeps ArrowUp/ArrowDown honest about what is
  * actually on screen (a collapsed note contributes no match rows).
  *
- * Opening a line match fires a `spacelink:reveal-line` CustomEvent that the
- * editor listens for; see {@link useReveal} for why it is fired twice.
+ * A line match opens its note at that line: see `openAtLine`.
  */
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -28,6 +27,7 @@ import type { VaultNames } from '../core/vaultLists'
 import { searchNotes } from '../core/search/engine'
 import { highlight } from '../core/search/fuzzy'
 import { Icon } from './Icon'
+import { openAtLine } from './openAtLine'
 
 /** How long the input has to be quiet before the vault is searched. */
 export const DEBOUNCE_MS = 120
@@ -159,40 +159,6 @@ function plural(count: number, singular: string, pluralForm = `${singular}s`): s
   return `${count} ${count === 1 ? singular : pluralForm}`
 }
 
-/**
- * Ask the editor to scroll a note to a line. `line` is 0-based, as the window
- * event contract requires — search matches count from 1, so callers subtract.
- *
- * The event goes out twice on purpose. The immediate one reaches an editor that
- * is already showing the note; the deferred one reaches the editor React mounts
- * for a note that was not open yet. Listeners check `detail.path`, so an editor
- * still showing the previous note ignores the early event, and scrolling to the
- * same line twice is a no-op.
- */
-function useReveal(): (path: NotePath, line: number) => void {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(
-    () => () => {
-      if (timer.current !== null) clearTimeout(timer.current)
-    },
-    [],
-  )
-
-  return useCallback((path: NotePath, line: number): void => {
-    if (typeof window === 'undefined' || typeof window.CustomEvent !== 'function') return
-    const fire = (): void => {
-      window.dispatchEvent(new CustomEvent('spacelink:reveal-line', { detail: { path, line } }))
-    }
-    fire()
-    if (timer.current !== null) clearTimeout(timer.current)
-    timer.current = setTimeout(() => {
-      timer.current = null
-      fire()
-    }, 0)
-  }, [])
-}
-
 /* ------------------------------------------------------------------ *
  * Component
  * ------------------------------------------------------------------ */
@@ -231,7 +197,6 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
   const rowRefs = useRef(new Map<string, HTMLElement>())
   /** Set when a chip click should put the caret back at the end of the input. */
   const caretToEnd = useRef(false)
-  const reveal = useReveal()
 
   /** The sidebar keeps this panel mounted only while it is the chosen one. */
   const visible = variant === 'tab' || sidebarPanel === 'search'
@@ -336,11 +301,10 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
   const openRow = useCallback(
     (row: ResultRow, newTab: boolean): void => {
       remember(applied.query)
-      openPath(row.hit.path, { newTab })
-      // `SearchLineMatch.line` counts from 1; the event contract is 0-based.
-      if (row.match) reveal(row.hit.path, row.match.line - 1)
+      if (row.match) openAtLine(row.hit.path, row.match.line, { newTab })
+      else openPath(row.hit.path, { newTab })
     },
-    [applied, openPath, remember, reveal],
+    [applied, openPath, remember],
   )
 
   const toggleCollapsed = useCallback((path: NotePath): void => {
