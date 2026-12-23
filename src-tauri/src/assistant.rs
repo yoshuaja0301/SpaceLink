@@ -75,7 +75,8 @@ impl Assistant {
     /// With the token that is saved when none was typed: the window is never
     /// given it. A token is for one PC, so another address needs its own.
     pub fn keeping_token(mut self, saved: &Assistant) -> Assistant {
-        if self.token.is_empty() && self.address == saved.address {
+        // One typed before any address is for the address that follows.
+        if self.token.is_empty() && (self.address == saved.address || saved.address.is_empty()) {
             self.token = saved.token.clone();
         }
         self
@@ -344,6 +345,8 @@ mod tests {
         let saved = at("http://a:4899", "token of a");
         assert_eq!(at("http://a:4899", "").keeping_token(&saved).token, "token of a");
         assert_eq!(at("http://b:4899", "").keeping_token(&saved).token, "");
+        assert_eq!(at("", "").keeping_token(&saved).token, "");
+        assert_eq!(at("http://b:4899", "").keeping_token(&at("", "typed first")).token, "typed first");
         assert_eq!(at("http://b:4899", "token of b").keeping_token(&saved).token, "token of b");
     }
 

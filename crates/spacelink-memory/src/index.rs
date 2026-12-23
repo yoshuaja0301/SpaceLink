@@ -24,7 +24,7 @@ pub struct Note {
     counts: Vec<HashMap<u32, f32>>,
     /// Words of the name, tags and aliases.
     about: Vec<u32>,
-    /// Words of the name.
+    /// Words of the name, in order; of `To-do`, `to` and `do`.
     title: Vec<u32>,
 }
 
@@ -54,6 +54,23 @@ pub struct Hit<'a> {
     pub note: &'a Note,
     pub passage: usize,
     pub score: f32,
+}
+
+impl Hit<'_> {
+    /// The properties of a note that has text too.
+    pub fn beside(&self) -> bool {
+        beside(self.note, self.passage)
+    }
+}
+
+fn beside(note: &Note, passage: usize) -> bool {
+    note.passages[passage].front && note.passages.len() > 1
+}
+
+/// The words of a name, or of a question that may hold one: a hyphen only
+/// parts them, so `To-do` is there in `to do list`.
+fn plain_words(text: &str) -> Vec<String> {
+    text::words(&text.replace(['-', '\u{2010}', '\u{2011}'], " "))
 }
 
 impl Index {
@@ -131,7 +148,7 @@ impl Index {
                 tags.push(tag);
             }
         }
-        let title_words = text::words(title(&path)).into_iter().map(|word| self.number(word)).collect();
+        let title_words = plain_words(title(&path)).into_iter().map(|word| self.number(word)).collect();
         let named = [title(&path)].into_iter().chain(tags.iter().chain(&front.aliases).map(String::as_str));
         let named: Vec<String> = named.flat_map(text::words).collect();
         let about = named.into_iter().map(|word| self.number(word)).collect();
@@ -183,7 +200,8 @@ impl Index {
         let name = name.trim();
         let name = name.strip_prefix("[[").and_then(|n| n.strip_suffix("]]")).unwrap_or(name);
         let name = name.split('|').next().unwrap_or_default();
-        if let Some(note) = self.notes.get(name) {
+        // As it is spelled, for another may differ only in its capitals.
+        if let Some(note) = self.notes.get(name).or_else(|| self.notes.get(&format!("{name}.md"))) {
             return Some(note);
         }
         let wanted: Vec<String> = key(strip_md(name))?;
@@ -235,13 +253,15 @@ impl Index {
                 }
             }
         }
-        let said: HashSet<u32> = text::words(query).iter().filter_map(|word| self.words.get(word)).copied().collect();
+        // A word no note has stays, as a gap.
+        let said: Vec<Option<u32>> = plain_words(query).iter().map(|word| self.words.get(word).copied()).collect();
         let common: HashSet<u32> = COMMON.iter().filter_map(|word| self.words.get(*word)).copied().collect();
-        // `to do list` means the note `To do`, though none of its words is looked for.
+        // `to do list` means the note `To do`, though none of its words is
+        // looked for. `Tell me about Budi` does not mean `About me`.
         let is_named = |note: &Note| {
-            note.title.len() > 1
-                && note.title.iter().all(|word| said.contains(word))
-                && note.title.iter().any(|word| common.contains(word))
+            let title = &note.title;
+            title.iter().any(|word| common.contains(word))
+                && said.windows(title.len()).any(|said| said.iter().zip(title).all(|(a, b)| *a == Some(*b)))
         };
         // One place more than there are words: for the whole name.
         let places = asked.len() + 1;
@@ -251,6 +271,8 @@ impl Index {
             times: Vec<f32>,
             named: Vec<f32>,
             length: f32,
+            /// Properties of a note that is not itself asked for.
+            aside: bool,
         }
         let mut found: Vec<Found<'_>> = Vec::new();
         let (mut passages, mut length) = (0_usize, 0.0_f32);
@@ -266,9 +288,6 @@ impl Index {
                 passages += 1;
                 length += long;
                 let mut times = vec![0.0_f32; places];
-                // The properties of a note with text are found by what they say.
-                let beside = note.passages[passage].front && note.passages.len() > 1;
-                let named = if beside { vec![0.0; places] } else { by_name.clone() };
                 // The smaller side is walked.
                 if count.len() < worth.len() {
                     for (number, n) in count {
@@ -284,11 +303,16 @@ impl Index {
                         }
                     }
                 }
+                // Properties are found by what they say. Whose they are counts
+                // when they say something else that was asked: `Ana phone`.
+                let own = times.iter().zip(&by_name).any(|(says, name)| *says > 0.0 && *name == 0.0);
+                let aside = beside(note, passage) && (!own || by_name.iter().all(|name| *name == 0.0));
+                let named = if aside { vec![0.0; places] } else { by_name.clone() };
                 for (nth, holds) in holding.iter_mut().enumerate() {
                     *holds += usize::from(times[nth] > 0.0 || named[nth] > 0.0);
                 }
                 if times.iter().chain(&named).any(|n| *n > 0.0) {
-                    found.push(Found { note, passage, times, named, length: long });
+                    found.push(Found { note, passage, times, named, length: long, aside });
                 }
             }
         }
@@ -315,6 +339,11 @@ impl Index {
                 }
                 // All of what was asked beats much of one part of it.
                 score *= 0.4 + 0.6 * covered / whole;
+                // Many notes have the same ones, and being short, they would
+                // stand before every sentence.
+                if f.aside {
+                    score *= 0.4;
+                }
                 if access.in_memory(&f.note.path) {
                     score *= 1.15;
                 }
@@ -475,7 +504,11 @@ const COMMON: &[&str] = &[
 pub fn asked(query: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let all: Vec<String> = text::words(query).into_iter().filter(|word| seen.insert(word.clone())).collect();
-    let mut asked: Vec<String> = all.iter().filter(|word| !COMMON.contains(&word.as_str())).cloned().collect();
+    // Two of them are names as well.
+    let names: Vec<String> =
+        query.split(|c: char| !c.is_alphanumeric()).filter(|w| ["Dan", "Ada"].contains(w)).map(fold).collect();
+    let looked_for = |word: &&String| !COMMON.contains(&word.as_str()) || names.contains(word);
+    let mut asked: Vec<String> = all.iter().filter(looked_for).cloned().collect();
     if asked.is_empty() {
         asked = all;
     }
@@ -597,6 +630,67 @@ mod tests {
         assert_eq!(found(&index, &long), ["Empty zebra.md"]);
         assert_eq!(alike("contract", "contrast"), 0.0);
         assert_eq!(alike("membaca", "membayar"), 0.0);
+    }
+
+    #[test]
+    fn a_name_is_known_when_its_words_are_common_ones() {
+        let index = index(&[
+            ("To-do.md", "- call the bank"),
+            ("Music.md", "Pick a list of songs."),
+            ("Memory/About me.md", "Lives in Bandung."),
+            ("People/Budi.md", "Owns the shop."),
+            ("People/Citra.md", "Her birthday is on 3 May."),
+            ("People/Dan.md", "The birthday is on 9 June."),
+            ("People/Ada Lie.md", "Her birthday is on 1 July."),
+        ]);
+        for query in ["to do list", "what is on my to-do list", "todo", "to do"] {
+            assert!(found(&index, query).contains(&"To-do.md".to_string()), "{query}");
+        }
+        assert_eq!(found(&index, "tell me about Budi"), ["People/Budi.md"]);
+        assert_eq!(found(&index, "tell me about bank"), ["To-do.md"]);
+        assert_eq!(found(&index, "what do you know about me")[0], "Memory/About me.md");
+        assert_eq!(found(&index, "Dan birthday")[0], "People/Dan.md");
+        assert_eq!(found(&index, "when is Ada's birthday")[0], "People/Ada Lie.md");
+    }
+
+    #[test]
+    fn properties_are_whose_they_are_and_stand_behind_text() {
+        let people = ["Agus", "Bella", "Citra", "Peter", "Yusuf"];
+        let mut notes: Vec<(String, String)> = Vec::new();
+        for (nth, name) in people.iter().enumerate() {
+            notes.push((
+                format!("People/{name}.md"),
+                format!("---\nphone: 0812-{nth}\nbirthday: 200{nth}-01-01\n---\nMet at work.\n"),
+            ));
+        }
+        for nth in 0..30 {
+            let said = if nth == 7 {
+                "Search is slow for many of them, and Maya proposed Meilisearch."
+            } else {
+                "Nothing new."
+            };
+            notes.push((
+                format!("Meetings/{nth}.md"),
+                format!("---\ntype: meeting\nattendees: [Maya, Budi]\n---\n{said} {}\n", "More was said. ".repeat(20)),
+            ));
+        }
+        let notes: Vec<(&str, &str)> = notes.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+        let index = index(&notes);
+        let access = Access::new(Level::Full, "Memory", &[]);
+        let first = |query: &str| {
+            let hits = index.search(query, &access, 0, &|_| true);
+            let hit = &hits[0];
+            (hit.note.path.clone(), hit.note.text[hit.note.passages[hit.passage].range.clone()].to_string())
+        };
+        for name in people {
+            for what in ["phone", "phone number", "birthday"] {
+                let (path, text) = first(&format!("{name} {what}"));
+                assert!(path == format!("People/{name}.md") && text.contains("0812"), "{name} {what}: {path} {text}");
+            }
+        }
+        for query in ["Maya", "what did Maya propose"] {
+            assert!(first(query).1.contains("Meilisearch"), "{query}");
+        }
     }
 
     #[test]

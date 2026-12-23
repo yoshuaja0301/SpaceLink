@@ -52,6 +52,9 @@ const OVERVIEW: usize = 1500;
 const READ: usize = 6000;
 const LARGEST: usize = 20_000;
 const SMALLEST: usize = 200;
+/// The most notes recall shows only the properties of: fifty meetings with the
+/// same people would leave no room for what was said.
+const PROPERTIES: usize = 8;
 
 /// How long a change waits for the others.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -281,7 +284,7 @@ impl View<'_> {
         let asked = asked(query);
         let mut out = String::new();
         let mut shown: Vec<(&Note, usize)> = Vec::new();
-        let mut left_out = 0;
+        let (mut left_out, mut properties) = (0, 0);
         for hit in &hits {
             // Far weaker than the best is noise.
             if hit.score < best * 0.2 {
@@ -289,7 +292,7 @@ impl View<'_> {
             }
             let of_note = shown.iter().filter(|(note, _)| note.path == hit.note.path).count();
             let left = budget.saturating_sub(text::tokens(&out) + 120);
-            if of_note >= 3 || left < 60 {
+            if of_note >= 3 || left < 60 || (hit.beside() && properties >= PROPERTIES) {
                 left_out += 1;
                 continue;
             }
@@ -301,6 +304,7 @@ impl View<'_> {
                 continue;
             }
             shown.push((hit.note, hit.passage));
+            properties += usize::from(hit.beside());
             let mut head = format!("## {}", hit.note.path);
             for heading in &passage.headings {
                 let _ = write!(head, " > {heading}");
@@ -572,8 +576,31 @@ impl View<'_> {
             return Ok(path);
         }
         let wanted = key(&path);
-        let there = self.index.notes().find(|note| key(&note.path) == wanted);
-        Ok(there.map_or(path, |note| note.path.clone()))
+        if let Some(note) = self.index.notes().find(|note| key(&note.path) == wanted) {
+            return Ok(note.path.clone());
+        }
+        // A new note goes to the folder that is there: `memory/` beside
+        // `Memory/` would be two on this PC and one on the next.
+        let parts: Vec<&str> = path.split('/').collect();
+        for depth in (1..parts.len()).rev() {
+            let folder = parts[..depth].join("/");
+            let wanted = key(&folder);
+            let mut there = None;
+            for note in self.index.notes() {
+                let Some((end, _)) = note.path.match_indices('/').nth(depth - 1) else { continue };
+                let other = &note.path[..end];
+                if other == folder {
+                    return Ok(path);
+                }
+                if there.is_none() && key(other) == wanted {
+                    there = Some(other);
+                }
+            }
+            if let Some(there) = there {
+                return Ok(format!("{there}/{}", parts[depth..].join("/")));
+            }
+        }
+        Ok(path)
     }
 
     /// Reads a note, has `edit` make its new text (`None` leaves it), and saves
@@ -732,7 +759,7 @@ fn around<'a>(text: &'a str, budget: usize, asked: &[String]) -> &'a str {
     let mut pieces = vec![0];
     for (at, c) in text.char_indices() {
         let next = at + c.len_utf8();
-        if c == '\n' || (c == ' ' && text[..at].ends_with(['.', '!', '?'])) {
+        if matches!(c, '\n' | '。' | '！' | '？') || (c == ' ' && text[..at].ends_with(['.', '!', '?'])) {
             pieces.push(next);
         }
     }
@@ -745,12 +772,39 @@ fn around<'a>(text: &'a str, budget: usize, asked: &[String]) -> &'a str {
         }
     }
     let (_, nth) = best;
+    let piece = text[pieces[nth]..pieces[nth + 1]].trim_end();
+    if text::tokens(piece) > budget {
+        return window(piece, budget, asked);
+    }
     if text::tokens(&text[..pieces[nth + 1]]) <= budget {
         return text::within(text, budget).trim_end();
     }
     // Back as far as the rest still fits.
     let start = (0..=nth).rev().take_while(|n| *n == nth || text::tokens(&text[pieces[*n]..]) <= budget).last();
     text::within(&text[pieces[start.unwrap_or(nth)]..], budget).trim_end()
+}
+
+/// The part of one long sentence, or of a list without any, that fits and holds
+/// the most of what was asked.
+fn window<'a>(piece: &'a str, budget: usize, asked: &[String]) -> &'a str {
+    let head = text::within(piece, budget);
+    let step = (head.len() / 4).max(1);
+    let mut best = (answers(asked, head), head);
+    for at in (step..piece.len()).step_by(step) {
+        let at = text::floor(piece, at);
+        // From the start of a word, when one is near.
+        let near = text::floor(piece, at.saturating_sub(step / 2));
+        let start = piece[near..at].rfind(' ').map_or(at, |space| near + space + 1);
+        let part = text::within(&piece[start..], budget);
+        let answer = answers(asked, part);
+        if answer > best.0 {
+            best = (answer, part);
+        }
+        if start + part.len() == piece.len() {
+            break;
+        }
+    }
+    best.1.trim_end()
 }
 
 /// Puts `new` in the place of `old`, which has to be there once, unless every
@@ -862,5 +916,15 @@ mod tests {
         assert!(text.ends_with(around(text.trim_end(), 250, &asked)) || around(&text, 250, &asked).contains("fact 39"));
         assert!(around(&text, 60, &["fact".into()]).starts_with("- fact 0"));
         assert_eq!(around("short", 60, &asked), "short");
+        // Sentences without spaces between them, and a line without sentences.
+        let chinese = format!("{}孩子对花生过敏。{}", "今天天气很好。".repeat(60), "没有别的事。".repeat(20));
+        let one = format!("{}花生过敏{}", "天气很好，".repeat(120), "没有别的事，".repeat(20));
+        let list = format!("{}peanuts, {}", "milk, rice, eggs, ".repeat(60), "salt, ".repeat(30));
+        for (text, want) in [(&chinese, "花生过敏"), (&one, "花生过敏"), (&list, "peanuts")] {
+            for budget in [60, 100, 300] {
+                let part = around(text, budget, &super::asked(want));
+                assert!(part.contains(want) && text::tokens(part) <= budget, "{budget}: {part}");
+            }
+        }
     }
 }

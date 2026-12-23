@@ -124,7 +124,11 @@
             <label for="assistant-folder">Memory folder</label>
             <input type="text" id="assistant-folder" spellcheck="false" autocomplete="off" />
             <label for="assistant-hidden">Folders AI apps never see, one on each line</label>
-            <textarea id="assistant-hidden" rows="2" spellcheck="false" placeholder="Private" aria-describedby="assistant-unmatched"></textarea>
+            <textarea id="assistant-hidden" rows="2" spellcheck="false" placeholder="Private" aria-describedby="assistant-unchecked assistant-unmatched"></textarea>
+            <p id="assistant-unchecked" class="muted" hidden>
+              The notes are on another PC, so a misspelled name is not noticed here. Write each folder exactly as
+              the notes show it.
+            </p>
             <p id="assistant-unmatched" class="banner warning" role="status" hidden></p>
           </div>
           <h3>Connect an AI app</h3>

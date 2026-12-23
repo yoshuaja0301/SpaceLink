@@ -364,7 +364,7 @@ fn of_two_names_that_differ_in_case_the_one_asked_is_changed() {
         bench.put(name, format!("- of {name}\n"));
     }
     let memory = bench.memory();
-    memory.edit_note("todo.md", "of", "changed in", false).unwrap();
+    memory.edit_note("todo", "of", "changed in", false).unwrap();
     memory.remember("Trip", Some("K\u{131}r")).unwrap();
     assert_eq!(
         (bench.get("Todo.md"), bench.get("todo.md")),
@@ -375,6 +375,41 @@ fn of_two_names_that_differ_in_case_the_one_asked_is_changed() {
     let read = memory.read_note("todo.md", 0, None).unwrap();
     memory.write_note("todo.md", "x", Some(&version(&read))).unwrap();
     assert_eq!(bench.get("todo.md"), "x");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_note_goes_to_the_folder_that_is_there() {
+    let bench = Bench::new(Level::Full);
+    bench.put("memory/Food.md", "- likes rice\n");
+    bench.put("Work/sub/Plan.md", "x\n");
+    let memory = bench.memory();
+    memory.remember("likes tea", Some("Drinks")).unwrap();
+    memory.write_note("MEMORY/Trip.md", "To Bali.\n", None).unwrap();
+    memory.write_note("work/SUB/New.md", "x\n", None).unwrap();
+    memory.write_note("work/other/New.md", "x\n", None).unwrap();
+    memory.save_conversation("Talk", "We talked.").unwrap();
+    for path in bench.files() {
+        assert!(path.starts_with("memory/") || path.starts_with("Work/"), "{path}");
+    }
+    assert!(bench.files().contains(&"Work/sub/New.md".to_string()));
+    // One of two folders that are there is the one that is named.
+    bench.put("work/Own.md", "x\n");
+    memory.write_note("work/Second.md", "x\n", None).unwrap();
+    assert_eq!(bench.get("work/Second.md"), "x\n");
+}
+
+#[test]
+fn what_was_said_is_shown_before_who_was_there() {
+    let bench = Bench::new(Level::Read);
+    for nth in 0..60 {
+        let said = if nth == 41 { "Maya proposed Meilisearch." } else { "Nothing new." };
+        let text = format!("---\ntype: meeting\nattendees: [Maya, Budi]\n---\n{said} {}\n", "And so on. ".repeat(30));
+        bench.put(&format!("Meetings/{nth}.md"), text);
+    }
+    let answer = bench.memory().recall("Maya", None, None).unwrap();
+    assert!(answer.contains("Meilisearch") && answer.contains("more left out"), "{answer}");
+    assert!(answer.matches("attendees:").count() <= 8, "{answer}");
 }
 
 #[test]

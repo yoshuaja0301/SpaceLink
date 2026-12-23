@@ -14,16 +14,25 @@ let app, refuse, waits
 
 /** The app's side: `set_assistant` as src-tauri/src/app.rs does it. */
 async function invoke(command, args) {
+  // A browser takes the focus from a field that is switched off; jsdom does not.
+  const field = document.activeElement
+  if (field.disabled) {
+    field.disabled = false
+    field.blur()
+    field.disabled = true
+  }
   if (command === 'set_assistant') {
     await waits
     const { token, hidden, ...rest } = args.assistant
+    if (rest.address === 'Office PC') throw '"Office PC" is not an address.'
     if (refuse) throw refuse
-    const kept = token || (rest.address === app.assistant.address ? app.token : '')
+    const kept = token || (rest.address === app.assistant.address || !app.assistant.address ? app.token : '')
     app.token = kept
     app.saves.push(hidden)
     app.assistant = { ...app.assistant, ...rest, hidden: hidden.map((h) => h.trim()).filter(Boolean), hasToken: Boolean(kept) }
     app.assistant.unmatched = app.assistant.hidden.filter((path) => path !== 'Private' && path !== 'Work')
   }
+  if (command === 'set_role') app.role = args.role
   const { saves, token, ...state } = app
   return structuredClone(state)
 }
@@ -40,10 +49,20 @@ function type(id, text) {
   }
 }
 
-/** Goes to another field, which tells the one left of its change. */
+/** Goes to another field, which tells the one left of its change first. */
 async function leave(id, to) {
-  $(to).focus()
   $(id).dispatchEvent(new Event('change', { bubbles: true }))
+  $(to).focus()
+  await settle()
+}
+
+/** To another window and back: some web views tell the field of its change,
+ *  which keeps the focus, and some do not. */
+async function away(id, tells) {
+  if (tells) $(id).dispatchEvent(new Event('change', { bubbles: true }))
+  window.dispatchEvent(new Event('blur'))
+  await settle()
+  window.dispatchEvent(new Event('focus'))
   await settle()
 }
 
@@ -112,6 +131,83 @@ it('saves what is being typed when the reader goes to another window', async () 
   window.dispatchEvent(new Event('blur'))
   await settle()
   expect(app.saves.length).toBe(before)
+})
+
+it.each([true, false])('keeps half a line when the reader looks something up elsewhere (told: %s)', async (tells) => {
+  await open({}, 'client')
+  type('assistant-hidden', 'Private\n')
+  await away('assistant-hidden', tells)
+  type('assistant-hidden', 'Work')
+  await leave('assistant-hidden', 'assistant-address')
+  expect(app.assistant.hidden).toEqual(['Private', 'Work'])
+  type('assistant-address', 'http://192.168')
+  await away('assistant-address', tells)
+  type('assistant-address', '.1.20')
+  await leave('assistant-address', 'assistant-token')
+  type('assistant-token', 'first')
+  await away('assistant-token', tells)
+  type('assistant-token', 'second')
+  await leave('assistant-token', 'assistant-folder')
+  expect(app).toMatchObject({ token: 'firstsecond', assistant: { address: 'http://192.168.1.20' } })
+  expect($('assistant-token').value).toBe('')
+})
+
+it('saves a token and a memory folder without waiting for the field to be left', async () => {
+  await open({ address: 'http://pc:4899', hasToken: true }, 'client')
+  type('assistant-token', 'new token')
+  await settle()
+  expect(app.token).toBe('new token')
+  type('assistant-folder', ' of AI')
+  await settle()
+  expect(app).toMatchObject({ token: 'new token', assistant: { folder: 'Memory of AI' } })
+  // An address half typed is no other PC yet.
+  type('assistant-address', '9')
+  await settle()
+  expect(app).toMatchObject({ token: 'new token', assistant: { address: 'http://pc:4899' } })
+})
+
+it('loses no click that comes while the field that was left is saved', async () => {
+  await open()
+  let done
+  waits = new Promise((resolve) => (done = resolve))
+  type('assistant-hidden', 'Work')
+  $('assistant-hidden').dispatchEvent(new Event('change', { bubbles: true }))
+  $('assistant-access').focus()
+  await vi.advanceTimersByTimeAsync(10)
+  $('assistant-access').value = 'memory'
+  $('assistant-access').dispatchEvent(new Event('change', { bubbles: true }))
+  const client = document.querySelector('input[name="role"][value="client"]')
+  expect(client.disabled).toBe(false)
+  client.click()
+  await vi.advanceTimersByTimeAsync(10)
+  done()
+  await settle()
+  expect(app).toMatchObject({ role: 'client', assistant: { access: 'memory', hidden: ['Work'] } })
+  expect($('assistant-access').value).toBe('memory')
+  expect(client.checked && !client.disabled).toBe(true)
+})
+
+it('is not held up by a field that is not shown, nor in turning it off', async () => {
+  await open({}, 'client')
+  type('assistant-address', 'Office PC')
+  await leave('assistant-address', 'assistant-hidden')
+  expect($('assistant-error').textContent).toContain('is not an address')
+  const host = document.querySelector('input[name="role"][value="host"]')
+  host.checked = true
+  host.dispatchEvent(new Event('change', { bubbles: true }))
+  await settle()
+  expect($('assistant-error').hidden).toBe(true)
+  type('assistant-hidden', 'Work')
+  await leave('assistant-hidden', 'assistant-folder')
+  expect(app.assistant.hidden).toEqual(['Work'])
+
+  await open({}, 'client')
+  type('assistant-address', 'Office PC')
+  await leave('assistant-address', 'assistant-hidden')
+  $('assistant-enabled').click()
+  await settle()
+  expect(app.assistant).toMatchObject({ enabled: false, address: '' })
+  expect($('assistant-address').value).toBe('')
 })
 
 it('takes an address and then a token, and asks for what is missing', async () => {

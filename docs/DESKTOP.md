@@ -411,8 +411,9 @@ outside it, and hands over only the passages that fit the question.
    - *Read and change all notes*.
 3. List any folders they must never see, one on each line, as your notes name
    them (`Private`, `Work/Salaries`). A hidden folder does not show up in
-   searches, lists or links. The settings window tells you when a line hides
-   nothing, for example because it is misspelled.
+   searches, lists or links. On the PC that keeps the notes, the settings
+   window tells you when a line hides nothing, for example because it is
+   misspelled. A PC that uses another PC's notes cannot check this.
 4. Connect the app. The settings window has the text to copy:
    - **Claude Code:** run the `claude mcp add …` line once in a terminal.
    - **Claude Desktop:** Settings → Developer → *Edit Config*, add the JSON, quit
@@ -669,8 +670,9 @@ mendukung MCP) bisa memakai catatan Anda sebagai ingatannya.
 2. Pilih seberapa jauh aksesnya. Awalnya AI boleh membaca semua catatan, tetapi
    hanya menulis di folder `Memory`.
 3. Tulis folder yang tidak boleh dilihat AI, satu per baris, sesuai namanya di
-   catatan (`Private`, `Work/Salaries`). Jika ada nama yang salah, pengaturan
-   memberi tahu.
+   catatan (`Private`, `Work/Salaries`). Di PC yang menyimpan catatan, pengaturan
+   memberi tahu jika ada nama yang salah. PC yang memakai catatan dari PC lain
+   tidak bisa memeriksanya, jadi tulis dengan teliti.
 4. Sambungkan aplikasinya dengan teks yang tersedia di situ:
    - **Claude Code:** jalankan perintah `claude mcp add …` sekali di terminal.
    - **Claude Desktop:** Settings → Developer → *Edit Config*, tempel JSON-nya,

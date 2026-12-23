@@ -69,6 +69,21 @@ it('replaces a note only over the version it was read in', async () => {
   expect((await call('write_note', { path: 'New.md', content: 'new\n' })).failed).toBe(false)
 })
 
+it('writes a note again that is gone, once that is known', async () => {
+  await writeFile(join(vault, 'Plan.md'), 'first\n')
+  await call('read_note', { path: 'Plan.md' })
+  await rm(join(vault, 'Plan.md'))
+  expect((await call('write_note', { path: 'Plan.md', content: 'again\n' })).text).toContain('Read it again')
+  expect((await call('read_note', { path: 'Plan.md' })).failed).toBe(true)
+  expect((await call('write_note', { path: 'Plan.md', content: 'again\n' })).failed).toBe(false)
+  expect(await note('Plan.md')).toBe('again\n')
+})
+
+it('says what to do when no server is found', async () => {
+  await rm(join(home, '.spacelink'), { recursive: true })
+  expect(await call('vault_info', {})).toMatchObject({ failed: true, text: expect.stringContaining('--print-ready') })
+})
+
 it('imports beside the notes that are there, never over them', async () => {
   const source = join(home, 'outside')
   await mkdir(source)

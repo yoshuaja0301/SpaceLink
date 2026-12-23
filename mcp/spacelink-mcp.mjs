@@ -12,9 +12,9 @@
  * 2.0) and has no dependencies, so it runs with a bare `node` and nothing to
  * install. The desktop app has a fuller one built in, `spacelink-desktop mcp`
  * (docs/DESKTOP.md, "AI memory"); this one is for a server run by hand. It
- * finds the running server through the discovery file the server writes on
- * start — `~/.spacelink/runtime.json` — so nobody has to hand it a port or a
- * token.
+ * finds the running server through the discovery file the server writes when it
+ * is started with `--print-ready` — `~/.spacelink/runtime.json` — so nobody has
+ * to hand it a port or a token.
  */
 import { readFile as fsReadFile, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -48,9 +48,7 @@ const log = (message) => process.stderr.write(`spacelink-mcp: ${message}\n`)
 
 /**
  * Read the running server's address and token from the discovery file the
- * server writes on start. Throws a sentence a person can act on when it is not
- * there, because "SpaceLink is not open" is the usual reason and the fix is to
- * open it.
+ * server writes. Throws a sentence a person can act on when it is not there.
  * @returns {Promise<{ url: string, token: string, vault: string }>}
  */
 async function discoverServer() {
@@ -65,7 +63,9 @@ async function discoverServer() {
       // Not this one; try the next.
     }
   }
-  throw new Error('SpaceLink does not appear to be running. Open the SpaceLink app, then try again.')
+  throw new Error(
+    'No SpaceLink server was found. Start one with --print-ready. The SpaceLink desktop app has a connection of its own instead: Settings, AI memory.',
+  )
 }
 
 /**
@@ -83,6 +83,9 @@ async function api(path, options = {}) {
 /** An answer of 409: the note is not the version the write was meant for. */
 class ConflictError extends Error {}
 
+/** An answer of 404. */
+class GoneError extends Error {}
+
 /** @param {string} path @param {{ method?: string, body?: Buffer | string, headers?: Record<string,string> }} options */
 async function request(path, options) {
   const { url, token } = await discoverServer()
@@ -94,7 +97,8 @@ async function request(path, options) {
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
     const message = `SpaceLink API ${response.status} on ${options.method ?? 'GET'} ${path}${detail ? `: ${detail}` : ''}`
-    throw response.status === 409 ? new ConflictError(message) : new Error(message)
+    const Kind = { 404: GoneError, 409: ConflictError }[response.status] ?? Error
+    throw new Kind(message)
   }
   return response
 }
@@ -129,7 +133,11 @@ function strictText(bytes) {
 
 /** @param {string} path @param {boolean} [shown] whether the assistant gets the whole text */
 async function readNote(path, shown = false) {
-  const response = await request(`/api/file?path=${encodeURIComponent(path)}`, {})
+  const response = await request(`/api/file?path=${encodeURIComponent(path)}`, {}).catch((error) => {
+    // Gone since it was read: it may be written anew.
+    if (error instanceof GoneError) seen.delete(path)
+    throw error
+  })
   const bytes = Buffer.from(await response.arrayBuffer())
   if (!shown) return bytes.toString('utf8')
   const text = strictText(bytes)
