@@ -13,7 +13,7 @@ import type { JSX, MouseEvent as ReactMouseEvent } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { NotePath } from '../types'
-import { headingElementId, slugOfHeadingId, slugifyHeading } from '../core/markdown/parse'
+import { blockElementId, headingElementId, slugOfHeadingId, slugifyHeading } from '../core/markdown/parse'
 import { renderMarkdown } from '../core/markdown/render'
 import { useAppStore } from '../state/store'
 import { useRenderContext } from './useRenderContext'
@@ -418,6 +418,24 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
   )
 
   /**
+   * Bring the block a `[[Note#^id]]` names into view, once its note is on
+   * screen. Two frames on: until the first one the note that was left may still
+   * be there, with a block of the same name, and in it the new one goes back to
+   * where it was last read. A note shown inside this one has names of its own.
+   */
+  const scrollToBlock = useCallback((id: string) => {
+    const selector = `[id="${blockElementId(id).replace(/["\\]/g, '\\$&')}"]`
+    const blockIn = (root: Element | null): Element | undefined =>
+      [...(root?.querySelectorAll(selector) ?? [])].find((element) => !element.closest('.embed'))
+    nextFrame(() => {
+      nextFrame(() => {
+        const block = blockIn(hostRef.current) ?? blockIn(document.querySelector('.pane.is-active .markdown-preview'))
+        block?.scrollIntoView?.({ block: 'start' })
+      })
+    })
+  }, [])
+
+  /**
    * Reveal a source line. The reading view has no per-line anchors, so the
    * nearest thing to that line is the heading that owns it; a line above the
    * first heading reveals the top of the note.
@@ -531,11 +549,15 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
         const href = anchor.dataset.href ?? ''
         if (!href) return
         const heading = anchor.dataset.heading ?? ''
+        const block = anchor.dataset.block ?? ''
         // Navigate from the note the link was written in — the same origin the
         // renderer resolved it against — so a homonym cannot open one note in
         // the embed and a different one on click.
-        const opened = store.openLink(href, ownerOf(anchor), { newTab })
-        if (heading) {
+        // The heading goes along: of a file it is the page, or the view of a base.
+        const opened = store.openLink(href, ownerOf(anchor), { newTab, ...(heading ? { subpath: heading } : {}) })
+        if (block) {
+          void Promise.resolve(opened).then(() => scrollToBlock(block))
+        } else if (heading) {
           void Promise.resolve(opened).then(() => scrollToHeading(slugifyHeading(heading)))
         } else {
           void opened
@@ -579,7 +601,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
         }
       }
     },
-    [hideHover, ownerOf, paneId, scrollToHeading, scrollToSelector, toggleTask],
+    [hideHover, ownerOf, paneId, scrollToBlock, scrollToHeading, scrollToSelector, toggleTask],
   )
 
   /* ---- output ------------------------------------------------------- */

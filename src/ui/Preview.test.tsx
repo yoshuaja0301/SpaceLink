@@ -180,7 +180,36 @@ describe('Preview — navigation', () => {
 
     expect(link.dataset.heading).toBe('Second Part')
     fireEvent.click(link)
-    expect(openLink).toHaveBeenCalledWith('Target', 'A.md', { newTab: false })
+    expect(openLink).toHaveBeenCalledWith('Target', 'A.md', { newTab: false, subpath: 'Second Part' })
+  })
+
+  it('goes to the block a link names, and not to one of the same name in a note shown inside', async () => {
+    // jsdom does not scroll: note which element was asked to.
+    const seen: Array<string | null> = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this.textContent)
+    }
+    try {
+      const openLink = vi.fn(async () => {})
+      seed(
+        {
+          'A.md': 'Go to [[#^here]].\n\n![[Other]]\n\nThe block meant. ^here\n',
+          'Other.md': 'A block of another note. ^here\n',
+        },
+        { openLink },
+      )
+      const { container } = render(<Preview path="A.md" paneId={PANE_ID} />)
+      expect(container.querySelectorAll('[id="block-here"]')).toHaveLength(2)
+
+      const link = container.querySelector<HTMLElement>('a.internal-link[data-block]')!
+      expect(link.dataset.block).toBe('here')
+      fireEvent.click(link)
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toContain('The block meant.')
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 
   it('treats an unresolved link as a placeholder, not as a real note', () => {

@@ -92,13 +92,20 @@ describe('what belongs to a folder', () => {
 })
 
 describe('a cell as text', () => {
-  it('reads a list as a line, and an object as nothing', () => {
+  it('reads a list as a line', () => {
     expect(cellText(['a', 'b'])).toBe('a, b')
     expect(cellText(3)).toBe('3')
     expect(cellText(true)).toBe('true')
     expect(cellText(null)).toBe('')
     expect(cellText(undefined)).toBe('')
-    expect(cellText({ nested: 1 })).toBe('')
+  })
+
+  // As the cell shows them, so that the filter finds what can be read there.
+  it('reads several levels as the names and what they hold', () => {
+    expect(cellText({ nested: 1 })).toBe('nested: 1')
+    expect(cellText({ city: 'Bogor', at: { lat: -6.6, lon: 106.8 } })).toBe('city: Bogor, at: {lat: -6.6, lon: 106.8}')
+    expect(cellText([{ who: 'Ann', on: ['Mon', 'Tue'] }, 'x'])).toBe('[{who: Ann, on: [Mon, Tue]}, x]')
+    expect(cellText({})).toBe('')
   })
 })
 

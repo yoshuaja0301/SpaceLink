@@ -5,6 +5,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import type { AppState } from '../state/store'
 import type { Note, NotePath, Pane, Tab } from '../types'
 import { buildIndex, emptyIndex } from '../core/graph/index'
+import { createMemoryVault } from '../core/vault/memoryVault'
 import { makeNote, useAppStore } from '../state/store'
 import { Ribbon } from './Ribbon'
 import { Sidebar } from './Sidebar'
@@ -939,5 +940,84 @@ describe('a pinned tab, against every way of closing it', () => {
     expect(isReopenable(tab('t1', { path: 'a.md' }), notes)).toBe(true)
     expect(isReopenable(tab('gone', { path: 'zzz.md' }), notes)).toBe(false)
     expect(isReopenable({ ...tab('graph'), kind: 'graph' } as Tab, notes)).toBe(true)
+  })
+})
+
+/* ================================================================== *
+ * Tabs that show no note
+ * ================================================================== */
+
+describe('files that are not notes', () => {
+  const FILES = { 'Home.md': '# Home', 'Books.base': 'views: []\n', 'Plan.canvas': '{}', 'img/pic.png': 'x' }
+
+  async function open(...paths: string[]): Promise<ReturnType<typeof createMemoryVault>> {
+    const vault = createMemoryVault(FILES)
+    await useAppStore.getState().openVault(vault)
+    for (const path of paths) useAppStore.getState().openFile(path, { newTab: true })
+    return vault
+  }
+
+  it('shows a base and a canvas as text, and any other file as what it is', async () => {
+    await open('Books.base')
+    render(<Workspace />)
+    expect(((await screen.findByRole('textbox', { name: 'Text of Books' })) as HTMLTextAreaElement).value).toBe('views: []\n')
+    act(() => useAppStore.getState().openFile('Plan.canvas'))
+    expect(((await screen.findByRole('textbox', { name: 'Text of Plan' })) as HTMLTextAreaElement).value).toBe('{}')
+    act(() => useAppStore.getState().openFile('img/pic.png'))
+    expect(await screen.findByRole('button', { name: 'Download' })).toBeTruthy()
+  })
+
+  it.each([
+    ['changes', 'Changes'],
+    ['tasks', 'Tasks'],
+    ['review', 'Review'],
+  ] as const)('has a name for %s, and says so when nothing here can show it', (kind, title) => {
+    expect(tabTitle(tab('x', { kind }), new Map())).toBe(title)
+    setPanes([pane(PANE_A, [tab('t1', { kind })])])
+    render(<Workspace />)
+    expect(screen.getByText(`“${title}” cannot be shown here.`)).toBeTruthy()
+  })
+
+  it('names a file after itself, without the extension of a base or a canvas', () => {
+    expect(tabTitle(tab('x', { kind: 'base', path: 'Lists/Books.base' }), new Map())).toBe('Books')
+    expect(tabTitle(tab('x', { kind: 'canvas', path: 'Plan.canvas' }), new Map())).toBe('Plan')
+    expect(tabTitle(tab('x', { kind: 'file', path: 'img/pic.png' }), new Map())).toBe('pic.png')
+  })
+
+  it('marks a tab whose text is not saved yet', async () => {
+    await open('Books.base')
+    render(<Workspace />)
+    const box = await screen.findByRole('textbox', { name: 'Text of Books' })
+    const dirtyTab = (): Element | null => document.querySelector('.tab-dirty-dot')?.closest('.tab') ?? null
+    expect(dirtyTab()).toBeNull()
+    fireEvent.change(box, { target: { value: 'views: [1]\n' } })
+    expect(dirtyTab()?.textContent).toContain('Books')
+    await act(async () => useAppStore.getState().saveAll())
+    expect(dirtyTab()).toBeNull()
+  })
+
+  it('brings a closed one back as it was shown, but not one that is deleted', async () => {
+    await open('Books.base')
+    useAppStore.getState().setViewMode('edit')
+    render(<TabBar pane={panesNow()[0]!} />)
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close Books' }))
+    })
+    const closed = tab('x', { kind: 'base', path: 'Books.base' })
+    expect(isReopenable(closed, new Map())).toBe(true)
+    act(() => reopenClosedTab(useAppStore.getState().activePaneId))
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'base', path: 'Books.base', mode: 'edit' })
+
+    await act(async () => void (await useAppStore.getState().deleteFile('Books.base')))
+    expect(isReopenable(closed, new Map())).toBe(false)
+  })
+
+  it('brings a closed one back under the name it was given since', async () => {
+    await open('Books.base')
+    render(<Workspace />)
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Close Books' })))
+    await act(async () => void (await useAppStore.getState().renameFile('Books.base', 'Shelf.base')))
+    act(() => reopenClosedTab(useAppStore.getState().activePaneId))
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'base', path: 'Shelf.base' })
   })
 })

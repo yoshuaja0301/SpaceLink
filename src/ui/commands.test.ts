@@ -7,6 +7,8 @@ import type { EditorView } from '@codemirror/view'
 
 import type { Command, Note, NotePath } from '../types'
 import { buildIndex } from '../core/graph/index'
+import { createMemoryVault } from '../core/vault/memoryVault'
+import { documentAt, openDocument, setDocumentText } from '../state/documents'
 import { makeNote, useAppStore } from '../state/store'
 import { registerEditor } from './editor/markdownCommands'
 import { parseShortcut } from './useHotkeys'
@@ -643,5 +645,44 @@ describe('what the third bug hunt found', () => {
     expect(activePath()).toBe('b.md')
     act(() => find(list.current, 'nav:back').run())
     expect(activePath()).toBe('a.md')
+  })
+})
+
+describe('commands on a file that is not a note', () => {
+  async function open(): Promise<ReturnType<typeof createMemoryVault>> {
+    const vault = createMemoryVault({ 'Home.md': '# Home', 'Lists/Books.base': 'views: []\n' })
+    await useAppStore.getState().openVault(vault)
+    useAppStore.getState().openFile('Lists/Books.base')
+    return vault
+  }
+
+  it('are about that file, and say so', async () => {
+    await open()
+    const list = commands().current
+    expect(find(list, 'file:save').title).toBe('Save current file')
+    for (const id of ['file:rename', 'file:delete', 'file:copy-wiki-link']) {
+      expect(find(list, id).title).toContain('current file')
+      expect(find(list, id).enabled?.()).toBe(true)
+    }
+    // Without a view of its own, a base is text already.
+    expect(find(list, 'file:edit-as-text').enabled?.()).toBe(false)
+  })
+
+  it('save it, alone and with all others', async () => {
+    const vault = await open()
+    const release = openDocument('Lists/Books.base')
+    await vi.waitFor(() => expect(documentAt('Lists/Books.base')?.status).toBe('ready'))
+    const list = commands().current
+    expect(find(list, 'file:save-all').enabled?.()).toBe(false)
+
+    act(() => setDocumentText('Lists/Books.base', 'one\n'))
+    expect(find(list, 'file:save-all').enabled?.()).toBe(true)
+    await act(async () => void (await find(list, 'file:save').run()))
+    expect(await vault.read('Lists/Books.base')).toBe('one\n')
+
+    act(() => setDocumentText('Lists/Books.base', 'two\n'))
+    await act(async () => void (await find(list, 'file:save-all').run()))
+    expect(await vault.read('Lists/Books.base')).toBe('two\n')
+    release()
   })
 })

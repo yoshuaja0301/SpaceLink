@@ -16,10 +16,22 @@
 import type { VaultAdapter } from '../types'
 import { accountKey, connectionOf } from './vault/remoteVault'
 
-/** The lists there are, each the end of its storage key. */
-export type VaultList = 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
+/**
+ * The lists there are, each the end of its storage key. The last three are
+ * markers rather than names: what the review has shown, the tasks a reminder
+ * was given for, and the week last written up.
+ */
+export type VaultList =
+  | 'starred'
+  | 'starredOrder'
+  | 'recentSearches'
+  | 'explorer.open'
+  | 'reviewSeen'
+  | 'tasksReminded'
+  | 'weekWritten'
 
-const LISTS: readonly VaultList[] = ['starred', 'starredOrder', 'recentSearches', 'explorer.open']
+/** The lists every vault once shared; the later ones never were. */
+const SHARED_LISTS: readonly VaultList[] = ['starred', 'starredOrder', 'recentSearches', 'explorer.open']
 
 /**
  * The names a vault's lists are kept under, most telling first. None while no
@@ -97,7 +109,7 @@ export function loadVaultList(list: VaultList, names: VaultNames): string[] {
  */
 export function adoptSharedLists(names: VaultNames): void {
   if (names.length === 0) return
-  for (const list of LISTS) {
+  for (const list of SHARED_LISTS) {
     const shared = loadVaultList(list, [])
     if (shared.length === 0) continue
     const own = loadVaultList(list, names)

@@ -10,12 +10,15 @@ import { create } from 'zustand'
 import type {
   AppDialog,
   BacklinkGroup,
+  ChangeMarks,
+  FileChange,
   Note,
   NotePath,
   Pane,
   SidebarPanel,
   Settings,
   Tab,
+  TabKind,
   ThemeName,
   Toast,
   VaultAdapter,
@@ -47,8 +50,21 @@ import {
   embedTextFor,
   uniqueAttachmentPath,
 } from '../core/vault/attachments'
+import {
+  documentAt,
+  documentAtRest,
+  documentBase,
+  documentChanged,
+  documentDeleted,
+  documentRenamed,
+  documentsFollow,
+  leaveVault,
+  openDocument,
+  saveAllDocuments,
+  unsavedDocuments,
+} from './documents'
 
-const AUTOSAVE_MS_MIN = 200
+export const AUTOSAVE_MS_MIN = 200
 
 /** How many names an attachment tries when each turns out taken on another device. */
 const ATTACH_ATTEMPTS = 20
@@ -181,27 +197,95 @@ const VAULT_FILE_EXTENSIONS = new Set(['base', 'canvas'])
 /** Extensions that end the names of notes too: `[[Later.md]]` is one, and so is a note on Node.js. */
 const NOTE_NAME_EXTENSIONS = new Set(['md', 'js'])
 
+const isNotePath = (path: string): boolean => path.toLowerCase().endsWith('.md')
+const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
+
+/** A name to read, as the tab of the file says it: a base or a canvas goes without its extension, as a note does. */
+export function plainName(path: NotePath): string {
+  const name = basename(path)
+  return VAULT_FILE_EXTENSIONS.has(extensionOf(name)) ? name.slice(0, name.lastIndexOf('.')) : name
+}
+
 /**
- * The file a link names, and whether the vault has it; null when it names a
- * note. Asked once no note was found, so that a click on `[[Report.pdf]]` does
- * not make a note `Report.pdf.md`. A dot alone says nothing (`v1.2 plan`): the
- * vault has a file of that name, or the extension is one the app knows.
+ * The file that is not a note a link or an embed names, or null.
  *
- * Only the name is compared, as for an embed, which finds its file in any folder.
+ * The exact path first, then the path from the folder of the note, then the
+ * name in any folder: one whose path ends as it was written before the rest,
+ * then the folder of the note, then the shortest path. The same order in which
+ * the preview finds a picture, so that a click opens the one that is shown.
  */
-function fileOfLink(target: string, files: readonly VaultFile[]): { name: string; found: boolean } | null {
-  const nameIn = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
-  const name = nameIn(cleanTarget(target))
-  // As written too: a Markdown link may lead to `C# notes.pdf`, where the `#` starts no heading.
-  for (const candidate of [name, nameIn(target)]) {
-    if (extensionOf(candidate) === '') continue
-    const wanted = candidate.toLowerCase()
-    if (files.some((file) => nameIn(file.path).toLowerCase() === wanted)) return { name: candidate, found: true }
+export function resolveFileTarget(target: string, fromPath: NotePath, files: readonly { path: NotePath }[]): NotePath | null {
+  const named = (path: string): string | null => {
+    const clean = path.replace(/\\/g, '/').replace(/^(?:\.?\/)+/, '')
+    if (extensionOf(clean) === '') return null
+    const from = (folder: string): string => {
+      const parts: string[] = folder === '' ? [] : folder.split('/')
+      for (const part of clean.split('/')) {
+        if (part === '..') parts.pop()
+        else if (part !== '.' && part !== '') parts.push(part)
+      }
+      return parts.join('/').toLowerCase()
+    }
+    const home = dirname(fromPath).toLowerCase()
+    const [exact, relative] = [from(''), from(home)]
+    const name = `/${fileName(clean).toLowerCase()}`
+    let best: { path: NotePath; rank: number } | null = null
+    for (const file of files) {
+      const path = `/${file.path.toLowerCase()}`
+      if (!path.endsWith(name)) continue
+      const rank =
+        path === `/${exact}`
+          ? 0
+          : path === `/${relative}`
+            ? 1
+            : (path.endsWith(`/${exact}`) ? 2 : 4) + (dirname(path.slice(1)) === home ? 0 : 1)
+      const nearer =
+        best === null ||
+        rank < best.rank ||
+        (rank === best.rank &&
+          (file.path.length < best.path.length ||
+            (file.path.length === best.path.length && file.path.localeCompare(best.path) < 0)))
+      if (nearer) best = { path: file.path, rank }
+    }
+    return best?.path ?? null
   }
+  // As written too: a Markdown link may lead to `C# notes.pdf`, where the `#` starts no heading.
+  return named(cleanTarget(target)) ?? named(target.trim())
+}
+
+/**
+ * The name of the file a link means that leads to nothing, or null when it is
+ * the name of a note to be made. A dot alone says nothing (`v1.2 plan`): the
+ * extension has to be one the app knows.
+ */
+function missingFile(target: string): string | null {
+  const name = fileName(cleanTarget(target))
   const extension = extensionOf(name)
   if (NOTE_NAME_EXTENSIONS.has(extension)) return null
-  const known = VAULT_FILE_EXTENSIONS.has(extension) || mimeTypeOf(name) !== 'application/octet-stream'
-  return known ? { name, found: false } : null
+  return VAULT_FILE_EXTENSIONS.has(extension) || mimeTypeOf(name) !== 'application/octet-stream' ? name : null
+}
+
+/** The part of a file a link asks for: `page=3` of `Report.pdf#page=3`, the view of `Books.base#Read`. */
+function subpathOf(target: string, path: NotePath): string | undefined {
+  const [written = ''] = target.split('|')
+  // The `#` of `C# notes.pdf` starts nothing.
+  const from = written.toLowerCase().indexOf(fileName(path).toLowerCase())
+  const hash = from === -1 ? -1 : written.indexOf('#', from + fileName(path).length)
+  return hash === -1 ? undefined : written.slice(hash + 1).trim() || undefined
+}
+
+/** The kind of tab a file that is not a note opens in. */
+function fileTabKind(path: NotePath): 'base' | 'canvas' | 'file' {
+  const extension = extensionOf(path)
+  return extension === 'base' || extension === 'canvas' ? extension : 'file'
+}
+
+/** Tabs that show one file; those of a folder or of the whole vault stay when a file goes. */
+const showsFile = (tab: Tab, path: NotePath): boolean => tab.kind !== 'table' && tab.path === path
+
+/** `tab` moved to another file or view: all that is about the old one goes. */
+function retarget({ id, pinned }: Tab, kind: TabKind, path: NotePath | null, mode: ViewMode, subpath?: string): Tab {
+  return { id, kind, path, ...(subpath === undefined ? {} : { subpath }), mode, pinned }
 }
 
 /**
@@ -234,8 +318,9 @@ export function formatDate(pattern: string, date: Date): string {
     .replace(/MMMM/g, months[date.getMonth()]!)
     .replace(/MMM/g, months[date.getMonth()]!.slice(0, 3))
     .replace(/MM/g, pad(date.getMonth() + 1))
-    .replace(/DDDD/g, days[date.getDay()]!)
-    .replace(/DDD/g, days[date.getDay()]!.slice(0, 3))
+    // `dddd` and `ddd` are what other apps call them.
+    .replace(/DDDD|dddd/g, days[date.getDay()]!)
+    .replace(/DDD|ddd/g, days[date.getDay()]!.slice(0, 3))
     .replace(/DD/g, pad(date.getDate()))
     .replace(/HH/g, pad(date.getHours()))
     .replace(/mm/g, pad(date.getMinutes()))
@@ -251,6 +336,22 @@ export interface OpenOptions {
   /** Scroll the view to this heading slug after opening. */
   heading?: string
 }
+
+/** What `openFile` and `openLink` take besides: the view of a base, or the part of a file (`page=3`). */
+export interface OpenFileOptions extends OpenOptions {
+  subpath?: string
+}
+
+/** The views `openView` opens. The kinds that show one file are opened with `openFile`. */
+export type ViewKind = Exclude<TabKind, 'note' | 'table'>
+
+/**
+ * A change to a note's text (with `\n`). `null`: there is nothing to change;
+ * `refused`: the sentence to show, and nothing is changed. It may be asked
+ * more than once, each time for the text as it is by then, so it has to look
+ * for what it changes rather than trust a position it was given before.
+ */
+export type TextEdit = (text: string) => string | null | { refused: string }
 
 export interface AppState {
   /* vault ------------------------------------------------------------ */
@@ -333,8 +434,22 @@ export interface AppState {
    */
   applyVaultChange: (change: VaultChange) => Promise<void>
   setNoteContent: (path: NotePath, content: string) => void
+  /**
+   * `setNoteContent` for many notes with one rebuild of the index: a rename of
+   * a property, or of a file that notes link to.
+   */
+  editNotes: (edits: ReadonlyMap<NotePath, string>) => void
   saveNote: (path: NotePath) => Promise<void>
+  /** Notes and documents (`documents.ts`). */
   saveAll: () => Promise<void>
+  /**
+   * One small change that is not typing: a ticked task, a property set from a
+   * board. Made on the text the vault holds at that moment, and never at the
+   * cost of a conflict copy. A note with unsaved text is changed on the screen
+   * and saved, so that what was typed goes along. What went wrong has been
+   * said by the time it answers, except for `missing`.
+   */
+  changeNote: (path: NotePath, edit: TextEdit) => Promise<'saved' | 'unchanged' | 'refused' | 'missing' | 'failed'>
   /**
    * Make a note; returns the name it got. Null when another vault was opened
    * before it could be made: it is then made in neither, and the caller, which
@@ -348,13 +463,31 @@ export interface AppState {
   restoreAttachments: (entries: readonly [NotePath, Blob][]) => Promise<number>
   /** Put a pasted or dropped file in the vault; returns what to type in the note. */
   attachFile: (file: File) => Promise<{ path: NotePath; embed: string } | null>
-  renameNote: (from: NotePath, to: NotePath) => Promise<void>
+  /** `marks` tells a vault with a history what the rename was for. */
+  renameNote: (from: NotePath, to: NotePath, marks?: ChangeMarks) => Promise<void>
+  /** Rename or move a file that is not a note, and the links to it. Whether it was. */
+  renameFile: (from: NotePath, to: NotePath) => Promise<boolean>
+  /**
+   * Delete a file that is not a note, with what is unsaved in it. `base` is the
+   * text the reader was throwing away; an open document's is known. Whether it
+   * is gone.
+   */
+  deleteFile: (path: NotePath, base?: string) => Promise<boolean>
+  /** Make a text file under the first free name; returns that, or null when it could not be made, which has been said. */
+  createTextFile: (path: NotePath, text: string) => Promise<NotePath | null>
   openDailyNote: () => Promise<void>
 
   /* actions: navigation ---------------------------------------------- */
   openPath: (path: NotePath, options?: OpenOptions) => void
-  openLink: (target: string, fromPath: NotePath, options?: OpenOptions) => Promise<void>
-  openView: (kind: 'graph' | 'search', options?: OpenOptions) => void
+  /** Open any file in the tab for its kind; one already open in the pane is used again. */
+  openFile: (path: NotePath, options?: OpenFileOptions) => void
+  /**
+   * Follow a link. One that leads to no note opens the file it names; one that
+   * leads to nothing makes the note, unless it names a file.
+   */
+  openLink: (target: string, fromPath: NotePath, options?: OpenFileOptions) => Promise<void>
+  /** Show a view of the whole vault. The kinds that need a file (`base`, `canvas`, `file`) do nothing here. */
+  openView: (kind: ViewKind, options?: OpenOptions) => void
   /** Open `folder` as a table of its notes. One tab per folder, reused. */
   openTable: (folder: string, options?: OpenOptions) => void
   closeTab: (paneId: string, tabId: string) => void
@@ -523,6 +656,49 @@ const namedBy = new Map<NotePath, Promise<void>>()
  */
 const localDeletes = new Map<NotePath, Promise<void>>()
 
+/** While this device is renaming or deleting the file: when that has its answer. */
+export function nameSettled(path: NotePath): Promise<void> | undefined {
+  return localRenames.get(path) ?? localDeletes.get(path)
+}
+
+/** Counts what became of each name, heard of or done here, to know an older answer about it for one. */
+const newsOf = new Map<NotePath, number>()
+
+function noteNews(names: readonly (NotePath | undefined)[]): void {
+  for (const name of names) if (name !== undefined) newsOf.set(name, (newsOf.get(name) ?? 0) + 1)
+}
+
+/**
+ * Ask the vault whether it has a file that is not a note, and list it or not
+ * accordingly. Whether, not what: it may be a film. When something is heard of
+ * the name while the answer is on its way, that answer is old: it is asked again.
+ * `heardOf`: the vault said that it is there, which holds while it cannot be asked.
+ */
+export async function lookFor(adapter: VaultAdapter, path: NotePath, heardOf = false): Promise<void> {
+  let news: number | undefined
+  let there: boolean | undefined
+  do {
+    news = newsOf.get(path)
+    there = await adapter.exists(path).catch(() => heardOf || undefined)
+    if (useAppStore.getState().adapter !== adapter) return
+  } while (news !== newsOf.get(path))
+  if (there !== undefined) await useAppStore.getState().applyVaultChange({ type: there ? 'upsert' : 'remove', path })
+}
+
+/** Say that `names` are being renamed or deleted here; the function returned says that it is settled. */
+function nameUnderway(waiting: Map<NotePath, Promise<void>>, names: readonly NotePath[]): () => void {
+  let answered = (): void => {}
+  const answer = new Promise<void>((resolve) => {
+    answered = resolve
+  })
+  for (const name of names) waiting.set(name, answer)
+  return () => {
+    noteNews(names)
+    for (const name of names) if (waiting.get(name) === answer) waiting.delete(name)
+    answered()
+  }
+}
+
 /** Openings of a vault asked for, and the latest of them that has been published. */
 let opensAsked = 0
 let openPublished = 0
@@ -548,7 +724,7 @@ interface SentSave {
 const sentSaves = new WeakMap<VaultAdapter, Map<NotePath, SentSave>>()
 
 /** Send a save, and keep note of what becomes of it. */
-function sendSave(adapter: VaultAdapter, path: NotePath, text: string, base: string | null): Promise<void> {
+export function sendSave(adapter: VaultAdapter, path: NotePath, text: string, base: string | null): Promise<void> {
   const writing = adapter.write(path, text, base)
   const sent: SentSave = {
     text,
@@ -625,7 +801,7 @@ async function offerDownload(
   const [only] = lost
   const saved =
     lost.length === 1
-      ? downloadFile(only!.path.slice(only!.path.lastIndexOf('/') + 1), only!.text, 'text/markdown')
+      ? downloadFile(fileName(only!.path), only!.text, isNotePath(only!.path) ? 'text/markdown' : mimeTypeOf(only!.path))
       : downloadFile(
           'Unsaved changes.md',
           lost.map(({ path, text }) => `<!-- ${path} -->\n\n${text.replace(/\s*$/, '')}\n`).join('\n---\n\n'),
@@ -639,7 +815,7 @@ let leftBehind = 0
 
 /** Whether closing the page now would lose text: some is unsaved, or was on its way when its vault was left. */
 export function wouldLoseText(): boolean {
-  return leftBehind > 0 || useAppStore.getState().dirty.size > 0
+  return leftBehind > 0 || useAppStore.getState().dirty.size > 0 || unsavedDocuments().length > 0
 }
 
 /**
@@ -725,6 +901,7 @@ export async function signedOutOfOpenVault(): Promise<void> {
     const note = notes.get(path)
     return note ? [{ path, text: toFileText(note) }] : []
   })
+  lost.push(...unsavedDocuments())
   if (lost.length === 0) return
   const names = lost.map(({ path }) => path).join(', ')
   pushToast(`Unsaved changes in ${names} could not be saved before signing out`, 'error')
@@ -748,7 +925,7 @@ let pendingIndex: VaultIndex | null = null
 let burstPath: NotePath | null = null
 
 /** What every adapter says when asked for a file that is not there. */
-function isNotFound(error: unknown): boolean {
+export function isNotFound(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith('File not found')
 }
 
@@ -773,17 +950,19 @@ function fitBytes(text: string, bytes: number): string {
 /**
  * A conflict copy's name, for a copy the store makes itself rather than the
  * adapter: `Note (conflict 2026-12-21 10-04-55 k3x9).md`, beside the note, as
- * the sync adapter names its own, with ` 2`, ` 3` … when that is taken.
+ * the sync adapter names its own, with ` 2`, ` 3` … when that is taken. Of a
+ * file that is not a note it has that file's `extension`.
  */
-function conflictCopyPath(path: NotePath, taken: (candidate: NotePath) => boolean): NotePath {
+export function conflictCopyPath(path: NotePath, taken: (candidate: NotePath) => boolean, extension = '.md'): NotePath {
   const stamp = formatDate('YYYY-MM-DD HH-mm-ss', new Date())
   for (let attempt = 1; ; attempt += 1) {
-    const suffix = ` (conflict ${stamp} ${COPY_TAG}${attempt > 1 ? ` ${attempt}` : ''}).md`
+    const suffix = ` (conflict ${stamp} ${COPY_TAG}${attempt > 1 ? ` ${attempt}` : ''})${extension}`
     // A file name has a limit — 255 bytes on every common file system — and a
     // note named near it leaves no room for the suffix. A copy that cannot be
     // written leaves the typed text in this window alone, so the stem gives
     // way, as it does for the copies the sync adapter names.
-    const name = `${fitBytes(basename(path), MAX_NAME_BYTES - utf8Bytes(suffix))}${suffix}`
+    const stem = fileName(path).slice(0, -extension.length)
+    const name = `${fitBytes(stem, MAX_NAME_BYTES - utf8Bytes(suffix))}${suffix}`
     const candidate = joinPath(dirname(path), name)
     if (!taken(candidate)) return candidate
   }
@@ -991,7 +1170,7 @@ export function clearRecentSearchesOfOpenVault(): void {
  * of something done elsewhere, and this reader signed out right here; `again` is
  * what signing in is needed for then.
  */
-function reasonOf(error: unknown, adapter: VaultAdapter, again: string): string {
+export function reasonOf(error: unknown, adapter: VaultAdapter, again: string): string {
   if (error instanceof RemoteRefused && signedOutHere(adapter)) {
     return `this device is signed out of the vault. Sign in again to ${again} it.`
   }
@@ -1048,6 +1227,229 @@ function sayNotMade(name: string): void {
   useAppStore
     .getState()
     .pushToast(`Another vault was opened, so "${name}" was not made. Make it again if you still want it.`, 'error')
+}
+
+/** Notes being changed by `changeNote`: the end of the queue for each. */
+const changing = new Map<NotePath, Promise<unknown>>()
+
+/**
+ * Such a change from when it is sent until it is in the note. A rename or a
+ * delete waits for it: a folder on a disk would write the file back under the
+ * old name. So does a save, which is made on what the note holds after it.
+ */
+const changeSent = new Map<NotePath, Promise<unknown>>()
+
+/** How often a small change is made anew when the note was changed by someone else in between. */
+const CHANGE_ATTEMPTS = 5
+
+/** `adapter.change`, for a backend without it: read, compare, write. */
+async function changeFile(
+  adapter: VaultAdapter,
+  change: Extract<FileChange, { kind: 'write' }> & { data: string; base: string | null },
+  marks?: ChangeMarks,
+): Promise<'saved' | 'changed'> {
+  if (adapter.change) return adapter.change(change, marks)
+  const { path, data, base } = change
+  const now = await adapter.read(path).catch((error: unknown) => {
+    if (isNotFound(error)) return null
+    throw error
+  })
+  if (now !== base) return 'changed'
+  return writeOver(adapter, path, data, base)
+}
+
+/**
+ * `adapter.write` for a text nobody typed: what the vault holds by then is not
+ * `base` any more, and the answer is `'changed'` rather than a conflict copy.
+ */
+async function writeOver(adapter: VaultAdapter, path: NotePath, text: string, base: string | null): Promise<'saved' | 'changed'> {
+  try {
+    await adapter.write(path, text, base)
+    return 'saved'
+  } catch (error) {
+    // The vault kept the text under a name of its own making. It is made again
+    // from what the file holds now, so that copy is of no use to anyone.
+    const { name, conflictPath } = error as { name?: unknown; conflictPath?: unknown }
+    if (name !== 'RemoteConflict' || typeof conflictPath !== 'string') throw error
+    await adapter.remove(conflictPath, text).catch(() => {})
+    void useAppStore.getState().applyVaultChange({ type: 'remove', path: conflictPath })
+    return 'changed'
+  }
+}
+
+/** The work of `changeNote`, once every earlier one of the note is done. */
+async function makeChange(path: NotePath, edit: TextEdit): Promise<'saved' | 'unchanged' | 'refused' | 'missing' | 'failed'> {
+  const { getState: get, setState: set } = useAppStore
+  const { vaultEpoch } = get()
+  const failed = (why: string): 'failed' => {
+    // Asked for in a vault that is no longer open: whatever became of it, this one has no such change.
+    if (get().vaultEpoch === vaultEpoch) get().pushToast(`Could not change "${basename(path)}"${why}`, 'error')
+    return 'failed'
+  }
+  /** `edit` on one text; what to answer when there is nothing to write. */
+  const edited = (text: string): { text: string } | 'unchanged' | 'refused' => {
+    const result = edit(text)
+    if (result === null || result === text) return 'unchanged'
+    if (typeof result === 'string') return { text: result }
+    get().pushToast(result.refused, 'error')
+    return 'refused'
+  }
+
+  for (let attempt = 0; attempt < CHANGE_ATTEMPTS; attempt += 1) {
+    for (let settled = nameSettled(path); settled; settled = nameSettled(path)) await settled
+    const { adapter } = get()
+    if (!adapter || get().vaultEpoch !== vaultEpoch) return failed('')
+    if (!adapter.writable) return failed('. This vault is read-only.')
+
+    if (get().dirty.has(path)) {
+      const result = edited(get().notes.get(path)!.content)
+      if (typeof result === 'string') return result
+      get().setNoteContent(path, result.text)
+      const landed = saveLanded.get(path)
+      await get().saveNote(path)
+      // Or typed back to what the vault has: then there was nothing to send.
+      const same = !get().dirty.has(path) && get().notes.get(path)?.content === result.text
+      // Not saved: saveNote has said so, and the change waits with what was typed.
+      return same || saveLanded.get(path) !== landed ? 'saved' : 'failed'
+    }
+
+    let done: (() => void) | undefined
+    try {
+      const file = await readVault(adapter, path)
+      if (get().adapter !== adapter) continue
+      if (file === null) {
+        // Deleted without this device having heard of it: read again as if it had.
+        if (get().notes.has(path)) void get().applyVaultChange({ type: 'upsert', path })
+        return 'missing'
+      }
+      // Typed in while it was read: the change goes with that.
+      if (get().dirty.has(path)) continue
+      const read = makeNote(path, file, Date.now())
+      const result = edited(read.content)
+      if (typeof result === 'string') return result
+      const note = makeNote(path, result.text, Date.now(), read.lineEnding)
+      changeSent.set(path, new Promise<void>((resolve) => (done = resolve)))
+      const answer = await changeFile(adapter, { kind: 'write', path, data: toFileText(note), base: file })
+      if (answer === 'changed') continue
+      if (get().adapter !== adapter) return 'saved'
+      // Renamed or deleted here meanwhile: only the vault can say what has the name now.
+      if (!get().notes.has(path)) {
+        void get().applyVaultChange({ type: 'upsert', path })
+        return 'saved'
+      }
+
+      // Any read still on its way says what was there before.
+      outdateReads(path)
+      if (!get().dirty.has(path)) {
+        replacedHere.set(path, (replacedHere.get(path) ?? 0) + 1)
+        // Settled first: clearPendingIndex forgets which notes still owe a parse.
+        const notes = new Map(settleParses(get().notes)).set(path, note)
+        const index = buildIndex(notes)
+        clearPendingIndex()
+        set((s) => ({ notes, index, revision: s.revision + 1 }))
+        return 'saved'
+      }
+      // Typed in while it was written. The same change made in that text as
+      // well makes it one typed on what the vault holds now.
+      const open = get().notes.get(path)!.content
+      const also = editBase.get(path) === read.content ? edit(open) : null
+      if (typeof also === 'string') {
+        get().setNoteContent(path, also)
+        editBase.set(path, note.content)
+      } else void get().applyVaultChange({ type: 'upsert', path })
+      return 'saved'
+    } catch (error) {
+      const reason = reasonOf(error, adapter, 'change')
+      return failed(
+        reason.startsWith('Could not reach') ? '. The server cannot be reached; nothing was lost.' : `: ${reason}`,
+      )
+    } finally {
+      if (done) {
+        changeSent.delete(path)
+        done()
+      }
+    }
+  }
+  return failed('. It keeps changing. Try again in a moment.')
+}
+
+/** The work of `createTextFile`, which counts all of it as one change under way. */
+async function makeNewFile(path: NotePath, text: string): Promise<NotePath | null> {
+  const { getState: get } = useAppStore
+  const { vaultEpoch } = get()
+  const extension = extensionOf(path) === '' ? '' : path.slice(path.lastIndexOf('.'))
+  const stem = path.slice(0, path.length - extension.length)
+  // Names that looked free here, and that the vault said were taken.
+  const refused = new Set<NotePath>()
+  while (refused.size < ATTACH_ATTEMPTS) {
+    // The one open now: the same vault may have been connected to anew.
+    const { adapter, attachments, notes, vaultName, pushToast } = get()
+    if (get().vaultEpoch !== vaultEpoch) {
+      sayNotMade(fileName(path))
+      return null
+    }
+    if (!adapter?.writable) {
+      pushToast(`The ${vaultName || 'current'} vault is read-only, so "${fileName(path)}" was not made`, 'error')
+      return null
+    }
+    const known = new Set([...notes.keys(), ...attachments.map((file) => file.path), ...refused].map((name) => name.toLowerCase()))
+    let target = path
+    for (let n = 1; known.has(target.toLowerCase()); n += 1) target = `${stem} ${n}${extension}`
+    // On a disk another program may have made it since the vault was listed.
+    const there = await adapter.exists(target).catch(() => false)
+    if (get().adapter !== adapter) continue
+    try {
+      if (there || (await createOnly(adapter, target, text)) === 'changed') {
+        refused.add(target)
+        continue
+      }
+    } catch (error) {
+      if (get().vaultEpoch !== vaultEpoch) sayNotMade(fileName(path))
+      else pushToast(`Could not write ${target}: ${reasonOf(error, adapter, 'save')}`, 'error')
+      return null
+    }
+    // It is in the vault it was meant for, and not in the one open now.
+    if (get().vaultEpoch !== vaultEpoch) {
+      sayNotMade(fileName(path))
+      return null
+    }
+    await get().applyVaultChange({ type: 'upsert', path: target })
+    return target
+  }
+  get().pushToast(`Could not make ${path}: every name tried is taken`, 'error')
+  return null
+}
+
+/** Rename a file in the vault; throws when the name is taken. */
+async function moveFile(adapter: VaultAdapter, from: NotePath, to: NotePath, marks?: ChangeMarks): Promise<void> {
+  if (!marks || !adapter.change) return adapter.rename(from, to)
+  if ((await adapter.change({ kind: 'rename', from, to }, marks)) === 'changed') {
+    throw new Error(`"${fileName(to)}" already exists, or "${fileName(from)}" is not there any more.`)
+  }
+}
+
+/** Write a file that must not be there yet; `'changed'` when it is. */
+async function createOnly(adapter: VaultAdapter, path: NotePath, text: string): Promise<'saved' | 'changed'> {
+  if (adapter.change) return adapter.change({ kind: 'write', path, data: text, base: null })
+  return writeOver(adapter, path, text, null)
+}
+
+/** Save the note once nothing has been typed in it for a while. */
+function armAutosave(path: NotePath): void {
+  const { getState: get } = useAppStore
+  const timer = saveTimers.get(path)
+  if (timer) clearTimeout(timer)
+  saveTimers.set(
+    path,
+    setTimeout(
+      () => {
+        saveTimers.delete(path)
+        // The text may have gone to a conflict copy since it was typed.
+        if (get().dirty.has(path)) void get().saveNote(path)
+      },
+      Math.max(AUTOSAVE_MS_MIN, get().settings.autosaveDelay),
+    ),
+  )
 }
 
 /** Disarm every autosave debounce — used when the vault underneath them goes away. */
@@ -1171,8 +1573,8 @@ function currentIndex(state: AppState): VaultIndex {
   return pendingIndex
 }
 
-function makeTab(kind: Tab['kind'], path: NotePath | null, mode: ViewMode): Tab {
-  return { id: newId('tab'), kind, path, mode, pinned: false }
+function makeTab(kind: TabKind, path: NotePath | null, mode: ViewMode, subpath?: string): Tab {
+  return { id: newId('tab'), kind, path, ...(subpath === undefined ? {} : { subpath }), mode, pinned: false }
 }
 
 function firstPane(): Pane {
@@ -1228,7 +1630,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       await flush(FLUSH_MS)
       // A reload keeps what is unsaved and saves it once published; another
       // vault takes what it can of it (see below) and names the rest then.
-      const unsaved = [...get().dirty]
+      const unsaved = [...get().dirty, ...unsavedDocuments().map(({ path }) => path)]
       if (unsaved.length > 0 && get().adapter === adapter) {
         get().pushToast(`Unsaved changes in ${unsaved.join(', ')} could not be saved before loading the vault`, 'error')
       }
@@ -1246,6 +1648,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       attachments: get().attachments,
       dirty: get().dirty,
       saveLanded: new Map(saveLanded),
+      news: new Map(newsOf),
     }
     const asked = reloading ? 0 : ++opensAsked
 
@@ -1259,7 +1662,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // drop those keystrokes without a word. (A reload keeps them instead,
       // and saves them once it is published.)
       // (A write that fails here raises saveNote's own error toast.)
-      if (!reloading && get().adapter && get().dirty.size > 0) await flush(Math.max(1000, flushBy - Date.now()))
+      if (!reloading && get().adapter && (get().dirty.size > 0 || unsavedDocuments().length > 0)) await flush(Math.max(1000, flushBy - Date.now()))
       const notes = new Map<NotePath, Note>()
       const attachments: VaultFile[] = []
       const mtimes = new Map<NotePath, number>()
@@ -1330,7 +1733,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const diverged: { path: NotePath; vault: string; local: string }[] = []
       /** Unsaved edits from the outgoing vault that this one cannot take. */
       const lost: { path: NotePath; text: string }[] = []
-      /** Notes kept as the store has them, though the vault was read otherwise. */
+      /** Notes to be read once more: the vault was read otherwise than the store has them, or they were heard of meanwhile. */
       const unsettled: NotePath[] = []
       if (reloading) {
         const live = get()
@@ -1340,7 +1743,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         for (const path of new Set([...before.notes.keys(), ...live.notes.keys()])) {
           if (before.notes.get(path)?.content !== live.notes.get(path)?.content) changed.add(path)
         }
+        // Made and taken away again elsewhere while the vault was read: the
+        // store looks the same as before, and what was read still has it.
+        const heardOf = (path: NotePath): boolean => before.news.get(path) !== newsOf.get(path)
         const read = new Map(notes)
+        for (const path of read.keys()) {
+          if (heardOf(path) && !before.notes.has(path) && !live.notes.has(path)) unsettled.push(path)
+        }
         for (const path of changed) {
           const note = live.notes.get(path)
           if (note) notes.set(path, note)
@@ -1371,6 +1780,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (file) listing.set(path, file)
           else listing.delete(path)
         }
+        for (const path of [...listing.keys()]) if (heardOf(path) && !listedNow.has(path)) listing.delete(path)
         attachments.splice(0, attachments.length, ...[...listing.values()].sort((a, b) => a.path.localeCompare(b.path)))
       } else {
         // Edits the outgoing vault could not take — it is out of reach, or
@@ -1388,6 +1798,9 @@ export const useAppStore = create<AppState>((set, get) => ({
               return note ? [{ path, note, base: editBase.get(path) }] : []
             })
           : []
+        // The files edited as text go by the same rule: to the same vault they
+        // are taken along by `documentsFollow` below.
+        if (live.adapter && (!same || live.adapter !== outgoing)) lost.push(...leaveVault(live.adapter))
         editBase.clear()
         passedOver.clear()
         onlyCopies.clear()
@@ -1431,6 +1844,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (options.remember !== false) saveJSON(LAST_VAULT_KEY, { kind: adapter.kind })
       const left = get().adapter
       if (left && left !== adapter) letGo(left)
+      const there = new Set([...attachments, ...unsavedDocuments()].map((file) => file.path))
       set((s) => ({
         adapter,
         vaultName: adapter.name,
@@ -1451,12 +1865,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         saving: reloading ? s.saving : new Set<NotePath>(),
         // A tab left on a note this vault does not have keeps rendering the
         // previous vault's text and silently swallows every keystroke, so it
-        // goes back to being an empty tab.
+        // goes back to being an empty tab. So does one on a file that is not
+        // here, unless there is unsaved text in it that belongs to this vault.
         panes: s.panes.map((pane) => ({
           ...pane,
-          tabs: pane.tabs.map((tab) =>
-            tab.kind === 'note' && tab.path !== null && !notes.has(tab.path) ? { ...tab, path: null } : tab,
-          ),
+          tabs: pane.tabs.map((tab) => {
+            if (tab.path === null || tab.kind === 'table') return tab
+            if (tab.kind === 'note') return notes.has(tab.path) ? tab : { ...tab, path: null }
+            return there.has(tab.path) ? tab : retarget(tab, 'note', null, 'edit')
+          }),
         })),
         recent: s.recent.filter((path) => notes.has(path)),
         revision: s.revision + 1,
@@ -1478,14 +1895,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       // saved against the version they were made on.
       for (const { path, vault, local } of diverged) keepAsCopy(path, local, { server: vault })
       for (const path of unsettled) void get().applyVaultChange({ type: 'upsert', path })
-      if (get().dirty.size > 0) void get().saveAll()
+      documentsFollow(adapter)
+      if (get().dirty.size > 0) void Promise.all([...get().dirty].map((path) => get().saveNote(path)))
       if (left && lost.length > 0) void reportLost(left, lost)
 
       // Land on a sensible first note when nothing is open yet.
       const state = get()
       const pane = state.panes.find((p) => p.id === state.activePaneId)
       const activeTab = pane?.tabs.find((t) => t.id === pane.activeTabId)
-      if (!activeTab?.path && notes.size > 0) {
+      if ((!activeTab || (activeTab.kind === 'note' && !activeTab.path)) && notes.size > 0) {
         const home =
           [...notes.keys()].find((p) => /^(readme|home|index|welcome|start here)\.md$/i.test(p)) ??
           [...notes.keys()].sort()[0]!
@@ -1529,10 +1947,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     // than waiting for the note to be typed in again.
     if (change.type === 'reachable') {
       for (const path of passedOver) readPassedOver(path)
-      await get().saveAll()
+      await Promise.all([get().saveAll(), documentChanged(change)])
       return
     }
 
+    noteNews([change.from, change.to, change.path])
     const pending = [change.from, change.to, change.path].flatMap((name) =>
       name === undefined ? [] : [localRenames.get(name) ?? [], localDeletes.get(name) ?? []].flat(),
     )
@@ -1544,29 +1963,41 @@ export const useAppStore = create<AppState>((set, get) => ({
     // say now. A note that is where this says it left was put there since.
     const gone = change.type === 'rename' ? change.from : change.type === 'remove' ? change.path : undefined
     if (pending.length > 0 && gone !== undefined) {
-      const there = await readVault(adapter, gone).catch(() => undefined)
+      const there = await (isNotePath(gone)
+        ? readVault(adapter, gone)
+        : adapter.exists(gone).then((exists) => (exists ? '' : null))
+      ).catch(() => undefined)
       if (get().adapter !== adapter) return
       if (there !== null) {
         for (const path of [gone, change.to]) {
-          if (path !== undefined) void get().applyVaultChange({ type: 'upsert', path })
+          if (path === undefined) continue
+          if (isNotePath(path)) void get().applyVaultChange({ type: 'upsert', path })
+          else void lookFor(adapter, path, true)
         }
         return
       }
+    }
+    // Saved elsewhere just before it was renamed or deleted here: it would be
+    // listed again under a name it no longer has. A note is read, and a read
+    // says so by itself.
+    if (pending.length > 0 && change.type === 'upsert' && change.path !== undefined && !isNotePath(change.path)) {
+      return lookFor(adapter, change.path, true)
     }
 
     if (change.type === 'rename' && change.from && change.to) {
       const from = change.from
       const to = change.to
-      if (!from.toLowerCase().endsWith('.md')) {
-        // An attachment moved: its entry in the listing moves with it.
-        set((s) => {
-          if (!s.attachments.some((file) => file.path === from)) return {}
-          const attachments = s.attachments
-            .filter((file) => file.path !== to)
-            .map((file) => (file.path === from ? { ...toVaultFile(to, file.size, file.mtime), path: to } : file))
-            .sort((a, b) => a.path.localeCompare(b.path))
-          return { attachments }
-        })
+      if (isNotePath(from) !== isNotePath(to)) {
+        // A file became a note, or a note a file: one goes and another comes.
+        await get().applyVaultChange({ type: 'remove', path: from })
+        await get().applyVaultChange({ type: 'upsert', path: to })
+        return
+      }
+      if (!isNotePath(from)) {
+        // An attachment moved: its entry in the listing moves with it, and so
+        // do its tabs and what is unsaved in it.
+        set((s) => fileMoved(s, from, to))
+        documentRenamed(from, to)
         return
       }
       // Another note already has the new name here, with text in it the vault
@@ -1666,13 +2097,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Only a note with nothing unsaved gets here (the guard above), so there
       // is no flag and no armed autosave to clean up — a write still in flight
       // for it will notice the note is gone and take its own file away again.
+      if (!get().notes.has(path)) {
+        // An attachment is only an entry in the listing. Its tabs go, but not
+        // one with unsaved text in it: that is in no other place.
+        const unsaved = unsavedDocuments().some((document) => document.path === path)
+        set((s) => ({
+          attachments: s.attachments.some((file) => file.path === path)
+            ? s.attachments.filter((file) => file.path !== path)
+            : s.attachments,
+          panes: unsaved ? s.panes : s.panes.map((pane) => closeTabsFor(pane, path)),
+        }))
+        await documentChanged(change)
+        return
+      }
       set((s) => {
-        // An attachment is only an entry in the listing.
-        if (!s.notes.has(path)) {
-          return s.attachments.some((file) => file.path === path)
-            ? { attachments: s.attachments.filter((file) => file.path !== path) }
-            : {}
-        }
         const notes = new Map(s.notes)
         notes.delete(path)
         return {
@@ -1707,6 +2145,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         )
         return { attachments }
       })
+      await documentChanged({ type: 'upsert', path })
       return
     }
 
@@ -1827,19 +2266,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ index })
     }, INDEX_REBUILD_MS)
 
-    const timer = saveTimers.get(path)
-    if (timer) clearTimeout(timer)
-    saveTimers.set(
-      path,
-      setTimeout(
-        () => {
-          saveTimers.delete(path)
-          // The text may have gone to a conflict copy since it was typed.
-          if (get().dirty.has(path)) void get().saveNote(path)
-        },
-        Math.max(AUTOSAVE_MS_MIN, state.settings.autosaveDelay),
-      ),
-    )
+    armAutosave(path)
+  },
+
+  editNotes(edits) {
+    const { notes, dirty } = get()
+    const settled = settleParses(notes)
+    const next = new Map(settled)
+    const changed: NotePath[] = []
+    for (const [path, content] of edits) {
+      const previous = settled.get(path)
+      if (!previous || previous.content === content) continue
+      next.set(path, makeNote(path, content, previous.mtime, previous.lineEnding))
+      if (!dirty.has(path)) editBase.set(path, previous.content)
+      changed.push(path)
+    }
+    if (changed.length === 0) return
+    const index = buildIndex(next)
+    clearPendingIndex()
+    set({ notes: next, index, dirty: new Set([...dirty, ...changed]) })
+    for (const path of changed) armAutosave(path)
   },
 
   async saveNote(path) {
@@ -1848,6 +2294,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (renaming) await renaming
     const deleting = localDeletes.get(path)
     if (deleting) await deleting
+    // Nor before a change on its way is in the note: made on the text from
+    // before it, this save would be refused, and leave a conflict copy.
+    for (let sent = changeSent.get(path); sent; sent = changeSent.get(path)) await sent
     const { adapter, notes } = get()
     const note = notes.get(path)
     if (!adapter || !note || !adapter.writable) return
@@ -2030,7 +2479,20 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async saveAll() {
     const dirty = [...get().dirty]
-    await Promise.all(dirty.map((path) => get().saveNote(path)))
+    await Promise.all([...dirty.map((path) => get().saveNote(path)), saveAllDocuments()])
+  },
+
+  changeNote(path, edit) {
+    const turn = (changing.get(path) ?? Promise.resolve()).then(
+      () => makeChange(path, edit),
+      () => makeChange(path, edit),
+    )
+    changing.set(path, turn)
+    const done = (): void => {
+      if (changing.get(path) === turn) changing.delete(path)
+    }
+    void turn.then(done, done)
+    return asOneChange(get().adapter, turn)
   },
 
   createNote(path, content = '') {
@@ -2158,6 +2620,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         answered()
       }
       try {
+        const sent = changeSent.get(path)
+        if (sent) await sent.catch(() => {})
         await adapter.remove(path, baseOf(path))
         settle()
       } catch (error) {
@@ -2211,7 +2675,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (heardOf) void get().applyVaultChange({ type: 'upsert', path })
   },
 
-  async renameNote(from, to) {
+  async renameNote(from, to, marks) {
     const state = get()
     const { adapter, notes } = state
     const note = notes.get(from)
@@ -2316,7 +2780,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         answered()
       }
       try {
-        await adapter.rename(from, target)
+        const sent = changeSent.get(from)
+        if (sent) await sent.catch(() => {})
+        await moveFile(adapter, from, target, marks)
         settle()
         if (get().adapter !== adapter) return
         // The file moved with whatever another device had put in it that this
@@ -2350,6 +2816,120 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (rewritten.length > 0) {
       get().pushToast(`Updated ${rewritten.length} link${rewritten.length === 1 ? '' : 's'} to ${newName}`, 'success')
     }
+  },
+
+  async renameFile(from, to) {
+    const { adapter, attachments, notes, vaultEpoch } = get()
+    if (from === to) return true
+    if (isNotePath(to) || !adapter?.writable) {
+      const why = adapter?.writable ? 'a file that is not a note cannot become one.' : 'this vault is read-only.'
+      get().pushToast(`Could not rename: ${why}`, 'error')
+      return false
+    }
+    const wanted = to.toLowerCase()
+    const taken = [...attachments.map((file) => file.path), ...notes.keys()].find(
+      (path) => path !== from && path.toLowerCase() === wanted,
+    )
+    if (taken !== undefined) {
+      get().pushToast(`A file named ${taken} already exists`, 'error')
+      return false
+    }
+    // Whatever is heard of either name, and every save under one of them,
+    // waits for the answer.
+    const settle = nameUnderway(localRenames, [from, to])
+    try {
+      // A save on its way to the old name would put the file back there.
+      await documentAtRest(from)
+      await adapter.rename(from, to)
+    } catch (error) {
+      settle()
+      if (get().vaultEpoch !== vaultEpoch) return false
+      get().pushToast(`Could not rename: ${reasonOf(error, adapter, 'rename')}`, 'error')
+      // What took the new name is a file in the vault, so the listing shows
+      // it. And the old name may be free already, of which this may be the
+      // only word.
+      await Promise.all([lookFor(adapter, to), lookFor(adapter, from)])
+      return false
+    }
+    // Another vault was opened meanwhile: the file has its name there, and nothing here has.
+    if (get().vaultEpoch !== vaultEpoch) {
+      settle()
+      return true
+    }
+    const before = get().attachments
+    set((s) => fileMoved(s, from, to))
+    documentRenamed(from, to)
+    settle()
+
+    // The links to it, in the notes as they are now.
+    const edits = new Map<NotePath, string>()
+    for (const [path, note] of settleParses(get().notes)) {
+      const text = rewriteFileLinks(note, from, to, before, get().attachments)
+      if (text !== note.content) edits.set(path, text)
+    }
+    if (edits.size > 0) {
+      get().editNotes(edits)
+      await Promise.all([...edits.keys()].map((path) => get().saveNote(path)))
+      get().pushToast(`Updated the links to ${fileName(to)} in ${edits.size} note${edits.size === 1 ? '' : 's'}`, 'success')
+    }
+    return true
+  },
+
+  async deleteFile(path, base) {
+    const { adapter, vaultEpoch } = get()
+    if (!adapter?.writable) {
+      get().pushToast(`Could not delete ${path}: this vault is read-only.`, 'error')
+      return false
+    }
+    const settle = nameUnderway(localDeletes, [path])
+    const before = documentAt(path)?.outside
+    // Held on to until this is over: a document nobody has open is forgotten
+    // with its last save, and with it what the file held.
+    const letGo = before === undefined ? undefined : openDocument(path)
+    try {
+      // A save sent behind the delete would put the file back.
+      await documentAtRest(path)
+      // That save, or a read, brought another device's text: not what the
+      // reader asked to delete.
+      const now = documentAt(path)?.outside
+      if (before !== undefined && now !== undefined && now !== before) {
+        settle()
+        if (get().vaultEpoch === vaultEpoch) {
+          get().pushToast(`"${plainName(path)}" changed on another device, so it was not deleted.`, 'info')
+        }
+        return false
+      }
+      await adapter.remove(path, base ?? documentBase(path))
+    } catch (error) {
+      if (!isNotFound(error)) {
+        settle()
+        if (get().vaultEpoch !== vaultEpoch) return false
+        if (error instanceof Error && error.name === 'RemoteDeleteConflict') {
+          // Changed on another device since: the reader sees that before deciding again.
+          get().pushToast(error.message, 'info')
+          void get().applyVaultChange({ type: 'upsert', path })
+        } else get().pushToast(`Could not delete ${path}: ${reasonOf(error, adapter, 'delete')}`, 'error')
+        return false
+      }
+    } finally {
+      letGo?.()
+    }
+    if (get().vaultEpoch === vaultEpoch) {
+      documentDeleted(path)
+      set((s) => ({
+        attachments: s.attachments.filter((file) => file.path !== path),
+        panes: s.panes.map((pane) => closeTabsFor(pane, path)),
+      }))
+      get().pushToast(`Deleted ${path}`, 'info')
+    }
+    settle()
+    return true
+  },
+
+  createTextFile(path, text) {
+    // A note is made the way notes are, with its place in the index.
+    if (isNotePath(path)) return get().createNote(path, text)
+    return asOneChange(get().adapter, makeNewFile(path, text))
   },
 
   async openDailyNote() {
@@ -2409,17 +2989,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         const inherited =
           active?.kind === 'note' ? active.mode : pane.tabs.find((tab) => tab.kind === 'note')?.mode
         const mode = options.mode ?? inherited ?? 'edit'
-        const reusable = !options.newTab && active && !active.pinned && (active.kind !== 'note' || active.path === null)
-        if (reusable) {
-          return {
-            ...pane,
-            tabs: pane.tabs.map((tab) => (tab.id === active.id ? { ...tab, kind: 'note' as const, path, mode } : tab)),
-          }
-        }
         if (!options.newTab && active && !active.pinned) {
           return {
             ...pane,
-            tabs: pane.tabs.map((tab) => (tab.id === active.id ? { ...tab, kind: 'note' as const, path, mode } : tab)),
+            tabs: pane.tabs.map((tab) => (tab.id === active.id ? retarget(tab, 'note', path, mode) : tab)),
           }
         }
         const tab = makeTab('note', path, mode)
@@ -2430,6 +3003,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
+  openFile(path, options = {}) {
+    if (isNotePath(path)) {
+      get().openPath(path, options)
+      return
+    }
+    const kind = fileTabKind(path)
+    const { subpath } = options
+    set((state) => {
+      const paneId = options.paneId ?? state.activePaneId
+      const panes = state.panes.map((pane) => {
+        if (pane.id !== paneId) return pane
+        const existing = pane.tabs.find((tab) => tab.kind === kind && tab.path === path)
+        if (existing) {
+          // Opened without a part of it: it stays at the one the reader is at.
+          const tabs = pane.tabs.map((tab) => (tab.id === existing.id && subpath !== undefined ? { ...tab, subpath } : tab))
+          return { ...pane, tabs, activeTabId: existing.id }
+        }
+        const active = pane.tabs.find((tab) => tab.id === pane.activeTabId)
+        if (!options.newTab && active && !active.pinned) {
+          const tabs = pane.tabs.map((tab) => (tab.id === active.id ? retarget(tab, kind, path, 'preview', subpath) : tab))
+          return { ...pane, tabs }
+        }
+        const tab = makeTab(kind, path, 'preview', subpath)
+        return { ...pane, tabs: [...pane.tabs, tab], activeTabId: tab.id }
+      })
+      return { panes, activePaneId: paneId }
+    })
+  },
+
   async openLink(target, fromPath, options) {
     const state = get()
     const resolved = resolveLinkTarget(target, fromPath, currentIndex(state))
@@ -2437,10 +3039,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().openPath(resolved, options)
       return
     }
-    const file = fileOfLink(target, state.attachments)
-    if (file) {
-      const why = file.found ? 'is not a note, and cannot be opened here yet.' : 'is not in this vault.'
-      state.pushToast(`"${file.name}" ${why}`, 'info')
+    const file = resolveFileTarget(target, fromPath, state.attachments)
+    if (file !== null) {
+      get().openFile(file, { ...options, subpath: options?.subpath ?? subpathOf(target, file) })
+      return
+    }
+    const missing = missingFile(target)
+    if (missing !== null) {
+      state.pushToast(`"${missing}" is not in this vault.`, 'info')
       return
     }
     const { folder, name } = placeOfLink(target, fromPath, state)
@@ -2469,6 +3075,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openView(kind, options = {}) {
+    // A tab of one of these is about a file, and there is none here.
+    if (kind === 'base' || kind === 'canvas' || kind === 'file') return
     set((state) => {
       const paneId = options.paneId ?? state.activePaneId
       const panes = state.panes.map((pane) => {
@@ -2571,7 +3179,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (state.panes.length >= 3) return {}
       const active = state.panes.find((p) => p.id === state.activePaneId)
       const activeTab = active?.tabs.find((t) => t.id === active.activeTabId)
-      const tab = makeTab(activeTab?.kind ?? 'note', activeTab?.path ?? null, activeTab?.mode ?? 'edit')
+      const tab = makeTab(activeTab?.kind ?? 'note', activeTab?.path ?? null, activeTab?.mode ?? 'edit', activeTab?.subpath)
       const pane: Pane = { id: newId('pane'), tabs: [tab], activeTabId: tab.id }
       return { panes: [...state.panes, pane], activePaneId: pane.id }
     })
@@ -2753,8 +3361,62 @@ export const useAppStore = create<AppState>((set, get) => ({
 }))
 
 function closeTabsFor(pane: Pane, path: NotePath): Pane {
-  const tabs = pane.tabs.map((tab) => (tab.kind === 'note' && tab.path === path ? { ...tab, path: null } : tab))
+  const tabs = pane.tabs.map((tab) => {
+    if (!showsFile(tab, path)) return tab
+    return tab.kind === 'note' ? { ...tab, path: null } : retarget(tab, 'note', null, 'edit')
+  })
   return { ...pane, tabs }
+}
+
+/** The listing and the tabs once the file `from`, which is not a note, is called `to`. */
+function fileMoved(s: AppState, from: NotePath, to: NotePath): Partial<AppState> {
+  const file = s.attachments.find((entry) => entry.path === from)
+  // One this device never had in its listing is there now all the same.
+  const known = file ?? s.attachments.find((entry) => entry.path === to)
+  const attachments = [
+    ...s.attachments.filter((entry) => entry !== file && entry.path !== to),
+    { ...toVaultFile(to, known?.size ?? 0, known?.mtime ?? Date.now()), path: to },
+  ].sort((a, b) => a.path.localeCompare(b.path))
+  const open = s.panes.some((pane) => pane.tabs.some((tab) => showsFile(tab, from)))
+  const moved = (tab: Tab): Tab =>
+    showsFile(tab, from) ? retarget(tab, fileTabKind(to), to, tab.mode, tab.subpath) : tab
+  return {
+    attachments,
+    panes: open ? s.panes.map((pane) => ({ ...pane, tabs: pane.tabs.map(moved) })) : s.panes,
+    // Though no tab shows it: a closed one may be asked for again.
+    renamed: { from, to, seq: (s.renamed?.seq ?? 0) + 1 },
+  }
+}
+
+/**
+ * Rewrite every wiki link in `note` that led to the file `from`, by its name or
+ * by a path, so that it leads to `to`. As `rewriteLinksTo` does for a note: a
+ * bare name stays one for as long as it still finds the file.
+ */
+export function rewriteFileLinks(
+  note: Note,
+  from: NotePath,
+  to: NotePath,
+  before: readonly { path: NotePath }[],
+  after: readonly { path: NotePath }[],
+): string {
+  const name = fileName(from).toLowerCase()
+  let content = note.content
+  // Right to left, so the offsets of the links still to come stay valid.
+  for (let i = note.parsed.links.length - 1; i >= 0; i -= 1) {
+    const link = note.parsed.links[i]!
+    const written = link.target.trim()
+    const cleaned = cleanTarget(written)
+    if (fileName(cleaned).toLowerCase() !== name || resolveFileTarget(cleaned, note.path, before) !== from) continue
+    const bare = !cleaned.includes('/') && resolveFileTarget(fileName(to), note.path, after) === to
+    const raw = content.slice(link.start, link.end)
+    const open = raw.indexOf('[[')
+    const at = open === -1 ? -1 : raw.indexOf(written, open + 2)
+    if (at === -1) continue
+    const linked = raw.slice(0, at) + (bare ? fileName(to) : to) + raw.slice(at + written.length)
+    content = content.slice(0, link.start) + linked + content.slice(link.end)
+  }
+  return content
 }
 
 /** `path` without its `.md` extension — the form a wiki link is usually written in. */

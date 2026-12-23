@@ -86,3 +86,13 @@ it('a list emptied under one name is not looked for under another', () => {
   saveVaultList('recentSearches', ['by-id'], [])
   expect(localStorage.getItem('spacelink.recentSearches@by-id')).toBeNull()
 })
+
+it('the review, the reminders and the weekly note have a list of their own, never shared', () => {
+  localStorage.setItem('spacelink.reviewSeen', '["old"]')
+  saveVaultList('tasksReminded', ['anna'], ['Plan.md#1'])
+  saveVaultList('weekWritten', ['anna'], ['2026-W52'])
+  adoptSharedLists(['anna'])
+  expect(loadVaultList('reviewSeen', ['anna'])).toEqual([])
+  expect(loadVaultList('tasksReminded', ['anna'])).toEqual(['Plan.md#1'])
+  expect(loadVaultList('weekWritten', ['ben'])).toEqual([])
+})

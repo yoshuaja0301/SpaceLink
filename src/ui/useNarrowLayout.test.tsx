@@ -121,6 +121,22 @@ describe('useNarrowLayout, on a narrow screen', () => {
     expect(useAppStore.getState().rightSidebarOpen).toBe(false)
   })
 
+  it.each([
+    ['file', 'pics/a.png'],
+    ['base', 'Books.base'],
+    ['canvas', 'Plan.canvas'],
+    ['table', ''],
+    ['graph', null],
+  ] as const)('gets out of the way of a %s too', (kind, path) => {
+    stubMatchMedia(true)
+    renderHook(() => useNarrowLayout())
+    act(() => useAppStore.setState(panesShowing('Notes/First.md')))
+    act(() => useAppStore.getState().setSidebarPanel('files'))
+    const [pane] = useAppStore.getState().panes
+    act(() => useAppStore.setState({ panes: [{ ...pane!, tabs: [{ ...pane!.tabs[0]!, kind, path }] }] }))
+    expect(useAppStore.getState().sidebarPanel).toBeNull()
+  })
+
   it('leaves a drawer alone when the same note is merely re-rendered', () => {
     stubMatchMedia(true)
     renderHook(() => useNarrowLayout())

@@ -29,6 +29,8 @@ import type { RemoteConnection } from './core/vault/remoteConnection'
 import { createRemoteVault, letGo } from './core/vault/remoteVault'
 import { CommandPalette } from './ui/CommandPalette'
 import { DialogHost } from './ui/DialogHost'
+import { Guard } from './ui/Guard'
+import { Overlays } from './ui/Overlays'
 import { Ribbon } from './ui/Ribbon'
 import { RightSidebar } from './ui/RightSidebar'
 import { SettingsModal } from './ui/SettingsModal'
@@ -38,10 +40,14 @@ import { Toasts } from './ui/Toasts'
 import { VaultPicker } from './ui/VaultPicker'
 import { Workspace } from './ui/Workspace'
 import { useCommands } from './ui/commands'
+import { packs } from './ui/packs'
 import { useHotkeys } from './ui/useHotkeys'
 import { useTheme } from './ui/useTheme'
 import { usePrefetchHeavyViews } from './ui/lazy'
 import { useNarrowLayout } from './ui/useNarrowLayout'
+
+/** What runs behind the app for as long as a vault is open in it. */
+const BACKGROUND = packs.flatMap((pack) => pack.background ?? [])
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -288,21 +294,29 @@ export function App(): React.JSX.Element {
 
   return (
     <div className="app" style={{ fontSize: `${fontSize}px` }}>
-      <Ribbon onOpenSettings={() => setSettingsOpen(true)} />
+      <Guard quiet>
+        <Ribbon onOpenSettings={() => setSettingsOpen(true)} />
+      </Guard>
 
       {sidebarPanel !== null && (
         <div className="sidebar" style={{ width: `${sidebarWidth}px` }}>
-          <Sidebar />
+          <Guard of={sidebarPanel}>
+            <Sidebar />
+          </Guard>
         </div>
       )}
 
       <main className="workspace-area">
-        <Workspace />
+        <Guard>
+          <Workspace />
+        </Guard>
       </main>
 
       {rightSidebarOpen && (
         <div className="right-sidebar" style={{ width: `${rightSidebarWidth}px` }}>
-          <RightSidebar />
+          <Guard>
+            <RightSidebar />
+          </Guard>
         </div>
       )}
 
@@ -322,15 +336,34 @@ export function App(): React.JSX.Element {
         />
       )}
 
-      <StatusBar />
+      <Guard quiet>
+        <StatusBar />
+      </Guard>
+
+      {BACKGROUND.map((Background, index) => (
+        <Guard key={index} quiet>
+          <Background />
+        </Guard>
+      ))}
 
       <CommandPalette />
+      <Overlays />
       <Toasts />
       {/* Mounted only while it is open. It renders nothing when closed either
           way, but its hooks still ran — including one that walks every path in
           the vault to list the folders — so a closed dialog was doing work
           proportional to the vault on every keystroke. */}
-      {settingsOpen && <SettingsModal open onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <Guard
+          quiet
+          onError={(reason) => {
+            useAppStore.getState().pushToast(`Could not show the settings. ${reason}`, 'error')
+            setSettingsOpen(false)
+          }}
+        >
+          <SettingsModal open onClose={() => setSettingsOpen(false)} />
+        </Guard>
+      )}
 
       {/* Kept while it opens a vault, too: what was typed in its form, and why
           the vault did not open, are in it. Closing it without choosing needs

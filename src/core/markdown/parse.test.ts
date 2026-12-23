@@ -53,6 +53,17 @@ describe('parseFrontmatter', () => {
     expect(result.body).toBe(source)
   })
 
+  it('sees a block behind a byte order mark, and counts the mark in its offsets', () => {
+    const source = '\uFEFF---\r\nstatus: open\r\n---\r\nText #a'
+    const { frontmatter, body, bodyOffset } = parseFrontmatter(source)
+    expect(frontmatter).toEqual({ status: 'open' })
+    expect(body).toBe('Text #a')
+    expect(source.slice(bodyOffset)).toBe(body)
+    expect(parseNote(source, 'a.md').frontmatter).toEqual({ status: 'open' })
+    // Without a block the mark is the reader's own text, and stays.
+    expect(parseFrontmatter('\uFEFFText').body).toBe('\uFEFFText')
+  })
+
   it('handles an empty frontmatter block', () => {
     const result = parseFrontmatter('---\n---\nbody')
     expect(result.frontmatter).toEqual({})

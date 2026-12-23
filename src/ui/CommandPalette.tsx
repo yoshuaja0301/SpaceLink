@@ -4,7 +4,7 @@
  * One modal serves three jobs, chosen by `store.palette`:
  *
  * - `commands`    fuzzy-search every registered command, grouped by section
- * - `quickswitch` fuzzy-search notes by name/path, with a create-new fallback
+ * - `quickswitch` fuzzy-search notes and files by name/path, with a create-new fallback
  * - `headings`    jump around inside the note you are already reading
  *
  * They differ only in how the rows are built, so everything below the row model
@@ -17,11 +17,12 @@ import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouse
 import { headingElementId } from '../core/markdown/parse'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { Command, HeadingRef, MatchRange, Note, NotePath } from '../types'
+import type { Command, HeadingRef, MatchRange, Note, NotePath, VaultFile } from '../types'
 import type { AppState } from '../state/store'
 import { dirname, useAppStore } from '../state/store'
 import { fuzzyMatch, highlight } from '../core/search/fuzzy'
 import { quickSwitch } from '../core/search/engine'
+import { extensionOf, mimeTypeOf } from '../core/vault/paths'
 import { getActiveEditor } from './editor/activeEditor'
 import { selectActivePath, useCommands } from './commands'
 import { runCommand } from './useHotkeys'
@@ -67,7 +68,7 @@ const LABELS: Record<PaletteMode, string> = {
 
 const EMPTY_TEXT: Record<PaletteMode, string> = {
   commands: 'No matching commands',
-  quickswitch: 'No matching notes',
+  quickswitch: 'No matching notes or files',
   headings: 'This note has no headings',
 }
 
@@ -133,8 +134,35 @@ function commandRows(commands: Command[], query: string): Row[] {
   return rows
 }
 
-function quickSwitchRows(query: string, notes: Map<NotePath, Note>): Row[] {
-  return quickSwitch(query, notes, QUICK_SWITCH_LIMIT).map((item) => ({
+/** The files somebody looks for by name: not the stylesheets and archives a folder also holds. */
+function isSwitchable(path: NotePath): boolean {
+  if (['base', 'canvas', 'pdf'].includes(extensionOf(path))) return true
+  return /^(image|audio|video)\//.test(mimeTypeOf(path))
+}
+
+/**
+ * The files the switcher finds, in the shape `quickSwitch` reads: it looks at
+ * the path and the name of a note and at nothing else, so files are measured
+ * exactly as notes are. The extension is part of the name, and shown.
+ */
+function switchableFiles(attachments: readonly VaultFile[]): Map<NotePath, Note> {
+  return new Map(
+    attachments
+      .filter((file) => isSwitchable(file.path))
+      .map(({ path }) => [path, { path, name: path.slice(path.lastIndexOf('/') + 1) } as Note]),
+  )
+}
+
+function quickSwitchRows(query: string, notes: Map<NotePath, Note>, files: Map<NotePath, Note>): Row[] {
+  const found = quickSwitch(query, notes, QUICK_SWITCH_LIMIT)
+  // An empty query lists the notes, as before.
+  const others = query.trim() === '' ? [] : quickSwitch(query, files, QUICK_SWITCH_LIMIT).filter((item) => !item.create)
+  // Sorting keeps the order of equals, so a note goes before a file of the
+  // same score. The offer to make a note is not a find, and goes last.
+  const items = [...found, ...others]
+    .sort((a, b) => Number(a.create ?? false) - Number(b.create ?? false) || b.score - a.score)
+    .slice(0, QUICK_SWITCH_LIMIT)
+  return items.map((item) => ({
     key: item.create ? `create:${item.path}` : item.path,
     titleHtml: highlight(item.title, item.ranges),
     subtitle: item.create ? 'Create new note' : dirname(item.path) || 'Vault root',
@@ -148,10 +176,10 @@ function quickSwitchRows(query: string, notes: Map<NotePath, Note>): Row[] {
         state.splitPane()
         // `splitPane` makes the new pane active — target it explicitly so the
         // note lands in the split even if that ever changes.
-        state.openPath(item.path, { paneId: useAppStore.getState().activePaneId })
+        state.openFile(item.path, { paneId: useAppStore.getState().activePaneId })
         return
       }
-      state.openPath(item.path, { newTab: modifiers.newTab })
+      state.openFile(item.path, { newTab: modifiers.newTab })
     },
   }))
 }
@@ -225,6 +253,8 @@ function trapFocus(container: HTMLElement | null, backwards: boolean): void {
 function PaletteModal({ mode }: { mode: PaletteMode }): JSX.Element {
   const setPalette = useAppStore((s) => s.setPalette)
   const notes = useAppStore((s) => s.notes)
+  const attachments = useAppStore((s) => s.attachments)
+  const files = useMemo(() => switchableFiles(attachments), [attachments])
   const activePath = useAppStore(selectActivePath)
   const commands = useCommands()
 
@@ -240,9 +270,9 @@ function PaletteModal({ mode }: { mode: PaletteMode }): JSX.Element {
 
   const rows = useMemo(() => {
     if (mode === 'commands') return commandRows(commands, query.trim())
-    if (mode === 'quickswitch') return quickSwitchRows(query, notes)
+    if (mode === 'quickswitch') return quickSwitchRows(query, notes, files)
     return headingRows(query.trim(), activeNote)
-  }, [mode, query, commands, notes, activeNote])
+  }, [mode, query, commands, notes, files, activeNote])
 
   // Deriving rather than clamping in an effect avoids a frame where the
   // selection points past the end of a freshly filtered list.

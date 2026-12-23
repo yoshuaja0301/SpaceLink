@@ -97,11 +97,27 @@ export function foldersWithNotes(notes: ReadonlyMap<NotePath, Note>): string[] {
   return [...seen].sort((a, b) => a.localeCompare(b))
 }
 
-/** A cell as one line of text — what is shown, sorted and searched. */
+/** A value inside another one, written as `valueToText` in the page header shows it. */
+function nestedText(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(nestedText).join(', ')}]`
+  if (value instanceof Object) return `{${pairsText(value)}}`
+  return String(value)
+}
+
+function pairsText(value: object): string {
+  return Object.entries(value)
+    .map(([key, item]) => `${key}: ${nestedText(item)}`)
+    .join(', ')
+}
+
+/** A cell as one line of text — what is sorted and searched, and so what the cell shows. */
 export function cellText(value: unknown): string {
   if (value === null || value === undefined) return ''
-  if (Array.isArray(value)) return value.map((item) => String(item)).join(', ')
-  if (typeof value === 'object') return ''
+  if (Array.isArray(value)) {
+    if (value.some((item) => item instanceof Object)) return nestedText(value)
+    return value.map((item) => String(item)).join(', ')
+  }
+  if (typeof value === 'object') return pairsText(value)
   return String(value)
 }
 

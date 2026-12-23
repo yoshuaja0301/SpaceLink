@@ -140,7 +140,7 @@ export function snapshot(paneId: string): { entries: NotePath[]; index: number }
 }
 
 /**
- * A note was renamed: every entry that named it, in every pane and on the
+ * A note or another file was renamed: every entry that named it, in every pane and on the
  * closed-tab stack, now names it by its new path. Not a navigation — nothing
  * moves, nothing ahead is lost. A rename that makes two neighbouring entries
  * the same note folds them into one, so Back still goes somewhere.
@@ -166,7 +166,8 @@ export function rename(from: NotePath, to: NotePath): void {
     history.index = Math.max(-1, Math.min(index, entries.length - 1))
   }
   for (const tab of closed) {
-    if (tab.kind === 'note' && tab.path === from) {
+    // The path of a table is a folder.
+    if (tab.kind !== 'table' && tab.path === from) {
       tab.path = to
       changed = true
     }

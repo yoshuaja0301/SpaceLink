@@ -13,6 +13,10 @@
  * somebody threw it away with the line or the note in front of them; every PC
  * must show exactly what the vault holds; and nothing may be left unsaved.
  *
+ * The files are notes, or canvases: text files that are not notes, which a
+ * store of their own keeps (`src/state/documents.ts`). A PC has the text of a
+ * canvas only while a tab shows it, so there the reader opens it first.
+ *
  * The clock is the real one, so a seed plays the same plan each time but not
  * to the millisecond: a failure that needs two answers to cross closely may
  * take a few tries to come back.
@@ -28,6 +32,7 @@ import { startServer } from '../../server/testing/serverUnderTest.mjs'
 
 type StoreModule = typeof import('../state/store')
 type VaultModule = typeof import('../core/vault/remoteVault')
+type DocumentsModule = typeof import('../state/documents')
 
 const TOKEN = 'm'.repeat(43)
 const realFetch = globalThis.fetch
@@ -74,7 +79,7 @@ export interface Plan {
   autosave: number
   /** How long a PC waits for a change to be answered. */
   patience: number
-  /** The notes the vault starts with. */
+  /** The files the vault starts with: notes, or canvases (`withCanvases`). */
   notes: string[]
   steps: Step[]
 }
@@ -95,6 +100,20 @@ export function randomFrom(seed: number): Random {
 
 /** Few names, so that the PCs keep getting in each other's way. */
 const NAMES = ['A.md', 'B.md', 'C.md', 'F/A.md', 'F/B.md']
+
+/** The same plan for canvases in place of notes. */
+export function withCanvases(plan: Plan): Plan {
+  const canvas = (name: string): string => name.replace(/\.md$/, '.canvas')
+  return {
+    ...plan,
+    notes: plan.notes.map(canvas),
+    steps: plan.steps.map((step) => ({
+      ...step,
+      ...('note' in step ? { note: canvas(step.note) } : {}),
+      ...('to' in step ? { to: canvas(step.to) } : {}),
+    })) as Step[],
+  }
+}
 
 /** The plan `seed` stands for. */
 export function planFor(seed: number): Plan {
@@ -418,10 +437,14 @@ export function installNetwork(): () => void {
 
 /** Loaded one at a time: the module registry is reset for each, so each gets its own store. */
 let loading: Promise<unknown> = Promise.resolve()
-function loadApp(): Promise<{ store: StoreModule; vault: VaultModule }> {
+function loadApp(): Promise<{ store: StoreModule; vault: VaultModule; documents: DocumentsModule }> {
   const loaded = loading.then(async () => {
     vi.resetModules()
-    return { store: await import('../state/store'), vault: await import('../core/vault/remoteVault') }
+    return {
+      store: await import('../state/store'),
+      vault: await import('../core/vault/remoteVault'),
+      documents: await import('../state/documents'),
+    }
   })
   loading = loaded.catch(() => {})
   return loaded
@@ -437,13 +460,16 @@ export interface Outcome {
 let runs = 0
 const plain = (text: string): string => text.replace(/\r\n?/g, '\n')
 const isNote = (path: string): boolean => path.endsWith('.md')
+const isCanvas = (path: string): boolean => path.endsWith('.canvas')
+const isText = (path: string): boolean => isNote(path) || isCanvas(path)
 
-/** Every file of the vault, by path. */
+/** Every file of the vault, by path; not what the server keeps for itself in it. */
 async function filesIn(vault: string): Promise<Map<string, string>> {
   const files = new Map<string, string>()
   for (const entry of await readdir(vault, { withFileTypes: true, recursive: true })) {
     if (!entry.isFile()) continue
     const full = join(entry.parentPath, entry.name)
+    if (full.startsWith(join(vault, '.spacelink'))) continue
     files.set(full.slice(vault.length + 1), await readFile(full, 'utf8').catch(() => ''))
   }
   return files
@@ -458,24 +484,95 @@ class Pc {
     readonly number: number,
     readonly link: Link,
     readonly store: StoreModule['useAppStore'],
+    readonly documents: DocumentsModule,
     readonly connect: () => ReturnType<VaultModule['createRemoteVault']>,
-  ) {}
+  ) {
+    // Once the change is over, as the screen is drawn.
+    store.subscribe(() => queueMicrotask(() => this.follow()))
+  }
+
+  /** What the tabs on the screen hold open, as their views do: one on a file that is gone from its tab lets go of it. */
+  private readonly views = new Map<string, () => void>()
+  private follow(): void {
+    const shown = new Set(
+      this.store.getState().panes.flatMap(({ tabs, activeTabId }) =>
+        tabs.flatMap((tab) => (tab.id === activeTabId && tab.path !== null && isCanvas(tab.path) ? [tab.path] : [])),
+      ),
+    )
+    for (const [path, leave] of [...this.views]) {
+      if (shown.has(path)) continue
+      this.views.delete(path)
+      leave()
+    }
+    for (const path of shown) if (!this.views.has(path)) this.views.set(path, this.documents.openDocument(path))
+  }
+
+  /** Whether a tab on the screen is about the canvas. */
+  shows(path: string): boolean {
+    return this.views.has(path)
+  }
+
+  has(path: string): boolean {
+    const state = this.store.getState()
+    return state.notes.has(path) || (isCanvas(path) && state.attachments.some((file) => file.path === path))
+  }
+
+  /** Put the file on the screen. Resolves to whether there is a text in it to work on. */
+  async open(path: string): Promise<boolean> {
+    this.store.getState().openFile(path)
+    if (isNote(path)) return true
+    for (let wait = 0; wait < 40 && this.documents.documentAt(path)?.status === 'loading'; wait += 1) await later(25)
+    return this.workable(path)
+  }
+
+  /** Whether the text is on the screen, and not of a file the reader began to delete or rename meanwhile. */
+  workable(path: string): boolean {
+    return this.shown() === path && !this.leaving.has(path)
+  }
+
+  setText(path: string, text: string): void {
+    if (isNote(path)) this.store.getState().setNoteContent(path, text)
+    else this.documents.setDocumentText(path, text)
+  }
+
+  /** The files with unsaved text, and those being saved. */
+  unsaved(): { dirty: string[]; saving: string[] } {
+    const { dirty, saving } = this.store.getState()
+    const documents = this.documents.unsavedDocuments().map(({ path }) => path)
+    return {
+      dirty: [...dirty, ...documents],
+      saving: [...saving, ...documents.filter((path) => this.documents.documentAt(path)?.saving)],
+    }
+  }
+
+  /** The files whose text this PC has, and that text. */
+  texts(paths: Iterable<string>): Map<string, string> {
+    const texts = new Map([...this.store.getState().notes].map(([path, note]) => [path, note.content]))
+    for (const path of paths) {
+      const document = isCanvas(path) ? this.documents.documentAt(path) : undefined
+      if (document?.status === 'ready') texts.set(path, document.text)
+    }
+    for (const { path } of this.documents.unsavedDocuments()) texts.set(path, this.documents.documentAt(path)!.text)
+    return texts
+  }
 
   /** The note in front of the reader. */
   shown(): string | null {
     const state = this.store.getState()
-    const tab = state.activeTab()
-    return tab?.kind === 'note' && tab.path !== null && state.notes.has(tab.path) ? tab.path : null
+    const path = state.activeTab()?.path ?? null
+    if (path === null) return null
+    return state.notes.has(path) || (isCanvas(path) && this.documents.documentAt(path)?.status === 'ready') ? path : null
   }
 
   /** The note a step is about: the one named, or the one on the screen. */
   choose(note: string, follow: boolean): string | null {
-    const named = this.store.getState().notes.has(note) ? note : null
+    const named = this.has(note) ? note : null
     const path = follow ? (this.shown() ?? named) : (named ?? this.shown())
     return path !== null && !this.leaving.has(path) ? path : null
   }
 
   textOf(path: string): string {
+    if (isCanvas(path)) return this.documents.documentAt(path)?.text ?? ''
     return this.store.getState().notes.get(path)?.content ?? ''
   }
 }
@@ -603,28 +700,26 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
     switch (step.do) {
       case 'type': {
         const path = pc.choose(step.note, step.follow)
-        if (path === null) return
-        state().openPath(path)
+        if (path === null || !(await pc.open(path)) || !pc.workable(path)) return
         const token = newToken(pc.number)
         const line = step.link ? `${token} [[${step.link}]]` : token
         const lines = pc.textOf(path).replace(/\n$/, '').split('\n')
         lines.splice(Math.round(step.place * lines.length), 0, line)
         say(who, `types ${line} in ${path}`)
         pc.typed.push(token)
-        state().setNoteContent(path, `${lines.join('\n')}\n`)
+        pc.setText(path, `${lines.join('\n')}\n`)
         return
       }
       case 'cut': {
         const path = pc.choose(step.note, step.follow)
-        if (path === null) return
+        if (path === null || !(await pc.open(path)) || !pc.workable(path)) return
         const lines = pc.textOf(path).split('\n')
         const at = Math.floor(step.place * lines.length)
         if (!lines[at]) return
-        state().openPath(path)
         say(who, `cuts ${lines[at]} from ${path}`)
         throwAway(lines[at], act, `${who}cut the line`)
         lines.splice(at, 1)
-        state().setNoteContent(path, lines.join('\n'))
+        pc.setText(path, lines.join('\n'))
         return
       }
       case 'undo': {
@@ -637,7 +732,7 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
         say(who, `takes back ${token} in ${path}`)
         throwAway(lines[at]!, act, `${who}undid it`)
         lines.splice(at, 1)
-        state().setNoteContent(path, lines.join('\n'))
+        pc.setText(path, lines.join('\n'))
         return
       }
       case 'save':
@@ -645,24 +740,29 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
         return state().saveAll()
       case 'create': {
         say(who, `makes ${step.note}`)
-        const path = await state().createNote(step.note, `# ${step.note}\n\n`)
+        const path = await (isNote(step.note)
+          ? state().createNote(step.note, `# ${step.note}\n\n`)
+          : state().createTextFile(step.note, `# ${step.note}\n\n`))
+        // Unlike a note, a file is there once the vault has it, or it was said that it could not be made.
+        if (path === null && isCanvas(step.note)) return
         // Only another vault being opened stops it, and these PCs keep to one.
         if (path === null) throw new Error(`${who}could not make ${step.note}`)
         say(who, `made ${path}`)
-        state().openPath(path)
+        state().openFile(path)
         return
       }
       case 'rename': {
         const path = pc.choose(step.note, step.follow)
         if (path === null || path === step.to) return
         say(who, `renames ${path} to ${step.to}`)
-        await state().renameNote(path, step.to)
+        await (isNote(path) ? state().renameNote(path, step.to) : state().renameFile(path, step.to))
         say(who, `renamed ${path}`)
         return
       }
       case 'delete': {
         const path = pc.choose(step.note, step.follow)
-        if (path === null) return
+        // The reader deletes what is in front of them.
+        if (path === null || !(await pc.open(path)) || !pc.workable(path)) return
         say(who, `deletes ${path}`)
         throwAway(pc.textOf(path), act, `${who}deleted ${path}`)
         pc.leaving.add(path)
@@ -677,11 +777,11 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
               (toast.message.endsWith('so it was not deleted.') || toast.message.startsWith(`Could not delete ${path}: File not found`)),
           )
         })
-        await state().deleteNote(path)
+        await (isNote(path) ? state().deleteNote(path) : state().deleteFile(path))
         stop()
         pc.leaving.delete(path)
-        say(who, `${state().notes.has(path) ? 'still has' : 'deleted'} ${path}`)
-        if (refused && state().notes.has(path)) for (const why of thrown.values()) why.delete(act)
+        say(who, `${pc.has(path) ? 'still has' : 'deleted'} ${path}`)
+        if (refused && pc.has(path)) for (const why of thrown.values()) why.delete(act)
         return
       }
       case 'attach': {
@@ -744,12 +844,12 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
   const look = async (): Promise<Outcome['problems']> => {
     const wrong: Outcome['problems'] = []
     const files = await filesIn(vault)
-    const notes = new Map([...files].filter(([path]) => isNote(path)).map(([path, text]) => [path, plain(text)]))
+    const notes = new Map([...files].filter(([path]) => isText(path)).map(([path, text]) => [path, plain(text)]))
     const everything = [...notes.values()].join('\n')
     for (const [token, by] of typed) {
       if (everything.includes(token) || thrown.get(token)?.size) continue
       const where = pcs.flatMap((pc) =>
-        [...pc.store.getState().notes].filter(([, note]) => note.content.includes(token)).map(([path]) => `PC${pc.number} still shows it in ${path}`),
+        [...pc.texts(notes.keys())].filter(([, text]) => text.includes(token)).map(([path]) => `PC${pc.number} still shows it in ${path}`),
       )
       wrong.push({ kind: 'lost', what: `${token} typed by ${by} is in no file${where.length ? ` (${where.join('; ')})` : ''}` })
     }
@@ -758,15 +858,19 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
     }
     for (const pc of pcs) {
       const state = pc.store.getState()
-      for (const path of new Set([...notes.keys(), ...state.notes.keys()])) {
-        const [there, here] = [notes.get(path), state.notes.get(path)?.content]
+      const texts = pc.texts(notes.keys())
+      for (const path of new Set([...notes.keys(), ...texts.keys()])) {
+        const [there, here] = [notes.get(path), texts.get(path)]
+        // One that no tab shows is only a name in the listing, below.
+        if (here === undefined && isCanvas(path) && !pc.shows(path)) continue
         if (there !== here) wrong.push({ kind: pc.link.unread.has(path) ? 'stale' : 'differs', what: `PC${pc.number} shows ${path} as ${JSON.stringify(here)}, the vault holds ${JSON.stringify(there)}` })
       }
       const listed = state.attachments.map(({ path }) => path).sort().join(', ')
       const there = [...files.keys()].filter((path) => !isNote(path)).sort().join(', ')
       if (listed !== there) wrong.push({ kind: 'differs', what: `PC${pc.number} lists the attachments ${listed}; the vault holds ${there}` })
-      if (state.dirty.size || state.saving.size) {
-        wrong.push({ kind: 'unsaved', what: `PC${pc.number} has unsaved ${[...state.dirty].join(', ')}, saving ${[...state.saving].join(', ')}` })
+      const { dirty, saving } = pc.unsaved()
+      if (dirty.length || saving.length) {
+        wrong.push({ kind: 'unsaved', what: `PC${pc.number} has unsaved ${dirty.join(', ')}, saving ${saving.join(', ')}` })
       }
     }
     for (const left of unfinished) {
@@ -782,7 +886,7 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
       const link = new Link(`pc${number}-${id}`, server.base, trip, traffic, (line) => say(`PC${number} `, line))
       const app = await loadApp()
       const connect = () => app.vault.createRemoteVault({ url: link.address, token: TOKEN, answerMs: plan.patience })
-      pcs.push(new Pc(number, link, app.store.useAppStore, connect))
+      pcs.push(new Pc(number, link, app.store.useAppStore, app.documents, connect))
     }
     await Promise.all(
       pcs.map(async (pc) => {

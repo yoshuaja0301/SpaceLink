@@ -9,6 +9,7 @@
  *
  * SPACELINK_FUZZ_SEEDS      how many seeds
  * SPACELINK_FUZZ_FROM       the first seed (1)
+ * SPACELINK_FUZZ_FILES      "canvas": the plans with canvases in place of notes
  * SPACELINK_FUZZ_AT_ONCE    how many run side by side (40)
  * SPACELINK_FUZZ_TIMES      how often each runs; one seed many times brings
  *                           back a failure that needs close timing (1)
@@ -21,7 +22,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { appendFileSync, readFileSync } from 'node:fs'
-import { installNetwork, planFor, report, run, shrink } from '../test/manyPcs'
+import { installNetwork, planFor, report, run, shrink, withCanvases } from '../test/manyPcs'
 import type { Outcome, Plan } from '../test/manyPcs'
 
 const setting = (name: string): string => process.env[`SPACELINK_FUZZ_${name}`] ?? ''
@@ -45,7 +46,8 @@ const failed = ({ problems }: Outcome): boolean => problems.some(({ kind }) => k
 /** The plans to run: those of the seeds asked for, or the first few that are over soon. */
 function plansToRun(): Plan[] {
   if (setting('PLAN')) return [JSON.parse(readFileSync(setting('PLAN'), 'utf8')) as Plan]
-  if (SEEDS > 0) return Array.from({ length: SEEDS }, (_, index) => planFor(FROM + index))
+  const canvases = setting('FILES') === 'canvas' ? withCanvases : (plan: Plan): Plan => plan
+  if (SEEDS > 0) return Array.from({ length: SEEDS }, (_, index) => canvases(planFor(FROM + index)))
   const plans: Plan[] = []
   for (let seed = FROM; plans.length < FEW; seed += 1) {
     const plan = planFor(seed)

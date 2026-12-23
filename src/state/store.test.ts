@@ -24,6 +24,7 @@ import { createDemoVault } from '../core/vault/demoVault'
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { createRemoteVault, RemoteConflict, RemoteDeleteConflict } from '../core/vault/remoteVault'
 import type { AppState } from './store'
+import { documentAt, openDocument, saveDocument, setDocumentText } from './documents'
 import {
   LAST_VAULT_KEY,
   basename,
@@ -134,6 +135,7 @@ describe('path helpers', () => {
     expect(formatDate('YYYY-MM-DD', date)).toBe('2026-01-05')
     expect(formatDate('YYYY/MMM/DD HH:mm', date)).toBe('2026/Jan/05 09:07')
     expect(formatDate('DDDD', date)).toBe('Monday')
+    expect(formatDate('dddd ddd DDD', date)).toBe('Monday Mon Mon')
   })
 })
 
@@ -938,13 +940,38 @@ describe('openLink', () => {
     ['Budget.xlsx', 'Docs/Budget.xlsx'],
     ['main.js', 'code/main.js'],
     ['Docs/C# notes.pdf', 'Docs/C# notes.pdf'],
-  ])('makes no note for a link to a file that is there: %s', async (target, path) => {
-    const name = target.slice(target.lastIndexOf('/') + 1)
-    expect(await click(target, { [path]: 'x' })).toEqual({
-      made: [],
-      told: [`"${name}" is not a note, and cannot be opened here yet.`],
-    })
-    expect(useAppStore.getState().activeTab()?.path).toBe('Start Here.md')
+  ])('opens the file a link leads to: %s', async (target, path) => {
+    expect(await click(target, { [path]: 'x' })).toEqual({ made: [], told: [] })
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: path.endsWith('.canvas') ? 'canvas' : 'file', path })
+  })
+
+  it.each([
+    ['Report.pdf#page=3', 'Docs/Report.pdf', 'page=3'],
+    ['Report.pdf#page=3|page three', 'Docs/Report.pdf', 'page=3'],
+    ['Books.base#To read', 'Books.base', 'To read'],
+    ['Report.pdf', 'Docs/Report.pdf', undefined],
+  ])('opens the part of the file it asks for: %s', async (target, path, subpath) => {
+    await click(target, { [path]: 'x' })
+    const tab = useAppStore.getState().activeTab()
+    expect(tab?.path).toBe(path)
+    expect(tab?.subpath).toBe(subpath)
+  })
+
+  it('opens the exact path, then the file of the same folder, then the nearest to the root', async () => {
+    const files = ['a.pdf', 'Concepts/a.pdf', 'Concepts/b.pdf', 'b/deep/b.pdf', 'z/c.pdf', 'z/deep/c.pdf', 'x/img/d.png', 'd.png']
+    await openSeededVault({ ...SEED, ...Object.fromEntries(files.map((path) => [path, 'x'])) })
+    for (const [target, path] of [
+      ['a.pdf', 'a.pdf'],
+      ['Concepts/a.pdf', 'Concepts/a.pdf'],
+      ['b.pdf', 'Concepts/b.pdf'],
+      ['c.pdf', 'z/c.pdf'],
+      ['img/d.png', 'x/img/d.png'],
+      ['../z/deep/c.pdf', 'z/deep/c.pdf'],
+      ['./b.pdf', 'Concepts/b.pdf'],
+    ] as const) {
+      await useAppStore.getState().openLink(target, 'Concepts/Zettelkasten.md')
+      expect([target, useAppStore.getState().activeTab()?.path]).toEqual([target, path])
+    }
   })
 
   it.each(['v1.2 plan', 'Node.js', 'Release 2.0', 'Dr. Who', 'example.com'])(
@@ -1743,6 +1770,34 @@ describe('changes from other devices that land while this one is busy', () => {
     expect(useAppStore.getState().notes.get('A.md')?.content).toBe('a\nFROM ANOTHER DEVICE\n')
   })
 
+  it('does not list what came and went elsewhere while the vault was being reloaded', async () => {
+    await openSeededVault({ 'A.md': 'a\n' })
+    const adapter = useAppStore.getState().adapter!
+    // Made on another device, and in the listing this reload starts with.
+    await adapter.write('Brief.md', 'brief\n')
+    await adapter.write('brief.canvas', '{}')
+    const read = adapter.read.bind(adapter)
+    let went = false
+    adapter.read = async (path) => {
+      const text = await read(path)
+      if (path === 'Brief.md' && !went) {
+        went = true
+        for (const name of ['Brief.md', 'brief.canvas']) {
+          await adapter.remove(name)
+          await useAppStore.getState().applyVaultChange({ type: 'remove', path: name })
+        }
+      }
+      return text
+    }
+
+    await useAppStore.getState().reloadVault()
+
+    await vi.waitFor(() => {
+      const state = useAppStore.getState()
+      expect([[...state.notes.keys()], state.attachments.map((file) => file.path)]).toEqual([['A.md'], []])
+    })
+  })
+
   it('reloading over an unsaved edit to a note changed elsewhere keeps the edit as a conflict copy', async () => {
     await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
     useAppStore.getState().openPath('A.md')
@@ -2430,6 +2485,44 @@ describe('two devices on a real sync server', () => {
     }
   }
 
+  it('saves a canvas on the version it was read from, joins two edits, and leaves no copy', async () => {
+    const plan = join(vault, 'Plan.canvas')
+    await writeFile(plan, 'a\r\n')
+    await useAppStore.getState().openVault(await createRemoteVault({ url: origin, token: TOKEN }))
+    const canvases = async (): Promise<string[]> => (await readdir(vault)).filter((name) => name.endsWith('.canvas'))
+    const merge = (base: string, mine: string, theirs: string): string | null =>
+      mine.startsWith(base) && theirs.startsWith(base) ? theirs + mine.slice(base.length) : null
+    const leave = openDocument('Plan.canvas', merge)
+    await vi.waitFor(() => expect(documentAt('Plan.canvas')?.status).toBe('ready'))
+
+    setDocumentText('Plan.canvas', 'a\nb\n')
+    await saveDocument('Plan.canvas')
+    setDocumentText('Plan.canvas', 'a\nb\nc\n')
+    await saveDocument('Plan.canvas')
+    expect(await readFile(plan, 'utf8')).toBe('a\r\nb\r\nc\r\n')
+    expect(await canvases()).toEqual(['Plan.canvas'])
+
+    // Another program was first, and this device has not heard of it.
+    setDocumentText('Plan.canvas', 'a\nb\nc\nmine\n')
+    await writeFile(plan, 'a\r\nb\r\nc\r\ntheirs\r\n')
+    await saveDocument('Plan.canvas')
+    await vi.waitFor(async () => {
+      expect(await readFile(plan, 'utf8')).toBe('a\r\nb\r\nc\r\ntheirs\r\nmine\r\n')
+      expect(await canvases()).toEqual(['Plan.canvas'])
+    })
+    expect(documentAt('Plan.canvas')).toMatchObject({ text: 'a\nb\nc\ntheirs\nmine\n', dirty: false })
+    leave()
+  })
+
+  it('changes a note that another program has just written to, without a conflict copy', async () => {
+    await useAppStore.getState().openVault(await createRemoteVault({ url: origin, token: TOKEN }))
+    await writeFile(join(vault, 'Home.md'), 'line one\ntheirs\n')
+    const change = useAppStore.getState().changeNote('Home.md', (text) => text.replace('line one', 'line 1'))
+    expect(await change).toBe('saved')
+    expect(await onDisk()).toEqual({ 'Home.md': 'line 1\ntheirs\n' })
+    expect(useAppStore.getState().notes.get('Home.md')?.content).toBe('line 1\ntheirs\n')
+  })
+
   it('reconnecting at another address keeps an edit that could not be saved while the first was unreachable', async () => {
     // Connected over Tailscale; the link drops; the reader types on and the
     // save fails with "your notes are safe". They reconnect over the LAN
@@ -2853,4 +2946,413 @@ describe('a note on its way when another vault is opened', () => {
       expect(await files(ben)).toEqual(['Home.md'])
     },
   )
+})
+
+/* ------------------------------------------------------------------ *
+ * Files that are not notes, and small changes
+ * ------------------------------------------------------------------ */
+
+const toasts = (): string[] => useAppStore.getState().toasts.map((toast) => toast.message)
+const listed = (): NotePath[] => useAppStore.getState().attachments.map((file) => file.path)
+
+describe('openFile', () => {
+  it('opens each kind in its own tab, and one that is open again', async () => {
+    await openSeededVault({ ...SEED, 'Books.base': 'x', 'Plan.canvas': 'x', 'a.pdf': 'x' })
+    const { openFile } = useAppStore.getState()
+    openFile('Books.base', { newTab: true, subpath: 'To read' })
+    openFile('Plan.canvas', { newTab: true })
+    openFile('a.pdf', { newTab: true, subpath: 'page=3' })
+    openFile('Concepts/Zettelkasten.md', { newTab: true })
+    expect(pane().tabs.map(({ kind, path, subpath }) => [kind, path, subpath])).toEqual([
+      ['note', 'Start Here.md', undefined],
+      ['base', 'Books.base', 'To read'],
+      ['canvas', 'Plan.canvas', undefined],
+      ['file', 'a.pdf', 'page=3'],
+      ['note', 'Concepts/Zettelkasten.md', undefined],
+    ])
+    openFile('a.pdf')
+    expect(useAppStore.getState().activeTab()).toMatchObject({ path: 'a.pdf', subpath: 'page=3' })
+    openFile('a.pdf', { subpath: 'page=9' })
+    expect(pane().tabs).toHaveLength(5)
+    expect(useAppStore.getState().activeTab()?.subpath).toBe('page=9')
+    // The part goes along into a second pane, and not to another file.
+    useAppStore.getState().splitPane()
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'file', path: 'a.pdf', subpath: 'page=9' })
+    openFile('Plan.canvas')
+    expect(useAppStore.getState().activeTab()?.subpath).toBeUndefined()
+    useAppStore.getState().openPath('Start Here.md')
+    expect(useAppStore.getState().activeTab()).toEqual(expect.objectContaining({ kind: 'note', mode: 'edit' }))
+  })
+
+  it('leaves a pinned tab, and no tab on a file the next vault does not have', async () => {
+    await openSeededVault({ ...SEED, 'a.pdf': 'x', 'b.pdf': 'x' })
+    const { openFile, togglePinTab } = useAppStore.getState()
+    openFile('a.pdf')
+    togglePinTab(pane().id, pane().activeTabId!)
+    openFile('b.pdf')
+    expect(pane().tabs.map((tab) => tab.path)).toEqual(['a.pdf', 'b.pdf'])
+    await openSeededVault({ ...SEED, 'b.pdf': 'y' })
+    expect(pane().tabs.map(({ kind, path }) => [kind, path])).toEqual([
+      ['note', null],
+      ['file', 'b.pdf'],
+    ])
+  })
+})
+
+describe('openView', () => {
+  it('opens every view of the whole vault once, and none that needs a file', async () => {
+    await openSeededVault()
+    const { openView } = useAppStore.getState()
+    for (const kind of ['graph', 'search', 'changes', 'tasks', 'review', 'changes', 'base', 'canvas', 'file'] as const) openView(kind)
+    expect(pane().tabs.map((tab) => tab.kind)).toEqual(['note', 'graph', 'search', 'changes', 'tasks', 'review'])
+    // Read again, the vault is still shown the same way.
+    await useAppStore.getState().reloadVault()
+    expect(useAppStore.getState().activeTab()?.kind).toBe('changes')
+  })
+})
+
+describe('editNotes', () => {
+  it('changes many notes with one build of the index, and saves each', async () => {
+    vi.useFakeTimers()
+    await openSeededVault()
+    const { adapter, editNotes } = useAppStore.getState()
+    const before = indexBuilds.count
+    editNotes(
+      new Map([
+        ['Start Here.md', '# Start\n\n#one\n'],
+        ['Concepts/Atomic Notes.md', '# Atomic\n\n#one\n'],
+        ['Daily/2026-01-15.md', SEED['Daily/2026-01-15.md']!],
+        ['Nowhere.md', 'x'],
+      ]),
+    )
+    expect(indexBuilds.count).toBe(before + 1)
+    const state = useAppStore.getState()
+    expect([...state.dirty]).toEqual(['Start Here.md', 'Concepts/Atomic Notes.md'])
+    expect(state.index.tags.get('one')).toHaveLength(2)
+    const write = vi.spyOn(adapter!, 'write')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(write.mock.calls).toEqual([
+      ['Start Here.md', '# Start\n\n#one\n', SEED['Start Here.md']],
+      ['Concepts/Atomic Notes.md', '# Atomic\n\n#one\n', SEED['Concepts/Atomic Notes.md']],
+    ])
+    expect(useAppStore.getState().dirty.size).toBe(0)
+  })
+})
+
+describe('renameFile', () => {
+  const FILES = {
+    ...SEED,
+    'img/a.png': 'x',
+    'b.png': 'x',
+    'Links.md': '![[a.png|100]] [[img/a.png#x]] [[b.png]] `[[a.png]]` [[a]] ![pic](img/a.png)\n',
+  }
+
+  it('moves the file, its tab and the links to it', async () => {
+    await openSeededVault(FILES)
+    useAppStore.getState().openFile('img/a.png')
+    expect(await useAppStore.getState().renameFile('img/a.png', 'pics/new name.png')).toBe(true)
+    const { adapter, notes, dirty } = useAppStore.getState()
+    expect(listed()).toEqual(['b.png', 'pics/new name.png'])
+    expect(await adapter!.exists('pics/new name.png')).toBe(true)
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'file', path: 'pics/new name.png' })
+    const text = '![[new name.png|100]] [[pics/new name.png#x]] [[b.png]] `[[a.png]]` [[a]] ![pic](img/a.png)\n'
+    expect(notes.get('Links.md')?.content).toBe(text)
+    expect(await adapter!.read('Links.md')).toBe(text)
+    expect(dirty.size).toBe(0)
+    expect(toasts()).toEqual(['Updated the links to new name.png in 1 note'])
+  })
+
+  it('writes a bare link as a path when the name alone would find another file', async () => {
+    await openSeededVault({ ...FILES, 'other/c.png': 'x' })
+    await useAppStore.getState().renameFile('b.png', 'much/deeper/c.png')
+    expect(useAppStore.getState().notes.get('Links.md')?.content).toContain('[[much/deeper/c.png]]')
+  })
+
+  it('refuses a name in use, in any case, and says why the vault refused', async () => {
+    await openSeededVault(FILES)
+    expect(await useAppStore.getState().renameFile('img/a.png', 'B.png')).toBe(false)
+    expect(toasts()).toEqual(['A file named b.png already exists'])
+    // Its own name in another case is free.
+    expect(await useAppStore.getState().renameFile('b.png', 'B.png')).toBe(true)
+    const { adapter } = useAppStore.getState()
+    await adapter!.write('unheard.png', 'x')
+    expect(await useAppStore.getState().renameFile('B.png', 'unheard.png')).toBe(false)
+    expect(toasts().at(-1)).toMatch(/^Could not rename: .*already exists/)
+    await vi.waitFor(() => expect(listed()).toEqual(['B.png', 'img/a.png', 'unheard.png']))
+    expect(useAppStore.getState().notes.get('Links.md')?.content).toContain('[[B.png]]')
+  })
+})
+
+describe('deleteFile', () => {
+  it('removes the file, its entry and its tabs', async () => {
+    await openSeededVault({ ...SEED, 'a.png': 'x' })
+    useAppStore.getState().openFile('a.png')
+    expect(await useAppStore.getState().deleteFile('a.png')).toBe(true)
+    expect(listed()).toEqual([])
+    expect(await useAppStore.getState().adapter!.exists('a.png')).toBe(false)
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'note', path: null })
+  })
+
+  it('keeps it when the vault does, and says why', async () => {
+    await openSeededVault({ ...SEED, 'Plan.canvas': 'x' })
+    const { adapter } = useAppStore.getState()
+    const remove = vi.spyOn(adapter!, 'remove').mockRejectedValue(new RemoteDeleteConflict('Plan.canvas'))
+    expect(await useAppStore.getState().deleteFile('Plan.canvas', 'x')).toBe(false)
+    expect(remove).toHaveBeenCalledWith('Plan.canvas', 'x')
+    expect(listed()).toEqual(['Plan.canvas'])
+    expect(toasts()).toEqual([new RemoteDeleteConflict('Plan.canvas').message])
+  })
+})
+
+describe('createTextFile', () => {
+  it('takes the first free name, here and in the vault', async () => {
+    await openSeededVault({ ...SEED, 'Books.base': 'x' })
+    const { adapter, createTextFile } = useAppStore.getState()
+    await adapter!.write('books 1.base', 'unheard of')
+    await adapter!.write('Books 2.base', 'unheard of')
+    expect(await createTextFile('Books.base', 'views:\n')).toBe('Books 1.base')
+    expect(await createTextFile('Books.base', 'views:\n')).toBe('Books 3.base')
+    expect(await adapter!.read('Books 3.base')).toBe('views:\n')
+    expect(await adapter!.read('Books 2.base')).toBe('unheard of')
+    expect(listed()).toEqual(['Books 1.base', 'Books 3.base', 'Books.base'])
+  })
+
+  it('asks the vault to make it only when there is none', async () => {
+    const adapter = createMemoryVault({ ...SEED }, { name: 'Test vault' })
+    const change = vi.fn<NonNullable<VaultAdapter['change']>>().mockResolvedValueOnce('changed').mockResolvedValue('saved')
+    await useAppStore.getState().openVault(Object.assign(adapter, { change }))
+    expect(await useAppStore.getState().createTextFile('a/Plan.canvas', '{}')).toBe('a/Plan 1.canvas')
+    expect(change.mock.calls[0]![0]).toEqual({ kind: 'write', path: 'a/Plan.canvas', data: '{}', base: null })
+  })
+
+  it('says so when it cannot be made', async () => {
+    await useAppStore.getState().openVault(createMemoryVault({ ...SEED }, { name: 'Test vault', writable: false }))
+    expect(await useAppStore.getState().createTextFile('Plan.canvas', '{}')).toBeNull()
+    expect(toasts()).toEqual(['The Test vault vault is read-only, so "Plan.canvas" was not made'])
+  })
+})
+
+describe('a file changed on another device', () => {
+  it('takes its tabs along when it is renamed, and closes them when it is deleted', async () => {
+    await openSeededVault({ ...SEED, 'a.pdf': 'x' })
+    const { applyVaultChange, openFile } = useAppStore.getState()
+    openFile('a.pdf', { subpath: 'page=2' })
+    await applyVaultChange({ type: 'rename', from: 'a.pdf', to: 'b/c.pdf' })
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'file', path: 'b/c.pdf', subpath: 'page=2' })
+    expect(listed()).toEqual(['b/c.pdf'])
+    await applyVaultChange({ type: 'remove', path: 'b/c.pdf' })
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'note', path: null })
+    expect(listed()).toEqual([])
+  })
+
+  it('is a note once it is called one', async () => {
+    await openSeededVault({ ...SEED, 'a.txt': 'x' })
+    const { adapter, applyVaultChange } = useAppStore.getState()
+    await adapter!.rename('a.txt', 'a.md')
+    await applyVaultChange({ type: 'rename', from: 'a.txt', to: 'a.md' })
+    expect(listed()).toEqual([])
+    expect(useAppStore.getState().notes.get('a.md')?.content).toBe('x')
+  })
+})
+
+describe('changeNote', () => {
+  const TASKS = 'Tasks.md'
+  const tick = (text: string): string | null => (text.includes('- [ ] one') ? text.replace('- [ ] one', '- [x] one') : null)
+
+  /** `withChange`: with an adapter that has `change`, or with the store's own way for the others. */
+  async function openTasks(withChange: boolean, text = '- [ ] one\r\n- [ ] two\r\n'): Promise<VaultAdapter> {
+    const adapter = createMemoryVault({ ...SEED, [TASKS]: text }, { name: 'Test vault' })
+    if (withChange) {
+      adapter.change = async (op) => {
+        if (op.kind !== 'write') throw new Error('not asked for')
+        if ((await adapter.read(op.path)) !== op.base) return 'changed'
+        await adapter.write(op.path, op.data as string)
+        return 'saved'
+      }
+    }
+    await useAppStore.getState().openVault(adapter)
+    return adapter
+  }
+
+  it.each([true, false])('changes the file and what is on the screen (adapter.change: %s)', async (withChange) => {
+    const adapter = await openTasks(withChange)
+    const { revision } = useAppStore.getState()
+    expect(await useAppStore.getState().changeNote(TASKS, tick)).toBe('saved')
+    expect(await adapter.read(TASKS)).toBe('- [x] one\r\n- [ ] two\r\n')
+    const state = useAppStore.getState()
+    expect(state.notes.get(TASKS)?.content).toBe('- [x] one\n- [ ] two\n')
+    expect(state.notes.get(TASKS)?.lineEnding).toBe('\r\n')
+    expect(state.dirty.size).toBe(0)
+    expect(state.revision).toBe(revision + 1)
+    expect(await useAppStore.getState().changeNote(TASKS, tick)).toBe('unchanged')
+    expect(toasts()).toEqual([])
+  })
+
+  it.each([true, false])('is made on what the vault holds by then, again and again (adapter.change: %s)', async (withChange) => {
+    const adapter = await openTasks(withChange)
+    let edits = 0
+    const change = useAppStore.getState().changeNote(TASKS, (text) => {
+      // Another device writes a line right after each of the first reads.
+      edits += 1
+      if (edits <= 3) void adapter.write(TASKS, `${text}line ${edits}\n`.replace(/\n/g, '\r\n'))
+      return tick(text)
+    })
+    expect(await change).toBe('saved')
+    expect(edits).toBe(4)
+    expect(await adapter.read(TASKS)).toBe('- [x] one\r\n- [ ] two\r\nline 1\r\nline 2\r\nline 3\r\n')
+    expect((await adapter.list()).some((file) => file.path.includes('conflict'))).toBe(false)
+  })
+
+  it('leaves no conflict copy when a sync vault without `change` refuses the write', async () => {
+    const adapter = await openTasks(false)
+    const write = adapter.write.bind(adapter)
+    let refused = 0
+    adapter.write = async (path, text, base) => {
+      if ((refused += 1) > 1) return write(path, text, base)
+      await write(TASKS, '- [ ] one\r\ntheirs\r\n')
+      await write('Tasks (conflict).md', text)
+      throw new RemoteConflict(TASKS, 'Tasks (conflict).md', text)
+    }
+    expect(await useAppStore.getState().changeNote(TASKS, tick)).toBe('saved')
+    expect(await adapter.read(TASKS)).toBe('- [x] one\r\ntheirs\r\n')
+    expect(await adapter.exists('Tasks (conflict).md')).toBe(false)
+  })
+
+  it('gives up on a note that keeps changing', async () => {
+    const adapter = await openTasks(true)
+    adapter.change = vi.fn(async () => 'changed' as const)
+    expect(await useAppStore.getState().changeNote(TASKS, tick)).toBe('failed')
+    expect(adapter.change).toHaveBeenCalledTimes(5)
+    expect(toasts()).toEqual(['Could not change "Tasks". It keeps changing. Try again in a moment.'])
+    expect(useAppStore.getState().notes.get(TASKS)?.content).toContain('- [ ] one')
+  })
+
+  it('goes with what is typed and not saved yet', async () => {
+    const adapter = await openTasks(true)
+    const change = vi.spyOn(adapter as Required<Pick<VaultAdapter, 'change'>>, 'change')
+    useAppStore.getState().setNoteContent(TASKS, '- [ ] one\n- [ ] two\ntyped\n')
+    expect(await useAppStore.getState().changeNote(TASKS, tick)).toBe('saved')
+    expect(change).not.toHaveBeenCalled()
+    expect(await adapter.read(TASKS)).toBe('- [x] one\r\n- [ ] two\r\ntyped\r\n')
+    expect(useAppStore.getState().dirty.size).toBe(0)
+  })
+
+  it('and with what is typed while it is being written', async () => {
+    const adapter = await openTasks(true)
+    const change = adapter.change!
+    adapter.change = async (op) => {
+      const answer = await change(op)
+      useAppStore.getState().setNoteContent(TASKS, '- [ ] one\n- [ ] two\ntyped\n')
+      return answer
+    }
+    expect(await useAppStore.getState().changeNote(TASKS, tick)).toBe('saved')
+    expect(useAppStore.getState().notes.get(TASKS)?.content).toBe('- [x] one\n- [ ] two\ntyped\n')
+    const write = vi.spyOn(adapter, 'write')
+    await useAppStore.getState().saveNote(TASKS)
+    expect(write).toHaveBeenCalledWith(TASKS, '- [x] one\r\n- [ ] two\r\ntyped\r\n', '- [x] one\n- [ ] two\n')
+  })
+
+  it('holds a save asked for meanwhile until its own text is in the note', async () => {
+    const adapter = await openTasks(true)
+    const change = adapter.change!
+    let go = (): void => {}
+    const held = new Promise<void>((resolve) => (go = resolve))
+    adapter.change = async (op) => {
+      const answer = await change(op)
+      await held
+      return answer
+    }
+    const write = vi.spyOn(adapter, 'write')
+    const changing = useAppStore.getState().changeNote(TASKS, tick)
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+    useAppStore.getState().setNoteContent(TASKS, '- [ ] one\n- [ ] two\ntyped\n')
+    const saving = useAppStore.getState().saveNote(TASKS)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    go()
+    expect(await changing).toBe('saved')
+    await saving
+    // Made on the text from before the change, a sync server would refuse it.
+    expect(write.mock.calls.slice(1)).toEqual([[TASKS, '- [x] one\r\n- [ ] two\r\ntyped\r\n', '- [x] one\n- [ ] two\n']])
+    expect(useAppStore.getState().dirty.size).toBe(0)
+  })
+
+  it('takes a note off the screen that turns out to be gone, and its tab', async () => {
+    const adapter = await openTasks(true)
+    useAppStore.getState().openPath(TASKS)
+    await adapter.remove(TASKS)
+    expect(await useAppStore.getState().changeNote(TASKS, tick)).toBe('missing')
+    await vi.waitFor(() => expect(useAppStore.getState().notes.has(TASKS)).toBe(false))
+    expect(useAppStore.getState().activeTab()?.path ?? null).toBeNull()
+  })
+
+  it.each(['rename', 'delete'] as const)('is followed by a %s asked for while it is being written', async (what) => {
+    const adapter = await openTasks(false)
+    const write = adapter.write.bind(adapter)
+    let go = (): void => {}
+    const held = new Promise<void>((resolve) => (go = resolve))
+    adapter.write = async (...args) => {
+      await held
+      await write(...args)
+    }
+    const change = useAppStore.getState().changeNote(TASKS, tick)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const { renameNote, deleteNote } = useAppStore.getState()
+    const then = what === 'rename' ? renameNote(TASKS, 'Done.md') : deleteNote(TASKS)
+    go()
+    expect(await change).toBe('saved')
+    await then
+    expect(await adapter.exists(TASKS)).toBe(false)
+    if (what === 'rename') {
+      expect(await adapter.read('Done.md')).toBe('- [x] one\r\n- [ ] two\r\n')
+      await vi.waitFor(() => expect(useAppStore.getState().notes.get('Done.md')?.content).toBe('- [x] one\n- [ ] two\n'))
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(useAppStore.getState().notes.has(TASKS)).toBe(false)
+    expect(await adapter.exists('Done.md')).toBe(what === 'rename')
+  })
+
+  it('makes twenty changes asked for at once', async () => {
+    const adapter = await openTasks(false, 'n:0\n')
+    const add = (text: string): string => text.replace(/\d+/, (n) => String(Number(n) + 1))
+    const answers = await Promise.all(Array.from({ length: 20 }, () => useAppStore.getState().changeNote(TASKS, add)))
+    expect(new Set(answers)).toEqual(new Set(['saved']))
+    expect(await adapter.read(TASKS)).toBe('n:20\n')
+  })
+
+  it('says a refusal, and why it failed, and nothing for a note that is not there', async () => {
+    const adapter = await openTasks(true)
+    const { changeNote } = useAppStore.getState()
+    expect(await changeNote(TASKS, () => ({ refused: 'That line is locked.' }))).toBe('refused')
+    expect(await changeNote('Nowhere.md', tick)).toBe('missing')
+    expect(toasts()).toEqual(['That line is locked.'])
+    adapter.change = async () => {
+      throw new Error('Could not reach http://pc.')
+    }
+    expect(await changeNote(TASKS, tick)).toBe('failed')
+    expect(toasts().at(-1)).toBe('Could not change "Tasks". The server cannot be reached; nothing was lost.')
+    adapter.change = async () => {
+      throw new Error('You may only read here.')
+    }
+    expect(await changeNote(TASKS, tick)).toBe('failed')
+    expect(toasts().at(-1)).toBe('Could not change "Tasks": You may only read here.')
+    expect(await adapter.read(TASKS)).toContain('- [ ] one')
+  })
+})
+
+describe('renameNote with marks', () => {
+  it('goes through adapter.change, and is undone when the name is taken', async () => {
+    const adapter = createMemoryVault({ ...SEED }, { name: 'Test vault' })
+    const change = vi.fn<NonNullable<VaultAdapter['change']>>(async (op) => {
+      if (op.kind === 'rename') await adapter.rename(op.from, op.to)
+      return 'saved'
+    })
+    await useAppStore.getState().openVault(Object.assign(adapter, { change }))
+    await useAppStore.getState().renameNote('Concepts/Atomic Notes.md', 'Atoms.md', { undo: ['1'] })
+    expect(change).toHaveBeenCalledWith({ kind: 'rename', from: 'Concepts/Atomic Notes.md', to: 'Atoms.md' }, { undo: ['1'] })
+    expect(await adapter.exists('Atoms.md')).toBe(true)
+    change.mockResolvedValue('changed')
+    await useAppStore.getState().renameNote('Atoms.md', 'Taken.md', { undo: ['2'] })
+    expect(useAppStore.getState().notes.has('Atoms.md')).toBe(true)
+    expect(toasts().at(-1)).toMatch(/^Could not rename: "Taken.md" already exists/)
+  })
 })

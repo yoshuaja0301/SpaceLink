@@ -18,12 +18,14 @@ import type {
 } from 'react'
 import { useRef, useState, useSyncExternalStore } from 'react'
 
-import type { Note, NotePath, Pane, Tab, ViewMode } from '../types'
-import { basename, useAppStore } from '../state/store'
+import type { Note, NotePath, Pane, Tab, VaultFile, ViewMode } from '../types'
+import { documentAt, useDirtyDocuments } from '../state/documents'
+import { plainName, useAppStore } from '../state/store'
 import { ContextMenu } from './ContextMenu'
 import { Icon } from './Icon'
 import type { ContextMenuItem } from './useContextMenu'
 import { useContextMenu } from './useContextMenu'
+import { fromPacks, packTab } from './packs'
 import {
   back,
   canBack,
@@ -54,11 +56,21 @@ let blankSeq = 0
 
 /** Human-readable label for a tab. */
 export function tabTitle(tab: Tab, notes: Map<NotePath, Note>): string {
+  const added = packTab(tab.kind)
+  try {
+    if (added) return added.title(tab)
+  } catch (error) {
+    // The strip that holds every other tab is not lost over the name of one.
+    console.error(error)
+  }
   if (tab.kind === 'graph') return 'Graph'
   if (tab.kind === 'search') return 'Search'
   if (tab.kind === 'table') return tab.path === '' ? 'All notes' : (tab.path?.split('/').pop() ?? 'Table')
+  if (tab.kind === 'changes') return 'Changes'
+  if (tab.kind === 'tasks') return 'Tasks'
+  if (tab.kind === 'review') return 'Review'
   if (!tab.path) return 'New tab'
-  return notes.get(tab.path)?.parsed.title || basename(tab.path)
+  return notes.get(tab.path)?.parsed.title || plainName(tab.path)
 }
 
 /**
@@ -85,17 +97,30 @@ export function openBlankTab(paneId: string): void {
   }))
 }
 
+/** A tab that shows a file of the vault which is not a note. */
+export function isFileTab(tab: Tab): boolean {
+  return tab.kind === 'base' || tab.kind === 'canvas' || tab.kind === 'file'
+}
+
 /**
  * A closed tab can only come back when what it showed still exists — a note
  * deleted while its tab was closed must not be resurrected as an empty buffer.
  */
-export function isReopenable(tab: Tab, notes: Map<NotePath, Note>): boolean {
+export function isReopenable(
+  tab: Tab,
+  notes: Map<NotePath, Note>,
+  attachments: readonly VaultFile[] = useAppStore.getState().attachments,
+): boolean {
+  if (isFileTab(tab)) {
+    // What was typed in it may still be unsaved while the file itself is gone.
+    return tab.path !== null && (attachments.some((file) => file.path === tab.path) || documentAt(tab.path)?.dirty === true)
+  }
   // A blank placeholder is nothing to bring back.
   return tab.kind !== 'note' || (tab.path !== null && notes.has(tab.path))
 }
 
 /**
- * Reopen the most recently closed tab in `paneId`, skipping any whose note has
+ * Reopen the most recently closed tab in `paneId`, skipping any whose file has
  * since been deleted. Both the tab menu and the `nav:reopen-tab` command come
  * through here, so there is exactly one closed-tab stack.
  */
@@ -106,6 +131,11 @@ export function reopenClosedTab(paneId: string): void {
   // A table's `path` is the folder it showed, so reopening it is that folder
   // again rather than a fresh empty one.
   if (tab.kind === 'table') store.openTable(tab.path ?? '', { paneId })
+  // As the view it was, or as text: a base remembers which in its mode.
+  else if (isFileTab(tab) && tab.path) {
+    store.openFile(tab.path, { paneId, newTab: true, ...(tab.subpath === undefined ? {} : { subpath: tab.subpath }) })
+    if (tab.mode !== 'preview') useAppStore.getState().setViewMode(tab.mode)
+  }
   else if (tab.kind !== 'note') store.openView(tab.kind, { paneId })
   else if (tab.path) store.openPath(tab.path, { paneId, newTab: true, mode: tab.mode })
   else openBlankTab(paneId)
@@ -136,6 +166,8 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
   const notes = useAppStore((s) => s.notes)
   const dirty = useAppStore((s) => s.dirty)
   const saving = useAppStore((s) => s.saving)
+  const dirtyDocuments = useDirtyDocuments()
+  const attachments = useAppStore((s) => s.attachments)
   const paneCount = useAppStore((s) => s.panes.length)
   const { menu, open, close } = useContextMenu()
   const [dropIndex, setDropIndex] = useState<number | null>(null)
@@ -262,6 +294,7 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
   const tabMenuItems = (tab: Tab, index: number): ContextMenuItem[] => {
     const others = pane.tabs.filter((other) => other.id !== tab.id && !other.pinned)
     const toTheRight = pane.tabs.slice(index + 1).filter((other) => !other.pinned)
+    const added = fromPacks((pack) => pack.tabMenu?.(tab))
     return [
       { id: 'close', label: 'Close', icon: 'close', onSelect: () => closeOne(tab) },
       {
@@ -298,6 +331,7 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
         disabled: tab.path === null,
         onSelect: () => copyPath(tab.path),
       },
+      ...(added.length > 0 ? [{ id: 'sep-packs', label: '', separator: true }, ...added] : []),
     ]
   }
 
@@ -307,7 +341,7 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
       id: 'reopen',
       label: 'Reopen closed tab',
       icon: 'arrow-left',
-      disabled: !canReopen((tab) => isReopenable(tab, notes)),
+      disabled: !canReopen((tab) => isReopenable(tab, notes, attachments)),
       onSelect: reopenClosed,
     },
     { id: 'sep-more', label: '', separator: true },
@@ -428,7 +462,7 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
         {pane.tabs.map((tab, index) => {
           const title = tabTitle(tab, notes)
           const isActive = tab.id === pane.activeTabId
-          const isDirty = tab.path !== null && (dirty.has(tab.path) || saving.has(tab.path))
+          const isDirty = tab.path !== null && (dirty.has(tab.path) || saving.has(tab.path) || dirtyDocuments.has(tab.path))
           const className = [
             'tab',
             isActive ? 'is-active' : '',

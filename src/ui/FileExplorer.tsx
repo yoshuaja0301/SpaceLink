@@ -35,11 +35,16 @@ import { useShallow } from 'zustand/react/shallow'
 import type { Note, NotePath } from '../types'
 import type { AppState } from '../state/store'
 import { loadVaultList, saveVaultList } from '../core/vaultLists'
+import { extensionOf, isMarkdown, mimeTypeOf } from '../core/vault/paths'
+import { useDirtyDocuments } from '../state/documents'
 import { basename, dirname, joinPath, useAppStore } from '../state/store'
 import { ContextMenu } from './ContextMenu'
 import type { ContextMenuItem } from './useContextMenu'
 import { useContextMenu } from './useContextMenu'
 import { Icon } from './Icon'
+import type { IconName } from './Icon'
+import { fromPacks } from './packs'
+import { isFileTab } from './TabBar'
 
 /* ------------------------------------------------------------------ *
  * Tree model
@@ -191,6 +196,29 @@ function noteStem(raw: string): string {
   return raw.trim().replace(/\.md$/i, '').trim()
 }
 
+/**
+ * Where a file that is not a note goes when it is given the name `typed`.
+ *
+ * It keeps its extension unless another one was typed: a picture called just
+ * "Beach" would no longer open as one, and "Trip v1.2" does not end in one. A
+ * base and a canvas always keep theirs, as nothing else can read them.
+ */
+export function filePathNamed(path: NotePath, typed: string): NotePath {
+  const name = typed.trim()
+  const extension = extensionOf(path)
+  const given = extensionOf(name)
+  const fixed = extension === '' || extension === 'base' || extension === 'canvas'
+  const complete = extension === '' || given === extension || (!fixed && /^[a-z][a-z0-9]{0,9}$/.test(given))
+  return joinPath(dirname(path), complete ? name : `${name}.${path.slice(-extension.length)}`)
+}
+
+function fileIcon(node: ExplorerFileNode): IconName {
+  if (node.isMarkdown) return 'file'
+  const extension = extensionOf(node.path)
+  if (extension === 'base' || extension === 'canvas') return extension
+  return mimeTypeOf(node.path).startsWith('image/') ? 'image' : 'file'
+}
+
 /** `a/b/c.md` -> `['a', 'a/b']`. */
 function ancestorsOf(path: string): string[] {
   const out: string[] = []
@@ -279,11 +307,11 @@ function decodeNoteKey(key: string): ExplorerEntry {
   return { path, name: basename(path), isMarkdown: true, time: cut === -1 ? 0 : Number(key.slice(0, cut)) }
 }
 
-/** The note tab the workspace is currently showing, if any. */
+/** The file the workspace is currently showing, if any. */
 function selectActivePath(state: AppState): NotePath | null {
   const pane = state.panes.find((p) => p.id === state.activePaneId)
   const tab = pane?.tabs.find((t) => t.id === pane.activeTabId)
-  return tab && tab.kind === 'note' ? tab.path : null
+  return tab && (tab.kind === 'note' || isFileTab(tab)) ? tab.path : null
 }
 
 function classes(...parts: (string | false | null | undefined)[]): string {
@@ -318,16 +346,19 @@ export function FileExplorer(): JSX.Element {
   const attachments = useAppStore((s) => s.attachments)
   const vaultName = useAppStore((s) => s.vaultName)
   const starred = useAppStore((s) => s.starred)
-  const dirty = useAppStore((s) => s.dirty)
+  const dirtyNotes = useAppStore((s) => s.dirty)
+  const dirtyDocuments = useDirtyDocuments()
   const hoveredPath = useAppStore((s) => s.hoveredPath)
   const panes = useAppStore((s) => s.panes)
   const activePaneId = useAppStore((s) => s.activePaneId)
   const activePath = useAppStore(selectActivePath)
 
-  const openPath = useAppStore((s) => s.openPath)
+  const openInTab = useAppStore((s) => s.openFile)
   const createNoteFromTitle = useAppStore((s) => s.createNoteFromTitle)
   const deleteNote = useAppStore((s) => s.deleteNote)
   const renameNote = useAppStore((s) => s.renameNote)
+  const deleteFile = useAppStore((s) => s.deleteFile)
+  const renameFile = useAppStore((s) => s.renameFile)
   const toggleStar = useAppStore((s) => s.toggleStar)
   const setHoveredPath = useAppStore((s) => s.setHoveredPath)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -593,11 +624,9 @@ export function FileExplorer(): JSX.Element {
 
   const openFile = useCallback(
     (node: ExplorerFileNode, newTab: boolean): void => {
-      // Attachments have no editor view; selecting one is as far as we go.
-      if (!node.isMarkdown) return
-      openPath(node.path, newTab ? { newTab: true } : {})
+      openInTab(node.path, newTab ? { newTab: true } : {})
     },
-    [openPath],
+    [openInTab],
   )
 
   const openToTheRight = useCallback(
@@ -605,15 +634,15 @@ export function FileExplorer(): JSX.Element {
       const index = panes.findIndex((pane) => pane.id === activePaneId)
       const right = panes[index + 1]
       if (right) {
-        openPath(path, { paneId: right.id, newTab: true })
+        openInTab(path, { paneId: right.id, newTab: true })
         return
       }
       // No pane to the right yet — make one. `splitPane` focuses it, so the
-      // following `openPath` lands there.
+      // following `openInTab` lands there.
       splitPane()
-      openPath(path)
+      openInTab(path)
     },
-    [panes, activePaneId, openPath, splitPane],
+    [panes, activePaneId, openInTab, splitPane],
   )
 
   /* -- rename ------------------------------------------------------- */
@@ -626,10 +655,19 @@ export function FileExplorer(): JSX.Element {
     (raw: string, kind: 'file' | 'folder', parent: string, selfPath: string | null): string | null => {
       // The box shows a note's name without its extension, so one typed in
       // is the same name, not a note called "B.md.md".
-      const name = kind === 'file' ? noteStem(raw) : raw.trim()
+      const isNote = kind === 'file' && (selfPath === null || isMarkdown(selfPath))
+      const name = isNote ? noteStem(raw) : raw.trim()
       if (name === '') return 'Name cannot be empty'
       if (name.includes('/') || name.includes('\\')) return 'Name cannot contain "/"'
       if (name === '.' || name === '..') return 'That name is not allowed'
+      if (kind === 'file' && !isNote && selfPath !== null) {
+        // A vault does not list a file whose name begins with a dot.
+        if (name.startsWith('.')) return 'That name is not allowed'
+        const target = filePathNamed(selfPath, name).toLowerCase()
+        if (target.endsWith('.md')) return 'Only a note can have a name that ends in ".md"'
+        const taken = entries.some((entry) => entry.path !== selfPath && entry.path.toLowerCase() === target)
+        return taken ? 'A file with that name already exists' : null
+      }
       if (kind === 'file') {
         const target = joinPath(parent, `${name}.md`).toLowerCase()
         for (const existing of notePaths) {
@@ -645,35 +683,26 @@ export function FileExplorer(): JSX.Element {
       }
       return null
     },
-    [notePaths, folderIndex],
+    [entries, notePaths, folderIndex],
   )
 
   const beginRename = useCallback((node: ExplorerNode): void => {
-    // Attachments are not part of the note map, so the store cannot rename them.
-    if (node.kind === 'file' && !node.isMarkdown) return
     setConfirming(null)
     setCreating(null)
     setRenaming({ path: node.path, kind: node.kind, value: node.name, original: node.name, error: null })
   }, [])
 
-  /** Rename a folder by renaming every note beneath it, one at a time. */
+  /** Rename a folder by renaming every file beneath it, one at a time. */
   const renameFolder = useCallback(
     async (from: string, to: string): Promise<void> => {
       const moving = [...notePaths].filter((path) => isInside(path, from)).sort()
-      const strandedAttachments = attachments.filter((file) => isInside(file.path, from)).length
-      for (const path of moving) {
-        await renameNote(path, to + path.slice(from.length))
-      }
+      const files = attachments.map((file) => file.path).filter((path) => isInside(path, from))
+      for (const path of moving) await renameNote(path, to + path.slice(from.length))
+      for (const path of files) await renameFile(path, to + path.slice(from.length))
       setOpenFolders((prev) => remapFolders(prev, from, to))
       setPendingFolders((prev) => [...remapFolders(new Set(prev), from, to)])
-      if (strandedAttachments > 0) {
-        pushToast(
-          `${strandedAttachments} attachment${strandedAttachments === 1 ? '' : 's'} could not be moved`,
-          'error',
-        )
-      }
     },
-    [notePaths, attachments, renameNote, pushToast],
+    [notePaths, attachments, renameNote, renameFile],
   )
 
   const commitRename = useCallback((): void => {
@@ -683,23 +712,27 @@ export function FileExplorer(): JSX.Element {
       setRenaming({ ...renaming, error })
       return
     }
-    const name = renaming.kind === 'file' ? noteStem(renaming.value) : renaming.value.trim()
+    const isNote = renaming.kind === 'file' && isMarkdown(renaming.path)
+    const name = isNote ? noteStem(renaming.value) : renaming.value.trim()
     setRenaming(null)
     if (name === renaming.original) {
       focusRow(renaming.path)
       return
     }
     const parent = dirname(renaming.path)
-    const target = renaming.kind === 'file' ? joinPath(parent, `${name}.md`) : joinPath(parent, name)
+    const target =
+      renaming.kind === 'folder'
+        ? joinPath(parent, name)
+        : isNote
+          ? joinPath(parent, `${name}.md`)
+          : filePathNamed(renaming.path, name)
     // The renamed row only exists once the store has caught up; the focus
     // request waits for it rather than leaving focus on `document.body`.
     focusRow(target)
-    if (renaming.kind === 'file') {
-      void renameNote(renaming.path, target)
-    } else {
-      void renameFolder(renaming.path, target)
-    }
-  }, [renaming, validateName, renameNote, renameFolder, focusRow])
+    if (renaming.kind === 'folder') void renameFolder(renaming.path, target)
+    else if (isNote) void renameNote(renaming.path, target)
+    else void renameFile(renaming.path, target)
+  }, [renaming, validateName, renameNote, renameFile, renameFolder, focusRow])
 
   /* -- create ------------------------------------------------------- */
 
@@ -751,18 +784,18 @@ export function FileExplorer(): JSX.Element {
     async (node: ExplorerNode): Promise<void> => {
       setConfirming(null)
       if (node.kind === 'file') {
-        await deleteNote(node.path)
+        await (node.isMarkdown ? deleteNote(node.path) : deleteFile(node.path))
         return
       }
-      const doomed = [...notePaths].filter((path) => isInside(path, node.path)).sort()
-      for (const path of doomed) await deleteNote(path)
+      const doomed = entries.filter((entry) => isInside(entry.path, node.path)).sort((a, b) => compareNames(a.path, b.path))
+      for (const entry of doomed) await (entry.isMarkdown ? deleteNote(entry.path) : deleteFile(entry.path))
       setPendingFolders((prev) => prev.filter((folder) => folder !== node.path && !isInside(folder, node.path)))
       setOpenFolders((prev) => {
         const next = new Set([...prev].filter((folder) => folder !== node.path && !isInside(folder, node.path)))
         return next.size === prev.size ? prev : next
       })
     },
-    [deleteNote, notePaths],
+    [deleteNote, deleteFile, entries],
   )
 
   /* -- drag and drop ------------------------------------------------- */
@@ -794,7 +827,8 @@ export function FileExplorer(): JSX.Element {
         return
       }
       if (!notePaths.has(source)) {
-        pushToast('Attachments cannot be moved', 'error')
+        // Says itself what is in the way, if anything is.
+        await renameFile(source, joinPath(targetFolder, basename(source)))
         return
       }
       const target = joinPath(targetFolder, `${basename(source)}.md`)
@@ -804,7 +838,7 @@ export function FileExplorer(): JSX.Element {
       }
       await renameNote(source, target)
     },
-    [canDrop, folderIndex, notePaths, renameNote, renameFolder, pushToast],
+    [canDrop, folderIndex, notePaths, renameNote, renameFile, renameFolder, pushToast],
   )
 
   const handleDragEnd = useCallback((): void => {
@@ -868,12 +902,13 @@ export function FileExplorer(): JSX.Element {
     (node: ExplorerFileNode): ContextMenuItem[] => {
       const md = node.isMarkdown
       return [
-        { id: 'open', label: 'Open', icon: 'file', disabled: !md, onSelect: () => openFile(node, false) },
-        { id: 'open-new-tab', label: 'Open in new tab', icon: 'plus', disabled: !md, onSelect: () => openFile(node, true) },
-        { id: 'open-right', label: 'Open to the right', icon: 'split', disabled: !md, onSelect: () => openToTheRight(node.path) },
+        { id: 'open', label: 'Open', icon: fileIcon(node), onSelect: () => openFile(node, false) },
+        { id: 'open-new-tab', label: 'Open in new tab', icon: 'plus', onSelect: () => openFile(node, true) },
+        { id: 'open-right', label: 'Open to the right', icon: 'split', onSelect: () => openToTheRight(node.path) },
+        ...fromPacks((pack) => pack.fileMenu?.(node)),
         { id: 'sep-open', label: '', separator: true },
-        { id: 'rename', label: 'Rename', icon: 'edit', disabled: !md, onSelect: () => beginRename(node) },
-        { id: 'delete', label: 'Delete', icon: 'trash', danger: true, disabled: !md, onSelect: () => setConfirming(node.path) },
+        { id: 'rename', label: 'Rename', icon: 'edit', onSelect: () => beginRename(node) },
+        { id: 'delete', label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirming(node.path) },
         { id: 'sep-edit', label: '', separator: true },
         {
           id: 'star',
@@ -887,7 +922,8 @@ export function FileExplorer(): JSX.Element {
           id: 'copy-link',
           label: 'Copy wiki link',
           icon: 'link',
-          disabled: !md,
+          // The name of a file that is not a note has its extension: without
+          // it, the link would be to a note.
           onSelect: () => void copyText(`[[${node.name}]]`, 'Copied wiki link', pushToast),
         },
       ]
@@ -906,6 +942,7 @@ export function FileExplorer(): JSX.Element {
         icon: 'table',
         onSelect: () => useAppStore.getState().openTable(node.path),
       },
+      ...fromPacks((pack) => pack.folderMenu?.(node)),
       { id: 'sep-table', label: '', separator: true },
       { id: 'rename', label: 'Rename', icon: 'edit', onSelect: () => beginRename(node) },
       { id: 'delete', label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirming(node.path) },
@@ -1022,6 +1059,14 @@ export function FileExplorer(): JSX.Element {
           aria-invalid={renaming.error !== null}
           value={renaming.value}
           autoFocus
+          // The name of a file has its extension here; what is typed first
+          // replaces only what comes before it.
+          onFocus={(event) => {
+            const stem = renaming.value.lastIndexOf('.')
+            if (renaming.kind === 'file' && !isMarkdown(renaming.path) && stem > 0) {
+              event.currentTarget.setSelectionRange(0, stem)
+            }
+          }}
           onChange={(event) => {
             const value = event.target.value
             setRenaming((prev) =>
@@ -1106,6 +1151,8 @@ export function FileExplorer(): JSX.Element {
 
   const confirmBar = (node: ExplorerNode, depth: number): JSX.Element => {
     const what = `${node.kind === 'folder' ? 'folder ' : ''}${node.name}`
+    const inside = node.kind === 'folder' ? entries.filter((entry) => isInside(entry.path, node.path)).length : 0
+    const andFiles = inside === 0 ? '' : ` and the ${inside === 1 ? 'file' : `${inside} files`} in it`
     const cancel = (): void => {
       setConfirming(null)
       focusRow(node.path)
@@ -1115,7 +1162,7 @@ export function FileExplorer(): JSX.Element {
         ref={confirmRef}
         className="nav-confirm"
         role="alertdialog"
-        aria-label={`Delete ${node.name}?`}
+        aria-label={`Delete ${node.name}${andFiles}?`}
         // Focused when it opens, so it is announced and can be answered from
         // the keyboard; it is never in the tab order itself.
         tabIndex={-1}
@@ -1132,7 +1179,10 @@ export function FileExplorer(): JSX.Element {
           }
         }}
       >
-        <span className="nav-confirm-text">Delete {what}?</span>
+        <span className="nav-confirm-text">
+          Delete {what}
+          {andFiles}?
+        </span>
         <button
           type="button"
           className="nav-confirm-yes btn-danger"
@@ -1153,6 +1203,7 @@ export function FileExplorer(): JSX.Element {
   const renderFile = (node: ExplorerFileNode, depth: number, posinset: number, setsize: number): JSX.Element => {
     const isRenaming = renaming?.path === node.path
     const isActive = activePath === node.path
+    const isDirty = dirtyNotes.has(node.path) || dirtyDocuments.has(node.path)
     return (
       <div className={classes('nav-file', isActive && 'is-active')} role="none" key={`file:${node.path}`}>
         <div
@@ -1162,7 +1213,7 @@ export function FileExplorer(): JSX.Element {
             isActive && 'is-active',
             focused === node.path && 'is-focused',
             hoveredPath === node.path && 'is-hovered',
-            dirty.has(node.path) && 'is-dirty',
+            isDirty && 'is-dirty',
             !node.isMarkdown && 'is-attachment',
             dragPath === node.path && 'is-dragging',
           )}
@@ -1210,7 +1261,7 @@ export function FileExplorer(): JSX.Element {
           onDragLeave={(event) => handleDragLeave(event, dirname(node.path), false)}
           onDrop={(event) => handleDrop(event, dirname(node.path))}
         >
-          <Icon name="file" size={14} />
+          <Icon name={fileIcon(node)} size={14} />
           {isRenaming ? (
             renameInput()
           ) : (
@@ -1221,7 +1272,7 @@ export function FileExplorer(): JSX.Element {
               <Icon name="star" size={12} />
             </span>
           ) : null}
-          {dirty.has(node.path) ? (
+          {isDirty ? (
             <span className="nav-file-dirty" role="img" aria-label="Unsaved changes" />
           ) : null}
         </div>

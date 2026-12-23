@@ -10,12 +10,14 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
 
 import { emptyIndex } from '../core/graph/index'
+import { createMemoryVault } from '../core/vault/memoryVault'
 import type { AppState } from '../state/store'
 import { makeNote, useAppStore } from '../state/store'
 import type { Note, NotePath } from '../types'
-import { TableView } from './TableView'
+import { TableView, tableAsBase } from './TableView'
 
 const PANE_ID = 'pane-a'
 const PRISTINE = useAppStore.getState() as AppState
@@ -302,5 +304,61 @@ describe('a folder as a table', () => {
     // nobody can see, no header claims the sort at all — and the property
     // coming back, on an undo, would silently re-sort the table.
     expect(screen.getByRole('columnheader', { name: /Name/ }).getAttribute('aria-sort')).toBe('ascending')
+  })
+})
+
+describe('a table as a base', () => {
+  it('has the notes of the folder, the columns and the sort', () => {
+    expect(parse(tableAsBase('Projects/Deep', ['status', 'due'], { key: 'due', direction: 'desc' }))).toEqual({
+      filters: { and: ['file.inFolder("Projects/Deep")', 'file.ext == "md"'] },
+      views: [
+        {
+          type: 'table',
+          name: 'Table',
+          order: ['file.name', 'note.status', 'note.due'],
+          sort: [{ property: 'note.due', direction: 'DESC' }],
+        },
+      ],
+    })
+  })
+
+  it('has all notes for the top of the vault, and no sort when there is none', () => {
+    const base = parse(tableAsBase('', [], null))
+    expect(base.filters).toEqual({ and: ['file.ext == "md"'] })
+    expect(base.views[0]).not.toHaveProperty('sort')
+  })
+
+  it.each(['a: b', 'x #y', '"quoted"', "it's", '- dash', 'yes ', 'tab\there', 'Größe', 'back\\slash', '[list]', '日本'])(
+    'keeps a name with signs in it: %s',
+    (name) => {
+      const base = parse(tableAsBase(name, [name], { key: name, direction: 'asc' }))
+      expect(base.filters.and[0]).toBe(`file.inFolder(${JSON.stringify(name)})`)
+      expect(base.views[0].order).toEqual(['file.name', `note.${name}`])
+      expect(base.views[0].sort[0].property).toBe(`note.${name}`)
+    },
+  )
+
+  it('is made with one click, and opened', async () => {
+    const vault = createMemoryVault(VAULT)
+    await useAppStore.getState().openVault(vault)
+    render(<TableView folder="Projects" paneId={useAppStore.getState().activePaneId} />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save as a base' }))
+    })
+    expect(parse(await vault.read('Projects/Projects.base')).views[0].order).toEqual([
+      'file.name',
+      'note.status',
+      'note.owner',
+      'note.due',
+    ])
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'base', path: 'Projects/Projects.base' })
+  })
+
+  it('cannot be made in a vault that is read-only', async () => {
+    await useAppStore.getState().openVault(createMemoryVault(VAULT, { writable: false }))
+    render(<TableView folder="Projects" paneId={useAppStore.getState().activePaneId} />)
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Save as a base' })
+    expect(button.disabled).toBe(true)
+    expect(button.title).toBe('This vault is read-only.')
   })
 })

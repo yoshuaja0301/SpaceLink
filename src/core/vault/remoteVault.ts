@@ -14,7 +14,7 @@
  *    by this copy of the app are dropped — it does not need telling about its
  *    own save.
  */
-import type { NotePath, VaultAdapter, VaultChange, VaultFile } from '../../types'
+import type { Actor, Base, ChangeMarks, FileChange, NotePath, VaultAdapter, VaultChange, VaultFile } from '../../types'
 import { fingerprint } from './fingerprint'
 import { canonicalPath, comparePaths, dirName, extensionOf, isMarkdown, stemOf } from './paths'
 import { holdSession } from './tabSessions'
@@ -187,12 +187,31 @@ function refused(credential: Credential): string {
     : 'That token was not accepted. Copy it again from the server window.'
 }
 
+/** What a server says of itself beyond the vault's name. */
+export interface ServerSays {
+  /** What it can do that an older one cannot, each by its name. None from an older one. */
+  features: string[]
+  /** Who it takes this device for. Not said by an older one. */
+  you?: Actor
+}
+
+/** `ServerSays` from an answer that may be an older server's, or no sense at all. */
+function readServerSays(info: { features?: unknown; you?: unknown } | null): ServerSays {
+  const features = Array.isArray(info?.features) ? info.features.filter((name) => typeof name === 'string') : []
+  const you = info?.you as Partial<Actor> | null | undefined
+  const known =
+    (you?.kind === 'person' || you?.kind === 'ai') && typeof you.id === 'string' && typeof you.name === 'string'
+  return { features, ...(known ? { you: you as Actor } : {}) }
+}
+
 /** Check an address and token before committing to them. */
 export async function probeServer(
   url: string,
   token: string,
   credential: Credential = 'token',
-): Promise<{ ok: true; name: string; id?: string } | { ok: false; error: string; refused?: true; said?: true }> {
+): Promise<
+  ({ ok: true; name: string; id?: string } & ServerSays) | { ok: false; error: string; refused?: true; said?: true }
+> {
   let origin: string
   try {
     origin = normalizeServerUrl(url)
@@ -214,7 +233,9 @@ export async function probeServer(
 
   const vault = await fetch(`${origin}/api/vault`, { headers: { authorization: `Bearer ${token}` }, ...withinReach() })
   if (vault.status === 401) return { ok: false, error: refused(credential), refused: true }
-  const info = (await vault.json().catch(() => null)) as { name?: string; id?: string; error?: string } | null
+  const info = (await vault.json().catch(() => null)) as
+    | { name?: string; id?: string; error?: string; features?: unknown; you?: unknown }
+    | null
   // The server's own words when it has any: "the folder this vault lives in is
   // not there" tells the reader what to do about it, and a bare status code
   // does not.
@@ -224,7 +245,15 @@ export async function probeServer(
       : { ok: false, error: `The server answered ${vault.status}.` }
   }
   const id = typeof info?.id === 'string' && info.id ? { id: info.id } : {}
-  return { ok: true, name: info?.name ?? 'Sync server', ...id }
+  return { ok: true, name: info?.name ?? 'Sync server', ...id, ...readServerSays(info) }
+}
+
+/** What the server behind each adapter said of itself as it was opened. */
+const servers = new WeakMap<VaultAdapter, ServerSays>()
+
+/** What the server behind `adapter` can do, and who it takes this device for; nothing for a vault on no server. */
+export function serverSays(adapter: VaultAdapter | null): ServerSays {
+  return (adapter && servers.get(adapter)) ?? { features: [] }
 }
 
 /** The server's own id for the folder behind each adapter, where it gave one (`sameVault`). */
@@ -599,6 +628,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   const client = clientId()
   /** A few characters of `client`, to keep this client's conflict copies apart from others'. */
   const tag = client.replace(/[^0-9a-z]/gi, '').slice(0, 4).toLowerCase()
+  const device = describeDevice()
 
   /** Hash of what this device last saw for each path, for conditional writes. */
   const hashes = new Map<NotePath, string>()
@@ -648,9 +678,13 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    * in the store's own list of files by then, so a write under one of these
    * names means to replace the file: importing an export into the vault it
    * came from was refused for each of them, "already exists". Kept apart from
-   * `listed`, which has to hold a listing's hash.
+   * `listed`, which has to hold a listing's hash. With when each was last
+   * heard of, by `clock`. One that `exists` found counts as well.
    */
-  const announced = new Set<NotePath>()
+  const announced = new Map<NotePath, number>()
+
+  /** When another device's news of a name last came, by `clock`. */
+  const newsAt = new Map<NotePath, number>()
 
   /**
    * The last change sent, or waiting to be sent, under each name: a save, a
@@ -878,7 +912,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       response = await fetch(`${origin}${path}`, {
         ...rest,
         ...(bounded ? answered(carries) : {}),
-        headers: { ...headers(), ...(init.headers ?? {}) },
+        headers: {
+          ...headers(),
+          // With every change, for the history. Every server allows it from another origin.
+          ...(init.method === undefined ? {} : { 'x-spacelink-device': device }),
+          ...(init.headers ?? {}),
+        },
       })
     } catch {
       owe()
@@ -903,6 +942,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (probe.refused) throw new RemoteRefused(probe.error)
     throw probe.said ? new RemoteSaid(probe.error) : new Error(probe.error)
   }
+  const { features, you } = probe
 
   /** A failed answer to one of the requests that open the vault, as an error to throw. */
   const saidNo = (body: string, otherwise: string): Error => {
@@ -986,6 +1026,18 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     learned.set(path, ++clock)
   }
 
+  /** Whether this device takes `path` for a file that is there. */
+  const isKnown = (path: NotePath): boolean =>
+    hashes.has(path) || listed.has(path) || uploaded.has(path) || announced.has(path)
+
+  /**
+   * This device wrote `size` bytes to `path`. An attachment, a base and a
+   * canvas included, is then told from another device's by the next listing.
+   */
+  function uploadedNow(path: NotePath, size: number, mtime: number | undefined): void {
+    if (!isMarkdown(path) && typeof mtime === 'number') uploaded.set(path, `${size}:${mtime}`)
+  }
+
   /** A file moved: what is known about it moves with it. */
   function carry(from: NotePath, to: NotePath): void {
     const move = <T>(known: Map<NotePath, T>): void => {
@@ -999,7 +1051,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     move(uploaded)
     move(unanswered)
     move(replaced)
-    if (announced.delete(from)) announced.add(to)
+    if (announced.delete(from)) announced.set(to, ++clock)
     gone.add(from)
     if (hashes.has(to)) gone.delete(to)
     learned.set(from, ++clock)
@@ -1105,11 +1157,14 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   async function catchUp(opened: EventSource): Promise<boolean> {
     const before = new Map(hashes)
     const listedBefore = new Map(listed)
+    // In the store's list of files as well, though no listing has shown them.
+    const unlisted = [...announced.keys(), ...uploaded.keys()]
     // The hash alone does not tell that a note moved: one deleted and made
     // again with the text it had has the same one, and a listing from between
     // the two took it off the screen.
     const asked = ++clock
-    const since = (path: NotePath): boolean => (learned.get(path) ?? listedAt) > asked
+    const since = (path: NotePath): boolean =>
+      (learned.get(path) ?? listedAt) > asked || (announced.get(path) ?? 0) > asked
     let files: RemoteFile[]
     try {
       const response = await request('/api/files')
@@ -1154,7 +1209,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     }
 
     const vanished: NotePath[] = []
-    for (const path of new Set([...before.keys(), ...listedBefore.keys()])) {
+    for (const path of new Set([...before.keys(), ...listedBefore.keys(), ...unlisted])) {
       if (present.has(path) || own.has(path) || since(path)) continue
       if (hashes.get(path) !== before.get(path) || listed.get(path) !== listedBefore.get(path)) continue
       vanished.push(path)
@@ -1444,6 +1499,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         hearOwn(change.type, change.hash, path, from, to)
         return
       }
+      for (const name of [path, from, to]) if (name !== undefined) newsAt.set(name, ++clock)
       // An upsert does NOT teach this device the new hash. Knowing a hash means
       // "I have seen this version", and nothing has been seen yet: the store
       // reads the note, which learns the hash, unless the note has unsaved
@@ -1451,7 +1507,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // conflict copy. Learning it here let that save pass the check and write
       // over the other device's version without a word.
       if (change.type === 'remove' && path) forget(path)
-      if (change.type === 'upsert' && path && !isMarkdown(path)) announced.add(path)
+      if (change.type === 'upsert' && path && !isMarkdown(path)) announced.set(path, ++clock)
       // A rename done elsewhere: the bytes, and so the hash, travel with the
       // file. Left filed under the old name, the next save of the new one
       // would carry no If-Match and write over whatever that device did next.
@@ -1471,17 +1527,29 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    * when the request was given up on and reached the server later. The file is
    * looked at again then, rather than the change taken at its word, since it
    * may be old news itself by now.
+   *
+   * `at` is when it came: a file that is not a note is not looked at, and what
+   * another device did to it since, while this waited, stands.
    */
-  function hearOwn(type: VaultChange['type'], hash?: string, path?: NotePath, from?: NotePath, to?: NotePath): void {
+  function hearOwn(
+    type: VaultChange['type'],
+    hash?: string,
+    path?: NotePath,
+    from?: NotePath,
+    to?: NotePath,
+    at = ++clock,
+  ): void {
     const known = (name: NotePath): boolean =>
       isMarkdown(name) ? hashes.has(name) : listed.has(name) || uploaded.has(name) || announced.has(name)
-    const there = type === 'rename' ? to : type === 'upsert' ? path : undefined
-    const away = type === 'rename' ? from : type === 'remove' ? path : undefined
+    const current = (name: NotePath | undefined): NotePath | undefined =>
+      name !== undefined && !isMarkdown(name) && (newsAt.get(name) ?? 0) > at ? undefined : name
+    const there = current(type === 'rename' ? to : type === 'upsert' ? path : undefined)
+    const away = current(type === 'rename' ? from : type === 'remove' ? path : undefined)
     // Mostly the very change that waits for its answer, which says it all. But
     // it may be an earlier one the server got late.
     const waiting = [there, away].flatMap((name) => (name === undefined ? [] : (inFlight.get(name) ?? [])))
     if (waiting.length > 0) {
-      void Promise.all(waiting).then(() => hearOwn(type, hash, path, from, to))
+      void Promise.all(waiting).then(() => hearOwn(type, hash, path, from, to, at))
       return
     }
     if (away !== undefined && known(away)) {
@@ -1494,7 +1562,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // Not the text this device last saw there: that of a save it gave up on.
     const other = hash !== undefined && there !== undefined && isMarkdown(there) && hashes.get(there) !== hash
     if (there !== undefined && (other || !known(there))) {
-      if (!isMarkdown(there)) announced.add(there)
+      if (!isMarkdown(there)) announced.set(there, ++clock)
       emit({ type: 'upsert', path: there })
     }
   }
@@ -1627,6 +1695,9 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       }
     } finally {
       hashes.delete(conflictPath)
+      // The store lists it now, and is told when it has gone by the time the
+      // stream comes back. A note is known again once the store has read it.
+      if (!isMarkdown(conflictPath)) announced.set(conflictPath, ++clock)
       emit({ type: 'upsert', path: conflictPath })
     }
     return new RemoteConflict(target, conflictPath, content)
@@ -1707,6 +1778,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     unanswered.delete(target)
     const saved = (await response.json().catch(() => ({}))) as { hash?: string; mtime?: number }
     gone.delete(target)
+    uploadedNow(target, utf8Length(content), saved.mtime)
     if (saved.hash) landed(target, match, save.base, content, saved.hash, saved.mtime)
     // Saved, but the connection went before it said as what: the next save is
     // told apart from another device's the same way.
@@ -1717,14 +1789,16 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   async function removeFile(target: NotePath, base: string | null | undefined): Promise<void> {
     // Renamed or deleted away, and not seen since: nothing of this device's
     // is there to delete. A delete sent anyway would carry no condition and
-    // take whatever another device has made under the name since.
-    if (gone.has(target) && !hashes.has(target)) throw new Error(`File not found: ${target}`)
+    // take whatever another device has made under the name since. Heard of
+    // since, it is there: a picture another device took away and put back.
+    if (gone.has(target) && !isKnown(target)) throw new Error(`File not found: ${target}`)
     // Conditional on the version the reader was throwing away, as a save is:
     // deleting a note another device has changed since destroyed that device's
-    // newer text, with no copy anywhere. Notes only — an attachment's known
-    // hash is the listing's size-and-mtime one, which the server would never
-    // match.
-    let match = isMarkdown(target) ? conditionFor(target, base) : undefined
+    // newer text, with no copy anywhere. Any other file only when the caller
+    // says what it held, as for a base or a canvas, or that there was none:
+    // an attachment's known hash is the listing's size-and-mtime one, which
+    // the server would never match.
+    let match = isMarkdown(target) || base !== undefined ? conditionFor(target, base) : undefined
     // `*` asks for a file to be deleted whatever it says. This device never
     // had the note in the vault, so whatever is there is somebody else's.
     if (match === '*') match = base === undefined ? undefined : '"unknown"'
@@ -1789,8 +1863,14 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    * turned into a second note, with every rewritten link undone. So it asks,
    * and sends the rename again if it did not happen; that is safe to do twice,
    * since a rename never replaces a file.
+   *
+   * Resolves to why it was refused, or to null when it was made.
    */
-  async function moveFile(source: NotePath, target: NotePath): Promise<void> {
+  async function moveFile(
+    source: NotePath,
+    target: NotePath,
+    marks: Record<string, string> = {},
+  ): Promise<{ status: number; error: string } | null> {
     moving.set(source, target)
     try {
       for (let attempt = 0; ; attempt += 1) {
@@ -1798,7 +1878,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         try {
           response = await request('/api/rename', {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...marks },
             body: JSON.stringify({ from: source, to: target }),
             carries: 0,
           })
@@ -1812,13 +1892,146 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         if (response.ok) break
         const body = (await response.json().catch(() => ({}))) as { error?: string }
         // Refused the second time because the first had happened after all.
-        if (attempt > 0 && (await hasMoved(source, target))) break
-        throw new Error(body.error ?? `Could not rename "${source}" (${response.status}).`)
+        const moved = attempt > 0 ? await hasMoved(source, target) : false
+        if (moved) break
+        // Nobody can say then: it is no refusal to be sure of, whatever the status.
+        const status = moved === null ? 0 : response.status
+        return { status, error: body.error ?? `Could not rename "${source}" (${response.status}).` }
       }
       carry(source, target)
+      return null
     } finally {
       moving.delete(source)
     }
+  }
+
+  /* ---- changes that are not typing ----------------------------------- */
+
+  /** `marks` as headers, each only for a server that says it knows it: one that does not would refuse the change. */
+  function marksFor(marks: ChangeMarks = {}): Record<string, string> {
+    const sent: Record<string, string> = {}
+    if (features.includes('history')) {
+      if (marks.undo?.length) sent['x-spacelink-undo'] = marks.undo.join(',')
+      if (marks.restore) sent['x-spacelink-restore'] = marks.restore
+    }
+    if (features.includes('proposals') && marks.proposal) sent['x-spacelink-proposal'] = marks.proposal
+    return sent
+  }
+
+  /**
+   * The `if-match` for a change made on `base`, and on nothing else.
+   *
+   * Not `conditionFor`: that takes a text this device has saved over since for
+   * the text it saved, because what is typed next holds what was typed before.
+   * An undo or a tick made on the older text holds none of it, and sent like
+   * that it replaced what had been typed in between.
+   */
+  function exactly(base: Base): string {
+    if (base === null) return '*'
+    return `"${typeof base === 'string' ? (versions.get(fingerprint(base)) ?? 'unknown') : base.hash}"`
+  }
+
+  /** The answer to a change, or why there was none. A refused credential is thrown, as everywhere. */
+  function askFor(path: string, init: RequestInit & { carries: number }): Promise<Response | Error> {
+    return request(path, init).catch((error: unknown) => {
+      if (error instanceof RemoteRefused) throw error
+      return error as Error
+    })
+  }
+
+  /** The hash a file is given in an answer. */
+  const etagOf = (response: Response): string | undefined => response.headers.get('etag')?.replace(/^"|"$/g, '')
+
+  /** The write of `change`, once every earlier change to the file is answered. */
+  async function putFile(
+    target: NotePath,
+    data: string | Blob,
+    base: Base,
+    marks: Record<string, string>,
+  ): Promise<'saved' | 'changed'> {
+    const address = `/api/file?path=${encodeURIComponent(target)}`
+    const size = typeof data === 'string' ? utf8Length(data) : data.size
+    const type = typeof data === 'string' ? 'text/markdown; charset=utf-8' : data.type || 'application/octet-stream'
+    const bytesOf = async (): Promise<Uint8Array> =>
+      typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(await data.arrayBuffer())
+
+    /** The file holds this now, and this device has seen it. */
+    const wrote = async (hash: string | undefined, mtime: number | undefined): Promise<'saved'> => {
+      const text = typeof data === 'string' ? data : isMarkdown(target) ? new TextDecoder().decode(await bytesOf()) : null
+      unanswered.delete(target)
+      gone.delete(target)
+      uploadedNow(target, size, mtime)
+      // `know` and not `landed`: what is typed on the text from before does not
+      // hold this change, and is to be refused rather than take its place.
+      if (hash && text !== null) know(target, text, hash, mtime)
+      return 'saved'
+    }
+
+    const answer = await askFor(address, {
+      method: 'PUT',
+      headers: { 'content-type': type, 'if-match': exactly(base), ...marks },
+      body: data,
+      carries: size,
+    })
+    if (answer instanceof Response) {
+      if (answer.status === 409) return 'changed'
+      if (answer.ok) {
+        owedDelay = RECONNECT_MIN_MS * 2
+        const saved = (await answer.json().catch(() => ({}))) as { hash?: string; mtime?: number }
+        return wrote(saved.hash ?? etagOf(answer), saved.mtime)
+      }
+    }
+    const failure = answer instanceof Response ? new Error(`Could not save "${target}" (${answer.status}).`) : answer
+    if (answer instanceof Response && answer.status < 500) throw failure
+
+    // Nobody knows whether it was made, so the file is looked at, once. Not
+    // remembered as a save without an answer is (`noAnswer`): if it lands after
+    // all, what is typed here is not made on it.
+    const now = await askFor(address, { carries: size })
+    if (now instanceof Response && now.ok) {
+      const there = await now.arrayBuffer().then((buffer) => new Uint8Array(buffer), () => null)
+      const sent = await bytesOf()
+      if (there?.length === sent.length && there.every((byte, at) => byte === sent[at])) {
+        return wrote(etagOf(now), writtenAt(now))
+      }
+    }
+    throw failure
+  }
+
+  /** The delete of `change`, once every earlier change to the file is answered. */
+  async function dropFile(
+    target: NotePath,
+    base: Exclude<Base, null>,
+    marks: Record<string, string>,
+  ): Promise<'saved' | 'changed'> {
+    const address = `/api/file?path=${encodeURIComponent(target)}`
+    const sent = ++clock
+    // Not when it was heard of since, as in `removeFile`.
+    const forgetDeleted = (): void => {
+      if ((learned.get(target) ?? listedAt) < sent) forget(target)
+    }
+    const answer = await askFor(address, {
+      method: 'DELETE',
+      headers: { 'if-match': exactly(base), ...marks },
+      carries: 0,
+    })
+    if (answer instanceof Response) {
+      // Gone already, and not forgotten here: the store has not heard, and the
+      // next listing is what tells it, by comparing with what is known.
+      if (answer.status === 409 || answer.status === 404) return 'changed'
+      if (answer.ok) {
+        forgetDeleted()
+        return 'saved'
+      }
+      if (answer.status < 500) throw new Error(`Could not delete "${target}" (${answer.status}).`)
+    }
+    // Not there: made, whatever became of the answer.
+    const now = await askFor(address, { carries: 0 })
+    if (now instanceof Response && now.status === 404) {
+      forgetDeleted()
+      return 'saved'
+    }
+    throw answer instanceof Response ? new Error(`Could not delete "${target}" (${answer.status}).`) : answer
   }
 
   /** The notes of the vault, a batch at a time; see `readAll`. */
@@ -2023,8 +2236,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // it. Otherwise one it knows of is replaced as asked (its known hash is
       // the listing's, which the server never matches), and one it has never
       // seen, once it has listed the vault, is not.
-      const known = hashes.has(target) || listed.has(target) || uploaded.has(target) || announced.has(target)
-      const createOnly = base === null || (!known && (baseline || gone.has(target)))
+      const createOnly = base === null || (!isKnown(target) && (baseline || gone.has(target)))
       return inOrder([target], async () => {
         const response = await request(`/api/file?path=${encodeURIComponent(target)}`, {
           method: 'PUT',
@@ -2039,7 +2251,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
         const saved = (await response.json().catch(() => ({}))) as { mtime?: number }
         gone.delete(target)
-        if (typeof saved.mtime === 'number') uploaded.set(target, `${data.size}:${saved.mtime}`)
+        uploadedNow(target, data.size, saved.mtime)
       })
     },
 
@@ -2052,7 +2264,31 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       const source = canonicalPath(from)
       const target = canonicalPath(to)
       if (source === target) return // `./Home.md` is Home.md; nothing to do, as in every other adapter
-      return inOrder([source, target], () => moveFile(source, target))
+      return inOrder([source, target], async () => {
+        const refused = await moveFile(source, target)
+        if (refused) throw new Error(refused.error)
+      })
+    },
+
+    async change(op: FileChange, marks?: ChangeMarks): Promise<'saved' | 'changed'> {
+      if (op.kind !== 'rename') {
+        const target = canonicalPath(op.path)
+        return inOrder([target], () =>
+          op.kind === 'write'
+            ? putFile(target, op.data, op.base, marksFor(marks))
+            : dropFile(target, op.base, marksFor(marks)),
+        )
+      }
+      const source = canonicalPath(op.from)
+      const target = canonicalPath(op.to)
+      if (source === target) return 'saved'
+      return inOrder([source, target], async () => {
+        const refused = await moveFile(source, target, marksFor(marks))
+        if (!refused) return 'saved'
+        // The name is taken, or there is nothing to rename any more.
+        if (refused.status === 409 || refused.status === 404) return 'changed'
+        throw new Error(refused.error)
+      })
     },
 
     async exists(path: NotePath): Promise<boolean> {
@@ -2060,21 +2296,31 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // there is a 404 the browser logs as an error on the console, and the
       // usual reason to ask is exactly that it may not be there. The listing
       // is small and never 404s.
+      let target: NotePath
       try {
-        const target = canonicalPath(path)
-        const response = await request('/api/files')
-        if (!response.ok) return false
-        const body = (await response.json()) as { files: RemoteFile[] }
-        return body.files.some((file) => {
-          try {
-            return canonicalPath(file.path) === target
-          } catch {
-            return false
-          }
-        })
+        target = canonicalPath(path)
       } catch {
         return false
       }
+      // Throws when the vault cannot be asked: that is no "no", and a file
+      // taken for gone would leave the listing.
+      const asked = ++clock
+      const response = await request('/api/files')
+      if (!response.ok) throw new Error(`Could not look for "${target}" (${response.status}).`)
+      const body = (await response.json()) as { files: RemoteFile[] }
+      const there = body.files.some((file) => {
+        try {
+          return canonicalPath(file.path) === target
+        } catch {
+          return false
+        }
+      })
+      // As good as heard of: the store lists it now, and is told when it has
+      // gone by the time the stream comes back.
+      if (there && !isMarkdown(target) && !isKnown(target) && (newsAt.get(target) ?? 0) < asked) {
+        announced.set(target, asked)
+      }
+      return there
     },
 
     watch(listener: (change: VaultChange) => void): () => void {
@@ -2096,6 +2342,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   }
 
   if (probe.id !== undefined) vaultIds.set(adapter, probe.id)
+  servers.set(adapter, { features, ...(you ? { you } : {}) })
   // Accepted, so not ended: an access token that was forgotten here, a session
   // whose sign-out never arrived.
   ended.delete(token)

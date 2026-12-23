@@ -1095,9 +1095,12 @@ const FM_CLOSE = /^(?:-{3}|\.{3})[ \t]*$/
 function findFrontmatter(source: string): { raw: string; body: string; bodyOffset: number } {
   const none = { raw: '', body: source, bodyOffset: 0 }
 
+  // Some editors on Windows put a byte order mark in front. It is no text, and
+  // a block behind it is still at the top of the file.
+  const start = source.startsWith('\uFEFF') ? 1 : 0
   const firstEnd = source.indexOf('\n')
   if (firstEnd === -1) return none
-  if (!FM_FENCE.test(chomp(source.slice(0, firstEnd)))) return none
+  if (!FM_FENCE.test(chomp(source.slice(start, firstEnd)))) return none
 
   const openEnd = firstEnd + 1
   let pos = openEnd

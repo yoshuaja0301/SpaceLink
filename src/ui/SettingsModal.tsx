@@ -1,14 +1,14 @@
 /**
  * SpaceLink — settings.
  *
- * Six grouped sections in the shared `Modal`. There is no Save button on
+ * Grouped sections in the shared `Modal`, with those of the packs before "Vault". There is no Save button on
  * purpose: every control writes straight through `updateSettings`, which
  * persists to localStorage, so what you see is always what is stored. That
  * also makes the font-size and line-length controls live previews — the app
  * shell reads the same values.
  */
 import { useCallback, useId, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent, JSX, ReactNode } from 'react'
+import type { ChangeEvent, JSX } from 'react'
 
 import type { NotePath, ThemeName, VaultAdapter } from '../types'
 import { dirname, formatDate, hasArrived, joinPath, sanitizeFileName, useAppStore } from '../state/store'
@@ -17,6 +17,9 @@ import { buildExport, parseImport } from '../core/vault/transfer'
 import { downloadFile } from '../core/download'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
+import { Guard } from './Guard'
+import { usePackSettings } from './packs'
+import { Row, Section } from './settings/parts'
 import { formatShortcut } from './useHotkeys'
 
 /** Kept in step with `package.json` by hand — importing JSON would bloat the bundle. */
@@ -112,46 +115,6 @@ function readFileText(file: File): Promise<string> {
 
 function describeError(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error)
-}
-
-/* ------------------------------------------------------------------ *
- * Layout primitives
- * ------------------------------------------------------------------ */
-
-function Section({ title, children }: { title: string; children: ReactNode }): JSX.Element {
-  const headingId = useId()
-  return (
-    <section aria-labelledby={headingId}>
-      <h3 className="settings-section" id={headingId}>
-        {title}
-      </h3>
-      {children}
-    </section>
-  )
-}
-
-interface RowProps {
-  label: string
-  description?: string
-  /** Id of the control this row labels; omit for a group of controls. */
-  htmlFor?: string
-  /** Accessible name for the control container when it holds several controls. */
-  group?: string
-  children: ReactNode
-}
-
-function Row({ label, description, htmlFor, group, children }: RowProps): JSX.Element {
-  return (
-    <div className="settings-row">
-      <div className="settings-row-label">
-        {htmlFor === undefined ? <span>{label}</span> : <label htmlFor={htmlFor}>{label}</label>}
-        {description !== undefined && <div className="settings-row-description">{description}</div>}
-      </div>
-      <div className="settings-row-control" role={group === undefined ? undefined : 'group'} aria-label={group}>
-        {children}
-      </div>
-    </div>
-  )
 }
 
 /* ------------------------------------------------------------------ *
@@ -262,6 +225,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   )
 
   const noteCount = notes.size
+  const added = usePackSettings()
 
   return (
     <Modal
@@ -539,6 +503,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           <span className="settings-row-value">{Math.abs(settings.graphChargeStrength)}</span>
         </Row>
       </Section>
+
+      {added.map(({ title, view: View }) => (
+        <Section key={title} title={title}>
+          <Guard>
+            <View />
+          </Guard>
+        </Section>
+      ))}
 
       {/* ----------------------------------------------------- Vault */}
       <Section title="Vault">

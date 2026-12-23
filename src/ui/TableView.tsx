@@ -17,7 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { lockedProperties } from '../core/markdown/frontmatter'
 import type { SortDirection, TableRow } from '../core/table/folderTable'
 import { buildFolderTable, filterRows, sortRows } from '../core/table/folderTable'
-import { useAppStore } from '../state/store'
+import { joinPath, useAppStore } from '../state/store'
 import type { Note, NotePath, ParsedNote } from '../types'
 import { editPropertyText, useField, valueToText } from './PageHeader'
 
@@ -34,6 +34,38 @@ function lockedIn(notes: ReadonlyMap<NotePath, Note>, path: NotePath, key: strin
     lockedByNote.set(note.parsed, locked)
   }
   return locked.get(key)
+}
+
+/**
+ * `text` as one YAML scalar: as it is where that says the same, else in quotes.
+ * A JSON string is also a YAML one.
+ */
+function yamlText(text: string): string {
+  return /^[\p{L}_][\p{L}\p{N}_ .()/"-]*$/u.test(text) && !text.endsWith(' ') ? text : JSON.stringify(text)
+}
+
+/** The table of `folder` as the text of a base: its notes, its columns and its sort. */
+export function tableAsBase(
+  folder: string,
+  columns: readonly string[],
+  sort: { key: string; direction: SortDirection } | null,
+): string {
+  // Only notes are in the table, and the base itself would be in its own.
+  const filters = [...(folder === '' ? [] : [`file.inFolder(${JSON.stringify(folder)})`]), 'file.ext == "md"']
+  return [
+    'filters:',
+    '  and:',
+    ...filters.map((filter) => `    - ${filter.includes('==') ? filter : yamlText(filter)}`),
+    'views:',
+    '  - type: table',
+    '    name: Table',
+    '    order:',
+    ...['file.name', ...columns.map((key) => `note.${key}`)].map((id) => `      - ${yamlText(id)}`),
+    ...(sort === null
+      ? []
+      : ['    sort:', `      - property: ${yamlText(`note.${sort.key}`)}`, `        direction: ${sort.direction.toUpperCase()}`]),
+    '',
+  ].join('\n')
 }
 
 /** One editable cell. Commits on blur and on Enter, reverts on Escape. */
@@ -68,6 +100,7 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
   const openPath = useAppStore((state) => state.openPath)
   const setNoteContent = useAppStore((state) => state.setNoteContent)
   const pushToast = useAppStore((state) => state.pushToast)
+  const adapter = useAppStore((state) => state.adapter)
 
   const [query, setQuery] = useState('')
   const [sortKey, setSortKey] = useState<string | null>(null)
@@ -112,6 +145,28 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
     [],
   )
 
+  const name = folder === '' ? 'All notes' : (folder.split('/').pop() ?? folder)
+  const [saving, setSaving] = useState(false)
+  /** The store finds a free name, and says what went wrong if anything did. */
+  const saveAsBase = async (): Promise<void> => {
+    setSaving(true)
+    try {
+      const store = useAppStore.getState()
+      const columns = table.columns.map((column) => column.key)
+      const text = tableAsBase(folder, columns, sortKey === null ? null : { key: sortKey, direction })
+      const path = await store.createTextFile(joinPath(folder, `${name}.base`), text)
+      if (path !== null) store.openFile(path, { paneId, newTab: true })
+    } finally {
+      setSaving(false)
+    }
+  }
+  const access = adapter?.accessOf?.(joinPath(folder, `${name}.base`)) ?? 'write'
+  const refused = !adapter?.writable
+    ? 'This vault is read-only.'
+    : access === 'read' || access === 'none'
+      ? 'You are not allowed to make files here.'
+      : undefined
+
   const sortLabel = (key: string | null): 'ascending' | 'descending' | 'none' =>
     sortKey !== key ? 'none' : direction === 'asc' ? 'ascending' : 'descending'
 
@@ -130,6 +185,15 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
         <span className="table-view-count">
           {rows.length} of {table.rows.length} {table.rows.length === 1 ? 'note' : 'notes'}
         </span>
+        <button
+          type="button"
+          className="btn table-view-save"
+          disabled={saving || refused !== undefined}
+          title={refused ?? 'Make a file of this table, which can then be changed by itself'}
+          onClick={() => void saveAsBase()}
+        >
+          Save as a base
+        </button>
       </div>
 
       {table.rows.length === 0 ? (

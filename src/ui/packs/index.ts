@@ -1,0 +1,48 @@
+/**
+ * SpaceLink — every feature that adds to the shell, in the order in which its
+ * parts are shown. The list never changes while the app runs, so the hooks
+ * below call the hooks of the packs in the same order on every render.
+ */
+import type { TabKind } from '../../types'
+import { bases } from './bases'
+import { canvas } from './canvas'
+import { changes } from './changes'
+import { finding } from './finding'
+import { meaning } from './meaning'
+import { media } from './media'
+import { reading } from './reading'
+import { review } from './review'
+import { tasks } from './tasks'
+import type { Pack, PackPanel, PackSettings, PackTab } from './types'
+import { writing } from './writing'
+
+export const packs: readonly Pack[] = [changes, tasks, review, meaning, bases, media, canvas, writing, finding, reading]
+
+/** Who draws tabs of this kind, if a pack does. */
+export function packTab(kind: TabKind): PackTab | undefined {
+  return packs.find((pack) => pack.tabs?.[kind])?.tabs?.[kind]
+}
+
+/**
+ * What every pack adds to a list. One that throws adds nothing, and the
+ * commands and menus of the others are still there.
+ */
+export function fromPacks<Item>(ask: (pack: Pack) => readonly Item[] | null | undefined): Item[] {
+  return packs.flatMap((pack) => {
+    try {
+      return ask(pack) ?? []
+    } catch (error) {
+      console.error(error)
+      return []
+    }
+  })
+}
+
+/** The tabs of the right sidebar that are there now. */
+export function usePackPanels(): PackPanel[] {
+  return packs.flatMap((pack) => pack.sidebar ?? []).filter((panel) => panel.useShown())
+}
+
+export function usePackSettings(): PackSettings[] {
+  return packs.flatMap((pack) => pack.settings ?? []).filter((section) => section.useShown?.() ?? true)
+}

@@ -11,16 +11,18 @@
  * is exactly the kind of churn the app store should be kept away from.
  */
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, Suspense, useEffect, useRef, useState } from 'react'
 
 import type { NotePath, Pane, Tab } from '../types'
 import { useAppStore } from '../state/store'
-import { Editor, GraphView } from './lazy'
+import { Guard } from './Guard'
+import { Editor, FileView, GraphView, TextFileView, ViewLoading } from './lazy'
+import { packTab } from './packs'
 import { PageHeader } from './PageHeader'
 import { Preview } from './Preview'
 import { SearchPanel } from './SearchPanel'
 import { TableView } from './TableView'
-import { TabBar } from './TabBar'
+import { TabBar, tabTitle } from './TabBar'
 import { push as pushHistory, rename as renameHistory, reset as resetHistory } from './paneHistory'
 
 export const PANE_SIZES_KEY = 'spacelink.paneSizes'
@@ -127,12 +129,34 @@ function PaneEmptyState({ paneId }: { paneId: string }): JSX.Element {
 /** Route one tab to the view that can render it. */
 function TabContent({ tab, paneId }: { tab: Tab | null; paneId: string }): JSX.Element {
   if (!tab) return <PaneEmptyState paneId={paneId} />
+  const isText = tab.kind === 'base' || tab.kind === 'canvas'
+  const added = packTab(tab.kind)
+  // The mode of a base or a canvas is how it is shown: `edit` is as text.
+  if (added && !(isText && tab.mode === 'edit')) {
+    return (
+      <Suspense fallback={<ViewLoading label="view" />}>
+        <added.view key={tab.path} tab={tab} paneId={paneId} />
+      </Suspense>
+    )
+  }
+  if (tab.path !== null && isText) {
+    return <TextFileView key={tab.path} path={tab.path} paneId={paneId} hasView={added !== undefined} />
+  }
+  if (tab.path !== null && tab.kind === 'file') return <FileView key={tab.path} path={tab.path} />
   if (tab.kind === 'graph') return <GraphView />
   if (tab.kind === 'search') return <SearchPanel variant="tab" />
   // A table's `path` is the folder it shows, so it is routed before the check
   // below that treats a missing path as an empty tab — the vault root is `''`,
   // which is a folder and not "nothing chosen".
   if (tab.kind === 'table') return <TableView folder={tab.path ?? ''} paneId={paneId} />
+  // Nothing here draws it: a tab of a part of the app that is not there.
+  if (tab.kind !== 'note') {
+    return (
+      <div className="empty-state">
+        <p>“{tabTitle(tab, useAppStore.getState().notes)}” cannot be shown here.</p>
+      </div>
+    )
+  }
   if (tab.path === null) return <PaneEmptyState paneId={paneId} />
 
   // The header sits above whichever view the tab is in, because the icon, the
@@ -334,7 +358,9 @@ export function Workspace(): JSX.Element {
                 role="tabpanel"
                 aria-labelledby={tab ? `pane-tab-${tab.id}` : undefined}
               >
-                <TabContent tab={tab} paneId={pane.id} />
+                <Guard of={tab && `${tab.id} ${tab.kind} ${tab.mode} ${tab.path}`}>
+                  <TabContent tab={tab} paneId={pane.id} />
+                </Guard>
               </div>
             </section>
           </Fragment>

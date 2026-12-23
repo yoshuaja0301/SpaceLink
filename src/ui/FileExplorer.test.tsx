@@ -8,9 +8,10 @@ import type { AppState } from '../state/store'
 import type { Note, NotePath, VaultFile } from '../types'
 import { buildIndex, emptyIndex } from '../core/graph/index'
 import { createMemoryVault } from '../core/vault/memoryVault'
+import { documentAt, openDocument, saveDocument, setDocumentText } from '../state/documents'
 import { makeNote, useAppStore } from '../state/store'
 import type { ExplorerEntry } from './FileExplorer'
-import { FileExplorer, buildFileTree } from './FileExplorer'
+import { FileExplorer, buildFileTree, filePathNamed } from './FileExplorer'
 import { ContextMenu } from './ContextMenu'
 import type { ContextMenuItem } from './useContextMenu'
 import { useContextMenu } from './useContextMenu'
@@ -241,16 +242,17 @@ describe('FileExplorer — rendering', () => {
     expect(row('Notes').getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('lists attachments but does not open them', () => {
+  it('lists the files that are not notes, and opens them', () => {
     seed({ 'A.md': '# A' })
     useAppStore.setState({ attachments: [attachment('img/pic.png', 'png')] })
-    const openPath = stubAction('openPath')
     render(<FileExplorer />)
 
     fireEvent.click(row('img'))
     expect(row('img/pic.png').className).toContain('is-attachment')
     fireEvent.click(row('img/pic.png'))
-    expect(openPath).not.toHaveBeenCalled()
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'file', path: 'img/pic.png' })
+    // And it is the one marked in the tree now, as a note would be.
+    expect(row('img/pic.png').getAttribute('aria-current')).toBe('true')
   })
 
   it('offers a call to action when the vault is empty', async () => {
@@ -1008,7 +1010,7 @@ describe('FileExplorer — context menu', () => {
     expect(toggleStar.mock.calls).toEqual([['A.md']])
   })
 
-  it('disables note-only actions for attachments', () => {
+  it('offers for any other file all but what only a note has', () => {
     seed({})
     useAppStore.setState({ attachments: [attachment('pic.png', 'png')] })
     render(<FileExplorer />)
@@ -1018,7 +1020,7 @@ describe('FileExplorer — context menu', () => {
       .getAllByRole('menuitem')
       .filter((el) => (el as HTMLButtonElement).disabled)
       .map((el) => el.textContent)
-    expect(disabled).toEqual(['Open', 'Open in new tab', 'Open to the right', 'Rename', 'Delete', 'Star', 'Copy wiki link'])
+    expect(disabled).toEqual(['Star'])
   })
 
   it('offers the folder actions and creates a note inside the folder', async () => {
@@ -1064,7 +1066,7 @@ describe('FileExplorer — context menu', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Open to the right' }))
 
     expect(splitPane).toHaveBeenCalledTimes(1)
-    expect(openPath.mock.calls).toEqual([['A.md']])
+    expect(openPath.mock.calls).toEqual([['A.md', {}]])
   })
 
   it('opens to the right in the existing neighbour pane', () => {
@@ -1348,5 +1350,119 @@ describe('FileExplorer — the open folders of each vault', () => {
     await open('Anna')
     expect(queryRow('Notes/A.md')).not.toBeNull()
     expect(queryRow('Work/B.md')).toBeNull()
+  })
+})
+
+/* ================================================================== *
+ * Files that are not notes
+ * ================================================================== */
+
+describe('filePathNamed', () => {
+  it.each([
+    ['img/pic.png', 'Beach', 'img/Beach.png'],
+    ['img/pic.png', 'Beach.png', 'img/Beach.png'],
+    ['img/pic.PNG', 'Beach.png', 'img/Beach.png'],
+    ['img/pic.PNG', 'Beach', 'img/Beach.PNG'],
+    // Another extension is another kind of file, and is kept.
+    ['img/pic.png', 'Beach.jpg', 'img/Beach.jpg'],
+    // A full stop in a name does not begin an extension.
+    ['img/pic.png', 'Trip v1.2', 'img/Trip v1.2.png'],
+    // Nothing else can read these two.
+    ['Books.base', 'Read', 'Read.base'],
+    ['Books.base', 'Read.txt', 'Read.txt.base'],
+    ['Plan.canvas', 'Map.canvas', 'Map.canvas'],
+    ['LICENSE', 'COPYING', 'COPYING'],
+  ])('%s called "%s" is %s', (path, typed, expected) => {
+    expect(filePathNamed(path, typed)).toBe(expected)
+  })
+})
+
+describe('FileExplorer — files that are not notes', () => {
+  /** The real store on a real vault: what counts is what the vault holds after. */
+  async function openVault(files: Record<string, string>): Promise<ReturnType<typeof createMemoryVault>> {
+    const vault = createMemoryVault(files, { name: 'Test Vault' })
+    await useAppStore.getState().openVault(vault)
+    render(<FileExplorer />)
+    return vault
+  }
+  const listed = async (vault: ReturnType<typeof createMemoryVault>): Promise<string[]> =>
+    (await vault.list()).map((file) => file.path).sort()
+
+  async function rename(path: string, name: string): Promise<void> {
+    fireEvent.contextMenu(row(path), { clientX: 1, clientY: 1 })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const box = document.querySelector('.nav-rename-input') as HTMLElement
+    fireEvent.change(box, { target: { value: name } })
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+  }
+
+  it('renames one, and keeps its extension', async () => {
+    const vault = await openVault({ 'A.md': '![[pic.png]]', 'pic.png': 'x' })
+    await rename('pic.png', 'Beach')
+    await vi.waitFor(async () => expect(await listed(vault)).toEqual(['A.md', 'Beach.png']))
+  })
+
+  it('refuses a name that is taken, and one that only a note can have', async () => {
+    const vault = await openVault({ 'A.md': '# A', 'pic.png': 'x', 'other.png': 'y' })
+    await rename('pic.png', 'Other')
+    expect(screen.getByText('A file with that name already exists')).toBeTruthy()
+    fireEvent.change(document.querySelector('.nav-rename-input') as HTMLElement, { target: { value: 'pic.md' } })
+    expect(screen.getByText(/Only a note can have a name/)).toBeTruthy()
+    expect(await listed(vault)).toEqual(['A.md', 'other.png', 'pic.png'])
+  })
+
+  it('deletes one after asking', async () => {
+    const vault = await openVault({ 'A.md': '# A', 'pic.png': 'x' })
+    fireEvent.contextMenu(row('pic.png'), { clientX: 1, clientY: 1 })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    expect(await listed(vault)).toContain('pic.png')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Delete/ }))
+    })
+    await vi.waitFor(async () => expect(await listed(vault)).toEqual(['A.md']))
+  })
+
+  it('takes them along when their folder gets another name', async () => {
+    const vault = await openVault({ 'Trip/A.md': '# A', 'Trip/img/pic.png': 'x' })
+    await rename('Trip', 'Holiday')
+    await vi.waitFor(async () => expect(await listed(vault)).toEqual(['Holiday/A.md', 'Holiday/img/pic.png']))
+    expect(useAppStore.getState().toasts.filter((toast) => toast.kind === 'error')).toEqual([])
+  })
+
+  it('deletes them with their folder, and says how many files that is', async () => {
+    const vault = await openVault({ 'A.md': '# A', 'Trip/B.md': '# B', 'Trip/pic.png': 'x' })
+    fireEvent.contextMenu(row('Trip'), { clientX: 1, clientY: 1 })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    expect(document.querySelector('.nav-confirm-text')?.textContent).toContain('and the 2 files in it?')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Delete/ }))
+    })
+    await vi.waitFor(async () => expect(await listed(vault)).toEqual(['A.md']))
+  })
+
+  it('moves one that is dropped on a folder', async () => {
+    const vault = await openVault({ 'Trip/A.md': '# A', 'pic.png': 'x' })
+    const transfer = dataTransfer()
+    await act(async () => {
+      fireEvent.dragStart(row('pic.png'), { dataTransfer: transfer })
+      fireEvent.dragOver(row('Trip'), { dataTransfer: transfer })
+      fireEvent.drop(row('Trip'), { dataTransfer: transfer })
+    })
+    await vi.waitFor(async () => expect(await listed(vault)).toEqual(['Trip/A.md', 'Trip/pic.png']))
+  })
+
+  it('shows what is typed in one and not saved yet', async () => {
+    await openVault({ 'A.md': '# A', 'Books.base': 'views: []\n' })
+    const release = openDocument('Books.base')
+    await vi.waitFor(() => expect(documentAt('Books.base')?.status).toBe('ready'))
+    act(() => setDocumentText('Books.base', 'views: [1]\n'))
+    expect(within(row('Books.base')).getByLabelText('Unsaved changes')).toBeTruthy()
+    await act(async () => {
+      await saveDocument('Books.base')
+    })
+    expect(within(row('Books.base')).queryByLabelText('Unsaved changes')).toBeNull()
+    release()
   })
 })

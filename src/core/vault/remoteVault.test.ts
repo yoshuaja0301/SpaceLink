@@ -45,6 +45,7 @@ import {
   RemoteFileExists,
   RemoteRefused,
   RemoteSaid,
+  serverSays,
   signedOutHere,
   signIn,
   signOut,
@@ -1544,7 +1545,7 @@ describe('several devices saving against the same note', () => {
     const realFetch = globalThis.fetch
     globalThis.fetch = () => Promise.reject(new TypeError('network is down'))
     try {
-      expect(await laptop.exists('2026-12-22.md')).toBe(false)
+      await expect(laptop.exists('2026-12-22.md')).rejects.toThrow(/could not reach/i)
       await expect(laptop.write('2026-12-22.md', '# 2026-12-22\n\n')).rejects.toThrow(/could not reach/i)
     } finally {
       globalThis.fetch = realFetch
@@ -2535,5 +2536,456 @@ describe('a change that says which text it was made on', () => {
     await Promise.all([remote.write(FRESH, 'first\n', 'one\ntwo\n'), remote.write(FRESH, 'second\n', 'one\ntwo\n')])
     await remote.write(FRESH, 'third\n', 'one\ntwo\n')
     expect(await onDisk(FRESH)).toBe('third\n')
+  })
+})
+
+/** `run`, with every request passing through `through`. */
+async function withFetch<T>(
+  through: (real: typeof fetch, url: string, init: RequestInit | undefined) => Promise<Response>,
+  run: () => Promise<T>,
+): Promise<T> {
+  const real = globalThis.fetch
+  globalThis.fetch = (input, init) => through(real, String(input), init)
+  try {
+    return await run()
+  } finally {
+    globalThis.fetch = real
+  }
+}
+
+/** Another device's change, as the server sees it. */
+const elsewhere = async (method: 'PUT' | 'DELETE', path: string, body?: string): Promise<void> => {
+  const response = await fetch(`${origin}/api/file?path=${encodeURIComponent(path)}`, {
+    method,
+    headers: { authorization: `Bearer ${TOKEN}`, 'x-spacelink-client': 'another-device' },
+    body,
+  })
+  expect(response.status).toBe(200)
+}
+
+/** Every file at the top of the vault, notes or not. */
+const allFiles = async (): Promise<string[]> => {
+  const { readdir } = await import('node:fs/promises')
+  return (await readdir(vault)).filter((name) => !name.startsWith('.')).sort()
+}
+
+/** A stand-in for `EventSource`; `say` is the server announcing something. */
+function fakeStream(): { open: () => void; say: (event: object) => void; restore: () => void } {
+  const streams: { onopen: (() => void) | null; onmessage: ((event: { data: string }) => void) | null }[] = []
+  ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
+    onopen: (() => void) | null = null
+    onmessage: ((event: { data: string }) => void) | null = null
+    onerror = null
+    constructor() {
+      super()
+      streams.push(this)
+    }
+    close(): void {}
+  }
+  return {
+    open: () => streams.at(-1)!.onopen?.(),
+    say: (event) => streams.at(-1)!.onmessage?.({ data: JSON.stringify(event) }),
+    restore: () => delete (globalThis as { EventSource?: unknown }).EventSource,
+  }
+}
+
+describe('a text file that is not a note', () => {
+  const PLAN = 'Plan.canvas'
+  beforeEach(() => writeFile(join(vault, PLAN), '{"nodes":[]}'))
+  afterEach(async () => {
+    for (const name of await allFiles()) if (!name.endsWith('.md') && name !== 'Ideas') await rm(join(vault, name))
+  })
+
+  it('is not deleted when another device has changed it since', async () => {
+    const remote = await connect()
+    await remote.list()
+    const seen = await remote.read(PLAN)
+    await elsewhere('PUT', PLAN, '{"nodes":["theirs"]}')
+    await expect(remote.remove(PLAN, seen)).rejects.toThrow(RemoteDeleteConflict)
+    expect(await onDisk(PLAN)).toBe('{"nodes":["theirs"]}')
+    await remote.remove(PLAN, await remote.read(PLAN))
+    expect(await allFiles()).not.toContain(PLAN)
+  })
+
+  it('is not deleted when the caller says the vault had none: another device made it since', async () => {
+    const remote = await connect()
+    await remote.list()
+    await expect(remote.remove(PLAN, null)).rejects.toThrow(RemoteDeleteConflict)
+    expect(await onDisk(PLAN)).toBe('{"nodes":[]}')
+  })
+
+  it('is not said to be gone when the vault cannot be asked', async () => {
+    const remote = await connect()
+    expect(await remote.exists(PLAN)).toBe(true)
+    expect(await remote.exists('../escape.canvas')).toBe(false)
+    const realFetch = globalThis.fetch
+    globalThis.fetch = () => Promise.reject(new TypeError('network is down'))
+    try {
+      await expect(remote.exists(PLAN)).rejects.toThrow(/could not reach/i)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  it('is deleted as before when the caller does not say what it held', async () => {
+    const remote = await connect()
+    await remote.list()
+    await elsewhere('PUT', PLAN, '{"nodes":["theirs"]}')
+    await remote.remove(PLAN)
+    expect(await allFiles()).not.toContain(PLAN)
+  })
+
+  it('is saved after a listing without a conflict copy, although a listing gives it another hash', async () => {
+    const remote = await connect()
+    await remote.list()
+    const seen = await remote.read(PLAN)
+    await remote.list()
+    await remote.write(PLAN, '{"nodes":[1]}', seen)
+    await remote.list()
+    await remote.write(PLAN, '{"nodes":[1,2]}', '{"nodes":[1]}')
+    expect(await onDisk(PLAN)).toBe('{"nodes":[1,2]}')
+    expect((await allFiles()).filter((name) => name.includes('conflict'))).toEqual([])
+  })
+
+  it('is deleted when another device took it away and made it again', async () => {
+    const stream = fakeStream()
+    try {
+      const remote = await connect()
+      await remote.list()
+      remote.watch!(() => {})
+      stream.say({ type: 'remove', path: PLAN, origin: 'device-b' })
+      stream.say({ type: 'upsert', path: PLAN, hash: 'x', origin: 'device-b' })
+      await remote.remove(PLAN)
+      expect(await allFiles()).not.toContain(PLAN)
+    } finally {
+      stream.restore()
+    }
+  })
+
+  it.each(['heard of', 'uploaded', 'asked about', 'made as a copy'])('that was only %s is said to be gone when the listing no longer has it', async (how) => {
+    const stream = fakeStream()
+    try {
+      const remote = await connect()
+      const seen = await remote.read(PLAN)
+      if (how !== 'made as a copy') await rm(join(vault, PLAN))
+      await remote.list()
+      const heard: string[] = []
+      let name = 'pic.png'
+      remote.watch!((change) => heard.push(`${change.type} ${change.path}`))
+      if (how === 'made as a copy') {
+        await writeFile(join(vault, PLAN), 'theirs')
+        const refused = await remote.write(PLAN, 'mine', seen).catch((error: unknown) => error)
+        name = (refused as RemoteConflict).conflictPath
+      } else if (how === 'uploaded') await remote.writeBinary('pic.png', new NodeBlob(['x']) as unknown as Blob)
+      else if (how === 'asked about') {
+        await writeFile(join(vault, 'pic.png'), 'x')
+        expect(await remote.exists('pic.png')).toBe(true)
+      } else stream.say({ type: 'upsert', path: 'pic.png', hash: 'x', origin: 'device-b' })
+      await rm(join(vault, name), { force: true })
+      stream.open()
+      await vi.waitFor(() => expect(heard).toContain(`remove ${name}`))
+    } finally {
+      stream.restore()
+    }
+  })
+
+  it('follows the newest news of a name, not its own older rename that comes back late', async () => {
+    const stream = fakeStream()
+    const realFetch = globalThis.fetch
+    try {
+      const remote = await connect()
+      await remote.list()
+      const seen = await remote.read(PLAN)
+      const heard: string[] = []
+      remote.watch!((change) => heard.push([change.type, change.path ?? change.from, change.to].join(' ').trim()))
+      await remote.rename(PLAN, 'New.canvas')
+      // A save on its way: what this device did itself waits for its answer.
+      let answer = (): void => {}
+      let client = ''
+      globalThis.fetch = async (input, init) => {
+        client = new Headers(init?.headers).get('x-spacelink-client') ?? ''
+        const response = await realFetch(input, init)
+        await new Promise<void>((resolve) => (answer = resolve))
+        return response
+      }
+      const saving = remote.write('New.canvas', '{"nodes":[1]}', seen)
+      await vi.waitFor(() => expect(client).not.toBe(''))
+      stream.say({ type: 'rename', from: PLAN, to: 'New.canvas', origin: client })
+      stream.say({ type: 'upsert', path: PLAN, hash: 'x', origin: 'device-b' })
+      stream.say({ type: 'rename', from: 'New.canvas', to: 'Theirs.canvas', origin: 'device-b' })
+      const before = [...heard]
+      const answering = setInterval(() => answer(), 5)
+      await saving.finally(() => clearInterval(answering))
+      await new Promise((done) => setTimeout(done, 20))
+      expect(before).toEqual([`upsert ${PLAN}`, 'rename New.canvas Theirs.canvas'])
+      expect(heard).toEqual(before)
+    } finally {
+      globalThis.fetch = realFetch
+      stream.restore()
+    }
+  })
+
+  it('is not announced back to the device that saved it', async () => {
+    const stream = fakeStream()
+    try {
+      const remote = await connect()
+      await remote.list()
+      const heard: string[] = []
+      remote.watch!((change) => heard.push(`${change.type} ${change.path}`))
+      await remote.write(PLAN, '{"nodes":[1]}', await remote.read(PLAN))
+      expect(await remote.change!({ kind: 'write', path: 'New.base', data: 'views: []\n', base: null })).toBe('saved')
+      // Somebody else's, to know that the catch-up has been made.
+      await elsewhere('PUT', 'Theirs.base', 'x')
+      stream.open()
+      await vi.waitFor(() => expect(heard).toContain('upsert Theirs.base'))
+      expect(heard).toEqual(['upsert Theirs.base'])
+    } finally {
+      stream.restore()
+    }
+  })
+})
+
+describe('a change that is not typing', () => {
+  const HOME = '# Home\n\nSee [[Ideas/Seed]].\n'
+  /** The note as it is when a test begins; what `change` made must be all there is. */
+  const files = async (): Promise<string[]> => (await allFiles()).filter((name) => name !== 'Ideas')
+  afterEach(async () => {
+    for (const name of await files()) await rm(join(vault, name))
+  })
+
+  /** The answer to the first change is lost: the server never got it, or got it and could not say so. */
+  const losing = (when: 'before' | 'after', then: () => Promise<void> = async () => {}) => {
+    let changes = 0
+    return async (real: typeof fetch, url: string, init: RequestInit | undefined): Promise<Response> => {
+      if (init?.method === undefined || ++changes > 1) return real(url, init)
+      if (when === 'after') await real(url, init)
+      await then()
+      throw new TypeError('the answer was lost')
+    }
+  }
+
+  it('is made on the text it says, and the next save is made on top of it', async () => {
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    expect(await remote.change!({ kind: 'write', path: 'Home.md', data: 'ticked\n', base })).toBe('saved')
+    expect(await onDisk('Home.md')).toBe('ticked\n')
+    await remote.write('Home.md', 'ticked\nand typed\n', 'ticked\n')
+    expect(await onDisk('Home.md')).toBe('ticked\nand typed\n')
+    expect(await files()).toEqual(['Home.md'])
+  })
+
+  it('does nothing when the file is no longer that text, and leaves no copy', async () => {
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    await elsewhere('PUT', 'Home.md', 'theirs\n')
+    expect(await remote.change!({ kind: 'write', path: 'Home.md', data: 'mine\n', base })).toBe('changed')
+    expect(await remote.change!({ kind: 'remove', path: 'Home.md', base })).toBe('changed')
+    expect(await onDisk('Home.md')).toBe('theirs\n')
+    expect(await files()).toEqual(['Home.md'])
+    // Read again, it goes through.
+    expect(await remote.change!({ kind: 'write', path: 'Home.md', data: 'mine\n', base: await remote.read('Home.md') })).toBe('saved')
+    expect(await onDisk('Home.md')).toBe('mine\n')
+  })
+
+  it('never goes over what was typed and saved here since', async () => {
+    // A save made on the same text is taken for one typed on top of the other,
+    // and holds all of it. A change does not: it knows nothing of what was typed.
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    const typed = `${base}typed\n`
+    const saving = remote.write('Home.md', typed, base)
+    const ticking = remote.change!({ kind: 'write', path: 'Home.md', data: 'ticked\n', base })
+    const deleting = remote.change!({ kind: 'remove', path: 'Home.md', base })
+    expect([await saving, await ticking, await deleting]).toEqual([undefined, 'changed', 'changed'])
+    expect(await onDisk('Home.md')).toBe(typed)
+  })
+
+  it('is not typed over without a word either', async () => {
+    // Typed on the text from before, and sent once the change had landed.
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    const ticking = remote.change!({ kind: 'write', path: 'Home.md', data: 'ticked\n', base })
+    const saving = remote.write('Home.md', `${base}typed\n`, base).catch((error: unknown) => error)
+    expect(await ticking).toBe('saved')
+    const refused = await saving
+    expect(refused).toBeInstanceOf(RemoteConflict)
+    expect(await onDisk('Home.md')).toBe('ticked\n')
+    expect(await onDisk((refused as RemoteConflict).conflictPath)).toBe(`${base}typed\n`)
+  })
+
+  it('takes a hash for the version, and bytes for what to write', async () => {
+    const remote = await connect()
+    await remote.list()
+    const { createHash } = await import('node:crypto')
+    const hash = createHash('sha256').update(HOME).digest('hex')
+    const data = new NodeBlob(['\uFEFFback\r\n'], { type: 'text/markdown' }) as unknown as Blob
+    expect(await remote.change!({ kind: 'write', path: 'Home.md', data, base: { hash: 'f'.repeat(64) } })).toBe('changed')
+    expect(await remote.change!({ kind: 'write', path: 'Home.md', data, base: { hash } })).toBe('saved')
+    expect(await onDisk('Home.md')).toBe('\uFEFFback\r\n')
+    // And it counts as seen, whichever way it was written.
+    await remote.write('Home.md', 'typed\n', 'back\n')
+    expect(await onDisk('Home.md')).toBe('typed\n')
+    expect(await files()).toEqual(['Home.md'])
+  })
+
+  it('makes a file only where there is none, whatever this device knows of the name', async () => {
+    const remote = await connect()
+    await remote.list()
+    await elsewhere('PUT', 'Books.base', 'theirs')
+    expect(await remote.change!({ kind: 'write', path: 'Books.base', data: 'mine', base: null })).toBe('changed')
+    expect(await remote.change!({ kind: 'write', path: 'Home.md', data: 'mine', base: null })).toBe('changed')
+    expect(await remote.change!({ kind: 'write', path: 'Sub/New.base', data: 'mine', base: null })).toBe('saved')
+    expect([await onDisk('Books.base'), await onDisk('Home.md'), await onDisk('Sub/New.base')]).toEqual(['theirs', HOME, 'mine'])
+    await rm(join(vault, 'Sub'), { recursive: true })
+  })
+
+  it('does not bring back a note that is gone, and says so of a delete too', async () => {
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    await remote.remove('Home.md', base)
+    expect(await remote.change!({ kind: 'write', path: 'Home.md', data: 'ticked\n', base })).toBe('changed')
+    expect(await remote.change!({ kind: 'remove', path: 'Home.md', base })).toBe('changed')
+    expect(await files()).toEqual([])
+  })
+
+  it('deletes and renames', async () => {
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    expect(await remote.change!({ kind: 'rename', from: 'Home.md', to: 'House.md' })).toBe('saved')
+    expect(await remote.change!({ kind: 'rename', from: 'Home.md', to: 'Elsewhere.md' })).toBe('changed')
+    expect(await remote.change!({ kind: 'rename', from: 'House.md', to: 'Ideas/Seed.md' })).toBe('changed')
+    expect(await files()).toEqual(['House.md'])
+    expect(await remote.change!({ kind: 'remove', path: 'House.md', base })).toBe('saved')
+    expect(await files()).toEqual([])
+    expect(await onDisk('Ideas/Seed.md')).toBe('# Seed\n')
+  })
+
+  it('is saved when its answer was lost and the file holds it', async () => {
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    const write = (data: string, on: string) => () => remote.change!({ kind: 'write', path: 'Home.md', data, base: on })
+    expect(await withFetch(losing('after'), write('ticked\n', base))).toBe('saved')
+    await remote.write('Home.md', 'ticked, typed\n', 'ticked\n')
+    expect(await onDisk('Home.md')).toBe('ticked, typed\n')
+    expect(
+      await withFetch(losing('after'), () => remote.change!({ kind: 'rename', from: 'Home.md', to: 'House.md' })),
+    ).toBe('saved')
+    expect(
+      await withFetch(losing('after'), () => remote.change!({ kind: 'remove', path: 'House.md', base: 'ticked, typed\n' })),
+    ).toBe('saved')
+    expect(await files()).toEqual([])
+  })
+
+  it('is an error, and not "changed", when its answer was lost and the file does not hold it', async () => {
+    // Nobody can say that nothing was done: it may have landed, and been
+    // changed again by somebody else.
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    const write = () => remote.change!({ kind: 'write', path: 'Home.md', data: 'ticked\n', base })
+    await expect(withFetch(losing('before'), write)).rejects.toThrow(/could not reach/i)
+    expect(await onDisk('Home.md')).toBe(HOME)
+    await expect(
+      withFetch(losing('before'), () => remote.change!({ kind: 'remove', path: 'Home.md', base })),
+    ).rejects.toThrow(/could not reach/i)
+    await expect(
+      withFetch(losing('after', () => elsewhere('PUT', 'Home.md', 'theirs\n')), write),
+    ).rejects.toThrow(/could not reach/i)
+    expect(await onDisk('Home.md')).toBe('theirs\n')
+    expect(await files()).toEqual(['Home.md'])
+  })
+
+  it('says what went wrong when the server refuses it for another reason', async () => {
+    const remote = await connect()
+    await remote.list()
+    const base = await remote.read('Home.md')
+    const refusing = (status: number) => async (real: typeof fetch, url: string, init: RequestInit | undefined) =>
+      init?.method === undefined ? real(url, init) : new Response(JSON.stringify({ error: 'Not you.' }), { status })
+    const write = () => remote.change!({ kind: 'write', path: 'Home.md', data: 'x', base })
+    await expect(withFetch(refusing(403), write)).rejects.toThrow('Could not save "Home.md" (403).')
+    await expect(withFetch(refusing(503), write)).rejects.toThrow('Could not save "Home.md" (503).')
+    await expect(withFetch(refusing(401), write)).rejects.toThrow(RemoteRefused)
+    await expect(
+      withFetch(refusing(403), () => remote.change!({ kind: 'remove', path: 'Home.md', base })),
+    ).rejects.toThrow('Could not delete "Home.md" (403).')
+    await expect(
+      withFetch(refusing(403), () => remote.change!({ kind: 'rename', from: 'Home.md', to: 'House.md' })),
+    ).rejects.toThrow('Not you.')
+  })
+
+  describe('and what is sent along with it', () => {
+    const sentBy = async (features: unknown): Promise<Record<string, string>[]> => {
+      const sent: Record<string, string>[] = []
+      await writeFile(join(vault, 'Home.md'), HOME)
+      await withFetch(
+        async (real, url, init) => {
+          if (init?.method !== undefined) sent.push(Object.fromEntries(new Headers(init.headers)))
+          const response = await real(url, init)
+          if (!url.endsWith('/api/vault')) return response
+          const { features: _, you: __, ...said } = (await response.json()) as Record<string, unknown>
+          return new Response(JSON.stringify({ ...said, ...(features === undefined ? {} : { features }) }))
+        },
+        async () => {
+          const remote = await connect()
+          await remote.list()
+          const base = await remote.read('Home.md')
+          const marks = { undo: ['0mk3a0000-00000001', '0mk3a0000-00000002'], restore: '0mk3a0000-00000003', proposal: 'p' }
+          await remote.change!({ kind: 'write', path: 'Home.md', data: 'a', base }, marks)
+          await remote.change!({ kind: 'rename', from: 'Home.md', to: 'House.md' }, { undo: [] })
+          await remote.change!({ kind: 'remove', path: 'House.md', base: 'a' }, { restore: marks.restore })
+          await remote.write('Typed.md', 'typed', null)
+        },
+      )
+      return sent
+    }
+    const marksOf = (sent: Record<string, string>): string[] =>
+      Object.keys(sent).filter((name) => /^x-spacelink-(undo|restore|proposal)$/.test(name))
+
+    it('names the changes it takes back, to a server that keeps a history', async () => {
+      const sent = await sentBy(['history'])
+      expect(sent).toHaveLength(4)
+      expect(sent[0]!['x-spacelink-undo']).toBe('0mk3a0000-00000001,0mk3a0000-00000002')
+      expect(sent.map(marksOf)).toEqual([['x-spacelink-restore', 'x-spacelink-undo'], [], ['x-spacelink-restore'], []])
+      expect(marksOf((await sentBy(['history', 'proposals']))[0]!)).toContain('x-spacelink-proposal')
+    })
+
+    it('sends none of it to a server that does not say so', async () => {
+      // One on another origin does not allow these headers, and the browser
+      // would then not send the change at all.
+      for (const features of [undefined, [], 'history', null]) {
+        expect((await sentBy(features)).map(marksOf)).toEqual([[], [], [], []])
+      }
+    })
+
+    it('says which kind of device it comes from, every time', async () => {
+      for (const sent of await sentBy(undefined)) expect(sent['x-spacelink-device']).toBe(describeDevice())
+    })
+  })
+})
+
+describe('what the server says of itself', () => {
+  const opened = (said: object): Promise<VaultAdapter> =>
+    withFetch(async (real, url, init) => {
+      if (!url.endsWith('/api/vault')) return real(url, init)
+      return new Response(JSON.stringify({ name: 'Notes', writable: true, ...said }))
+    }, connect)
+
+  it('is kept: what it can do, and who it takes this device for', async () => {
+    const you = { kind: 'person', id: 'owner', name: 'Owner', via: 'token' }
+    expect(serverSays(await opened({ features: ['history', 'later'], you }))).toEqual({ features: ['history', 'later'], you })
+  })
+
+  it('is nothing from an older server, or when it makes no sense', async () => {
+    expect(serverSays(await opened({}))).toEqual({ features: [] })
+    expect(serverSays(await opened({ features: 'all', you: 'Owner' }))).toEqual({ features: [] })
+    expect(serverSays(await opened({ features: [1, 'history'], you: { kind: 'person' } }))).toEqual({ features: ['history'] })
+    expect(serverSays(null)).toEqual({ features: [] })
   })
 })

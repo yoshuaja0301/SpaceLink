@@ -26,9 +26,12 @@ import type { Command, NotePath, ThemeName } from '../types'
 import type { AppState } from '../state/store'
 import { buildExport } from '../core/vault/transfer'
 import { downloadFile } from '../core/download'
+import { documentAt, saveDocument, unsavedDocuments } from '../state/documents'
 import { basename, dirname, joinPath, sanitizeFileName, useAppStore } from '../state/store'
+import { filePathNamed } from './FileExplorer'
+import { fromPacks, packTab } from './packs'
 import { openRightSidebarTab } from './RightSidebar'
-import { isReopenable, reopenClosedTab } from './TabBar'
+import { isFileTab, isReopenable, reopenClosedTab } from './TabBar'
 import {
   back,
   canBack,
@@ -56,6 +59,19 @@ export function selectActivePath(state: AppState): NotePath | null {
   if (!pane) return null
   const tab = pane.tabs.find((t) => t.id === pane.activeTabId)
   return tab && tab.kind === 'note' ? tab.path : null
+}
+
+/** The file the active tab shows when that is not a note: a base, a canvas, a picture. */
+export function selectActiveFile(state: AppState): NotePath | null {
+  const pane = state.panes.find((p) => p.id === state.activePaneId) ?? state.panes[0]
+  const tab = pane?.tabs.find((t) => t.id === pane.activeTabId)
+  return tab && isFileTab(tab) ? tab.path : null
+}
+
+/** The same, for as long as the vault has it. */
+function activeFile(): NotePath | null {
+  const path = selectActiveFile(store())
+  return path !== null && store().attachments.some((file) => file.path === path) ? path : null
 }
 
 /* ------------------------------------------------------------------ *
@@ -248,7 +264,7 @@ const THEME_ORDER: ThemeName[] = ['light', 'dark', 'system']
  * The table
  * ------------------------------------------------------------------ */
 
-interface CommandSpec {
+export interface CommandSpec {
   id: string
   title: string
   section: (typeof SECTIONS)[number]
@@ -262,10 +278,12 @@ function toCommand(spec: CommandSpec): Command {
   return { ...spec, shortcut: spec.shortcut ? formatShortcut(spec.shortcut) : undefined }
 }
 
-interface CommandContext {
+export interface CommandContext {
   /** Path of the active tab at render time — only used for labels. */
   activePath: NotePath | null
   isStarred: boolean
+  /** The file of the active tab when that is not a note. */
+  activeFile?: NotePath | null
 }
 
 /** One editor command, disabled whenever there is no editor to act on. */
@@ -286,6 +304,7 @@ function editorCommand(
 }
 
 export function buildCommands(context: CommandContext): Command[] {
+  const kind = context.activeFile ? 'file' : 'note'
   const specs: CommandSpec[] = [
     /* ---------------------------------------------------------- File */
     {
@@ -321,31 +340,45 @@ export function buildCommands(context: CommandContext): Command[] {
     },
     {
       id: 'file:save',
-      title: 'Save current note',
+      title: `Save current ${kind}`,
       section: 'File',
       shortcut: 'Mod+S',
-      enabled: () => selectActivePath(store()) !== null,
+      enabled: () => {
+        const file = selectActiveFile(store())
+        return selectActivePath(store()) !== null || (file !== null && documentAt(file) !== undefined)
+      },
       run: () => {
         const state = store()
         const path = selectActivePath(state)
         if (path) return state.saveNote(path)
+        const file = selectActiveFile(state)
+        if (file) return saveDocument(file)
       },
     },
     {
       id: 'file:save-all',
       title: 'Save all',
       section: 'File',
-      enabled: () => store().dirty.size > 0,
+      enabled: () => store().dirty.size > 0 || unsavedDocuments().length > 0,
       run: () => store().saveAll(),
     },
     {
       id: 'file:rename',
-      title: 'Rename current note',
+      title: `Rename current ${kind}`,
       section: 'File',
       shortcut: 'F2',
-      enabled: () => store().activeNote() !== null,
+      enabled: () => store().activeNote() !== null || activeFile() !== null,
       run: async () => {
         const state = store()
+        const file = activeFile()
+        if (file) {
+          const name = basename(file)
+          const answer = await ask('Rename file', name)
+          // Unchanged is unchanged, also where the name has a sign that a new one may not have.
+          if (answer === null || answer.trim() === '' || answer.trim() === name) return
+          await state.renameFile(file, filePathNamed(file, sanitizeFileName(answer)))
+          return
+        }
         const note = state.activeNote()
         if (!note) return
         const answer = await ask('Rename note', note.name)
@@ -357,11 +390,16 @@ export function buildCommands(context: CommandContext): Command[] {
     },
     {
       id: 'file:delete',
-      title: 'Delete current note',
+      title: `Delete current ${kind}`,
       section: 'File',
-      enabled: () => store().activeNote() !== null,
+      enabled: () => store().activeNote() !== null || activeFile() !== null,
       run: async () => {
         const state = store()
+        const file = activeFile()
+        if (file) {
+          if (await confirmed(`Delete "${basename(file)}"?`, 'This cannot be undone.')) await state.deleteFile(file)
+          return
+        }
         const note = state.activeNote()
         if (!note) return
         if (!(await confirmed(`Delete "${note.name}"?`, 'This cannot be undone.'))) return
@@ -382,17 +420,28 @@ export function buildCommands(context: CommandContext): Command[] {
     },
     {
       id: 'file:copy-wiki-link',
-      title: 'Copy wiki link to current note',
+      title: `Copy wiki link to current ${kind}`,
       section: 'File',
-      enabled: () => selectActivePath(store()) !== null,
+      enabled: () => selectActivePath(store()) !== null || activeFile() !== null,
       run: async () => {
         const state = store()
-        const path = selectActivePath(state)
+        const path = selectActivePath(state) ?? activeFile()
         if (!path) return
         const link = `[[${basename(path)}]]`
         const copied = await copyText(link)
         state.pushToast(copied ? `Copied ${link}` : 'Could not reach the clipboard', copied ? 'success' : 'error')
       },
+    },
+    {
+      id: 'file:edit-as-text',
+      title: 'Edit as text',
+      section: 'File',
+      // Without a view of its own such a file is text already.
+      enabled: () => {
+        const tab = store().activeTab()
+        return (tab?.kind === 'base' || tab?.kind === 'canvas') && tab.mode !== 'edit' && packTab(tab.kind) !== undefined
+      },
+      run: () => store().setViewMode('edit'),
     },
     {
       id: 'file:reload-vault',
@@ -688,6 +737,7 @@ export function buildCommands(context: CommandContext): Command[] {
     },
   ]
 
+  specs.push(...fromPacks((pack) => pack.commands?.(context)))
   return specs.map(toCommand)
 }
 
@@ -697,6 +747,7 @@ export function buildCommands(context: CommandContext): Command[] {
  */
 export function useCommands(): Command[] {
   const activePath = useAppStore(selectActivePath)
+  const activeFile = useAppStore(selectActiveFile)
   const starred = useAppStore((s) => s.starred)
   const isStarred = activePath !== null && starred.includes(activePath)
 
@@ -704,5 +755,5 @@ export function useCommands(): Command[] {
   // the first Back — otherwise there is nothing to go back to.
   useEffect(() => attachNavigationTracking(), [])
 
-  return useMemo(() => buildCommands({ activePath, isStarred }), [activePath, isStarred])
+  return useMemo(() => buildCommands({ activePath, isStarred, activeFile }), [activePath, isStarred, activeFile])
 }

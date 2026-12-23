@@ -192,6 +192,15 @@ describe('mimeTypeOf', () => {
     expect(mimeTypeOf('a.unknownext')).toBe('application/octet-stream')
     expect(mimeTypeOf('LICENSE')).toBe('application/octet-stream')
   })
+
+  it.each(['docx', 'xlsx', 'pptx', 'odt', 'mov', 'flac', 'zip', 'epub', '7z', '3gp'])(
+    'knows .%s for a file, so a link to one makes no note',
+    (extension) => expect(mimeTypeOf(`a.${extension}`)).not.toBe('application/octet-stream'),
+  )
+
+  it.each(['v1.2', 'example.com', 'Dr. Who', 'Release 2.0'])('takes %s for no file', (name) => {
+    expect(mimeTypeOf(name)).toBe('application/octet-stream')
+  })
 })
 
 describe('toVaultFile', () => {

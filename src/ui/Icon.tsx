@@ -42,6 +42,14 @@ export type IconName =
   | 'check'
   | 'copy'
   | 'table'
+  | 'history'
+  | 'tasks'
+  | 'shield'
+  | 'base'
+  | 'canvas'
+  | 'bookmark'
+  | 'board'
+  | 'image'
 
 export interface IconProps {
   name: IconName
@@ -55,6 +63,56 @@ export interface IconProps {
  * explicitly; everything else inherits the stroke settings from `<svg>`.
  */
 const SHAPES: Record<IconName, ReactNode> = {
+  // A clock face with an arrow going back around it.
+  history: (
+    <>
+      <path d="M3.5 4.5v4.8h4.8" />
+      <path d="M4 9.3A8.5 8.5 0 1 1 3.5 12" />
+      <path d="M12 7.5V12l3 2" />
+    </>
+  ),
+  tasks: (
+    <>
+      <path d="m3.5 6.3 1.6 1.6 3-3.2M3.5 16.3l1.6 1.6 3-3.2" />
+      <path d="M12 6.5h8.5M12 16.5h8.5" />
+    </>
+  ),
+  shield: (
+    <>
+      <path d="M12 3.2 5 5.8v5.4c0 4.4 2.9 7.8 7 9.6 4.1-1.8 7-5.2 7-9.6V5.8z" />
+      <path d="m9 12 2.2 2.2L15.2 10" />
+    </>
+  ),
+  // A table with a filled first row, so that it is not the icon of a folder's table.
+  base: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <path d="M4 5h16v4.5H4z" fill="currentColor" stroke="none" />
+      <path d="M3.5 14.5h17M12 9.5v10" />
+    </>
+  ),
+  canvas: (
+    <>
+      <rect x="3" y="4" width="8" height="6" rx="1.5" />
+      <rect x="13" y="14" width="8" height="6" rx="1.5" />
+      <path d="M7 10v4.5A2.5 2.5 0 0 0 9.5 17H13" />
+    </>
+  ),
+  bookmark: <path d="M7 3.5h10a1.5 1.5 0 0 1 1.5 1.5v15.5L12 16l-6.5 4.5V5A1.5 1.5 0 0 1 7 3.5z" />,
+  board: (
+    <>
+      <rect x="3.5" y="4" width="4.6" height="16" rx="1.2" />
+      <rect x="9.9" y="4" width="4.6" height="10" rx="1.2" />
+      <rect x="16.3" y="4" width="4.6" height="13" rx="1.2" />
+    </>
+  ),
+  image: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <circle cx="9" cy="9.7" r="1.6" />
+      <path d="m4.5 17.5 5-4.5 3 2.5 3-3 4.5 4" />
+    </>
+  ),
   table: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />

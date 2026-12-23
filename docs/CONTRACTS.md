@@ -11,7 +11,9 @@ Project rules that apply to every file:
 - No default exports except React components.
 - Relative imports only, with no file extension (e.g. `import { parseNote } from '../markdown/parse'`).
 - No new npm dependencies. Available: react, react-dom, zustand, markdown-it,
-  dompurify, katex, and the `@codemirror/*` + `@lezer/highlight` packages.
+  dompurify, katex, `yaml`, and the `@codemirror/*` + `@lezer/highlight` packages.
+  `yaml` is for `.base` files only: notes keep `frontmatter.ts`, which changes one
+  property and no other character.
 - Browser-only APIs must be feature-detected — the test env is jsdom.
 - Every module ships colocated `*.test.ts` files (vitest, `describe`/`it`/`expect` are globals).
 
@@ -36,6 +38,12 @@ export function slugifyHeading(text: string): string
 /** The `id` the renderer puts on the heading with `slug` (prefixed: `h-<slug>`), and its inverse. */
 export function headingElementId(slug: string): string
 export function slugOfHeadingId(id: string): string
+/** `text ^id` -> the text, and the id `[[Note#^id]]` finds its block by; `id` is '' without one. */
+export function splitBlockId(text: string): { text: string; id: string }
+/** The `id` the renderer puts on the block that carries `^id` (prefixed: `block-<id>`). */
+export function blockElementId(id: string): string
+/** `body` without its `%%comments%%`; every other character and line break stays where it was. */
+export function hideComments(body: string): string
 /** Strip markdown syntax down to readable prose (used for excerpts + search context). */
 export function toPlainText(markdown: string): string
 ```
@@ -45,7 +53,9 @@ Notes:
   **original source**, frontmatter included.
 - Offsets returned by the extractors must be usable as `source.slice(start, end) === raw`.
 - Links, tags and headings inside fenced code blocks (``` / ~~~), inline code
-  spans and HTML comments must be **ignored**.
+  spans, HTML comments and `%%comments%%` must be **ignored**. A comment is no part
+  of an excerpt, a heading or a task either; `%%` inside code or math is text.
+- A `^id` at the end of a block is no part of its text (heading, task, excerpt).
 - `#tag` must not match `#` used for headings, `#` inside a URL fragment, or a
   bare `#`. Tags may contain `/`, `-`, `_` and unicode letters; a tag that is
   all digits (`#1`) is not a tag.
@@ -53,7 +63,8 @@ Notes:
   block lists (`key:` then `  - item`), quoted strings, booleans, numbers,
   and nested one level. Never `eval`. Malformed YAML must not throw.
 - `parseFrontmatter` only treats `---` as an opening fence when it is the very
-  first line of the file.
+  first line of the file. A byte order mark before it does not count, but it is a
+  character of the source, and `bodyOffset` counts it.
 
 ## `src/core/markdown/render.ts`
 
@@ -100,30 +111,67 @@ Requirements:
   `<details class="callout">` with the title as its `<summary>`; `+` carries
   `open`. Without a marker it stays a `<div>`, and nothing folds.
 - External links get `target="_blank" rel="noopener noreferrer"` and class `external-link`.
+- `%%comments%%`, inline or over several lines, are not in the output at all.
+- `==text==` renders as `<mark>`, and `^[text]` as a footnote where it is used,
+  numbered together with the named ones.
+- `text ^id`, or `^id` alone under a list, a table, a quote or a fence, is not
+  shown. Its block gets `id="block-<id>"` (`blockElementId`); a heading and raw
+  HTML keep their own, and an empty `<span>` with the id goes with them. The first
+  block with an id has it.
+- A link to a block, `[[Note#^id]]`, carries `data-block="<id>"`, as one to a heading
+  carries `data-heading`.
 
 ## `src/core/markdown/frontmatter.ts`
 
 ```ts
-export function withFrontmatter(source: string, properties: Readonly<Record<string, unknown>>): string
+export type PropertyScalar = string | number | boolean | null
+export type PropertyValue = PropertyScalar | readonly PropertyScalar[]
+export interface PropertyEdit {
+  source: string
+  /** Set when nothing was changed, with the sentence to show. */
+  refused?: string
+}
+export function editProperty(source: string, key: string, value: PropertyValue | undefined): PropertyEdit
+export function editPropertyName(source: string, from: string, to: string): PropertyEdit
+/** Properties a one-line field cannot show in full, each with the sentence that says so. */
+export function lockedProperties(source: string): ReadonlyMap<string, string>
+export function hasProperty(source: string, key: string): boolean
+export function readProperties(source: string): NoteFrontmatter
+/** The first two for a caller that has nobody to tell: the source, unchanged when refused. */
 export function setProperty(source: string, key: string, value: PropertyValue | undefined): string
 export function renameProperty(source: string, from: string, to: string): string
+/** The whole block at once. Only for a note that has none yet. */
+export function withFrontmatter(source: string, properties: Readonly<Record<string, unknown>>): string
 export function serializeFrontmatter(properties: Readonly<Record<string, unknown>>): string
-export function readProperties(source: string): NoteFrontmatter
 ```
 
-- **The body is preserved byte for byte.** Everything below the closing `---` is
-  sliced out and put back untouched. This is the one guarantee that matters:
-  editing a property can never disturb a character of what was written.
-- The block itself is rewritten from the values given, so comments and
-  hand-formatting inside it do not survive an edit.
-- A value is quoted whenever it would not read back as itself — empty, padded,
+`editProperty` and `editPropertyName` are the **only** way to change a property.
+
+- **Only the lines of that one property change.** The body, the other
+  properties, comments, blank lines, the byte order mark and the line endings
+  stay as they are, byte for byte. Comments right above a property belong to it
+  and go when it is removed.
+- A property keeps its place, and a new one goes last. A note without a block
+  gets one; removing the last property removes the block.
+- `undefined` removes the property, and so does an empty new name. Renaming
+  changes the characters of the key and nothing else.
+- **Refused rather than guessed.** The parser reads a subset of YAML, so an edit
+  that cannot be told to be safe gives `source` as it was and `refused`, one of:
+  - `These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note.`
+  - `This property has several levels. Edit it in the text of the note.`
+  - `This property has several lines. Edit it in the text of the note.`
+  - `"status" is there twice. Edit the properties in the text of the note.`
+  - `This note already has a property called "status".`
+
+  The caller shows it. What was written is read back first: the property has the
+  wanted value, and every other one the same lines and the same value.
+- `hasProperty` also knows a property the parser could not read, so that adding
+  one never replaces it.
+- A value is quoted whenever it would not read back as itself: empty, padded,
   numeric-looking, boolean-looking, or holding `:`/`#`. Over-quoting is free;
   under-quoting silently changes a value.
-- A key that could not round-trip (empty, or holding whitespace, `:` or `#`) is
-  not written at all, and neither is a non-finite number.
-- Key order is the order of the object given. `setProperty` keeps a property
-  where it was and puts a new one last; `renameProperty` keeps its place.
-- No properties left means no block, and no blank line where it was.
+- `withFrontmatter` writes the block from the values, so comments and whatever
+  has no spelling here are lost from a note that has one.
 
 ## `src/core/table/folderTable.ts`
 
@@ -132,6 +180,8 @@ export function buildFolderTable(notes: ReadonlyMap<NotePath, Note>, folder: str
 export function sortRows(rows: readonly TableRow[], key: string | null, direction: SortDirection): TableRow[]
 export function filterRows(rows: readonly TableRow[], query: string): TableRow[]
 export function compareCells(a: unknown, b: unknown): number
+/** A cell as the text the table shows, sorts and searches. */
+export function cellText(value: unknown): string
 ```
 
 - A folder's table includes its **subfolders**. A project with `Tasks/2024/`
@@ -139,6 +189,8 @@ export function compareCells(a: unknown, b: unknown): number
 - Columns are every frontmatter key the folder's notes use, minus `icon` and
   `cover` (the page header draws those), ordered by how many notes use them and
   then alphabetically.
+- `cellText` writes a nested value as the page header shows it: `city: Bogor,
+  at: {lat: -6.6, lon: 106.8}`, and a list that holds one in brackets.
 - `inFolder` matches on a `/` boundary: `ProjectsOld/` is not inside
   `Projects/`.
 - Numbers compare as numbers — `10` after `9` — and everything else as text,
@@ -149,6 +201,42 @@ export function compareCells(a: unknown, b: unknown): number
 - Filtering is a case-insensitive **substring**, not the fuzzy match the quick
   switcher uses: in a list somebody can already see, "dr" quietly matching
   "Dashboard" is noise.
+
+## `src/core/dates.ts`
+
+```ts
+export function formatMoment(format: string, date: Date): string
+export const MONTH_NAMES: readonly string[]
+export const WEEKDAY_NAMES: readonly string[]  // from Sunday
+```
+
+- The tokens of moment.js with its English names, in the reader's time zone:
+  `YYYY YY Q M MM MMM MMMM D DD Do d ddd dddd E w ww gggg W WW GGGG H HH h hh m mm
+  s ss SSS A a X x Z ZZ`. Text in `[square brackets]` is copied without them, and
+  so is a letter that is no token. No date gives `Invalid date`.
+- For templates, unique notes and `format` of a base. The **daily note** keeps
+  `formatDate` of the store, where `DDDD` and `DDD` are the weekday, since a
+  format somebody saved must not change its meaning; there `dddd` and `ddd` are
+  the weekday too.
+
+## `src/core/vaultLists.ts`
+
+```ts
+export type VaultList =
+  | 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
+  | 'reviewSeen' | 'tasksReminded' | 'weekWritten'
+export type VaultNames = readonly string[]
+export function namesOf(adapter: VaultAdapter): VaultNames
+export function loadVaultList(list: VaultList, names: VaultNames): string[]
+/** Whether it was stored. */
+export function saveVaultList(list: VaultList, names: VaultNames, value: readonly string[]): boolean
+export function adoptSharedLists(names: VaultNames): void
+```
+
+Lists of names this browser keeps for each vault. `names` is `listsOf` of the
+store. The last three lists are for the review, the reminders and the weekly note;
+they start empty, and only the first four are taken over from the time when all
+vaults shared them.
 
 ## `src/ui/editor/blockRange.ts`
 
@@ -317,6 +405,37 @@ export function idbClear(db: IDBDatabase, store: string): Promise<void>
 ```
 Object stores: `files` (key = path) and `meta`. Version 1.
 
+## `VaultAdapter` (`src/types.ts`): the optional parts
+
+```ts
+change?(op: FileChange, marks?: ChangeMarks): Promise<'saved' | 'changed'>
+accessOf?(path: NotePath): Access          // 'none' | 'read' | 'propose' | 'write'
+readonly history?: VaultHistory            // list, text, forget, proposals, proposalText, settle
+readonly meaning?: VaultMeaning            // state, turn, search, related
+
+type Base = string | null | { hash: string }
+type FileChange =
+  | { kind: 'write'; path: NotePath; data: string | Blob; base: Base }
+  | { kind: 'remove'; path: NotePath; base: Exclude<Base, null> }
+  | { kind: 'rename'; from: NotePath; to: NotePath }
+interface ChangeMarks { undo?: string[]; restore?: string; proposal?: string }
+```
+
+Everything works with an adapter that has none of them.
+
+- `change` is for a change that is not typing. It **never makes a conflict
+  copy**. `'changed'` means that the vault does not hold `base` (or that the name
+  of a rename or of a `write` with `base: null` is taken) and that nothing was
+  done. Everything else that goes wrong is thrown, with the words `write` and
+  `rename` use for it.
+- A string `base` is the text as the file holds it, with its line endings and
+  byte order mark; `null` means that there must be no such file.
+- An answer that was lost is not `'changed'`: the adapter reads the file, and when
+  it holds exactly what was sent, the change is `'saved'`.
+- What `change` wrote counts as seen by this device, as after `write`.
+- `marks` are sent only to a server that keeps a history.
+- Without `accessOf` everything may be changed.
+
 ## `src/core/vault/memoryVault.ts`
 
 ```ts
@@ -380,7 +499,13 @@ export function probeServer(
   url: string,
   token: string,
   credential?: Credential,
-): Promise<{ ok: true; name: string; id?: string } | { ok: false; error: string; refused?: true; said?: true }>
+): Promise<
+  ({ ok: true; name: string; id?: string } & ServerSays) | { ok: false; error: string; refused?: true; said?: true }
+>
+/** `features` is empty, and `you` missing, from an older server. */
+export interface ServerSays { features: string[]; you?: Actor }
+/** What the server behind `adapter` said as it was opened; no features for a vault on no server. */
+export function serverSays(adapter: VaultAdapter | null): ServerSays
 export function signIn(
   url: string,
   email: string,
@@ -494,8 +619,11 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   unconditionally, as every adapter does.
 - `remove` of a note is conditional on `base`, the text the reader was throwing
   away; a `409` raises `RemoteDeleteConflict` and deletes nothing (no copy:
-  nothing of this device's is lost). Attachments are deleted unconditionally —
-  their known hash is the listing's, which the server never matches. A `remove`
+  nothing of this device's is lost). Any other file is deleted unconditionally
+  when the caller gives no `base` (its known hash is the listing's, which the
+  server never matches), and on the same condition as a note when it does, as for
+  a base or a canvas. A `base` the adapter has never seen in the vault, and
+  `null`, are refused when there is a file. A `remove`
   waits for this adapter's own save of the same note to be answered first, so
   it carries the hash of that save rather than being refused over it. A save waits the same
   way for the previous save of the same note, so two autosaves in flight at
@@ -505,6 +633,8 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   `remove` of a path the adapter knows is gone rejects with
   `File not found: <path>` without asking the server, and a `404` from the
   server makes the path gone.
+- `exists` rejects when the vault cannot be asked: "no" always means that the
+  file is not there.
 - Paths from the server are kept exactly (`canonicalPath`, not
   `normalizePath`): a folder named ` Inbox` stays ` Inbox`.
 - Events tagged with this adapter's own `clientId` are looked at once no change to
@@ -513,7 +643,8 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   `remove` or `rename` from elsewhere was heard late, and a save, delete, rename or
   upload it gave up on can reach the server long after. The path is then
   announced as an `upsert`, so the store reads what is there now (an attachment
-  that went, as a `remove`). The id is new for every adapter, so two windows of
+  that went, as a `remove`). What another device did to an attachment while such
+  an event waited stands. The id is new for every adapter, so two windows of
   one browser hear each other.
 - Whenever a change stream **opens** and the adapter has a listing or the bundle
   to compare with — the first connection included — it lists the vault once and
@@ -555,7 +686,9 @@ on; a refusal becomes a conflict copy rather than an overwrite.
 What the store does with the feed and with these errors (`src/state/store.ts`):
 
 - An attachment `upsert`, `remove` or `rename` changes that attachment's entry in
-  `attachments` and nothing else: no `list()`, no reload, no new `watch`. A
+  `attachments`, the tabs on it (they follow a rename; a remove leaves an empty
+  tab, unless there is unsaved text in it) and its document (`documents.ts`), and
+  nothing else: no `list()`, no reload, no new `watch`. A
   listing would teach the adapter every note's current version as seen, and a
   note with unsaved edits would then save over another device's change.
 - A note `upsert` is read with `read`. If the reader typed in the note while the
@@ -691,6 +824,141 @@ id is made anew for every page and kept in memory only, so a duplicated tab has
 its own. The entry goes when the page does (`pagehide`) and comes back with it;
 one left behind is dropped after 30 days, which is as long as a session lasts.
 
+## `src/state/store.ts`: files, tabs and links
+
+```ts
+export interface OpenOptions { newTab?: boolean; paneId?: string; mode?: ViewMode; heading?: string }
+export interface OpenFileOptions extends OpenOptions { subpath?: string }
+export type ViewKind = Exclude<TabKind, 'note' | 'table'>
+export type TextEdit = (text: string) => string | null | { refused: string }
+
+// Actions
+openFile(path: NotePath, options?: OpenFileOptions): void
+openLink(target: string, fromPath: NotePath, options?: OpenFileOptions): Promise<void>
+openView(kind: ViewKind, options?: OpenOptions): void
+editNotes(edits: ReadonlyMap<NotePath, string>): void
+changeNote(path: NotePath, edit: TextEdit): Promise<'saved' | 'unchanged' | 'refused' | 'missing' | 'failed'>
+renameNote(from: NotePath, to: NotePath, marks?: ChangeMarks): Promise<void>
+renameFile(from: NotePath, to: NotePath): Promise<boolean>
+deleteFile(path: NotePath, base?: string): Promise<boolean>
+createTextFile(path: NotePath, text: string): Promise<NotePath | null>
+
+// Functions
+export function resolveFileTarget(target: string, fromPath: NotePath, files: readonly { path: NotePath }[]): NotePath | null
+export function plainName(path: NotePath): string  // the name a tab shows: `Plan`, `Report.pdf`
+export function nameSettled(path: NotePath): Promise<void> | undefined
+```
+
+Tabs:
+
+| `kind` | `path` | `subpath` | opened with |
+| --- | --- | --- | --- |
+| `note` | the note, or null for an empty tab | | `openPath` |
+| `base` | a `.base` file | the name of a view | `openFile` |
+| `canvas` | a `.canvas` file | | `openFile` |
+| `file` | any other file | a part of it: `page=3`, `t=90` | `openFile` |
+| `table` | a folder | | `openTable` |
+| `graph`, `search`, `changes`, `tasks`, `review` | null | | `openView` |
+
+- `openFile` picks the kind by the extension, and a `.md` goes to `openPath`. A
+  tab of the pane that shows the file already is used again: it takes `subpath`
+  when one is given and keeps its own otherwise. Else the active tab is used,
+  unless it is pinned. Files are not in `recent`.
+- `openView` does nothing for `base`, `canvas` and `file`: they need a file.
+- `openLink` looks for a note first, then for a file (`resolveFileTarget`: the exact
+  path, the path from the folder of the note, then the name anywhere: one whose
+  path ends as written first, then the folder of the note, then the shortest
+  path). `subpath` is what stands behind the `#`, unless the options give one.
+- A link that leads to nothing **makes the note**, except when it names a file:
+  with an extension the app knows (`mimeTypeOf`, `.base`, `.canvas`) it says
+  `"Report.pdf" is not in this vault.` and makes nothing. `.md` and `.js` are ends
+  of note names too (`[[Node.js]]`), and so is an extension nobody knows
+  (`v1.2 plan`).
+- Where that note goes (`placeOfLink`): the heading, the `.md` and the folders
+  are no part of its name. A bare name goes next to the note it was written in,
+  or to the folder for new notes when that is at the top; a path starts at the
+  vault unless it goes up (`../`). A folder that is there keeps its spelling.
+
+Changes:
+
+- `editNotes` is `setNoteContent` for many notes with one rebuild of the index.
+  A path without a note, or with that text already, is passed over.
+- `changeNote` is for a small change that is not typing: a ticked task, a
+  property from a board. `edit` gets the text (with `\n`) as it is **by then** and
+  may be asked several times, so it looks for its line again rather than trust a
+  position. Changes to one note wait for each other, and for a rename or delete
+  of it. A note with unsaved text is changed on the screen and saved. Otherwise
+  the file is read, changed and written with that text as its base, up to five
+  times when somebody else is faster, and never with a conflict copy. What went
+  wrong has been said when it answers, except for `missing`. What is typed on the
+  version before the change becomes a conflict copy if it cannot be saved on it.
+- `renameFile` and `deleteFile` are for files that are not notes (`renameNote` and
+  `deleteNote` are for those). Both let a save on its way finish first. Unsaved
+  text moves along with a rename and goes with a delete. `renameFile` rewrites
+  `[[X.pdf]]` and `![[X.pdf|100]]` in every note (a bare name stays one while it
+  still finds the file) and leaves `[a](X.pdf)` alone, as renaming a note does.
+  `deleteFile` deletes only the version `base` names, or the one the open document
+  was made on; when the vault has another by then, it stays and the reader is told.
+- `createTextFile` takes the first free name (`Plan 1.canvas`, `Plan 2.canvas`) and
+  never writes over a file. It opens nothing.
+- `openVault`, `saveAll`, `wouldLoseText` and a sign-out count the unsaved text of
+  documents as they do that of notes.
+
+## `src/state/documents.ts`
+
+```ts
+export type DocumentStatus = 'loading' | 'ready' | 'missing' | 'failed'
+export interface TextDocument {
+  path: NotePath
+  status: DocumentStatus
+  text: string      // with \n
+  saved: string
+  error?: string
+  dirty: boolean
+  saving: boolean
+  outside: number   // counts replacements from outside
+  readOnly: boolean
+}
+/** Joins two versions made from one. null when they cannot be joined safely. */
+export type MergeTexts = (base: string, mine: string, theirs: string) => string | null
+
+export function useDocument(path: NotePath): TextDocument
+export function useDirtyDocuments(): ReadonlySet<NotePath>
+export function documentAt(path: NotePath): TextDocument | undefined
+/** Reads the file; the returned function gives it up. The last one to leave saves. */
+export function openDocument(path: NotePath, merge?: MergeTexts): () => void
+export function setDocumentText(path: NotePath, text: string): void
+export function saveDocument(path: NotePath): Promise<void>
+export function saveAllDocuments(): Promise<void>
+export function unsavedDocuments(): { path: NotePath; text: string }[]
+```
+
+The **only** way to edit a `.base` or a `.canvas`. A view calls `openDocument` in an
+effect and returns what it gets; the text comes from `useDocument` and goes back
+through `setDocumentText`. The other exports are for the store.
+
+- One text for each file, however many views show it. It is saved after
+  `autosaveDelay`, when the last view leaves, and by `saveAll`; line endings and a
+  byte order mark go back on. One that could not be saved stays, unsaved, after
+  its views have gone, and opening the file again shows that text.
+- `setDocumentText` does nothing unless the document is `ready` and not
+  `readOnly`. A view that shows an input for a read-only document would lose what
+  is typed, so it must not.
+- When `outside` changes, the text was replaced or joined with another version:
+  undo steps of the view are about a text that is gone.
+- A change from elsewhere is shown at once when nothing is unsaved. Otherwise
+  `merge` joins the two, and the result is saved. When it cannot, the unsaved text
+  stays and the reader is told.
+- A save that is refused: `merge` again, and the conflict copy is removed **once
+  the joined text is saved**. When they cannot be joined, the document shows the
+  vault's version, and the copy holds all that was typed, also since the save.
+- A file deleted elsewhere is `missing`, unless there is unsaved text: that stays,
+  and the next save makes the file again.
+- Going to another vault, unsaved text is saved first and offered as a download
+  when that fails. In the same vault at another address, or after Reload, it goes
+  along; when the file is another by then, it is joined or kept as a copy.
+- Files over 5 MB are not opened: `failed`, with the reason in `error`.
+
 ## UI components
 
 Every component reads state via `useAppStore` and calls store actions. Props are
@@ -700,6 +968,22 @@ plus a default export of the same component.
 Styling: classes only, no inline style objects except for computed geometry
 (pane widths, canvas transforms). All colors come from the CSS variables defined
 in `src/styles/theme.css` — never hardcode a hex value in a component.
+
+### Packs, dialogs and what goes wrong in them
+
+- A feature adds to the shell through its pack, `src/ui/packs/<name>.ts` (`Pack` in
+  `packs/types.ts`): commands, menu items, buttons, status, tabs, panels of the right
+  sidebar, settings, and a component that is always mounted. Views are `lazy()`. The
+  hooks of a pack (`use…`) are called on every render.
+- A dialog of a feature is one line in `OVERLAYS` (`Overlays.tsx`): the event that
+  opens it, and its view, which gets the `detail` of the event and `onClose`.
+- `Guard` (`Guard.tsx`) is around every view, panel, pack and dialog: one that
+  throws, or whose code cannot be fetched, shows why and "Try again" in its own
+  place, and the rest of the app stays. A small part (a button, a background
+  component) is left out, and a dialog says so in a toast. Functions of packs are
+  asked through `fromPacks`, which passes over one that throws.
+- The shell's own lazy views are made with `fetched` (`lazy.tsx`), which fetches
+  again after a failure; plain `lazy()` keeps a failure until the app is reloaded.
 
 ---
 

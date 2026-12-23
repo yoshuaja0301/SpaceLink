@@ -1,9 +1,10 @@
 /**
  * SpaceLink — the right sidebar shell.
  *
- * Four views of the note the workspace is currently showing — its backlinks,
- * its outline, its local graph, its properties — behind one tab strip, plus the
- * drag handle that sets the sidebar width and the button that folds it away.
+ * Views of the note the workspace is currently showing — its backlinks, its
+ * outline, its local graph, its properties, and those of the packs — behind one
+ * tab strip, plus the drag handle that sets the sidebar width and the button
+ * that folds it away.
  *
  * The shell follows the *active* pane rather than taking a path prop: the user
  * moves between panes constantly and the sidebar should always describe what
@@ -18,10 +19,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useAppStore } from '../state/store'
 import { BacklinksPanel } from './BacklinksPanel'
+import { Guard } from './Guard'
 import { GraphView } from './lazy'
 import { Icon } from './Icon'
 import { NoteInfo } from './NoteInfo'
 import { OutlinePanel } from './OutlinePanel'
+import { packs, usePackPanels } from './packs'
 
 /** Matches the clamp in `setRightSidebarWidth`, so the handle reports honest bounds. */
 const MIN_WIDTH = 220
@@ -32,7 +35,8 @@ const KEY_STEP = 16
 
 const TAB_KEY = 'spacelink.rightSidebarTab'
 
-export type RightSidebarTab = 'backlinks' | 'outline' | 'info' | 'graph'
+/** One of `TABS`, or the `id` of a tab of a pack. */
+export type RightSidebarTab = 'backlinks' | 'outline' | 'info' | 'graph' | (string & {})
 
 const TABS: readonly { id: RightSidebarTab; label: string }[] = [
   { id: 'backlinks', label: 'Backlinks' },
@@ -44,7 +48,8 @@ const TABS: readonly { id: RightSidebarTab; label: string }[] = [
 export function loadRightSidebarTab(): RightSidebarTab {
   try {
     const stored = localStorage.getItem(TAB_KEY)
-    if (TABS.some((tab) => tab.id === stored)) return stored as RightSidebarTab
+    const known = [...TABS, ...packs.flatMap((pack) => pack.sidebar ?? [])]
+    if (stored !== null && known.some((tab) => tab.id === stored)) return stored
   } catch {
     /* private mode / storage disabled — start on backlinks */
   }
@@ -87,7 +92,12 @@ export function RightSidebar(): JSX.Element {
   const width = useAppStore((state) => state.rightSidebarWidth)
   const toggleRightSidebar = useAppStore((state) => state.toggleRightSidebar)
 
-  const [tab, setTab] = useState<RightSidebarTab>(loadRightSidebarTab)
+  const [chosen, setTab] = useState<RightSidebarTab>(loadRightSidebarTab)
+  const added = usePackPanels()
+  const tabs = [...TABS, ...added]
+  // A tab that is not there for this vault is still the one to show in the next.
+  const tab = tabs.some((entry) => entry.id === chosen) ? chosen : 'backlinks'
+  const Added = added.find((panel) => panel.id === tab)?.view
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<Drag | null>(null)
   const tablistRef = useRef<HTMLDivElement | null>(null)
@@ -159,30 +169,30 @@ export function RightSidebar(): JSX.Element {
   const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, position: number): void => {
     const next =
       event.key === 'ArrowRight'
-        ? (position + 1) % TABS.length
+        ? (position + 1) % tabs.length
         : event.key === 'ArrowLeft'
-          ? (position - 1 + TABS.length) % TABS.length
+          ? (position - 1 + tabs.length) % tabs.length
           : event.key === 'Home'
             ? 0
             : event.key === 'End'
-              ? TABS.length - 1
+              ? tabs.length - 1
               : null
     if (next === null) return
     event.preventDefault()
-    selectTab(TABS[next]!.id)
+    selectTab(tabs[next]!.id)
     tablistRef.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
   }
 
   const pane = panes.find((candidate) => candidate.id === activePaneId) ?? panes[0]
   const activeTab = pane?.tabs.find((candidate) => candidate.id === pane.activeTabId) ?? null
   const path = activeTab && activeTab.kind === 'note' ? activeTab.path : null
-  const label = TABS.find((candidate) => candidate.id === tab)?.label ?? 'Backlinks'
+  const label = tabs.find((candidate) => candidate.id === tab)?.label ?? 'Backlinks'
 
   return (
     <>
       <div className="sidebar-header right-sidebar-header">
         <div className="right-sidebar-tabs" role="tablist" aria-label="Note panels" ref={tablistRef}>
-          {TABS.map((entry, position) => (
+          {tabs.map((entry, position) => (
             <button
               type="button"
               role="tab"
@@ -210,20 +220,24 @@ export function RightSidebar(): JSX.Element {
       </div>
 
       <div className="right-sidebar-body sidebar-body" role="tabpanel" aria-label={label}>
-        {path === null ? (
-          <div className="empty-state">
-            <p>No note open.</p>
-            <p>Open a note to see its backlinks, outline, local graph and properties.</p>
-          </div>
-        ) : tab === 'backlinks' ? (
-          <BacklinksPanel path={path} />
-        ) : tab === 'outline' ? (
-          <OutlinePanel path={path} />
-        ) : tab === 'graph' ? (
-          <GraphView local focusPath={path} compact />
-        ) : (
-          <NoteInfo path={path} />
-        )}
+        <Guard of={`${tab} ${path}`}>
+          {path === null ? (
+            <div className="empty-state">
+              <p>No note open.</p>
+              <p>Open a note to see its backlinks, outline, local graph and properties.</p>
+            </div>
+          ) : Added ? (
+            <Added />
+          ) : tab === 'backlinks' ? (
+            <BacklinksPanel path={path} />
+          ) : tab === 'outline' ? (
+            <OutlinePanel path={path} />
+          ) : tab === 'graph' ? (
+            <GraphView local focusPath={path} compact />
+          ) : (
+            <NoteInfo path={path} />
+          )}
+        </Guard>
       </div>
 
       <div

@@ -12,7 +12,13 @@ import type { NotePath, VaultFile } from '../../types'
 /** The one extension SpaceLink treats as a note. Everything else is an attachment. */
 const MARKDOWN_EXTENSION = 'md'
 
-/** Best-effort content types, used when handing a stored file back as a `Blob`. */
+/**
+ * Best-effort content types, used when handing a stored file back as a `Blob`.
+ *
+ * Also the list of extensions the app knows for a file's: a link to `X.docx`
+ * that is not there makes no note called `X.docx`, while one to `v1.2 plan`
+ * does. So nothing here may be a likely end of a note's title.
+ */
 const MIME_TYPES: Record<string, string> = {
   md: 'text/markdown',
   markdown: 'text/markdown',
@@ -31,14 +37,41 @@ const MIME_TYPES: Record<string, string> = {
   avif: 'image/avif',
   bmp: 'image/bmp',
   ico: 'image/x-icon',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  heic: 'image/heic',
   pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  odt: 'application/vnd.oasis.opendocument.text',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
+  rtf: 'application/rtf',
+  epub: 'application/epub+zip',
   mp3: 'audio/mpeg',
   wav: 'audio/wav',
   ogg: 'audio/ogg',
+  opus: 'audio/ogg',
   m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
   mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  ogv: 'video/ogg',
   webm: 'video/webm',
+  '3gp': 'video/3gpp',
   zip: 'application/zip',
+  rar: 'application/vnd.rar',
+  '7z': 'application/x-7z-compressed',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
 }
 
 /**

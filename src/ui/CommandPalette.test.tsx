@@ -7,7 +7,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
-import type { Note, NotePath } from '../types'
+import type { Note, NotePath, VaultFile } from '../types'
 import { buildIndex } from '../core/graph/index'
 import { makeNote, useAppStore } from '../state/store'
 import { registerEditor } from './editor/markdownCommands'
@@ -422,5 +422,45 @@ describe('⌘↩ in the quick switcher, with an editor mounted behind it', () =>
       view.destroy()
       host.remove()
     }
+  })
+})
+
+describe('files in the quick switcher', () => {
+  const file = (path: string): VaultFile => ({
+    path,
+    name: path.slice(path.lastIndexOf('/') + 1),
+    extension: path.slice(path.lastIndexOf('.') + 1),
+    isMarkdown: false,
+    size: 1,
+    mtime: 1,
+  })
+
+  it('are found by name, after a note that fits as well, and open in a tab', () => {
+    seed({ 'Books.md': '# Books' })
+    useAppStore.setState({
+      attachments: [file('Lists/Books.base'), file('Books.canvas'), file('img/books.png'), file('site/books.css')],
+    })
+    open('quickswitch')
+    render(<CommandPalette />)
+    // An empty query lists notes, as before.
+    expect(titles()).toEqual(['Books'])
+
+    type('books')
+    expect(titles()[0]).toBe('Books')
+    expect(titles()).toEqual(expect.arrayContaining(['Books.base', 'Books.canvas', 'books.png']))
+    expect(titles()).not.toContain('books.css')
+
+    fireEvent.click(options()[titles().indexOf('Books.base')]!)
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'base', path: 'Lists/Books.base' })
+  })
+
+  it('leave the offer to make a note where it was: last', () => {
+    seed({})
+    useAppStore.setState({ attachments: [file('Reading list.base')] })
+    open('quickswitch')
+    render(<CommandPalette />)
+    type('reading')
+    expect(titles()[0]).toBe('Reading list.base')
+    expect(options().at(-1)?.textContent).toContain('Create new note')
   })
 })

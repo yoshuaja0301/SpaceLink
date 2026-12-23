@@ -9,8 +9,12 @@ import type { JSX } from 'react'
 import { useMemo } from 'react'
 
 import type { ViewMode } from '../types'
+import { useDocument } from '../state/documents'
 import { useAppStore } from '../state/store'
 import { Icon } from './Icon'
+import { Guard } from './Guard'
+import { packs } from './packs'
+import type { Pack } from './packs/types'
 
 const MODE_LABELS: Record<ViewMode, string> = { edit: 'Edit', split: 'Split', preview: 'Preview' }
 
@@ -22,6 +26,26 @@ function plural(count: number, singular: string): string {
 export function requestVaultPicker(): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
   window.dispatchEvent(new CustomEvent('spacelink:open-vault-picker'))
+}
+
+/** The items of one pack. By themselves, as a hook that throws takes its component along. */
+function PackItems({ pack }: { pack: Pack }): JSX.Element {
+  const items = pack.useStatus?.() ?? []
+  return (
+    <>
+      {items.map(({ text, title, onPhones, run }, index) => (
+        <button
+          key={index}
+          type="button"
+          className={onPhones ? 'statusbar-item' : 'statusbar-item is-secondary'}
+          title={title}
+          onClick={run}
+        >
+          {text}
+        </button>
+      ))}
+    </>
+  )
 }
 
 export function StatusBar(): JSX.Element {
@@ -48,8 +72,12 @@ export function StatusBar(): JSX.Element {
       .reduce((total, group) => total + group.edges.length, 0)
   }, [path, index])
 
-  const isSaving = path !== null && saving.has(path)
-  const isDirty = path !== null && dirty.has(path)
+  // A base or a canvas is saved like a note, and says so like one.
+  const isText = tab?.kind === 'base' || tab?.kind === 'canvas'
+  const doc = useDocument(isText ? (tab.path ?? '') : '')
+
+  const isSaving = isText ? doc.saving : path !== null && saving.has(path)
+  const isDirty = isText ? doc.dirty : path !== null && dirty.has(path)
   const saveLabel = isSaving ? 'Saving…' : isDirty ? 'Unsaved changes' : 'Saved'
 
   return (
@@ -68,6 +96,12 @@ export function StatusBar(): JSX.Element {
 
       <span className="statusbar-spacer" />
 
+      {packs.map((pack, index) => (
+        <Guard key={index} quiet>
+          <PackItems pack={pack} />
+        </Guard>
+      ))}
+
       {note && tab && (
         <>
           {/* Everything from here to the save state is `is-secondary`: on a
@@ -81,15 +115,17 @@ export function StatusBar(): JSX.Element {
           <span className="statusbar-item is-secondary" title="Links pointing at this note">
             {plural(backlinks, 'backlink')}
           </span>
-          <span
-            className={isDirty || isSaving ? 'statusbar-item is-dirty' : 'statusbar-item'}
-            role="status"
-            aria-live="polite"
-          >
-            {!isSaving && !isDirty && <Icon name="check" size={12} />}
-            {saveLabel}
-          </span>
         </>
+      )}
+      {((note && tab) || (isText && doc.status === 'ready' && !doc.readOnly)) && (
+        <span
+          className={isDirty || isSaving ? 'statusbar-item is-dirty' : 'statusbar-item'}
+          role="status"
+          aria-live="polite"
+        >
+          {!isSaving && !isDirty && <Icon name="check" size={12} />}
+          {saveLabel}
+        </span>
       )}
     </footer>
   )

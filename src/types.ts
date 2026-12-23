@@ -280,6 +280,192 @@ export interface VaultAdapter {
    * under it (`core/vaultLists.ts`).
    */
   readonly id?: string
+  /**
+   * Optional. One change made on a version the caller has read: the way for
+   * everything that is not typing. `write` keeps what somebody typed at any
+   * cost, in a conflict copy if it must; ticking a line or undoing a change
+   * has nothing to keep, and is better asked again. So this never makes a
+   * copy: `'changed'` means that the file is no longer that version, or that
+   * the name is taken, and that nothing was done. Anything else that goes
+   * wrong is thrown. For a backend without it the store reads, compares and
+   * writes (`changeNote`).
+   */
+  change?(op: FileChange, marks?: ChangeMarks): Promise<'saved' | 'changed'>
+  /** Optional. What this reader may do with a path. A backend without it allows everything. */
+  accessOf?(path: NotePath): Access
+  /** Optional. Every change made to the vault, and the suggestions waiting for an answer. */
+  readonly history?: VaultHistory
+  /** Optional. Search by meaning, done by the server. */
+  readonly meaning?: VaultMeaning
+}
+
+/** `propose`: changes wait until a person has agreed to them. */
+export type Access = 'none' | 'read' | 'propose' | 'write'
+
+/** The version a change is made on: its text, `null` for "there must be no such file", or its hash. */
+export type Base = string | null | { hash: string }
+
+export type FileChange =
+  | { kind: 'write'; path: NotePath; data: string | Blob; base: Base }
+  | { kind: 'remove'; path: NotePath; base: Exclude<Base, null> }
+  | { kind: 'rename'; from: NotePath; to: NotePath }
+
+/** What a change was made for, so that the history can say so. Only sent to a server that keeps one. */
+export interface ChangeMarks {
+  /** The history entries this change takes back. */
+  undo?: string[]
+  /** The history entry whose text this change brings back. */
+  restore?: string
+  /** The suggestion this change carries out. */
+  proposal?: string
+}
+
+/* ------------------------------------------------------------------ *
+ * History and suggestions
+ * ------------------------------------------------------------------ */
+
+/** Who made a change. Two are the same when `kind`, `via` and `id` are. */
+export interface Actor {
+  /** `outside`: a change made on the disk, by whatever program. */
+  kind: 'person' | 'ai' | 'outside'
+  id: string
+  /** For people to read. */
+  name: string
+  via?: 'token' | 'account' | 'key' | 'app'
+  /** People only: a label for the device it was made on. */
+  device?: string
+}
+
+export type ChangeAction = 'create' | 'edit' | 'remove' | 'rename'
+
+export interface ChangeEntry {
+  id: string
+  /** Milliseconds since 1970. */
+  time: number
+  action: ChangeAction
+  path: NotePath
+  /** The name before a rename. */
+  from?: NotePath
+  /** Hashes of the text before and after. */
+  before?: string
+  after?: string
+  size?: number
+  /** Why the text of that side was never kept. */
+  noBefore?: 'unknown' | 'too-big'
+  noAfter?: 'unknown' | 'too-big'
+  actor: Actor
+  /** Groups what one AI did in one sitting. */
+  session?: string
+  undoes?: string[]
+  restores?: string
+  proposal?: string
+  /** The person who agreed to an AI's suggestion. */
+  approvedBy?: Actor
+  /** The person changed the suggestion before agreeing to it. */
+  edited?: boolean
+  /** Saves of one person close together are one entry: until when, and how many. */
+  until?: number
+  saves?: number
+  /** Found when SpaceLink started, so `time` is when it was noticed. */
+  late?: boolean
+  /** A later change that still stands took this one back. */
+  undone: boolean
+  /** Whether both texts can still be asked for. */
+  textKept: boolean
+}
+
+export interface ChangeQuery {
+  /** Followed back through renames. */
+  path?: NotePath
+  /** An actor's id. */
+  actor?: string
+  kind?: Actor['kind']
+  session?: string
+  since?: number
+  until?: number
+  /** The `next` of the page before. */
+  before?: string
+  /** 1 to 500; 100 when left out. */
+  limit?: number
+}
+
+export interface Proposal {
+  id: string
+  time: number
+  action: ChangeAction
+  path: NotePath
+  from?: NotePath
+  /** Hashes of the text it was made on and of the text suggested. */
+  base?: string
+  after?: string
+  actor: Actor
+  session?: string
+  state: 'waiting' | 'settled'
+  result?: 'accepted' | 'rejected' | 'withdrawn'
+  settledAt?: number
+  by?: Actor
+  reason?: string
+  /** The history entry it became. */
+  entry?: string
+}
+
+export interface ProposalQuery {
+  state?: 'waiting' | 'settled'
+  path?: NotePath
+  before?: string
+  limit?: number
+}
+
+/** All of it newest first, and only what this reader may see. */
+export interface VaultHistory {
+  list(query?: ChangeQuery): Promise<{ entries: ChangeEntry[]; next: string | null }>
+  /** Rejects when that version is no longer kept. */
+  text(id: string, side: 'before' | 'after'): Promise<Blob>
+  /** Erases the history of one file; answers how many entries went. */
+  forget(path: NotePath): Promise<number>
+  proposals(query?: ProposalQuery): Promise<{ proposals: Proposal[]; next: string | null; waiting: number }>
+  proposalText(id: string, side: 'base' | 'after'): Promise<Blob>
+  /** Accepting is the change itself, with `ChangeMarks.proposal`. */
+  settle(id: string, result: 'rejected' | 'withdrawn', reason?: string): Promise<void>
+}
+
+/* ------------------------------------------------------------------ *
+ * Search by meaning
+ * ------------------------------------------------------------------ */
+
+export interface MeaningHit {
+  path: NotePath
+  /** 0 to 1. */
+  score: number
+  /** Where the closest passage starts. */
+  line?: number
+  /** The version of the note that was read. */
+  hash?: string
+}
+
+export interface MeaningState {
+  state: 'off' | 'downloading' | 'building' | 'ready' | 'failed'
+  /** Size of the model, where it comes from and its licence: shown before it is fetched. */
+  bytes: number
+  from: string
+  licence: string
+  /** Whether this reader may turn it on and off. */
+  mayChange: boolean
+  /** Bytes fetched so far. */
+  received?: number
+  /** Notes read so far, of how many. */
+  indexed?: number
+  total?: number
+  error?: string
+}
+
+export interface VaultMeaning {
+  /** `null`: this server does not know it. */
+  state(): Promise<MeaningState | null>
+  turn(on: boolean): Promise<MeaningState>
+  /** `complete` is false while notes are still being read. */
+  search(query: string, limit: number, signal?: AbortSignal): Promise<{ hits: MeaningHit[]; complete: boolean }>
+  related(path: NotePath, limit: number, signal?: AbortSignal): Promise<{ hits: MeaningHit[]; complete: boolean }>
 }
 
 /* ------------------------------------------------------------------ *
@@ -330,14 +516,30 @@ export type ViewMode = 'edit' | 'preview' | 'split'
  * `'table'` reads a folder as rows and its frontmatter keys as columns. Its
  * `path` holds the folder, not a note — the field is what the tab is about,
  * and for a table that is a folder.
+ *
+ * `'base'`, `'canvas'` and `'file'` show one file that is not a note, opened
+ * with `openFile`. The rest are views of the whole vault, opened with
+ * `openView`.
  */
-export type TabKind = 'note' | 'graph' | 'search' | 'table'
+export type TabKind =
+  | 'note'
+  | 'graph'
+  | 'search'
+  | 'table'
+  | 'base'
+  | 'canvas'
+  | 'file'
+  | 'changes'
+  | 'tasks'
+  | 'review'
 
 export interface Tab {
   id: string
   kind: TabKind
-  /** Set for `kind === 'note'`. */
+  /** The note, file or folder the tab is about; null for a view of the whole vault. */
   path: NotePath | null
+  /** The view of a base, or the part of a file: `page=3`, `t=90`. */
+  subpath?: string
   mode: ViewMode
   /** Pinned tabs are not reused when opening a different note. */
   pinned: boolean

@@ -6,6 +6,17 @@ import { adoptRenamedStorage } from './core/renamedStorage'
 // KaTeX ships the glyph metrics as CSS; without it math renders as
 // unpositioned spans instead of typeset formulae.
 import './styles/app.css'
+// The shell's and the features' own sheets, after the one they build on.
+import './styles/shell.css'
+import './styles/changes.css'
+import './styles/tasks.css'
+import './styles/review.css'
+import './styles/meaning.css'
+import './styles/bases.css'
+import './styles/base-layouts.css'
+import './styles/media.css'
+import './styles/canvas.css'
+import './styles/tools.css'
 
 // Before anything reads a setting: this app used to file everything under
 // `spacefore.` and now files it under `spacelink.`. See core/renamedStorage.

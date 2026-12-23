@@ -17,6 +17,7 @@
 import { useEffect } from 'react'
 
 import { useAppStore } from '../state/store'
+import type { Tab } from '../types'
 
 /** Matches the `max-width` in `app.css`. Kept in one place on purpose. */
 export const NARROW_QUERY = '(max-width: 800px)'
@@ -61,11 +62,15 @@ export function useNarrowLayout(): void {
     }
     if (typeof list.addEventListener === 'function') list.addEventListener('change', onChange)
 
-    /** Which note the workspace is showing, or null. */
-    const activePath = (state: ReturnType<typeof useAppStore.getState>): string | null => {
+    /**
+     * What the workspace is showing, or null for an empty tab: a note, a file,
+     * the table of a folder (whose path is `''` for the whole vault), or a view
+     * without a path.
+     */
+    const activeTab = (state: ReturnType<typeof useAppStore.getState>): Pick<Tab, 'kind' | 'path'> | null => {
       const pane = state.panes.find((candidate) => candidate.id === state.activePaneId)
       const tab = pane?.tabs.find((candidate) => candidate.id === pane.activeTabId)
-      return tab && tab.kind === 'note' ? tab.path : null
+      return tab && (tab.kind !== 'note' || tab.path !== null) ? tab : null
     }
 
     // While narrow, the two overlays cannot both be useful, so opening either
@@ -75,26 +80,27 @@ export function useNarrowLayout(): void {
     // otherwise have to remember.
     let previousLeft = useAppStore.getState().sidebarPanel
     let previousRight = useAppStore.getState().rightSidebarOpen
-    let previousPath = activePath(useAppStore.getState())
+    let previous = activeTab(useAppStore.getState())
     let previousRename = useAppStore.getState().renamed?.seq ?? 0
     const unsubscribe = useAppStore.subscribe((state) => {
       const leftOpened = state.sidebarPanel !== null && previousLeft === null
       const rightOpened = state.rightSidebarOpen && !previousRight
-      const path = activePath(state)
+      const tab = activeTab(state)
       // A rename changes the path without choosing anything: the reader is
       // still in the drawer, mid-rename.
       const renamedTo = state.renamed && state.renamed.seq !== previousRename ? state.renamed.to : null
-      const noteChanged = path !== null && path !== previousPath && path !== renamedTo
+      const chosen =
+        tab !== null && (tab.kind !== previous?.kind || tab.path !== previous.path) && !(renamedTo !== null && tab.path === renamedTo)
       previousLeft = state.sidebarPanel
       previousRight = state.rightSidebarOpen
-      previousPath = path
+      previous = tab
       previousRename = state.renamed?.seq ?? 0
       if (!list.matches) return
 
-      // Choosing a note is the end of what a drawer is for. Leaving it open
+      // Choosing something is the end of what a drawer is for. Leaving it open
       // means tapping a note and then still looking at the list of notes,
       // which is the whole screen on a phone.
-      if (noteChanged) {
+      if (chosen) {
         if (state.sidebarPanel !== null) state.setSidebarPanel(state.sidebarPanel)
         if (state.rightSidebarOpen) state.toggleRightSidebar(false)
         return
