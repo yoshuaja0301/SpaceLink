@@ -284,6 +284,8 @@ try {
     await page.keyboard.type('Sigma')
     await page.keyboard.press('Enter')
     await signOut('anna')
+    // The app says so at once, which can be before the request is seen here.
+    await eventually(() => atSignOut !== null, 'the session was never ended')
     must(atSignOut === 0, `the session was ended with ${atSignOut} changes on their way`)
     const link = await readFile(join(folder('anna'), 'Link.md'), 'utf8')
     must(link === 'see [[Sigma]]\n', 'the note on disk still has ' + JSON.stringify(link))

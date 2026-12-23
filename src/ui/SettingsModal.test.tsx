@@ -671,6 +671,42 @@ describe('SettingsModal', () => {
     expect((await adapter.list()).map((entry) => entry.path)).toEqual(['Home.md', 'In/1.md', 'In/2.md'])
   })
 
+  it('goes on with an import when the same vault is connected to anew', async () => {
+    const adapter = createMemoryVault({ 'Home.md': '# Home\n' }, { name: 'Anna' })
+    const again = { ...adapter, sameVault: async () => true }
+    await act(() => useAppStore.getState().openVault(adapter))
+    let answer = (): void => {}
+    const asked = new Promise<void>((resolve) => {
+      const { exists } = adapter
+      adapter.exists = async (path) => {
+        if (path === 'In/3.md') {
+          resolve()
+          await new Promise<void>((go) => {
+            answer = go
+          })
+        }
+        return exists(path)
+      }
+    })
+    open()
+    const notes = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`In/${n}.md`, `note ${n}`]))
+    const file = new File([JSON.stringify({ notes, attachments: { 'In/a.png': 'eA==' } })], 'vault.json')
+    fireEvent.change(screen.getByLabelText('Import notes from JSON'), { target: { files: [file] } })
+    await act(() => asked)
+    again.exists = async (path) => (await adapter.list()).some((entry) => entry.path === path)
+    await act(() => useAppStore.getState().openVault(again))
+    await act(async () => answer())
+
+    await vi.waitFor(() =>
+      expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual(['Imported 5 notes and 1 attachment']),
+    )
+    expect((await adapter.list()).map((entry) => entry.path)).toEqual([
+      'Home.md',
+      ...[1, 2, 3, 4, 5].map((n) => `In/${n}.md`),
+      'In/a.png',
+    ])
+  })
+
   it('counts only the notes that were saved', async () => {
     const adapter = createMemoryVault({ 'Home.md': '# Home\n' })
     const { write } = adapter

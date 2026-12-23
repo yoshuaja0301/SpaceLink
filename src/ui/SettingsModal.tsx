@@ -10,7 +10,7 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, JSX, ReactNode } from 'react'
 
-import type { NotePath, ThemeName } from '../types'
+import type { NotePath, ThemeName, VaultAdapter } from '../types'
 import { dirname, formatDate, hasArrived, joinPath, sanitizeFileName, useAppStore } from '../state/store'
 import { signedOutHere } from '../core/vault/remoteVault'
 import { buildExport, parseImport } from '../core/vault/transfer'
@@ -211,11 +211,13 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         // One vault for all of it. Opening another takes the settings away but
         // not the import, and the rest of somebody's notes then went into the
         // next person's vault, with a message that they had all been imported.
-        const { adapter, vaultName } = useAppStore.getState()
+        const { vaultEpoch, vaultName } = useAppStore.getState()
+        // The one open now: the same vault may have been connected to anew.
+        const adapter = (): VaultAdapter | null => useAppStore.getState().adapter
         // Signed out of it, the server refuses the rest: one message for all of it.
         const over = (): string | null => {
-          if (useAppStore.getState().adapter !== adapter) return 'Another vault was opened'
-          return signedOutHere(adapter) ? 'This device was signed out' : null
+          if (useAppStore.getState().vaultEpoch !== vaultEpoch) return 'Another vault was opened'
+          return signedOutHere(adapter()) ? 'This device was signed out' : null
         }
         const stopped = (what: string): void =>
           pushToast(`${over()}, so the import into "${vaultName}" stopped: ${what}.`, 'error')
@@ -226,9 +228,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         let saved = 0
         for (const [path, content] of notes) {
           if (over()) break
+          const asked = adapter()
           const made = await createNote(path, content)
           // A note the vault did not take is in the app all the same, unsaved.
-          if (made !== null && (!adapter?.writable || hasArrived(adapter, made))) saved += 1
+          // Asked of whoever was to take it: not of another vault opened since.
+          const into = over() ? [asked] : [asked, adapter()]
+          if (made !== null && into.some((vault) => !vault?.writable || hasArrived(vault, made))) saved += 1
         }
         const unsaved = notes.length - saved
         if (over() && (unsaved > 0 || attachments.length > 0)) {

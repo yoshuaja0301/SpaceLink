@@ -2652,6 +2652,55 @@ describe('a note on its way when another vault is opened', () => {
     expect(store().toasts.map((toast) => toast.message).join()).toMatch(/^Another vault was opened, so ".+" was not made\./)
   })
 
+  it.each(WAYS)('%s is made and opened when it is the same vault, connected to anew', async (_what, make) => {
+    const { anna, answer } = await slowAnna()
+    // The same files by another connection, and the old one can say nothing more.
+    const again: VaultAdapter = { ...anna, exists: async (path) => (await files(anna)).includes(path), sameVault: async () => true }
+    const old = anna.exists
+    anna.exists = async (path) => {
+      await old(path)
+      throw new Error('the connection has ended')
+    }
+    const making = make()
+    await store().openVault(again)
+    answer.open()
+    await making
+
+    const made = (await files(anna)).filter((path) => path !== 'Home.md')
+    expect(made).toHaveLength(1)
+    expect(store().activeTab()?.path).toBe(made[0])
+    expect(store().dirty.size).toBe(0)
+    expect(store().toasts.map((toast) => toast.message).join()).not.toMatch(/Another vault/)
+  })
+
+  it('takes a name that turns out to be taken only on the new connection for taken', async () => {
+    const { anna, answer } = await slowAnna()
+    const there = '# Made elsewhere\n'
+    const again: VaultAdapter = { ...anna, exists: async (path) => path === 'Idea.md' || path === 'Home.md', sameVault: async () => true }
+    const making = store().createNoteFromTitle('Idea')
+    await store().openVault(again)
+    await anna.write('Idea.md', there)
+    answer.open()
+    expect(await making).toBe('Idea 1.md')
+    expect(await anna.read('Idea.md')).toBe(there)
+  })
+
+  it('a picture reaches the note when it is the same vault, connected to anew', async () => {
+    const { anna } = await slowAnna()
+    const sent = gate()
+    const { writeBinary } = anna
+    anna.writeBinary = async (...args) => {
+      await sent.opened
+      return writeBinary(...args)
+    }
+    const again: VaultAdapter = { ...anna, sameVault: async () => true }
+    const attaching = store().attachFile(new File(['x'], 'cat.png', { type: 'image/png' }))
+    await store().openVault(again)
+    sent.open()
+    expect((await attaching)?.path).toMatch(/cat\.png$/)
+    expect(store().toasts.map((toast) => toast.message).join()).not.toMatch(/another vault/i)
+  })
+
   it('a save refused after that is not called lost, and the reader is told of its copy', async () => {
     vi.useFakeTimers()
     try {

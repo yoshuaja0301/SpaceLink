@@ -954,7 +954,8 @@ async function makeNewNote(path: NotePath, content: string): Promise<NotePath | 
   // The vault it was asked for. Asking whether the name is free takes a while
   // on a slow connection, and a note begun in one person's vault used to be
   // made in the next person's when they signed in meanwhile.
-  const { adapter } = get()
+  const { vaultEpoch } = get()
+  let { adapter } = get()
   const wanted = path.toLowerCase().endsWith('.md') ? path : `${path}.md`
   let target = wanted
   // Taken means taken on disk too, not only in the store. A directory vault
@@ -968,8 +969,15 @@ async function makeNewNote(path: NotePath, content: string): Promise<NotePath | 
     get().notes.has(candidate) ||
     (adapter !== null && (await asOneChange(adapter, adapter.exists(candidate)).catch(() => false))) ||
     get().notes.has(candidate)
-  for (let n = 1; await taken(target); n += 1) target = `${wanted.slice(0, -3)} ${n}.md`
-  if (get().adapter !== adapter) return null
+  for (;;) {
+    for (let n = 1; await taken(target); n += 1) target = `${wanted.slice(0, -3)} ${n}.md`
+    if (get().vaultEpoch !== vaultEpoch) return null
+    if (get().adapter === adapter) break
+    // The same vault, connected to anew meanwhile: it is asked again, as the
+    // old connection may have ended before it could say that the name is taken.
+    adapter = get().adapter
+    target = wanted
+  }
   // Settled first: clearPendingIndex below forgets which notes still owe a
   // parse, and a note it forgot would keep stale links and tags for good.
   const next = new Map(settleParses(get().notes))
@@ -1980,24 +1988,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async createNoteFromTitle(title, folder) {
-    const { adapter, settings } = get()
+    const { vaultEpoch, settings } = get()
     const name = sanitizeFileName(title)
     const dir = folder ?? settings.newNoteFolder
     const path = await get().createNote(joinPath(dir, `${name}.md`), `# ${name}\n\n`)
     if (path === null) sayNotMade(name)
     // Made, and then another vault opened while it was saved: nothing to open.
-    if (path === null || get().adapter !== adapter) return null
+    if (path === null || get().vaultEpoch !== vaultEpoch) return null
     get().openPath(path, { mode: 'edit' })
     return path
   },
 
   async restoreAttachments(entries) {
-    const { adapter } = get()
-    if (!adapter?.writable || entries.length === 0) return 0
+    const { vaultEpoch } = get()
+    if (!get().adapter?.writable || entries.length === 0) return 0
 
     const written: VaultFile[] = []
     for (const [path, blob] of entries) {
-      if (get().adapter !== adapter || signedOutHere(adapter)) break
+      // The one open now: the same vault may have been connected to anew.
+      const { adapter } = get()
+      if (get().vaultEpoch !== vaultEpoch || !adapter || signedOutHere(adapter)) break
       try {
         await adapter.writeBinary(path, blob)
         written.push(toVaultFile(path, blob.size, Date.now()))
@@ -2008,7 +2018,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
     // They are in the vault they were meant for, and not in this one's listing.
-    if (written.length === 0 || get().adapter !== adapter) return written.length
+    if (written.length === 0 || get().vaultEpoch !== vaultEpoch) return written.length
 
     // The listing is what the preview resolves `![[diagram.png]]` against, so a
     // restored file that is not in it stays a broken image until the next load.
@@ -2046,10 +2056,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         attachmentName(file),
         taken,
       )
+      // The one open now: the same vault may have been connected to anew.
+      const adapter = get().adapter ?? state.adapter
       try {
-        await state.adapter.writeBinary(path, file, null)
+        await adapter.writeBinary(path, file, null)
       } catch (error) {
-        if (get().adapter !== state.adapter) {
+        if (get().vaultEpoch !== state.vaultEpoch) {
           sayNotMade(attachmentName(file))
           return null
         }
@@ -2059,10 +2071,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           void get().applyVaultChange({ type: 'upsert', path })
           continue
         }
-        get().pushToast(`Could not write ${path}: ${reasonOf(error, state.adapter, 'save')}`, 'error')
+        get().pushToast(`Could not write ${path}: ${reasonOf(error, adapter, 'save')}`, 'error')
         return null
       }
-      if (get().adapter !== state.adapter) {
+      if (get().vaultEpoch !== state.vaultEpoch) {
         get().pushToast(
           `${path} is in the ${state.vaultName} vault, but another vault was opened before the note could link to it.`,
           'error',
@@ -2291,7 +2303,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async openDailyNote() {
-    const { settings, notes } = get()
+    const { settings, notes, vaultEpoch, adapter } = get()
     const name = formatDate(settings.dailyNoteFormat, new Date())
     const path = joinPath(settings.dailyNoteFolder, `${name}.md`)
     if (notes.has(path)) {
@@ -2301,11 +2313,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Today's note may exist on disk without the store having heard of it —
     // written by another program, or by this app on another device before the
     // change feed caught up. That note is opened, not written over.
-    const adapter = get().adapter
     if (adapter && (await adapter.exists(path).catch(() => false))) {
       try {
         const content = await adapter.read(path)
-        if (get().adapter !== adapter) return sayNotMade(name)
+        if (get().vaultEpoch !== vaultEpoch) return sayNotMade(name)
+        // The same vault, connected to anew meanwhile: looked for in what it holds now.
+        if (get().adapter !== adapter) return get().openDailyNote()
         set((s) => {
           const next = new Map(s.notes)
           next.set(path, makeNote(path, content, Date.now()))
@@ -2317,9 +2330,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Fall through: if it cannot be read, creating it is the next best thing.
       }
     }
-    if (get().adapter !== adapter) return sayNotMade(name)
+    if (get().vaultEpoch !== vaultEpoch) return sayNotMade(name)
+    if (get().adapter !== adapter) return get().openDailyNote()
     if ((await get().createNote(path, `# ${name}\n\n`)) === null) return sayNotMade(name)
-    if (get().adapter !== adapter) return
+    if (get().vaultEpoch !== vaultEpoch) return
     get().openPath(path, { mode: 'edit' })
   },
 
@@ -2377,7 +2391,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const name = sanitizeFileName(target)
     const path = await get().createNote(joinPath(folder, `${name}.md`), `# ${name}\n\n`)
     if (path === null) return sayNotMade(name)
-    if (get().adapter !== state.adapter) return
+    if (get().vaultEpoch !== state.vaultEpoch) return
     get().openPath(path, { ...options, mode: 'edit' })
     get().pushToast(`Created ${path}`, 'success')
   },
