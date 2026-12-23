@@ -1575,7 +1575,7 @@ impl VaultStore {
             match forgotten {
                 Ok(forgotten) => Ok((entry.relative, forgotten?)),
                 Err(unanswered) => {
-                    let message = format!("The history was not erased. ({})", unanswered.code());
+                    let message = format!("The history of this note could not be erased. ({})", unanswered.code());
                     Err(VaultError::Refused { status: 503, message })
                 }
             }

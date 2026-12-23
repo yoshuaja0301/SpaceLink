@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::files::{DAY_MS, Folder, month_of, span_of, time_of};
-use super::record::{Recorder, refused, unpoisoned};
+use super::record::{RUN_PAUSE_MS, RUN_WRITE_MS, Recorder, refused, unpoisoned};
+use super::sweep::Erased;
 use super::{Action, Entry, KeptText, Listed, Page, Query, Side};
 use crate::accounts::errno_name;
 use crate::common::{ActorKind, VaultError};
@@ -208,6 +209,32 @@ impl Logs {
         let began = since - DAY_MS;
         let lines = self.lines.values().rev().take_while(|(entry, _)| time_of(&entry.id).is_some_and(|at| at >= began));
         lines.into_iter().any(|(entry, _)| texts_of(entry).any(|of| of == hash))
+    }
+
+    /// Whether an entry that was not erased names this text. Those since the
+    /// erasing began are looked at, and a day before it: what is older was
+    /// counted already, and another process may be a little behind.
+    pub fn names_beside(&self, hash: &str, erased: &Erased) -> bool {
+        let of_it = |path: &String| erased.names.contains(path);
+        let since = time_of(&erased.id).unwrap_or(0) - DAY_MS;
+        let lines = self.lines.values().rev().take_while(|(entry, _)| time_of(&entry.id).is_some_and(|at| at >= since));
+        lines.into_iter().any(|(entry, _)| {
+            let is_erased = entry.id < erased.id && (of_it(&entry.path) || entry.from.as_ref().is_some_and(of_it));
+            !is_erased && texts_of(entry).any(|of| of == hash)
+        })
+    }
+
+    /// Whether a person may still be typing into a file: joined saves go on
+    /// growing for a while, and their line is written once a minute.
+    pub fn may_be_typed_in(&self, path: &str, now: i64) -> bool {
+        self.last.get(path).and_then(|id| self.lines.get(id)).is_some_and(|(last, _)| {
+            last.action == Action::Edit
+                && last.actor.kind == ActorKind::Person
+                && last.undoes.is_empty()
+                && last.restores.is_none()
+                && last.proposal.is_none()
+                && (now - last.until.unwrap_or(last.time)).abs() < RUN_PAUSE_MS + RUN_WRITE_MS
+        })
     }
 
     /// Whether somebody else's entry says this change from outside was theirs.

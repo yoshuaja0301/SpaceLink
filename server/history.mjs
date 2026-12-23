@@ -197,6 +197,16 @@ const LOCK_NAME = /^watch\.([0-9a-f]{8})\.lock$/
 const TEMP_PREFIX = '.tmp-'
 
 const pack = promisify(gzip)
+
+/**
+ * How hard to pack a text. A picture is packed already: doing it again costs a
+ * big one a quarter of a second, and wins nothing. Its first part tells.
+ * @param {Buffer} body
+ */
+function levelFor(body) {
+  const part = body.subarray(0, PACK_AT_ONCE_BYTES)
+  return gzipSync(part, { level: 1 }).length > part.length * 0.95 ? 0 : undefined
+}
 const unpack = promisify(gunzip)
 
 /** Whether a file is text whose every version is known, also from before anybody changed it. */
@@ -352,8 +362,9 @@ function openTexts(folder) {
    * sweep leaves it alone until its new entry can be read.
    * @param {string} hash
    * @param {Buffer} body
+   * @param {boolean} [flush] on the disk itself before this is done
    */
-  async function keep(hash, body) {
+  async function keep(hash, body, flush = false) {
     const file = fileOf(hash)
     if (await has(hash)) {
       const now = new Date()
@@ -365,17 +376,17 @@ function openTexts(folder) {
         if (!isMissing(error) && error?.code !== 'EPERM' && error?.code !== 'EACCES') throw error
       }
     }
-    const packed = body.length < PACK_AT_ONCE_BYTES ? gzipSync(body) : await pack(body)
+    const packed = body.length < PACK_AT_ONCE_BYTES ? gzipSync(body) : await pack(body, { level: levelFor(body) })
     const temporary = join(dirname(file), temporaryName())
     try {
-      await writeFile(temporary, packed, { mode: 0o600, flag: 'wx' }).catch(async (error) => {
+      await writeFile(temporary, packed, { mode: 0o600, flag: 'wx', flush }).catch(async (error) => {
         if (error?.code !== 'ENOENT') throw error
         for (const above of [folder, dirname(file)]) {
           await mkdir(above, { mode: 0o700 }).catch((made) => {
             if (made?.code !== 'EEXIST') throw made
           })
         }
-        await writeFile(temporary, packed, { mode: 0o600, flag: 'wx' })
+        await writeFile(temporary, packed, { mode: 0o600, flag: 'wx', flush })
       })
       await rename(temporary, file)
     } catch (error) {
@@ -405,17 +416,23 @@ function openTexts(folder) {
    * writes it anew, and whoever made it young just before is seen.
    * @param {string} hash
    * @param {number} [youngest]
+   * @param {() => Promise<boolean>} [named] whether an entry names it by now, asked at that last look
    */
-  async function drop(hash, youngest = Infinity) {
+  async function drop(hash, youngest = Infinity, named) {
     const file = fileOf(hash)
     const aside = join(dirname(file), temporaryName())
     try {
       if (youngest !== Infinity && (await stat(file)).mtimeMs >= youngest) return false
       await rename(file, aside)
-      if ((await stat(aside)).mtimeMs >= youngest) {
-        await rename(aside, file)
-        return false
+      let wanted = true
+      try {
+        // In hand first: whoever let go of it since has written its entry.
+        wanted = (await stat(aside)).mtimeMs >= youngest || (named !== undefined && (inHand.has(hash) || (await named())))
+      } finally {
+        // Also when that cannot be told.
+        if (wanted) await rename(aside, file)
       }
+      if (wanted) return false
       await unlink(aside)
       return true
     } catch (error) {
@@ -476,8 +493,8 @@ function openLogs(folder) {
   const logs = new Map()
   /** Each month's lines, oldest first, until one of its logs changes. @type {Map<string, Line[]>} */
   const months = new Map()
-  /** The hashes in lines read since the sweep began, while there is one. @type {Set<string> | null} */
-  let named = null
+  /** Who is told of every line read from now on: a sweep, an erasing. @type {Set<(line: Line) => void>} */
+  const readers = new Set()
   // One reader at a time: two would both add what they found.
   let turn = Promise.resolve()
 
@@ -509,7 +526,7 @@ function openLogs(folder) {
       return // torn, or damaged: it costs only itself
     }
     if (!line) return
-    if (named) for (const hash of [line.before, line.after]) if (hash) named.add(hash)
+    for (const reader of readers) reader(line)
     log.lines.set(line.id, line)
     for (const path of line.from === undefined ? [line.path] : [line.path, line.from]) {
       const others = (log.last.get(path) ?? []).filter(({ id }) => id !== line.id)
@@ -615,9 +632,10 @@ function openLogs(folder) {
       const lines = [...logs.values()].flatMap((log) => log.last.get(path) ?? [])
       return lines.sort((a, b) => (a.id < b.id ? -1 : 1))
     },
-    /** Every hash read from now on is put in the set. @param {Set<string> | null} set */
-    nameInto(set) {
-      named = set
+    /** Tell of every line read from now on, until what this gives is called. @param {(line: Line) => void} reader */
+    onRead(reader) {
+      readers.add(reader)
+      return () => void readers.delete(reader)
     },
     /** Keep only the months from `month` on in memory. @param {string} month */
     letGo(month) {
@@ -914,10 +932,11 @@ export function createHistory(root, options = {}) {
    * crash or a full disk costs only itself. One written again goes where it
    * was, by its time.
    * @param {Line} line
+   * @param {boolean} [flush] on the disk itself before this is done
    */
-  async function append(line) {
+  async function append(line, flush = false) {
     const text = `\n${JSON.stringify(lineOf(line))}\n`
-    await inFolder(() => appendFile(join(folder, `${monthOf(line.time)}.${device}.ndjson`), text, { mode: 0o600 }))
+    await inFolder(() => appendFile(join(folder, `${monthOf(line.time)}.${device}.ndjson`), text, { mode: 0o600, flush }))
     trouble = null
   }
 
@@ -1657,7 +1676,7 @@ export function createHistory(root, options = {}) {
    * @returns {Token}
    */
   function joinRun(run, { path, after }) {
-    const { entry, last, body, lineBehind } = run
+    const { entry, last, body } = run
     const now = Date.now()
     const { hash, size } = /** @type {Version} */ (after)
     run.entry = /** @type {Entry} */ (lineOf({ ...entry, after: hash, size, until: now, saves: (entry.saves ?? 1) + 1 }))
@@ -1670,10 +1689,13 @@ export function createHistory(root, options = {}) {
     return {
       entry: null,
       back: async () => {
-        // The minute may have written it down already: then once more, as it was.
-        const written = !run.lineBehind
-        Object.assign(run, { entry, last, body, lineBehind: lineBehind || written })
+        // The minute may have written it down already, or be at it now: then
+        // once more, as it was.
+        Object.assign(run, { entry, last, body, lineBehind: true })
         back()
+        if (!run.ended) return writeRunLater(run)
+        await run.writing
+        await append(entry)
       },
     }
   }
@@ -1687,19 +1709,23 @@ export function createHistory(root, options = {}) {
     const { action, path, from } = change
     const [was, is] = [sideOf(change.before), sideOf(change.after)]
     await sound()
-    if (from !== undefined) {
-      await noteUnseen(from, change.after ?? null)
-      await endRun(from)
-    }
-    await noteUnseen(path, action === 'rename' ? null : (change.before ?? null))
-    await endRun(path)
-
     const release = texts.hold([was.hash, is.hash])
     try {
-      if (was.body && was.hash) await keepText(was.hash, was.body)
+      // What an AI writes over is nowhere else: a power cut may not take it. A
+      // person is not made to wait for the disk.
+      const flush = by.actor.kind === 'ai'
+      if (was.body && was.hash) await keepText(was.hash, was.body, flush)
       // The text a person's run has got to is kept in memory, and written with it.
       const opens = action === 'edit' && holding && !closed && joinable(by) && is.body !== null
-      if (is.body && is.hash && !opens) await keepText(is.hash, is.body)
+      if (is.body && is.hash && !opens) await keepText(is.hash, is.body, flush)
+      // Not before the texts are there: a change refused for want of them must
+      // not end what a person types, whose last minute could not be written either.
+      if (from !== undefined) {
+        await noteUnseen(from, change.after ?? null)
+        await endRun(from)
+      }
+      await noteUnseen(path, action === 'rename' ? null : (change.before ?? null))
+      await endRun(path)
       const { actor, session, undoes, restores, accepts } = by
       const entry = /** @type {Entry} */ (
         newLine({
@@ -1720,7 +1746,7 @@ export function createHistory(root, options = {}) {
           edited: accepts?.edited,
         })
       )
-      await append(entry)
+      await append(entry, flush)
       const back = [asItWas(path), ...(from === undefined ? [] : [asItWas(from)])]
       if (from !== undefined) lift(from)
       if (change.after) put(path, is.hash)
@@ -1754,8 +1780,8 @@ export function createHistory(root, options = {}) {
     }
   }
 
-  /** @param {string} hash @param {Buffer} body */
-  const keepText = (hash, body) => inFolder(() => texts.keep(hash, body))
+  /** @param {string} hash @param {Buffer} body @param {boolean} [flush] */
+  const keepText = (hash, body, flush) => inFolder(() => texts.keep(hash, body, flush))
 
   /**
    * What is found at a path before a change is not what was last known there:
@@ -1774,7 +1800,28 @@ export function createHistory(root, options = {}) {
     // A rename says only the hash of what it moves.
     const version = now && !now.body && now.size <= MAX_KEPT_BYTES ? await versionAt(join(store.root, path)) : now
     if (version === undefined) return
+    if (!waiting && (await othersType(path))) {
+      if (version) put(path, version.hash)
+      else lift(path)
+      return
+    }
     await noteOutside(path, version, { late: waiting ? undefined : true })
+  }
+
+  /**
+   * Whether a person may be typing into a file through the process that looks
+   * after the folder. The log is up to a minute behind what they type, so what
+   * is there now need not come from outside; and if it does, that one sees it.
+   * @param {string} path
+   */
+  async function othersType(path) {
+    if (holding) return false
+    await logs.readSince(Date.now() - DAY)
+    const last = logs.lastAbout(path).at(-1)
+    if (last?.action !== 'edit' || last.proposal || !joinable(last)) return false
+    if (Math.abs(Date.now() - (last.until ?? last.time)) >= RUN_PAUSE_MS + RUN_WRITE_MS) return false
+    const lock = await stat(lockFile).catch(() => null)
+    return lock !== null && Math.abs(Date.now() - lock.mtimeMs) <= LOCK_STALE_MS
   }
 
   /** @type {History['failed']} */
@@ -1981,7 +2028,9 @@ export function createHistory(root, options = {}) {
   async function dropUnnamed(now) {
     /** Named in a line written since: by another process, a moment ago. @type {Set<string>} */
     const since = new Set()
-    logs.nameInto(since)
+    const stop = logs.onRead(({ before, after }) => {
+      for (const hash of [before, after]) if (hash) since.add(hash)
+    })
     try {
       const wanted = await presentTexts()
       for (const hash of (await namedTexts()).keys()) wanted.add(hash)
@@ -2002,7 +2051,7 @@ export function createHistory(root, options = {}) {
         if (closed || !(await stillHolding())) return
       }
     } finally {
-      logs.nameInto(null)
+      stop()
     }
   }
 
@@ -2137,6 +2186,8 @@ export function createHistory(root, options = {}) {
       const erased = new Set(names)
       /** @type {Set<string>} */
       const texted = new Set()
+      const isErased = (/** @type {Line} */ one) =>
+        one.id < line.id && (erased.has(one.path) || (one.from !== undefined && erased.has(one.from)))
       for (const name of await logs.names()) {
         const whole = await readFile(join(folder, name), 'utf8')
         for (const [index, said] of whole.split('\n').entries()) {
@@ -2148,13 +2199,26 @@ export function createHistory(root, options = {}) {
           } catch {
             continue
           }
-          if (!one || one.id >= line.id || !(erased.has(one.path) || (one.from !== undefined && erased.has(one.from)))) continue
+          if (!one || !isErased(one)) continue
           for (const hash of [one.before, one.after]) if (hash && HASH.test(hash)) texted.add(hash)
         }
       }
-      const wanted = await presentTexts(erased)
-      for (const hash of (await namedTexts()).keys()) wanted.add(hash)
-      for (const hash of texted) if (!wanted.has(hash)) await texts.drop(hash)
+      /** Named meanwhile, in a line about another note. @type {Set<string>} */
+      const since = new Set()
+      const stop = logs.onRead((one) => {
+        if (!isErased(one)) for (const hash of [one.before, one.after]) if (hash) since.add(hash)
+      })
+      try {
+        const wanted = await presentTexts(erased)
+        for (const hash of (await namedTexts()).keys()) wanted.add(hash)
+        const named = async (/** @type {string} */ hash) => {
+          await logs.readSince(line.time)
+          return since.has(hash)
+        }
+        for (const hash of texted) if (!wanted.has(hash)) await texts.drop(hash, undefined, () => named(hash))
+      } finally {
+        stop()
+      }
       // There may be room again.
       countedAt = -Infinity
       full = false

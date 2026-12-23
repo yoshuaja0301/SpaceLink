@@ -724,6 +724,49 @@ fn one_process_of_a_pc_records_what_changes_outside() {
     assert_eq!(second.story().len(), 7);
 }
 
+/// The log is up to a minute behind what a person types, and an assistant has a
+/// server of its own, which knows only the log.
+#[test]
+fn what_a_person_types_is_no_change_from_outside_to_the_server_an_ai_writes_through() {
+    let vault = Vault::new();
+    vault.write("A.md", "0");
+    let (first, second) = (vault.open(), vault.open());
+    first.compare();
+    second.compare();
+    // Entries two processes make in one millisecond stand in any order.
+    let turn = || [&first, &second].map(|server| server.wait(2));
+    for text in ["1", "2", "3"] {
+        first.save("A.md", text, &person());
+    }
+    turn();
+    second.save("A.md", "ai", &ai());
+    turn();
+    for text in ["4", "5"] {
+        first.save("A.md", text, &person());
+    }
+    turn();
+    let last = second.save("A.md", "ai again", &ai()).entry.unwrap();
+    let expected = ["owner edit A.md", "robot edit A.md", "owner edit A.md", "robot edit A.md"];
+    assert_eq!(first.story(), expected);
+    assert_eq!(second.text(&last.id, Side::Before).as_deref(), Some("5"));
+
+    // Nobody types into the note any more: then it was somebody else.
+    vault.write("A.md", "elsewhere");
+    turn();
+    second.save("A.md", "ai once more", &ai());
+    assert_eq!(first.story()[4..], ["outside edit A.md late", "robot edit A.md"]);
+
+    // Nor does anybody whose server was killed.
+    turn();
+    first.save("A.md", "typed", &person());
+    first.save("A.md", "typed on", &person());
+    std::mem::forget(first);
+    vault.write("A.md", "elsewhere again");
+    second.wait(16 * SECOND);
+    second.save("A.md", "the last", &ai());
+    assert_eq!(second.story()[7..], ["outside edit A.md late", "robot edit A.md"]);
+}
+
 #[test]
 fn a_change_of_another_pc_in_a_synced_folder_is_not_one_from_outside() {
     let vault = Vault::new();
@@ -853,6 +896,26 @@ fn server_after(vault: &Vault, ms: i64) -> Server {
     let server = vault.open();
     server.wait(ms);
     server
+}
+
+/// The logs are read whole first, which takes a while in an old vault.
+#[test]
+fn erasing_leaves_a_text_that_another_note_takes_up_meanwhile() {
+    let vault = Vault::new();
+    let server = vault.open();
+    server.compare();
+    for text in ["shared", "secret", "own"] {
+        server.save("A.md", text, &ai());
+    }
+    let recorder = &server.history.recorder;
+    let erased = recorder.erase("A.md", &person()).unwrap();
+    assert_eq!((erased.count, erased.texts.len()), (3, 2));
+    server.save("B.md", "shared", &ai());
+    let gone = server.remove("B.md", &ai()).entry.unwrap();
+    recorder.drop_erased(&erased).unwrap();
+    assert_eq!(server.text(&gone.id, Side::Before).as_deref(), Some("shared"));
+    assert!(!vault.keeps("secret"));
+    assert_eq!(server.story(), ["robot create B.md", "robot remove B.md"]);
 }
 
 #[test]

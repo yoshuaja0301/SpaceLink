@@ -2822,6 +2822,13 @@ function watchEachFolder(root, facade, refused) {
     } catch {
       return // gone again already
     }
+    if (announce) {
+      // A note found here may have been moved here, and the report that it left
+      // is waiting still. It goes first, or the history takes one move for two
+      // changes. Twice, since the first turn may be the one this was read in.
+      for (let turn = 0; turn < 2; turn += 1) await new Promise((done) => setImmediate(done))
+      await earlier
+    }
     for (const dirent of entries) {
       if (skipped(dirent.name, folder)) continue
       const child = join(folder, dirent.name)

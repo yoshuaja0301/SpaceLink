@@ -166,6 +166,22 @@ impl Folder {
         fs::remove_file(&aside).is_ok()
     }
 
+    /// Takes a text away, unless `wanted` says at the last look that it is
+    /// needed after all: whoever comes later finds it gone and writes it anew.
+    pub fn drop_text_unless(&self, file: &Path, wanted: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
+        let aside = temporary(file.parent().unwrap_or(&self.history));
+        match fs::rename(file, &aside) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            moved => moved?,
+        }
+        match wanted() {
+            Ok(false) => fs::remove_file(&aside),
+            // Also when that cannot be told.
+            Ok(true) => fs::rename(&aside, file),
+            Err(error) => fs::rename(&aside, file).and(Err(error)),
+        }
+    }
+
     /// A file of the vault by its path in a log, `None` for one that is not in it.
     pub fn vault_file(&self, path: &str) -> Option<PathBuf> {
         let mut file = self.root.clone();

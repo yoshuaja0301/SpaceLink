@@ -243,6 +243,15 @@ impl Recorder {
                 || logs.made_since(path, hash.as_deref(), since, &[&state.mine, &state.known_by]))
     }
 
+    /// Whether a person may be typing into a file through the process that looks
+    /// after the folder. The log is up to a minute behind what they type, so what
+    /// is there now need not come from outside; and if it does, that one sees it.
+    fn others_type(&self, state: &State, path: &str, now: i64) -> bool {
+        state.holds.is_none()
+            && unpoisoned(&self.logs).may_be_typed_in(path, now)
+            && modified(&self.folder.lock_file()).is_some_and(|at| (now - at).abs() <= LOCK_STALE_MS)
+    }
+
     /// The known hashes as they are to be written down, so that the next start
     /// finds what changed. `None` when it is not time yet.
     pub fn known_to_write(&self, state: &mut State, now: i64, at_once: bool) -> Option<KnownText> {
@@ -541,7 +550,7 @@ impl Recorder {
                 if as_known(state) {
                     return Ok(());
                 }
-                if self.is_told(state, path, there) {
+                if self.is_told(state, path, there) || self.others_type(state, path, now) {
                     state.set(path, there.is_some(), there.and_then(hash_of), now);
                     return Ok(());
                 }

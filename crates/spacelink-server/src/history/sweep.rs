@@ -47,6 +47,16 @@ pub(super) struct Room {
     asked: bool,
 }
 
+/// A note whose history is erased, and the texts nothing else needs.
+pub struct Erased {
+    /// Of the entry that says so.
+    pub id: String,
+    /// Every name the note had.
+    pub names: Vec<String>,
+    pub texts: HashSet<String>,
+    pub count: usize,
+}
+
 impl Recorder {
     pub fn kept_for(&self) -> i64 {
         i64::from(self.options.days) * DAY_MS
@@ -344,13 +354,18 @@ impl Recorder {
         if by.actor.kind != ActorKind::Person {
             return Err(refused(403, "Only a person can erase history."));
         }
-        self.erase(path, by).map_err(|error| {
+        let done = self.erase(path, by).and_then(|erased| {
+            self.drop_erased(&erased)?;
+            Ok(erased.count)
+        });
+        done.map_err(|error| {
             self.troubled(&mut self.state(), &error);
             refused(503, format!("The history of this note could not be erased. ({})", errno_name(&error)))
         })
     }
 
-    fn erase(&self, path: &str, by: &By) -> io::Result<usize> {
+    /// Writes down that a note is erased, and finds the texts only it had.
+    pub fn erase(&self, path: &str, by: &By) -> io::Result<Erased> {
         self.folder.ready()?;
         let now = self.now();
         let mut state = self.state();
@@ -404,11 +419,25 @@ impl Recorder {
         }
         let mut in_use = self.in_use(&names);
         in_use.extend(self.named()?.into_keys());
-        for hash in texts.difference(&in_use) {
+        texts.retain(|hash| !in_use.contains(hash));
+        Ok(Erased { id: entry.id, names, texts, count })
+    }
+
+    /// Takes those texts away, but for one that another change took up since.
+    pub fn drop_erased(&self, erased: &Erased) -> io::Result<()> {
+        for hash in &erased.texts {
             if let Some(file) = self.folder.text_file(hash) {
-                let _ = fs::remove_file(file);
+                self.folder.drop_text_unless(&file, || {
+                    // In hand first: whoever let go of it since has written its entry.
+                    if self.state().in_hand.contains_key(hash) {
+                        return Ok(true);
+                    }
+                    let mut logs = unpoisoned(&self.logs);
+                    logs.refresh(&self.folder, EVERY_MONTH)?;
+                    Ok(logs.names_beside(hash, erased))
+                })?;
             }
         }
-        Ok(count)
+        Ok(())
     }
 }

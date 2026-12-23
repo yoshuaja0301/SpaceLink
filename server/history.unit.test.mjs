@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -16,7 +17,7 @@ import { MAX_KEPT_BYTES, hashOf } from './vaultStore.mjs'
  * it may throw, or wait. These tests also run as root, who may write anywhere.
  */
 const disk = vi.hoisted(() => ({
-  /** @type {((what: string, path: string, other?: unknown) => unknown) | null} */
+  /** @type {((what: string, path: string, other?: unknown, options?: any) => unknown) | null} */
   before: null,
 }))
 vi.mock('node:fs/promises', async (original) => {
@@ -26,7 +27,7 @@ vi.mock('node:fs/promises', async (original) => {
     names.map((name) => [
       name,
       async (/** @type {any[]} */ ...args) => {
-        await disk.before?.(name, String(args[0]), args[1])
+        await disk.before?.(name, String(args[0]), args[1], args[2])
         return real[name](...args)
       },
     ]),
@@ -371,6 +372,24 @@ describe('the saves of a person', () => {
     expect(await list(history)).toMatchObject([{ saves: 2, after: hashOf(Buffer.from('2')) }])
   })
 
+  it('that did not happen are taken out also when they were just being written down', async () => {
+    await put('A.md', '0')
+    const history = await watching()
+    await save(history, 'A.md', '1')
+    const token = await history.prepare(
+      { action: 'edit', path: 'A.md', before: versionOf('1'), after: versionOf('lost') }, OWNER)
+    /** @type {Promise<void> | undefined} */
+    let refused
+    disk.before = (what) => {
+      if (what === 'appendFile') refused ??= history.failed(token)
+    }
+    await history.flush()
+    await refused
+    disk.before = null
+    await history.close()
+    expect((await lines()).at(-1)).toMatchObject({ after: hashOf(Buffer.from('1')) })
+  })
+
   it('are all on disk once it is closed, and what comes later is kept too', async () => {
     await put('A.md', '0')
     const history = await watching()
@@ -438,6 +457,41 @@ describe('a change', () => {
   })
 })
 
+describe('a power cut', () => {
+  it('leaves an AI’s change with its entry and its texts, which are on the disk before the note is', async () => {
+    await put('A.md', '0')
+    const history = open()
+    /** @type {string[]} */
+    const loose = []
+    /** By name: a write is made again when its folder was not there. @type {Set<string>} */
+    const flushed = new Set()
+    disk.before = (what, path, _, options) => {
+      if (!['appendFile', 'writeFile'].includes(what) || !/texts|ndjson/.test(path)) return
+      if (options?.flush) flushed.add(path)
+      else loose.push(path)
+    }
+    await save(history, 'A.md', '1', AI)
+    expect([flushed.size, loose]).toEqual([3, []])
+    // Nobody waits for the disk while they type.
+    await save(history, 'A.md', '2')
+    expect(flushed.size).toBe(3)
+  })
+})
+
+describe('a picture', () => {
+  it('is kept as it is, since packing it again takes long and wins nothing', async () => {
+    const history = open()
+    const picture = randomBytes(200_000)
+    const text = Buffer.from('a line of a long note\n'.repeat(10_000))
+    for (const [path, body] of /** @type {[string, Buffer][]} */ ([['A.png', picture], ['A.md', text]])) {
+      const { entry } = await history.prepare({ action: 'create', path, after: versionOf(body) }, AI)
+      expect((await history.text(entry.id, 'after')).body.equals(body)).toBe(true)
+    }
+    expect(await readFile(placeOf(hashOf(picture)))).toEqual(gzipSync(picture, { level: 0 }))
+    expect((await stat(placeOf(hashOf(text)))).size).toBeLessThan(text.length / 20)
+  })
+})
+
 describe('a disk that refuses', () => {
   const refuse = (/** @type {string} */ code) => (/** @type {string} */ what, /** @type {string} */ path) => {
     if (path.includes('.spacelink') && ['appendFile', 'writeFile', 'mkdir', 'rename', 'utimes'].includes(what)) {
@@ -493,6 +547,19 @@ describe('a disk that refuses', () => {
     await history.flush()
     expect((await lines()).at(-1)).toMatchObject({ saves: 3 })
     expect(await texts()).toEqual(['0', '3'])
+  })
+
+  it('leaves no gap in what a person typed when an AI was refused meanwhile', async () => {
+    await put('A.md', '0')
+    const history = await watching()
+    for (const text of ['1', '2', '3']) await save(history, 'A.md', text)
+    disk.before = refuse('EROFS')
+    await expect(save(history, 'A.md', 'refused', AI)).rejects.toMatchObject({ status: 503 })
+    disk.before = null
+    await save(history, 'A.md', 'ai', AI)
+    const [ai, typed] = await list(history)
+    expect(typed).toMatchObject({ saves: 3, after: hashOf(Buffer.from('3')) })
+    expect(ai).toMatchObject({ actor: AI.actor, before: hashOf(Buffer.from('3')) })
   })
 
   it('does not stop the notes when it does not answer at all', async () => {
@@ -814,6 +881,42 @@ describe('two processes on one PC', () => {
     expect(existsSync(kept('watch.aaaaaaaa.lock'))).toBe(false)
   })
 
+  it('do not take what a person types through one for a change made outside, when an AI writes through the other', async () => {
+    await put('A.md', '0')
+    const first = await watching()
+    await first.flush()
+    const second = open({ recordOutside: false })
+    await second.list({}, EVERY)
+    // Entries two processes make in one millisecond stand in any order.
+    const turn = () => pause(3)
+    for (const text of ['1', '2', '3']) await save(first, 'A.md', text)
+    await turn()
+    await save(second, 'A.md', 'ai', AI)
+    await turn()
+    for (const text of ['4', '5']) await save(first, 'A.md', text)
+    await turn()
+    await save(second, 'A.md', 'ai again', AI)
+    const expected = ['owner edit A.md', 'helper edit A.md', 'owner edit A.md', 'helper edit A.md']
+    expect(await told(first)).toEqual(expected)
+    const [last] = await list(second)
+    expect(await textOf(second, last.id, 'before')).toBe('5')
+
+    // Nobody types into the note any more: then it was somebody else.
+    await put('A.md', 'elsewhere')
+    await save(second, 'A.md', 'ai once more', AI)
+    expect(await told(first)).toEqual([...expected, 'late outside edit A.md', 'helper edit A.md'])
+
+    // Nor does anybody whose server was killed.
+    await turn()
+    await save(first, 'A.md', 'typed')
+    await save(first, 'A.md', 'typed on')
+    const then = new Date(Date.now() - 16_000)
+    await utimes(kept('watch.aaaaaaaa.lock'), then, then)
+    await put('A.md', 'elsewhere again')
+    await save(second, 'A.md', 'the last', AI)
+    expect((await told(second)).slice(-2)).toEqual(['late outside edit A.md', 'helper edit A.md'])
+  })
+
   it('stop at once when a laptop slept and the other took it', async () => {
     await put('A.md', '0')
     const history = await watching()
@@ -930,6 +1033,25 @@ describe('erasing', () => {
 
     await save(history, 'B.md', 'again')
     expect(await told(history, { path: 'B.md' })).toEqual(['owner edit B.md'])
+  })
+
+  it('leaves a text that another note takes up at the last moment', async () => {
+    const history = await watching()
+    await save(history, 'A.md', 'shared', AI)
+    await save(history, 'A.md', 'own', AI)
+    let used = false
+    disk.before = async (what, path) => {
+      if (what !== 'rename' || path !== placeOf(hashOf(Buffer.from('shared'))) || used) return
+      used = true
+      await save(history, 'B.md', 'shared', AI)
+      await remove(history, 'B.md', AI)
+    }
+    expect(await history.forget('A.md', OWNER)).toBe(2)
+    disk.before = null
+    expect(used).toBe(true)
+    const [gone] = await list(history, { path: 'B.md' })
+    expect(await textOf(history, gone.id, 'before')).toBe('shared')
+    expect(await list(history, { path: 'A.md' })).toEqual([])
   })
 
   it('is refused to an AI, and said when it does not work', async () => {

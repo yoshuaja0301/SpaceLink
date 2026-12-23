@@ -19,11 +19,11 @@ use crate::common::util::{now_ms, path_text, random_hex};
 use crate::common::{Actor, ActorKind, HistoryOptions, VaultError};
 
 /// Saves of a person become one entry while the pauses between them are shorter than this…
-const RUN_PAUSE_MS: i64 = 10 * 60 * 1000;
+pub(super) const RUN_PAUSE_MS: i64 = 10 * 60 * 1000;
 /// …and the whole of them is.
 const RUN_MS: i64 = 60 * 60 * 1000;
 /// How often such an entry is written again while it goes on.
-const RUN_WRITE_MS: i64 = 60 * 1000;
+pub(super) const RUN_WRITE_MS: i64 = 60 * 1000;
 /// How often the thread of a history looks what is due.
 const TICK: Duration = Duration::from_secs(5);
 /// The same while something seen outside waits for what comes after it.
