@@ -859,3 +859,91 @@ describe('heading element ids', () => {
     expect(slugOfHeadingId('fn-1')).toBe('')
   })
 })
+
+describe('%%comments%% are not indexed', () => {
+  it('gives no links, tags, headings or tasks', () => {
+    const note = parseNote('%%\n[[A]] #t [x](B.md)\n\n# H\n\n- [ ] k\n%%\n\n[[C]] %%[[D]]%% #u %%#v%%', 'N.md')
+    expect(note.links.map((link) => link.target)).toEqual(['C'])
+    expect(note.markdownLinks).toEqual([])
+    expect(note.allTags).toEqual(['u'])
+    expect(note.headings).toEqual([])
+    expect(note.tasks).toEqual([])
+  })
+
+  it('keeps every offset and line after a comment', () => {
+    const source = '---\na: 1\n---\n%%\nx [[A]]\n\n%%\nb %%y%% [[C]] #t\n'
+    const note = parseNote(source, 'N.md')
+    const [link] = note.links
+    expect(source.slice(link!.start, link!.end)).toBe('[[C]]')
+    expect(source.split('\n')[link!.line - 1]).toContain('[[C]]')
+    expect(source.slice(note.tags[0]!.start, note.tags[0]!.end)).toBe('#t')
+  })
+
+  it('keeps it out of the title, the outline, the tasks, the excerpt and the word count', () => {
+    const note = parseNote('# One %%secret%% two\n\nText %%secret\n\nsecret%% more.\n\n- [ ] do %%secret%%\n', 'N.md')
+    expect(note.title).toBe('One two')
+    expect(note.headings.map((heading) => [heading.text, heading.slug])).toEqual([['One two', 'one-two']])
+    expect(note.tasks[0]!.text).toBe('do')
+    expect(note.excerpt).not.toContain('secret')
+    expect(note.excerpt).not.toContain('%')
+    expect(note.wordCount).toBe(5)
+    expect(JSON.stringify([note.title, note.headings, note.excerpt])).not.toContain('\uFDD0')
+  })
+
+  it('is not misled by a backtick in another block, or by an indent that makes no code', () => {
+    for (const source of [
+      '# One `x %%secret%%\ntext ` more\n',
+      'a ` b\n---\nc %%secret%% ` d\n',
+      '> [!note] a ` b\nc %%secret%% ` d\n',
+      '- `%%secret%% a\n[^1]: b ` c\n',
+      '| a | b |\n| - | - |\n| ` | %%secret%% |\n| ` | c |\n',
+      'a\n    $$ b\nc %%secret%%\n$$\n',
+      '>\t%%secret%% a\n',
+      '> \ta %%secret%%\n',
+    ]) {
+      const { title, excerpt, headings } = parseNote(source, 'N.md')
+      expect(JSON.stringify({ title, excerpt, headings }), source).not.toContain('secret')
+    }
+    // These are code.
+    expect(parseNote('a\n\n>     %%x%%\n', 'N.md').excerpt).toContain('%%x%%')
+    expect(parseNote('a `b\nc %%x%%` d\n', 'N.md').excerpt).toContain('%%x%%')
+  })
+
+  it('still indexes what stands in code, after an open %%, and after an escaped one', () => {
+    expect(extractWikiLinks('`%%` [[A]] `%%`', 0).map((link) => link.target)).toEqual(['A'])
+    expect(extractWikiLinks('```\n%%\n```\n[[A]]\n```\n%%\n```', 0).map((link) => link.target)).toEqual(['A'])
+    expect(extractWikiLinks('100%% [[A]]', 0).map((link) => link.target)).toEqual(['A'])
+    expect(extractWikiLinks('\\%% [[A]] \\%%', 0).map((link) => link.target)).toEqual(['A'])
+  })
+
+  it('reads the name of a link without the comment in it', () => {
+    const [link] = extractWikiLinks('[[A%%x%%b#H%%y%%|c%%z%%]]', 0)
+    expect(link).toMatchObject({ target: 'Ab', heading: 'H', alias: 'c', raw: '[[A%%x%%b#H%%y%%|c%%z%%]]' })
+    expect(extractMarkdownLinks('[a%%x%%](B%%y%%.md)', 0)[0]).toMatchObject({ text: 'a', url: 'B.md' })
+  })
+
+  it('does not take a heading beside a comment for one, as the reading view does not', () => {
+    expect(extractHeadings('%%x%%# a\n\n%%\n%%# b\n\nc\n- %%x%%\n\nd\n%%x\ny%%\n---', 0)).toEqual([])
+  })
+
+  it('stays linear on hostile notes', () => {
+    for (const piece of ['%%', '%% ` ', '%% `` $$ <!-- ', '%%a%%\n', '> %%\n', '- ```\n%%\n', '%%[', '[^', '# `x\n', '    %%\n', '$$%%\n\n']) {
+      const from = performance.now()
+      parseNote(piece.repeat(400_000 / piece.length), 'N.md')
+      expect(performance.now() - from).toBeLessThan(5_000)
+    }
+  }, 60_000)
+})
+
+describe('inline footnotes and block ids in the index', () => {
+  it('a footnote is no link, but the links in it are', () => {
+    expect(extractMarkdownLinks('a^[b](c) ^[d [e](f.md)]', 0).map((link) => link.url)).toEqual(['f.md'])
+    expect(extractWikiLinks('a^[see [[B]]] c^[[D]]', 0).map((link) => link.target)).toEqual(['B', 'D'])
+  })
+
+  it('an id is no part of the heading, the excerpt or the prose', () => {
+    expect(extractHeadings('## Title ^x', 0)[0]).toMatchObject({ text: 'Title', slug: 'title' })
+    expect(extractHeadings('Title ^x\n---', 0)[0]).toMatchObject({ text: 'Title', slug: 'title' })
+    expect(toPlainText('a^[note] b ^x\n\nc')).toBe('a b\n\nc')
+  })
+})

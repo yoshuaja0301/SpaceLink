@@ -26,7 +26,7 @@ import type {
 } from '../types'
 import { parseNote } from '../core/markdown/parse'
 import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget } from '../core/graph/index'
-import { toVaultFile } from '../core/vault/paths'
+import { extensionOf, mimeTypeOf, toVaultFile } from '../core/vault/paths'
 import { downloadFile } from '../core/download'
 import { adoptSharedLists, loadVaultList, namesOf, saveVaultList } from '../core/vaultLists'
 import type { VaultNames } from '../core/vaultLists'
@@ -173,6 +173,56 @@ export function sanitizeFileName(name: string): string {
       .trim()
       .slice(0, 120) || 'Untitled'
   )
+}
+
+/** Files of the vault that `mimeTypeOf` has no type for. */
+const VAULT_FILE_EXTENSIONS = new Set(['base', 'canvas'])
+
+/** Extensions that end the names of notes too: `[[Later.md]]` is one, and so is a note on Node.js. */
+const NOTE_NAME_EXTENSIONS = new Set(['md', 'js'])
+
+/**
+ * The file a link names, and whether the vault has it; null when it names a
+ * note. Asked once no note was found, so that a click on `[[Report.pdf]]` does
+ * not make a note `Report.pdf.md`. A dot alone says nothing (`v1.2 plan`): the
+ * vault has a file of that name, or the extension is one the app knows.
+ *
+ * Only the name is compared, as for an embed, which finds its file in any folder.
+ */
+function fileOfLink(target: string, files: readonly VaultFile[]): { name: string; found: boolean } | null {
+  const nameIn = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
+  const name = nameIn(cleanTarget(target))
+  // As written too: a Markdown link may lead to `C# notes.pdf`, where the `#` starts no heading.
+  for (const candidate of [name, nameIn(target)]) {
+    if (extensionOf(candidate) === '') continue
+    const wanted = candidate.toLowerCase()
+    if (files.some((file) => nameIn(file.path).toLowerCase() === wanted)) return { name: candidate, found: true }
+  }
+  const extension = extensionOf(name)
+  if (NOTE_NAME_EXTENSIONS.has(extension)) return null
+  const known = VAULT_FILE_EXTENSIONS.has(extension) || mimeTypeOf(name) !== 'application/octet-stream'
+  return known ? { name, found: false } : null
+}
+
+/**
+ * Where a link that leads to nothing makes its note, so that the next click
+ * finds it: the heading, the `.md` and the folders of `[a](../Plans/Later.md#x)`
+ * are not part of its name. A bare name goes next to the note it was written in,
+ * and a path starts at the vault, as `resolveLinkTarget` reads it, unless it
+ * goes up. A folder that is there keeps its spelling.
+ */
+function placeOfLink(target: string, fromPath: NotePath, state: AppState): { folder: string; name: string } {
+  const written = cleanTarget(target).split('/').filter((part) => part !== '' && part !== '.')
+  const name = sanitizeFileName((written.pop() ?? '').replace(/\.md$/i, ''))
+  if (written.length === 0) return { folder: dirname(fromPath) || state.settings.newNoteFolder, name }
+  const parts = written[0] === '..' ? dirname(fromPath).split('/').filter(Boolean) : []
+  for (const part of written) {
+    if (part === '..') parts.pop()
+    else parts.push(sanitizeFileName(part))
+  }
+  const wanted = parts.join('/').toLowerCase()
+  const there = [...state.notes.keys()].find((path) => dirname(path).toLowerCase() === wanted)
+  return { folder: there === undefined ? parts.join('/') : dirname(there), name }
 }
 
 export function formatDate(pattern: string, date: Date): string {
@@ -2387,8 +2437,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().openPath(resolved, options)
       return
     }
-    const folder = dirname(fromPath) || state.settings.newNoteFolder
-    const name = sanitizeFileName(target)
+    const file = fileOfLink(target, state.attachments)
+    if (file) {
+      const why = file.found ? 'is not a note, and cannot be opened here yet.' : 'is not in this vault.'
+      state.pushToast(`"${file.name}" ${why}`, 'info')
+      return
+    }
+    const { folder, name } = placeOfLink(target, fromPath, state)
     const path = await get().createNote(joinPath(folder, `${name}.md`), `# ${name}\n\n`)
     if (path === null) return sayNotMade(name)
     if (get().vaultEpoch !== state.vaultEpoch) return

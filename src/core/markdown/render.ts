@@ -8,6 +8,10 @@
  * inside a fence or a backtick span are left completely untouched — the
  * tokenizer never offers those characters to our rules in the first place.
  *
+ * The one exception is `%%comments%%`: they run over blocks of every kind, so
+ * no rule can hold one. `withoutComments` takes them out before the tokenizer
+ * starts, by the same function the index uses, which knows code from text.
+ *
  * The final HTML always goes through DOMPurify. Sanitization is not optional:
  * notes can contain raw HTML (`html: true`), and a vault may well be shared.
  *
@@ -50,7 +54,18 @@ import DOMPurify from 'dompurify'
 import type { Config as PurifyConfig } from 'dompurify'
 
 import type { NoteFrontmatter, NotePath } from '../../types'
-import { headingElementId, parseFrontmatter, slugifyHeading } from './parse'
+import {
+  backtickRuns,
+  blockElementId,
+  dropGaps,
+  GAP,
+  headingElementId,
+  headingText,
+  hideComments,
+  parseFrontmatter,
+  slugifyHeading,
+  splitBlockId,
+} from './parse'
 
 export interface RenderContext {
   currentPath: NotePath
@@ -122,7 +137,7 @@ interface SfEnv {
   lineOffset: number
   /** True when `ctx` can actually resolve links (false for `renderInline`). */
   resolves: boolean
-  /** `[^label]` → definition markdown, filled by the block rule. */
+  /** `[^label]` → definition markdown, filled by the block rule, and by `^[inline ones]` as they are met. */
   footnoteDefs: Map<string, string>
   /** True while re-parsing a footnote definition, so refs inside it stay literal. */
   inFootnoteDef: boolean
@@ -194,7 +209,8 @@ interface WikiTarget {
   alias: string
 }
 
-function parseWikiTarget(inner: string): WikiTarget {
+function parseWikiTarget(source: string): WikiTarget {
+  const inner = dropGaps(source)
   const bar = inner.indexOf('|')
   const linkPart = (bar === -1 ? inner : inner.slice(0, bar)).trim()
   const alias = bar === -1 ? '' : inner.slice(bar + 1).trim()
@@ -227,6 +243,45 @@ function extensionOf(target: string): string {
   const dot = target.lastIndexOf('.')
   const slash = target.lastIndexOf('/')
   return dot > slash + 1 ? target.slice(dot + 1).toLowerCase() : ''
+}
+
+/* ------------------------------------------------------------------ *
+ * %%Comments%%
+ * ------------------------------------------------------------------ */
+
+/**
+ * `body` with its comments taken out and every line still on its own line, as
+ * the `data-line` of a task needs. What stands in for a comment is one `GAP`,
+ * which `finish` removes, or nothing at the end of a line.
+ */
+function withoutComments(body: string): string {
+  const hidden = hideComments(body)
+  if (hidden === body) return body
+  const before = body.split('\n')
+  return hidden
+    .split('\n')
+    .map((line, index) => {
+      const was = before[index] as string
+      if (line === was) return line
+      const short = line.replace(/\uFDD0+/g, GAP)
+      // Two spaces before a comment that ended the line are not a hard break.
+      return line.trimEnd().length < was.trimEnd().length ? short.trimEnd() : short
+    })
+    .join('\n')
+}
+
+/**
+ * The second lock on the same door. `hideComments` tells code from text without
+ * parsing the note, so it can take text for code: two stray backticks in two
+ * cells of a table, say. A `%%…%%` that the tokenizer reaches is text for sure.
+ */
+function commentRule(state: StateInline): boolean {
+  const { src, pos } = state
+  if (src.charCodeAt(pos) !== 0x25 /* % */ || src.charCodeAt(pos + 1) !== 0x25) return false
+  const close = src.indexOf('%%', pos + 2)
+  if (close === -1 || close + 2 > state.posMax) return false
+  state.pos = close + 2
+  return true
 }
 
 /* ------------------------------------------------------------------ *
@@ -346,13 +401,16 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
         ? `${fmTitle || label} > ^${t.blockId}`
         : fmTitle || basenameOf(path))
 
+  // Before the slice is cut: a part from inside a comment has no `%%` of its own.
+  const body = withoutComments(parsed.body)
+
   // `data-line` inside the embed has to index the embedded note's own source,
   // so the offset is that note's frontmatter plus wherever the slice starts.
   const slice: BodySlice = t.heading
-    ? extractHeadingSection(parsed.body, t.heading)
+    ? extractHeadingSection(body, t.heading)
     : t.blockId
-      ? extractBlock(parsed.body, t.blockId)
-      : { text: parsed.body, line: 0 }
+      ? extractBlock(body, t.blockId)
+      : { text: body, line: 0 }
   const lineOffset = countLines(content.slice(0, parsed.bodyOffset)) + slice.line
 
   const parent = sf.ctx
@@ -404,7 +462,7 @@ function extractHeadingSection(body: string, heading: string): BodySlice {
     if (inFence) continue
     const m = /^ {0,3}(#{1,6})\s+(.*?)\s*$/.exec(line)
     if (!m) continue
-    const text = (m[2] as string).replace(/\s+#+\s*$/, '').trim()
+    const text = headingText(m[2] as string).trim()
     if (slugifyHeading(text) === wanted || text.toLowerCase() === wantedText) {
       startIdx = i
       level = (m[1] as string).length
@@ -446,6 +504,10 @@ function extractBlock(body: string, blockId: string): BodySlice {
   const lines = body.split('\n')
   const marker = new RegExp(`\\s\\^${blockId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`)
   for (let i = 0; i < lines.length; i += 1) {
+    if ((lines[i] as string).trim() === `^${blockId}`) {
+      const above = blockAbove(lines, i)
+      if (above) return above
+    }
     if (!marker.test(lines[i] as string)) continue
     let from = i
     const own = lines[i] as string
@@ -462,6 +524,33 @@ function extractBlock(body: string, blockId: string): BodySlice {
     return { text: block.join('\n'), line: from }
   }
   return { text: '', line: 0 }
+}
+
+/** The block that a line with only `^id` on it names: the one above, a whole list, table, quote or fence. */
+function blockAbove(lines: string[], marker: number): BodySlice | null {
+  const isBlank = (index: number): boolean => (lines[index] as string).trim() === ''
+  let end = marker - 1
+  while (end >= 0 && isBlank(end)) end -= 1
+  if (end < 0) return null
+
+  let from = end
+  if (FENCE_LINE.test(lines[end] as string)) {
+    do from -= 1
+    while (from > 0 && !FENCE_LINE.test(lines[from] as string))
+    from = Math.max(from, 0)
+  } else {
+    while (from > 0 && !OWN_BLOCK.test(lines[from] as string)) {
+      let above = from - 1
+      while (above > 0 && isBlank(above)) above -= 1
+      const text = lines[above] as string
+      if (OWN_BLOCK.test(text) || isBlank(above)) break
+      // Over a blank line only from one item of a list to what is above it in the same list.
+      const inList = LIST_ITEM_START.test(lines[from] as string) || /^[ \t]/.test(lines[from] as string)
+      if (above < from - 1 && !(inList && (LIST_ITEM_START.test(text) || /^[ \t]/.test(text)))) break
+      from = above
+    }
+  }
+  return { text: lines.slice(from, end + 1).join('\n'), line: from }
 }
 
 /* ------------------------------------------------------------------ *
@@ -502,6 +591,54 @@ function tagRule(state: StateInline, silent: boolean): boolean {
 function renderTag(tokens: Token[], idx: number): string {
   const name = tokens[idx]!.content
   return `<a class="tag" data-tag="${escapeHtml(name)}" href="#">#${escapeHtml(name)}</a>`
+}
+
+/* ------------------------------------------------------------------ *
+ * ==Highlights==
+ * ------------------------------------------------------------------ */
+
+const EQUALS = 0x3d
+
+/** Like `~~`, but only for exactly two signs, so `a === b` and `====` stay what they are. */
+function highlightRule(state: StateInline, silent: boolean): boolean {
+  if (silent || state.src.charCodeAt(state.pos) !== EQUALS) return false
+  const run = state.scanDelims(state.pos, true)
+  const token = state.push('text', '', 0)
+  token.content = '='.repeat(run.length)
+  if (run.length === 2) {
+    state.delimiters.push({
+      marker: EQUALS,
+      length: 0, // not 2: the "rule of three" is for `*` alone
+      token: state.tokens.length - 1,
+      end: -1,
+      open: run.can_open,
+      close: run.can_close,
+    })
+  }
+  state.pos += run.length
+  return true
+}
+
+/** Turn the pairs that `balance_pairs` found into `<mark>`. */
+function highlightPairsRule(state: StateInline): void {
+  for (const delimiters of [state.delimiters, ...state.tokens_meta.map((meta) => meta?.delimiters ?? [])]) {
+    for (const opener of delimiters) {
+      if (opener.marker !== EQUALS || opener.end === -1) continue
+      const closer = delimiters[opener.end]
+      if (!closer) continue
+      for (const [index, nesting] of [
+        [opener.token, 1],
+        [closer.token, -1],
+      ] as const) {
+        const token = state.tokens[index] as Token
+        token.type = nesting === 1 ? 'mark_open' : 'mark_close'
+        token.tag = 'mark'
+        token.nesting = nesting
+        token.markup = '=='
+        token.content = ''
+      }
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -705,19 +842,25 @@ function mathBlockRule(
 function renderMathInline(tokens: Token[], idx: number): string {
   const token = tokens[idx]!
   const display = Boolean((token.meta as { display?: boolean } | null)?.display)
-  const html = katexHtml(token.content, display, token.markup)
+  const html = katexHtml(dropGaps(token.content), display, token.markup)
   return `<span class="math ${display ? 'math-display' : 'math-inline'}">${html}</span>`
 }
 
 function renderMathBlock(tokens: Token[], idx: number): string {
   const token = tokens[idx]!
-  const html = katexHtml(token.content, true, `$$${token.content}$$`)
-  return `<div class="math-block">${html}</div>\n`
+  const html = katexHtml(dropGaps(token.content), true, `$$${token.content}$$`)
+  return `<div class="math-block"${idAttribute(token)}>${html}</div>\n`
 }
 
 /* ------------------------------------------------------------------ *
  * Fenced / indented code
  * ------------------------------------------------------------------ */
+
+/** For the blocks that are drawn here and not by markdown-it: the id a `^block-id` gave them. */
+function idAttribute(token: Token): string {
+  const id = token.attrGet('id')
+  return id === null ? '' : ` id="${escapeHtml(String(id))}"`
+}
 
 function renderFence(tokens: Token[], idx: number): string {
   const token = tokens[idx]!
@@ -725,13 +868,14 @@ function renderFence(tokens: Token[], idx: number): string {
   const lang = info.split(/\s+/, 1)[0] ?? ''
   const codeClass = lang ? ` class="language-${escapeHtml(lang)}"` : ''
   return (
-    `<pre class="code-block" data-lang="${escapeHtml(lang)}">` +
+    `<pre class="code-block" data-lang="${escapeHtml(lang)}"${idAttribute(token)}>` +
     `<code${codeClass}>${escapeHtml(token.content)}</code></pre>\n`
   )
 }
 
 function renderCodeBlock(tokens: Token[], idx: number): string {
-  return `<pre class="code-block" data-lang=""><code>${escapeHtml(tokens[idx]!.content)}</code></pre>\n`
+  const token = tokens[idx]!
+  return `<pre class="code-block" data-lang=""${idAttribute(token)}><code>${escapeHtml(token.content)}</code></pre>\n`
 }
 
 /* ------------------------------------------------------------------ *
@@ -769,7 +913,7 @@ function renderLinkOpen(
       token.attrSet('rel', 'noopener noreferrer')
     } else if (href && !href.startsWith('#')) {
       const sf = sfOf(env)
-      const target = decodeHref(href)
+      const target = dropGaps(decodeHref(href))
       const resolved = safeResolveLink(sf.ctx, target) !== null
       token.attrJoin('class', sf.resolves && !resolved ? 'internal-link is-unresolved' : 'internal-link')
       token.attrSet('data-href', target)
@@ -881,6 +1025,125 @@ function calloutRule(state: StateCore): void {
 }
 
 /* ------------------------------------------------------------------ *
+ * Core rule: ^block-ids
+ * ------------------------------------------------------------------ */
+
+const LONE_BLOCK_ID = /^\s*\^([A-Za-z0-9-]+)\s*$/
+
+/** The id, when that is all this text consists of. */
+function loneBlockId(content: string): string {
+  return LONE_BLOCK_ID.exec(dropGaps(content))?.[1] ?? ''
+}
+
+/** Take ` ^id` off the end of `inline`; '' when it ends in something else, such as code. */
+function takeBlockId(inline: Token): string {
+  const { text, id } = splitBlockId(inline.content)
+  const children = inline.children ?? []
+  const last = children[children.length - 1]
+  if (!id || last?.type !== 'text' || !last.content.trimEnd().endsWith(`^${id}`)) return ''
+
+  inline.content = text
+  last.content = last.content.trimEnd().slice(0, -id.length - 1).trimEnd()
+  while (children.length > 0) {
+    const { type, content } = children[children.length - 1] as Token
+    if (type !== 'softbreak' && type !== 'hardbreak' && !(type === 'text' && content === '')) break
+    children.pop()
+  }
+  return id
+}
+
+/**
+ * `text ^id` names the block it ends, and a `^id` alone under a list, a table,
+ * a quote or a fence names that. The id is not shown; the block gets it as
+ * `blockElementId(id)`, for `[[Note#^id]]` to go to.
+ */
+function blockIdRule(state: StateCore): void {
+  const tokens = state.tokens
+  if (!state.src.includes('^')) return
+
+  const used = new Set<string>()
+  const out: Token[] = []
+  let lines: string[] | null = null
+  /** By level: the block seen last there, or whose inside we are in. */
+  const blocks: Array<Token | undefined> = []
+
+  /** Put the id on `block`; where it cannot be, a token of its own that carries it. */
+  const place = (id: string, block: Token): Token | null => {
+    if (used.has(id)) return null
+    used.add(id)
+    // A heading's own id is what the outline looks for, and raw HTML takes none.
+    if (block.type !== 'heading_open' && block.type !== 'html_block' && block.attrGet('id') === null) {
+      block.attrSet('id', blockElementId(id))
+      return null
+    }
+    const anchor = new state.Token('sf_block_anchor', 'span', 0)
+    anchor.attrSet('id', blockElementId(id))
+    return anchor
+  }
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i] as Token
+    const next = tokens[i + 1]
+
+    if (token.type === 'paragraph_open' && next?.type === 'inline') {
+      const above = blocks[token.level]
+      const id = above ? loneBlockId(next.content) : ''
+      if (above && id && next.children?.every((child) => child.type === 'text')) {
+        const anchor = place(id, above)
+        if (anchor) out.push(anchor)
+        i += 2
+        continue
+      }
+    }
+
+    // Right under a table, markdown-it reads the `^id` as one more row.
+    if (token.type === 'tr_open' && blocks[token.level - 1]?.type === 'tbody_open') {
+      const table = blocks[token.level - 2]
+      const end = loneIdRow(tokens, i)
+      if (table && end !== -1 && !(lines ??= state.src.split('\n'))[token.map?.[0] ?? -1]?.includes('|')) {
+        const anchor = place(loneBlockId((tokens[i + 2] as Token).content), table)
+        if (anchor) out.push(anchor)
+        i = end
+        continue
+      }
+    }
+
+    if (token.type === 'inline') {
+      const open = tokens[i - 1]
+      const outer = tokens[i - 2]
+      let block: Token | undefined
+      if (open?.type === 'paragraph_open') block = outer?.type === 'list_item_open' ? outer : open
+      else if (open?.type === 'heading_open') block = open
+      else if (open?.type === 'callout_title_open') block = outer
+      const id = block ? takeBlockId(token) : ''
+      const anchor = block && id ? place(id, block) : null
+      if (anchor) token.children = [anchor, ...(token.children ?? [])]
+    } else if (token.nesting >= 0) {
+      blocks[token.level] = token
+      blocks.length = token.level + 1
+    }
+    out.push(token)
+  }
+  state.tokens = out
+}
+
+/** The index of the `tr_close` when the row at `row` is the last of its table and holds only a `^id`, or -1. */
+function loneIdRow(tokens: Token[], row: number): number {
+  const first = tokens[row + 2]
+  if (!first || !loneBlockId(first.content)) return -1
+  let end = row + 1
+  for (; tokens[end] && tokens[end]!.type !== 'tr_close'; end += 1) {
+    const cell = tokens[end] as Token
+    if (cell !== first && cell.type === 'inline' && cell.content !== '') return -1
+  }
+  return tokens[end + 1]?.type === 'tbody_close' ? end : -1
+}
+
+function renderBlockAnchor(tokens: Token[], idx: number): string {
+  return `<span class="block-anchor"${idAttribute(tokens[idx]!)}></span>`
+}
+
+/* ------------------------------------------------------------------ *
  * Core rule: lift standalone note embeds out of their paragraph
  * ------------------------------------------------------------------ */
 
@@ -918,6 +1181,12 @@ function blockEmbedRule(state: StateCore): void {
     }
     if (!onlyEmbeds || noteEmbeds === 0) continue
 
+    // A `^block-id` needs an element to stand on.
+    if (open.attrGet('id') !== null) {
+      open.tag = 'div'
+      close.tag = 'div'
+      continue
+    }
     open.hidden = true
     close.hidden = true
   }
@@ -1034,11 +1303,10 @@ function headingSourceText(lines: string[], open: Token): string | null {
   if (!map) return null
   if (open.markup.startsWith('#')) {
     const m = ATX_SOURCE.exec(lines[map[0]] ?? '')
-    if (!m) return null
-    return (m[1] ?? '').replace(/(^|[ \t])#+[ \t]*$/, '$1')
+    return m ? headingText(m[1] ?? '') : null
   }
   // Setext: every line above the underline is the heading.
-  return lines.slice(map[0], map[1] - 1).join('\n')
+  return splitBlockId(dropGaps(lines.slice(map[0], map[1] - 1).join('\n'))).text
 }
 
 function headingRule(state: StateCore): void {
@@ -1145,6 +1413,65 @@ function footnoteRefRule(state: StateInline, silent: boolean): boolean {
   return true
 }
 
+/** For every `[` of `src`, the `]` that closes it, or -1. Code spans and `\\]` close nothing. */
+function closingBrackets(src: string): Int32Array {
+  const close = new Int32Array(src.length).fill(-1)
+  const nextRun = backtickRuns(src)
+  const open: number[] = []
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src[i]
+    if (c === '\\') {
+      i += 1
+    } else if (c === '`') {
+      let run = 1
+      while (src[i + run] === '`') run += 1
+      const end = nextRun(i + run, run)
+      i = (end === -1 ? i : end) + run - 1
+    } else if (c === '[') {
+      open.push(i)
+    } else if (c === ']') {
+      const from = open.pop()
+      if (from !== undefined) close[from] = i
+    }
+  }
+  return close
+}
+
+/** One pass for each text, however many `^[` are in it: a search from every one would be quadratic. */
+const bracketsOf = new WeakMap<StateInline, Int32Array>()
+
+/** `^[text]`: a footnote where it is used. Its text joins the named ones, under a label nobody can type. */
+function inlineFootnoteRule(state: StateInline, silent: boolean): boolean {
+  const { src, pos } = state
+  if (src.charCodeAt(pos) !== 0x5e /* ^ */ || src.charCodeAt(pos + 1) !== 0x5b /* [ */) return false
+  const sf = sfOf(state.env)
+  if (sf.inFootnoteDef) return false
+
+  let brackets = bracketsOf.get(state)
+  if (!brackets) bracketsOf.set(state, (brackets = closingBrackets(src)))
+  const close = brackets[pos + 1] as number
+  if (close === -1 || close >= state.posMax) return false
+  // `^[[Note]]` is a wiki link after a caret.
+  if (src.charCodeAt(pos + 2) === 0x5b && brackets[pos + 2] === close - 1) return false
+  const text = src.slice(pos + 2, close)
+  if (dropGaps(text).trim() === '') return false
+
+  if (!silent) {
+    const label = ` ${sf.footnoteDefs.size}`
+    sf.footnoteDefs.set(label, text)
+    const token = state.push('sf_footnote_ref', '', 0)
+    token.content = label
+    token.meta = { label }
+  }
+  state.pos = close + 1
+  return true
+}
+
+/** Named and inline footnotes cannot share an id: `idSafe` leaves no name that begins with a dash. */
+function footnoteId(label: string): string {
+  return label.startsWith(' ') ? `-${label.slice(1)}` : idSafe(label)
+}
+
 function footnoteSectionRule(state: StateCore): void {
   const sf = sfOf(state.env)
   if (sf.footnoteDefs.size === 0) return
@@ -1205,12 +1532,12 @@ function footnoteSectionRule(state: StateCore): void {
   sectionClose.block = true
   out.push(sectionClose)
 
-  state.tokens.push(...out)
+  state.tokens = state.tokens.concat(out)
 }
 
 function renderFootnoteRef(tokens: Token[], idx: number): string {
   const meta = (tokens[idx]!.meta ?? {}) as { label?: string; index?: number; occurrence?: number }
-  const id = idSafe(meta.label ?? '')
+  const id = footnoteId(meta.label ?? '')
   const suffix = (meta.occurrence ?? 1) > 1 ? `-${meta.occurrence}` : ''
   return (
     `<sup class="footnote-ref">` +
@@ -1220,7 +1547,7 @@ function renderFootnoteRef(tokens: Token[], idx: number): string {
 
 function renderFootnoteBackref(tokens: Token[], idx: number): string {
   const meta = (tokens[idx]!.meta ?? {}) as { label?: string; uses?: number }
-  const id = idSafe(meta.label ?? '')
+  const id = footnoteId(meta.label ?? '')
   const total = meta.uses ?? 1
   let html = ''
   for (let n = 1; n <= total; n += 1) {
@@ -1317,13 +1644,20 @@ function createMd(): MarkdownItInstance {
 
   // Inline rules run before `link`/`image`, but after `escape` and `backticks`
   // — which is exactly why `\#tag` and `` `[[x]]` `` are left alone.
+  md.inline.ruler.before('link', 'sf_comment', commentRule)
   md.inline.ruler.before('link', 'sf_wikilink', wikiLinkRule)
   md.inline.ruler.before('link', 'sf_footnote_ref', footnoteRefRule)
+  md.inline.ruler.before('link', 'sf_footnote_inline', inlineFootnoteRule)
   md.inline.ruler.before('link', 'sf_tag', tagRule)
   md.inline.ruler.before('link', 'sf_math_inline', mathInlineRule)
 
+  // After `escape` and `backticks` as well; the pairs are made where `~~` makes its own.
+  md.inline.ruler.after('strikethrough', 'sf_highlight', highlightRule)
+  md.inline.ruler2.after('strikethrough', 'sf_highlight', highlightPairsRule)
+
   // Core rules run after `inline`, so token children already exist.
   md.core.ruler.push('sf_callouts', calloutRule)
+  md.core.ruler.push('sf_block_ids', blockIdRule)
   md.core.ruler.push('sf_block_embeds', blockEmbedRule)
   md.core.ruler.push('sf_tasks', taskListRule)
   md.core.ruler.push('sf_headings', headingRule)
@@ -1337,15 +1671,18 @@ function createMd(): MarkdownItInstance {
   rules.sf_math_block = renderMathBlock
   rules.sf_task_checkbox = renderTaskCheckbox
   rules.sf_heading_anchor = renderHeadingAnchor
+  rules.sf_block_anchor = renderBlockAnchor
   rules.sf_footnote_ref = renderFootnoteRef
   rules.sf_footnote_backref = renderFootnoteBackref
   rules.sf_footnotes_open = () => '<section class="footnotes"><hr class="footnotes-sep">\n<ol class="footnotes-list">\n'
   rules.sf_footnotes_close = () => '</ol>\n</section>\n'
   rules.sf_footnote_open = (tokens, idx) => {
     const label = String((tokens[idx]!.meta as { label?: string } | null)?.label ?? '')
-    return `<li id="fn-${idSafe(label)}" class="footnote-item">`
+    return `<li id="fn-${footnoteId(label)}" class="footnote-item">`
   }
   rules.sf_footnote_close = () => '</li>\n'
+  // Not code either, whatever backticks stand in it: see `commentRule`.
+  rules.html_block = (tokens, idx) => tokens[idx]!.content.replace(/%%[^]*?%%/g, '')
   rules.fence = renderFence
   rules.code_block = renderCodeBlock
   rules.link_open = renderLinkOpen
@@ -1416,7 +1753,16 @@ function sanitize(html: string): string {
  * ------------------------------------------------------------------ */
 
 /**
- * Render a note body (frontmatter already stripped) without sanitizing.
+ * Take out what stood in for comments, and sanitize. In this order: a gap in
+ * `java%%x%%script:` or `<scr%%x%%ipt>` must be closed before DOMPurify looks,
+ * not after it. (In a link's address the gap has been percent-encoded.)
+ */
+function finish(html: string): string {
+  return sanitize(html.replace(/\uFDD0|%EF%B7%90/gi, ''))
+}
+
+/**
+ * Render a note body (frontmatter and comments already stripped) without sanitizing.
  * Also maintains `embedStack`, so a transclusion cycle is caught even when the
  * depth budget has not run out. The pop lives in `finally` to keep the stack
  * balanced if a rule throws.
@@ -1436,8 +1782,8 @@ function renderBody(body: string, ctx: RenderContext, lineOffset: number): strin
 export function renderMarkdown(source: string, ctx: RenderContext): string {
   const { frontmatter, body, bodyOffset } = parseFrontmatter(source)
   const lineOffset = countLines(source.slice(0, bodyOffset))
-  const html = renderBody(body, ctx, lineOffset)
-  return sanitize((ctx.showProperties === false ? '' : renderFrontmatterTable(frontmatter)) + html)
+  const html = renderBody(withoutComments(body), ctx, lineOffset)
+  return finish((ctx.showProperties === false ? '' : renderFrontmatterTable(frontmatter)) + html)
 }
 
 /** Rendered HTML for a heading-anchored table of contents. */
@@ -1445,5 +1791,5 @@ export function renderInline(source: string): string {
   // No vault context here, so internal links render neutrally rather than
   // claiming every target is missing.
   const env = makeEnv(NEUTRAL_CTX, 0, false)
-  return sanitize(getMd().renderInline(source, env))
+  return finish(getMd().renderInline(withoutComments(source), env))
 }

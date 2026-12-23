@@ -1149,3 +1149,278 @@ describe('a backslash-escaped [[link]]', () => {
     expect(parseNote('see \\[[Not A Link]] here', 'A.md').links).toEqual([])
   })
 })
+
+/* ------------------------------------------------------------------ *
+ * %%comments%%, ==highlights==, ^[inline footnotes], ^block-ids
+ * ------------------------------------------------------------------ */
+
+/** The text a reader sees, with whitespace as the browser shows it. */
+function seen(source: string, patch: Partial<RenderContext> = {}): string {
+  return (render(source, patch).textContent ?? '').replace(/\s+/g, ' ').trim()
+}
+
+describe('%%comments%% are not shown to the reader', () => {
+  const HIDDEN: Array<[name: string, source: string, shown: string]> = [
+    ['in a line', 'a %%secret%% b', 'a b'],
+    ['glued to words', 'a%%secret%%b', 'ab'],
+    ['a line of its own', 'a\n\n%%secret%%\n\nb', 'a b'],
+    ['over many lines', 'a\n\n%%\nsecret\n\n# secret\n\n- secret\n%%\n\nb', 'a b'],
+    ['from the middle of one paragraph to the middle of another', 'a %%secret\n\nsecret%% b', 'a b'],
+    ['around a code block', 'a\n\n%%\n```js\nsecret\n```\n%%\n\nb', 'a b'],
+    ['around a code block that is never closed', 'a\n\n%%\n```js\nsecret\n%%\n\nb', 'a b'],
+    ['around math and an HTML comment', 'a\n\n%%\n$$ secret\n<!-- secret\n%%\n\nb', 'a b'],
+    ['in a list', '- a\n- b %%secret%%\n- %%secret%%\n- c', 'a b c'],
+    ['in a list, over lines', '- a %%secret\n  secret%%\n  b\n- c', 'a b c'],
+    ['in a table', '| a | b |\n| --- | --- |\n| %%secret%% | c %%secret|secret%% |', 'a b c'],
+    ['in a table with a stray backtick', '| a | b |\n| - | - |\n| ` | %%secret%% |\n| ` | c |', 'a b ` ` c'],
+    ['in a heading', '## a %%secret%%', 'a#'],
+    ['in bold', '**a %%secret%%**', 'a'],
+    ['in a quote, over lines', '> a\n> %%secret\n> secret%%\n> b', 'a b'],
+    ['in a link', '[a%%secret%%](https://x.dev)', 'a'],
+    ['in a wiki link', '[[a%%secret%%]]', 'a'],
+    ['after a stray backtick', 'it`s a %%secret%%\n\nand `b`', 'it`s a and b'],
+    ['between two backticks in different blocks', '- a ` %%secret%%\n- b `', 'a ` b `'],
+    ['between $$ signs in different paragraphs', 'a $$ b\n\n%%secret\n\nsecret%%\n\n$$ c', 'a $$ b $$ c'],
+    ['after a code block in a quote', '> ```\n> a\n\n%%secret\n\nsecret%%', 'a'],
+    ['after a code block that ends with its list', '- ```\n  a\n\nb %%secret\n\nsecret%%', 'a b'],
+    ['behind an HTML comment, where a backtick makes no code', '<!-- x -->a `%%secret%%`', 'a ``'],
+    ['in raw HTML, where a fence makes no code', '<div>\n```\na %%secret%%\n```\n</div>', '``` a ```'],
+    ['in a footnote', 'a[^1]\n\n[^1]: b %%secret%%', 'a1 b ↩'],
+    ['with Windows line ends', 'a\r\n\r\n%%\r\nsecret\r\n%%\r\n\r\nb', 'a b'],
+  ]
+  for (const [name, source, shown] of HIDDEN) {
+    it(name, () => {
+      const html = renderMarkdown(source, ctx())
+      expect(html).not.toContain('secret')
+      expect(html).not.toMatch(/\uFDD0|%EF%B7%90/i)
+      expect(seen(source)).toBe(shown)
+    })
+  }
+
+  it('leaves an open %% without an end as it is, and all after it', () => {
+    expect(seen('100%% sure\n\n# Title')).toBe('100%% sure Title#')
+  })
+
+  it('leaves an escaped sign as it is', () => {
+    expect(seen('a \\%\\% b \\%\\%')).toBe('a %% b %%')
+  })
+
+  it('leaves code and formulas as they are', () => {
+    expect(seen('`%%a%%`')).toBe('%%a%%')
+    expect(seen('```\n%%a%%\n```')).toBe('%%a%%')
+    expect(seen('> ```\n> %%a%%\n> ```')).toBe('%%a%%')
+    expect(seen('- b\n\n  ~~~\n  %%a%%\n  ~~~')).toBe('b %%a%%')
+    expect(seen('b\n\n    %%a%%\n')).toBe('b %%a%%')
+    expect(render('$$\nx %%a%%\n$$').querySelector('.math-block')).not.toBeNull()
+  })
+
+  it('does not take text between two code spans for a comment', () => {
+    expect(seen('`%%` starts it and `%%` ends it')).toBe('%% starts it and %% ends it')
+  })
+
+  it('keeps a callout and a tight list in one piece', () => {
+    const callout = render('> [!note] T\n> a\n> %%secret\n> secret%%\n> b')
+    expect(callout.querySelectorAll('blockquote, .callout')).toHaveLength(1)
+    expect(callout.querySelector('.callout-body')?.textContent).toMatch(/a\s+b/)
+    expect(render('- a\n- %%secret%%\n- b').querySelectorAll('li')).toHaveLength(3)
+  })
+
+  it('makes no new structure out of what stands beside it', () => {
+    expect(render('%%x%%# a').querySelector('h1')).toBeNull()
+    expect(render('%%x%%    a').querySelector('pre')).toBeNull()
+    expect(render('a\n- %%x%%').querySelector('h2')).toBeNull()
+    expect(render('[%%x%%[a]]').querySelector('.internal-link')).toBeNull()
+  })
+
+  it('keeps the line of a task that stands under a comment', () => {
+    const source = '---\na: 1\n---\n%%\nx\n\ny\n%%\n- [ ] a %%z%%\n- [x] %%z%% b'
+    const boxes = [...render(source).querySelectorAll('.task-checkbox')]
+    expect(boxes.map((box) => source.split('\n')[Number(box.getAttribute('data-line'))])).toEqual([
+      '- [ ] a %%z%%',
+      '- [x] %%z%% b',
+    ])
+  })
+
+  it('hides it in an embedded note, also when only a part inside the comment is asked for', () => {
+    const vault: Partial<RenderContext> = {
+      resolveLink: () => 'Other.md',
+      getEmbedContent: () => 'a %%secret%%\n\n%%\n# Private\n\nsecret ^x\n%%\n\nb',
+    }
+    expect(seen('![[Other]]', vault)).toBe('Othera b')
+    expect(renderMarkdown('![[Other#Private]]', ctx(vault))).not.toContain('secret')
+    expect(renderMarkdown('![[Other#^x]]', ctx(vault))).not.toContain('secret')
+  })
+
+  it('asks the vault for the name without the comment', () => {
+    const asked: string[] = []
+    const resolveLink = (target: string): string => {
+      asked.push(target)
+      return 'A.md'
+    }
+    renderMarkdown('[[A%%x%%b]] [c](D%%x%%e.md)', ctx({ resolveLink }))
+    expect(asked).toEqual(['Ab', 'De.md'])
+  })
+
+  it('cannot be used to carry something past the sanitizer', () => {
+    const html = renderMarkdown(
+      '<scr%%x%%ipt>alert(1)</scr%%x%%ipt> <img src=x on%%x%%error=alert(1)> ' +
+        '<a href="java%%x%%script:alert(1)">a</a> [b](java%%x%%script:alert(1)) ' +
+        '<a href="java\uFDD0script:alert(1)">c</a>',
+      ctx(),
+    )
+    const host = dom(html)
+    expect(host.querySelector('script')).toBeNull()
+    expect(host.querySelector('[onerror]')).toBeNull()
+    for (const a of host.querySelectorAll('a')) expect(a.getAttribute('href') ?? '').not.toMatch(/script/i)
+  })
+})
+
+describe('==highlights==', () => {
+  it('are marked, with other marks inside and around', () => {
+    expect(render('a ==b== c').querySelector('mark')?.textContent).toBe('b')
+    expect(render('==a **b** [[c]]==').querySelector('mark')?.innerHTML).toContain('<strong>b</strong>')
+    expect(render('**==a==**').querySelector('strong > mark')?.textContent).toBe('a')
+    expect(render('| a |\n| - |\n| ==b== |').querySelector('td mark')?.textContent).toBe('b')
+    expect(render('> [!note] ==T==\n> - ==b==').querySelectorAll('mark')).toHaveLength(2)
+    expect(render('==a== and ==b==').querySelectorAll('mark')).toHaveLength(2)
+  })
+
+  it('need the signs to stand against the text, and to be exactly two', () => {
+    for (const source of ['a == b == c', '== a ==', '==a ==', '==a', 'a === b', 'a===b and c===d', '====', '\\==a=='])
+      expect(render(source).querySelector('mark')).toBeNull()
+  })
+
+  it('are not made in code or formulas', () => {
+    const html = render('`==a==` $x ==y== z$ [[a|==b==]]\n\n```\n==a==\n```\n\n$$\n==a==\n$$')
+    expect(html.querySelector('mark')).toBeNull()
+  })
+})
+
+describe('^[inline footnotes]', () => {
+  it('are numbered together with the others, in the order of the text', () => {
+    const html = render('a^[one] b[^x] c^[two **bold**]\n\n[^x]: named')
+    expect([...html.querySelectorAll('.footnote-ref')].map((ref) => ref.textContent)).toEqual(['1', '2', '3'])
+    expect([...html.querySelectorAll('.footnote-item')].map((li) => li.textContent?.replace('↩', '').trim())).toEqual([
+      'one',
+      'named',
+      'two bold',
+    ])
+    expect(html.querySelector('.footnote-item strong')?.textContent).toBe('bold')
+  })
+
+  it('link to the note and back, and share no id with a named one', () => {
+    const html = render('a^[one] b[^inline-1] c^[two]\n\n[^inline-1]: named')
+    const ids = [...html.querySelectorAll('[id]')].map((el) => el.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    for (const a of html.querySelectorAll('.footnote-ref a, .footnote-backref')) {
+      expect(ids).toContain(a.getAttribute('href')?.slice(1))
+    }
+    expect(ids).toHaveLength(6)
+  })
+
+  it('may hold links, brackets and code', () => {
+    const html = render('a^[see [[B]], [c](https://c.dev) and `]`] d')
+    expect(html.querySelector('p')?.textContent).toBe('a1 d')
+    expect(html.querySelectorAll('.footnote-item a:not(.footnote-backref)')).toHaveLength(2)
+    expect(html.querySelector('.footnote-item code')?.textContent).toBe(']')
+  })
+
+  it('are left alone in code, in formulas, empty, open, escaped, and before a wiki link', () => {
+    for (const source of ['`^[a]`', '$x^[2]$', '^[]', '^[ ]', '^[a', '\\^[a]', 'see^[[B]]'])
+      expect(render(source).querySelector('.footnotes')).toBeNull()
+    expect(render('see^[[B]]').querySelector('.internal-link')?.textContent).toBe('B')
+  })
+
+  it('work in lists, tables and callouts, and are sanitized', () => {
+    const html = render('- a^[1]\n\n| b^[2] |\n| - |\n\n> [!note] T^[3]\n> c^[<img src=x onerror=alert(1)>]')
+    expect(html.querySelectorAll('.footnote-item')).toHaveLength(4)
+    expect(html.querySelector('[onerror]')).toBeNull()
+  })
+})
+
+describe('^block-ids', () => {
+  const at = (source: string, id: string): Element | null => render(source).querySelector(`[id="block-${id}"]`)
+
+  it('are not shown at the end of a block, and the block can be found by them', () => {
+    expect(at('a\nb ^x1\n\nc', 'x1')?.outerHTML).toBe('<p id="block-x1">a\nb</p>')
+    expect(at('a **b** ^x1', 'x1')?.textContent).toBe('a b')
+    expect(at('a\n^x1', 'x1')?.outerHTML).toBe('<p id="block-x1">a</p>')
+    expect(seen('- a ^x\n  - b ^y\n- [ ] c ^z')).toBe('a b c')
+    expect(at('- a ^x\n  - b ^y', 'y')?.tagName).toBe('LI')
+    expect(at('- [ ] c ^z', 'z')?.className).toBe('task-item')
+    expect(at('> a ^q', 'q')?.tagName).toBe('P')
+    expect(at('> [!note] T ^c\n> a', 'c')?.className).toBe('callout')
+  })
+
+  it('belong to the block above when they stand alone', () => {
+    expect(at('- a\n- b\n\n^x', 'x')?.tagName).toBe('UL')
+    expect(at('| a |\n| - |\n| b |\n\n^x', 'x')?.tagName).toBe('TABLE')
+    expect(at('> a\n\n^x', 'x')?.tagName).toBe('BLOCKQUOTE')
+    expect(at('```\na\n```\n^x', 'x')?.className).toBe('code-block')
+    expect(at('$$\na\n$$\n^x', 'x')?.className).toBe('math-block')
+    expect(at('> - a\n>\n> ^x', 'x')?.tagName).toBe('UL')
+    for (const above of ['- a', '| a |\n| - |\n| b |', '> a']) expect(seen(`${above}\n\n^x`)).not.toContain('^')
+  })
+
+  it('directly under a table are not a row of it', () => {
+    const html = render('| a | b |\n| - | - |\n| c | d |\n^x')
+    expect(html.querySelectorAll('tr')).toHaveLength(2)
+    expect(html.querySelector('table')?.id).toBe('block-x')
+    expect(render('| a |\n| - |\n| ^x |').querySelectorAll('tr')).toHaveLength(2)
+  })
+
+  it('leave a heading the id the outline looks for', () => {
+    const html = render('## Title ^x')
+    expect(html.querySelector('h2')?.id).toBe('h-title')
+    expect(html.querySelector('h2 [id="block-x"]')).not.toBeNull()
+    expect(html.textContent).not.toContain('^x')
+  })
+
+  it('are used once, and may stand behind an embed', () => {
+    const html = render('a ^x\n\nb ^x')
+    expect(html.querySelectorAll('[id="block-x"]')).toHaveLength(1)
+    expect(html.textContent).not.toContain('^x')
+    const vault = { resolveLink: () => 'O.md', getEmbedContent: () => 'o' }
+    expect(render('![[O]] ^x', vault).querySelector('[id="block-x"] .embed')).not.toBeNull()
+  })
+
+  it('stay text in the middle of a line, in code, escaped, and with nothing above', () => {
+    expect(seen('a ^x b')).toBe('a ^x b')
+    expect(seen('a^x')).toBe('a^x')
+    expect(seen('`a ^x`')).toBe('a ^x')
+    expect(seen('a \\^x')).toBe('a ^x')
+    expect(seen('^x')).toBe('^x')
+    expect(seen('```\na ^x\n```')).toBe('a ^x')
+  })
+
+  it('of a list or a table find it for ![[Note#^id]]', () => {
+    const vault = (content: string): Partial<RenderContext> => ({
+      resolveLink: () => 'O.md',
+      getEmbedContent: () => content,
+    })
+    const list = render('![[O#^x]]', vault('p\n\n- a\n- b\n\n- c\n\n^x\n\nq'))
+    expect(list.querySelectorAll('.embed-body li')).toHaveLength(3)
+    expect(list.querySelector('.embed-body')?.textContent).not.toMatch(/[pq^]/)
+    expect(render('![[O#^x]]', vault('p\n\n| a |\n| - |\n| b |\n^x')).querySelectorAll('tr')).toHaveLength(2)
+    expect(render('![[O#^x]]', vault('```\na\n\nb\n```\n\n^x')).querySelector('pre')?.textContent).toBe('a\n\nb\n')
+  })
+})
+
+describe('time to render a hostile note', () => {
+  const HOSTILE: Array<[name: string, source: string]> = [
+    ['1 MB with one open %%', `${'word '.repeat(200_000)}%% word`],
+    ['1 MB in one comment', `%%${'word\n'.repeat(200_000)}%%`],
+    ...['%%a%% b\n\n', '%%', '%% ` ', '^[a ', ' ^a', '^a\n\n', '==a '].map((piece): [string, string] => [
+      `${JSON.stringify(piece)} over and over`,
+      piece.repeat(200_000 / piece.length),
+    ]),
+  ]
+  // Far above what any of them takes; a rule that searches the rest from every sign would need minutes.
+  for (const [name, source] of HOSTILE) {
+    it(name, { timeout: 30_000 }, () => {
+      const from = performance.now()
+      renderMarkdown(source, ctx())
+      expect(performance.now() - from).toBeLessThan(8_000)
+    })
+  }
+})

@@ -100,6 +100,67 @@ describe('a folder as a table', () => {
     expect(text('Projects/Alpha.md')).toContain('due: 10\n')
   })
 
+  it('keeps what it does not understand in the note of an edited cell', () => {
+    const path = 'Projects/Alpha.md' as NotePath
+    const note = '---\n# mine\nstatus: doing\nDue date: soon\ngeo:\n  lat: 1.5\nratings: [1, 2]\n---\n# Alpha\n'
+    act(() => {
+      useAppStore.setState({ notes: new Map(useAppStore.getState().notes).set(path, makeNote(path, note, 0)) })
+    })
+    show()
+    act(() => {
+      fireEvent.change(screen.getByLabelText('status of Alpha'), { target: { value: 'done' } })
+      fireEvent.blur(screen.getByLabelText('status of Alpha'))
+    })
+    expect(text(path)).toBe(note.replace('doing', 'done'))
+    const geo = screen.getByLabelText('geo of Alpha') as HTMLInputElement
+    expect([geo.value, geo.readOnly, geo.title]).toEqual([
+      'lat: 1.5',
+      true,
+      'This property has several levels. Edit it in the text of the note.',
+    ])
+    expect((screen.getByLabelText('geo of Beta') as HTMLInputElement).readOnly).toBe(false)
+  })
+
+  it('says why an edit was refused, and puts the cell back', () => {
+    const path = 'Projects/Alpha.md' as NotePath
+    const note = '---\nstatus: doing\njust a line\n---\n# Alpha\n'
+    act(() => {
+      useAppStore.setState({ notes: new Map(useAppStore.getState().notes).set(path, makeNote(path, note, 0)) })
+    })
+    show()
+    const cell = screen.getByLabelText('status of Alpha') as HTMLInputElement
+    act(() => {
+      fireEvent.change(cell, { target: { value: 'done' } })
+      fireEvent.blur(cell)
+    })
+    expect(text(path)).toBe(note)
+    expect(cell.value).toBe('doing')
+    expect(useAppStore.getState().toasts.map((toast) => [toast.kind, toast.message])).toEqual([
+      [
+        'error',
+        'These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note.',
+      ],
+    ])
+  })
+
+  it('goes by the text of the note where what was read of it is older', () => {
+    // The parse of a very long note waits for a pause in the typing.
+    const path = 'Projects/Alpha.md' as NotePath
+    const content = '---\nstatus: |\n  one\n  two\nowner: me\ndue: 3\n---\n# Alpha\n'
+    act(() => {
+      const older = useAppStore.getState().notes.get(path)!
+      useAppStore.setState({ notes: new Map(useAppStore.getState().notes).set(path, { ...older, content }) })
+    })
+    show()
+    const cell = screen.getByLabelText('status of Alpha') as HTMLInputElement
+    act(() => {
+      fireEvent.change(cell, { target: { value: 'done' } })
+      fireEvent.blur(cell)
+    })
+    expect(text(path)).toBe(content)
+    expect(useAppStore.getState().toasts).toHaveLength(1)
+  })
+
   it('adds a property to a note that did not have it', () => {
     // Gamma has no owner. The column exists because its neighbours do, and
     // filling the cell has to create the property rather than do nothing.
@@ -109,6 +170,30 @@ describe('a folder as a table', () => {
       fireEvent.blur(screen.getByLabelText('owner of Gamma'))
     })
     expect(text('Projects/Deep/Gamma.md')).toBe('---\nstatus: doing\nowner: them\n---\n# Gamma\n')
+  })
+
+  it('writes nothing when a cell is abandoned with Escape, or left after a change from elsewhere', () => {
+    show()
+    const cell = screen.getByLabelText('status of Alpha') as HTMLInputElement
+    act(() => cell.focus())
+    act(() => {
+      fireEvent.change(cell, { target: { value: 'half ty' } })
+    })
+    act(() => {
+      fireEvent.keyDown(cell, { key: 'Escape' })
+    })
+    expect(document.activeElement).not.toBe(cell)
+    expect(text('Projects/Alpha.md')).toBe(VAULT['Projects/Alpha.md'])
+    expect(cell.value).toBe('doing')
+
+    act(() => cell.focus())
+    const elsewhere = VAULT['Projects/Alpha.md']!.replace('doing', 'done')
+    const notes = new Map(useAppStore.getState().notes)
+    notes.set('Projects/Alpha.md' as NotePath, makeNote('Projects/Alpha.md' as NotePath, elsewhere, 1))
+    act(() => useAppStore.setState({ notes }))
+    act(() => cell.blur())
+    expect(text('Projects/Alpha.md')).toBe(elsewhere)
+    expect(cell.value).toBe('done')
   })
 
   it('leaves the note alone when a cell is left as it was', () => {

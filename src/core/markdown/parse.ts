@@ -16,6 +16,10 @@
  * against the mask but slices its `raw` text out of the original string, so
  * `source.slice(item.start, item.end) === item.raw` always holds.
  *
+ * `%%comments%%` go first, in `hideComments`, which the renderer calls too:
+ * what a reader does not see is not in the index either. Any text meant for the
+ * eye (a link's name, a heading) is therefore read with `dropGaps`.
+ *
  * ## Line numbers
  *
  * The extractors receive only `(body, bodyOffset)`. A character offset cannot
@@ -71,12 +75,12 @@ function indexOfSeq(chars: string[], needle: string, from: number): number {
 }
 
 /** Is the character at `k` whitespace, or is `k` past the end? */
-function blankAt(chars: string[], k: number): boolean {
+function blankAt(chars: ArrayLike<string>, k: number): boolean {
   return k >= chars.length || chars[k] === ' ' || chars[k] === '\t' || chars[k] === '\n' || chars[k] === '\r'
 }
 
 /** Does the text starting at `j` (first non-blank of a line) open a new block? */
-function startsBlock(chars: string[], j: number): boolean {
+function startsBlock(chars: ArrayLike<string>, j: number): boolean {
   const c = chars[j]
   if (c === '>') return true
   if (c === '-' || c === '+' || c === '*') return blankAt(chars, j + 1)
@@ -152,6 +156,280 @@ function chomp(line: string): string {
   return line.endsWith('\r') ? line.slice(0, -1) : line
 }
 
+/* ------------------------------------------------------------------ *
+ * %%Comments%%
+ * ------------------------------------------------------------------ */
+
+/**
+ * Stands where a comment was taken out from beside other text. Not nothing, or
+ * `%%x%%# a` would become a heading and `[%%x%%[a]]` a link; not a space, or
+ * four of them would begin a code block. It is a Unicode "noncharacter", which
+ * no real text has, and `dropGaps` takes it out before anybody sees it.
+ */
+export const GAP = '\uFDD0'
+
+/** `text` as a reader sees it: without the gaps, and with one space for the two around a gap. */
+export function dropGaps(text: string): string {
+  return text.includes(GAP) ? text.replace(/[ \t]\uFDD0+(?=[ \t])|\uFDD0+/g, '') : text
+}
+
+/** The `> > ` that `line` begins with, at most `max` levels of it. */
+function quotePrefix(line: string, max = Infinity): { length: number; depth: number } {
+  let length = 0
+  let depth = 0
+  while (depth < max) {
+    let k = length
+    while (line[k] === ' ' || line[k] === '\t') k += 1
+    if (line[k] !== '>') break
+    length = line[k + 1] === ' ' ? k + 2 : k + 1
+    depth += 1
+  }
+  return { length, depth }
+}
+
+function lineEndAfter(text: string, from: number): number {
+  const end = text.indexOf('\n', from)
+  return end === -1 ? text.length : end
+}
+
+/** `indexOf(needle, from)` for a `from` that only grows, without searching the same text twice. */
+function searchOnward(text: string, needle: string): (from: number) => number {
+  let at = -2
+  return (from) => {
+    if (at !== -1 && at < from) at = text.indexOf(needle, from)
+    return at
+  }
+}
+
+/** The next run of exactly `length` backticks at or after `from`, or -1; `from` only grows. */
+export function backtickRuns(text: string): (from: number, length: number) => number {
+  const runs = new Map<number, { next: number; starts: number[] }>()
+  for (const m of text.matchAll(/`+/g)) {
+    const same = runs.get(m[0].length)
+    if (same) same.starts.push(m.index)
+    else runs.set(m[0].length, { next: 0, starts: [m.index] })
+  }
+  return (from, length) => {
+    const same = runs.get(length)
+    if (!same) return -1
+    while (same.next < same.starts.length && same.starts[same.next]! < from) same.next += 1
+    return same.starts[same.next] ?? -1
+  }
+}
+
+/** A heading or the title of a callout, also in a quote or a list item: one line, whatever follows. */
+const HEADING_LINE = /(?:[ \t>]|[-+*][ \t]|\d{1,9}[.)][ \t])*(?:#{1,6}(?=\s|$)|\[![\w-]+\])/y
+/** What else ends a paragraph: a footnote, a table row, a rule or the line under a heading. */
+const PARAGRAPH_BREAK = /\||\[\^[^\]\s]+\]:|(?:-+|=+)[ \t]*\r?(?=\n|$)|(?:[-*_][ \t]*){3,}\r?(?=\n|$)/y
+
+/** Where the paragraph around `from` ends at the latest; `from` only grows. */
+function paragraphEnds(text: string): (from: number) => number {
+  let end = -1
+  const breaksAt = (at: number, what: RegExp): boolean => {
+    what.lastIndex = at
+    return what.test(text)
+  }
+  return (from) => {
+    if (end >= from) return end
+    end = lineEndAfter(text, from)
+    if (breaksAt(text.lastIndexOf('\n', from - 1) + 1, HEADING_LINE)) return end
+    for (; end !== text.length; end = lineEndAfter(text, end + 1)) {
+      let j = end + 1
+      while (text[j] === ' ' || text[j] === '\t') j += 1
+      if (blankAt(text, j) || startsBlock(text, j) || breaksAt(j, PARAGRAPH_BREAK)) return end
+    }
+    return end
+  }
+}
+
+const ITEM_START = /^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/
+
+/** Whether what follows the quote signs of `line` is indented as code: by four columns, tabs counted. */
+function isIndentedCode(line: string, from: number): boolean {
+  let column = from
+  for (let i = from; line[i] === ' ' || line[i] === '\t'; i += 1) column += line[i] === '\t' ? 4 - (column % 4) : 1
+  // The first column of a tab right behind a `>` belongs to the `>`.
+  const behind = line[from] === '\t' && line[from - 1] === '>' ? 1 : 0
+  return column - from - behind >= 4
+}
+
+/**
+ * Where the fence that was opened just above `from` stops. Stricter than the
+ * mask, and like markdown-it: it ends with the quote or the list item it stands
+ * in, closed or not. Otherwise a forgotten ``` in a list would make code of the
+ * rest of the note, and show the comments in it.
+ */
+function fenceEnd(body: string, from: number, fence: Fence, depth: number, inItem: boolean): number {
+  let at = from
+  while (at < body.length) {
+    const lineEnd = lineEndAfter(body, at)
+    const line = chomp(body.slice(at, lineEnd))
+    const quote = quotePrefix(line, depth)
+    if (quote.depth < depth) return at
+    const rest = line.slice(quote.length)
+    const text = rest.trimStart()
+    if (inItem && text !== '' && rest.length - text.length < fence.indent) return at
+    if (closesFence(rest, fence)) return lineEnd
+    at = lineEnd + 1
+  }
+  return body.length
+}
+
+/**
+ * Every `%%…%%` of `body`, as `[start, end)`.
+ *
+ * One walk from left to right, in which whatever opens first wins: a `%%` in
+ * code, in `$$math$$` or in an HTML comment opens nothing, and the next `%%`
+ * after one that did open closes it, whatever stands between them. One without
+ * an end is ordinary text. In doubt it is a comment: `$a %%b%% c$` too, since a
+ * `%` begins a comment in TeX as well.
+ */
+function findComments(body: string): Array<[number, number]> {
+  const found: Array<[number, number]> = []
+  if (!body.includes('%%')) return found
+
+  const n = body.length
+  const paragraphEnd = paragraphEnds(body)
+  const nextRun = backtickRuns(body)
+  const nextMath = searchOnward(body, '$$')
+  const nextHtmlEnd = searchOnward(body, '-->')
+  const mathBlockEnd = /\$\$[ \t\r]*$/gm
+  let mathBlocks = true
+
+  let blockStart = -1 // where this line's text begins, unless a quote or a bullet stands before it
+  let hasText = false // has this line shown anything so far?
+  let inList = false
+  let inIndentedCode = false
+
+  let i = 0
+  while (i < n) {
+    if (i === 0 || body[i - 1] === '\n') {
+      const lineEnd = lineEndAfter(body, i)
+      const line = chomp(body.slice(i, lineEnd))
+      const quote = quotePrefix(line)
+      const rest = line.slice(quote.length)
+      const text = rest.trimStart()
+      const afterBlank = !hasText
+      hasText = false
+      blockStart = -1
+      if (text !== '') {
+        // Indented text is code, but in a list it is more likely the item's own.
+        const isIndented = isIndentedCode(line, quote.length)
+        if (isIndented && !inList && (afterBlank || inIndentedCode)) {
+          inIndentedCode = true
+          hasText = true
+          i = lineEnd + 1
+          continue
+        }
+        inIndentedCode = false
+        const inItem = ITEM_START.test(rest)
+        if (inItem) inList = true
+        else if (afterBlank && text === rest) inList = false
+        const fence = isIndented && !inList ? null : openFence(rest)
+        if (fence) {
+          i = fenceEnd(body, lineEnd + 1, fence, quote.depth, inItem)
+          // Text that is not indented enough has ended the fence, and the list with it.
+          if (inItem && body[i - 1] === '\n') inList = false
+          continue
+        }
+        if (quote.depth === 0 && !inItem && (inList || !isIndented)) blockStart = i + rest.length - text.length
+      }
+      i += quote.length
+      if (i >= n) break
+    }
+
+    const c = body[i]
+    if (c === '%' && body[i + 1] === '%') {
+      const close = body.indexOf('%%', i + 2)
+      if (close === -1) break // no pair is left
+      if (body.slice(i, close).includes('\n')) hasText = false
+      found.push([i, close + 2])
+      i = close + 2
+      continue
+    }
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') {
+      i += 1
+      continue
+    }
+    hasText = true
+    if (c === '\\') {
+      i += 2
+    } else if (c === '`') {
+      let run = 1
+      while (body[i + run] === '`') run += 1
+      const close = nextRun(i + run, run)
+      i = close !== -1 && close < paragraphEnd(i) ? close + run : i + run
+    } else if (c === '$' && body[i + 1] === '$') {
+      if (i === blockStart && mathBlocks) {
+        // `$$` that begins a line runs to a line that ends in `$$`, over blank lines too.
+        mathBlockEnd.lastIndex = i + 2
+        const end = mathBlockEnd.exec(body)
+        if (end) {
+          i = end.index + 2
+          continue
+        }
+        mathBlocks = false
+      }
+      const close = nextMath(i + 2)
+      i = close !== -1 && close < paragraphEnd(i) ? close + 2 : i + 2
+    } else if (c === '<' && body.startsWith('<!--', i)) {
+      const close = nextHtmlEnd(i + 4)
+      if (close === -1 && i === blockStart) break // hides the rest of the note itself
+      i = close !== -1 && (i === blockStart || close < paragraphEnd(i)) ? close + 3 : i + 4
+    } else {
+      i += 1
+    }
+  }
+  return found
+}
+
+/**
+ * `body` without its `%%comments%%`, but with every other character and every
+ * line break where it was. A line that was only comment is left blank, and
+ * nothing is left behind one at the end of a line; elsewhere `GAP` fills the
+ * place. The `>` of a quote that a comment runs through stay, or the quote
+ * would fall apart there.
+ */
+export function hideComments(body: string): string {
+  const comments = findComments(body)
+  if (comments.length === 0) return body
+
+  const chars = body.split('')
+  let next = 0
+  let from = 0 // start of the line at hand
+  let depth = 0 // of the quote that the comment at hand began in
+  while (next < comments.length) {
+    const goesOn = comments[next]![0] < from
+    if (!goesOn) from = body.lastIndexOf('\n', comments[next]![0] - 1) + 1
+    const lineEnd = lineEndAfter(body, from)
+    const line = body.slice(from, lineEnd)
+    const ownDepth = quotePrefix(line).depth
+    const textStart = from + quotePrefix(line, goesOn ? depth : Infinity).length
+    for (; next < comments.length && comments[next]![0] < lineEnd; next += 1) {
+      const [start, end] = comments[next]!
+      for (let k = Math.max(start, textStart); k < Math.min(end, lineEnd); k += 1) if (body[k] !== '\r') chars[k] = GAP
+      if (end > lineEnd) {
+        if (start >= from) depth = ownDepth
+        break
+      }
+    }
+    finishLine(chars, from, lineEnd)
+    from = lineEnd + 1
+  }
+  return chars.join('')
+}
+
+/** Turn the gaps of one line that need not hold a place into spaces. */
+function finishLine(chars: string[], from: number, to: number): void {
+  const line = chars.slice(from, to).join('')
+  const rest = line.slice(quotePrefix(line).length)
+  const shown = rest.replace(/\uFDD0/g, ' ').trimEnd()
+  // A bullet with nothing behind it keeps its gap: a bare `-` under a line of
+  // text would make a heading of that line.
+  if (shown !== '' && ITEM_START.exec(shown)?.[0] === shown) return
+  for (let k = to - (rest.length - shown.length); k < to; k += 1) if (chars[k] === GAP) chars[k] = ' '
+}
+
 /** True when nothing but up to three spaces precedes `offset` on its line. */
 function atBlockStart(text: string, offset: number): boolean {
   let i = offset - 1
@@ -164,7 +442,7 @@ function atBlockStart(text: string, offset: number): boolean {
 }
 
 /**
- * Build the inert-region mask for `body`.
+ * Build the inert-region mask for `body`, whose `%%comments%%` are gone already.
  *
  * Pass 1 walks lines and blanks fenced code blocks (``` and ~~~, with or
  * without an info string; an unclosed fence runs to the end of the note).
@@ -266,6 +544,8 @@ function buildMask(body: string): string {
 
 interface ScanContext {
   readonly body: string
+  /** The body without its `%%comments%%`, offset for offset. */
+  readonly shown: string
   readonly mask: string
   readonly lineStarts: number[]
 }
@@ -287,7 +567,8 @@ let contextCache: ScanContext | null = null
 
 function getContext(body: string): ScanContext {
   if (contextCache && contextCache.body === body) return contextCache
-  const ctx: ScanContext = { body, mask: buildMask(body), lineStarts: computeLineStarts(body) }
+  const shown = hideComments(body)
+  const ctx: ScanContext = { body, shown, mask: buildMask(shown), lineStarts: computeLineStarts(body) }
   contextCache = ctx
   return ctx
 }
@@ -330,7 +611,7 @@ export function extractWikiLinks(body: string, bodyOffset: number): WikiLink[] {
     // `\[[Not A Link]]` is literal text in the reading view: the backslash
     // escapes the bracket. (An escaped backslash, `\\[[x]]`, escapes nothing.)
     if (isEscaped(mask, m.index + m[1]!.length)) continue
-    const inner = m[2]!
+    const inner = dropGaps(m[2]!)
     const pipe = inner.indexOf('|')
     const linkPart = pipe === -1 ? inner : inner.slice(0, pipe)
     const aliasPart = pipe === -1 ? '' : inner.slice(pipe + 1).trim()
@@ -422,7 +703,7 @@ function matchBrackets(mask: string): Int32Array {
  * reported by `extractWikiLinks`.
  */
 export function extractMarkdownLinks(body: string, bodyOffset: number): MarkdownLink[] {
-  const { mask, lineStarts } = getContext(body)
+  const { shown, mask, lineStarts } = getContext(body)
   const n = mask.length
   const out: MarkdownLink[] = []
   const wikiAt = /\[\[[^[\]\n]*\]\]/y
@@ -459,6 +740,12 @@ export function extractMarkdownLinks(body: string, bodyOffset: number): Markdown
       continue
     }
 
+    // `^[note](x)` is an inline footnote and then `(x)`; its text may hold links.
+    if (mask[i - 1] === '^' && !isEscaped(mask, i - 1) && shown.slice(i + 1, textEnd).trim() !== '') {
+      i += 1
+      continue
+    }
+
     // --- destination ---------------------------------------------------
     let k = textEnd + 2
     while (k < n && (mask[k] === ' ' || mask[k] === '\t')) k += 1
@@ -479,7 +766,7 @@ export function extractMarkdownLinks(body: string, bodyOffset: number): Markdown
         ok = false
         url = ''
       } else {
-        url = body.slice(k + 1, gt)
+        url = dropGaps(shown.slice(k + 1, gt))
         k = gt + 1
       }
     } else {
@@ -505,7 +792,7 @@ export function extractMarkdownLinks(body: string, bodyOffset: number): Markdown
         }
         k += 1
       }
-      url = body.slice(from, Math.min(k, n))
+      url = dropGaps(shown.slice(from, Math.min(k, n)))
     }
 
     // --- optional title ------------------------------------------------
@@ -529,7 +816,7 @@ export function extractMarkdownLinks(body: string, bodyOffset: number): Markdown
     const end = k + 1
     out.push({
       raw: body.slice(i, end),
-      text: body.slice(i + 1, textEnd),
+      text: dropGaps(shown.slice(i + 1, textEnd)),
       url,
       internal: isInternalUrl(url),
       start: i + bodyOffset,
@@ -669,6 +956,24 @@ export function slugOfHeadingId(id: string): string {
   return id.startsWith('h-') ? id.slice(2) : ''
 }
 
+const BLOCK_ID = /[ \t\n]\^([A-Za-z0-9-]+)[ \t\r]*$/
+
+/** `text ^id` → the text, and the id that `[[Note#^id]]` finds its block by. */
+export function splitBlockId(text: string): { text: string; id: string } {
+  const m = BLOCK_ID.exec(text)
+  return m ? { text: text.slice(0, m.index), id: m[1]! } : { text, id: '' }
+}
+
+/** The `id` the renderer puts on the block that carries `^id`; prefixed for the reason above. */
+export function blockElementId(id: string): string {
+  return `block-${id}`
+}
+
+/** The text of an ATX heading, from what stands behind its `#`s: no closing `##`, no comment, no `^id`. */
+export function headingText(raw: string): string {
+  return splitBlockId(dropGaps(raw).replace(/(^|[ \t])#+[ \t]*$/, '$1')).text
+}
+
 /** Could `line` be the text of a setext heading? */
 function isSetextCandidate(line: string): boolean {
   const trimmed = line.trim()
@@ -682,7 +987,7 @@ function isSetextCandidate(line: string): boolean {
 }
 
 export function extractHeadings(body: string, bodyOffset: number): HeadingRef[] {
-  const { mask, lineStarts } = getContext(body)
+  const { shown, mask, lineStarts } = getContext(body)
   const out: HeadingRef[] = []
   const slugCounts = new Map<string, number>()
 
@@ -726,16 +1031,15 @@ export function extractHeadings(body: string, bodyOffset: number): HeadingRef[] 
       const lineLimit = lineStart + line.length
       let textStart = lineStart + atx[1]!.length + atx[2]!.length
       while (textStart < lineLimit && (body[textStart] === ' ' || body[textStart] === '\t')) textStart += 1
-      // Drop an optional closing sequence: `## Title ##`.
-      const raw = body.slice(textStart, lineLimit).replace(/(^|[ \t])#+[ \t]*$/, '$1')
-      push(atx[2]!.length, raw, lineStart + atx[1]!.length, lineNo)
+      push(atx[2]!.length, headingText(shown.slice(textStart, lineLimit)), lineStart + atx[1]!.length, lineNo)
       run = null
       continue
     }
 
     const setext = SETEXT.exec(line)
     if (setext && run) {
-      push(setext[1]!.startsWith('=') ? 1 : 2, body.slice(run.start, run.end), run.start, run.line)
+      const text = splitBlockId(dropGaps(shown.slice(run.start, run.end))).text
+      push(setext[1]!.startsWith('=') ? 1 : 2, text, run.start, run.line)
       run = null
       continue
     }
@@ -758,7 +1062,7 @@ export function extractHeadings(body: string, bodyOffset: number): HeadingRef[] 
 const TASK = /^([ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)\[([ xX])\](?=[ \t]|$)(.*)$/
 
 export function extractTasks(body: string, bodyOffset: number): TaskRef[] {
-  const { mask, lineStarts } = getContext(body)
+  const { shown, mask, lineStarts } = getContext(body)
   const out: TaskRef[] = []
 
   for (let li = 0; li < lineStarts.length; li += 1) {
@@ -770,9 +1074,8 @@ export function extractTasks(body: string, bodyOffset: number): TaskRef[] {
     const markerStart = lineStart + m[1]!.length
     out.push({
       checked: m[2] !== ' ',
-      // Slice the display text from the original body: the mask may have
-      // blanked inline code inside the task.
-      text: body.slice(markerStart + 3, lineStart + line.length).trim(),
+      // Not from the mask, which has blanked any inline code inside the task.
+      text: dropGaps(shown.slice(markerStart + 3, lineStart + line.length)).trim(),
       line: li + 1,
       start: markerStart + bodyOffset,
     })
@@ -840,7 +1143,8 @@ function stripComment(input: string): string {
   for (let i = 0; i < input.length; i += 1) {
     const c = input[i]!
     if (quote) {
-      if (c === quote) quote = null
+      if (c === '\\' && quote === '"') i += 1
+      else if (c === quote) quote = null
       continue
     }
     if (c === '"' || c === "'") {
@@ -880,7 +1184,8 @@ function splitInline(input: string): string[] {
   for (let i = 0; i < input.length; i += 1) {
     const c = input[i]!
     if (quote) {
-      if (c === quote) quote = null
+      if (c === '\\' && quote === '"') i += 1
+      else if (c === quote) quote = null
       continue
     }
     if (c === '"' || c === "'") quote = c
@@ -901,7 +1206,8 @@ function splitKey(text: string): { key: string; rest: string } | null {
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i]!
     if (quote) {
-      if (c === quote) quote = null
+      if (c === '\\' && quote === '"') i += 1
+      else if (c === quote) quote = null
       continue
     }
     if (c === '"' || c === "'") {
@@ -1203,7 +1509,7 @@ function stripToProse(text: string): string {
   /* ---- drop fenced code blocks -------------------------------------- */
   const kept: string[] = []
   let fence: Fence | null = null
-  for (const source of text.split('\n')) {
+  for (const source of dropGaps(hideComments(text)).split('\n')) {
     const line = chomp(source)
     if (fence) {
       if (closesFence(line, fence)) fence = null
@@ -1253,7 +1559,9 @@ function stripToProse(text: string): string {
   let out = lines.join('\n')
 
   /* ---- inline syntax -------------------------------------------------- */
-  out = out.replace(/<!--[\s\S]*?-->/g, '')
+  // Only up to the last `-->`: behind it every `<!--` would search the whole rest in vain.
+  const commentsEnd = out.lastIndexOf('-->') + 3
+  if (commentsEnd > 2) out = out.slice(0, commentsEnd).replace(/<!--[\s\S]*?-->/g, '') + out.slice(commentsEnd)
   out = out.replace(/\$\$[\s\S]*?\$\$/g, ' ')
   // Every class below excludes `[` as well as `]`: with `[` allowed, each stray
   // `[` restarted a scan that ran to the end of the note, which is what made
@@ -1262,7 +1570,9 @@ function stripToProse(text: string): string {
   out = out.replace(/!\[\[[^[\]\n]*\]\]/g, '') // image / note embeds
   out = out.replace(/!\[[^[\]\n]*\]\([^[)\n]*\)/g, '') // markdown images
   out = out.replace(/\[\[([^[\]\n]+)\]\]/g, (_m, inner: string) => wikiDisplay(inner))
-  out = out.replace(/\[\^[^\]\s]+\]/g, '') // footnote references
+  out = out.replace(/\[\^[^[\]\s]+\]/g, '') // footnote references
+  out = out.replace(/\^\[[^[\]\n]*\]/g, '') // inline footnotes
+  out = out.replace(/[ \t]\^[A-Za-z0-9-]+[ \t]*$/gm, '') // block ids
   out = out.replace(/\[([^[\]\n]*)\]\([^[)\n]*\)/g, '$1')
   out = out.replace(/\[([^[\]\n]*)\]\[[^[\]\n]*\]/g, '$1') // reference links
   out = out.replace(/<((?:[a-z][a-z0-9+.-]*:|www\.)[^>\s]*)>/gi, '$1') // autolinks

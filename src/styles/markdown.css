@@ -392,6 +392,9 @@ details.callout > summary.callout-title:focus-visible {
   color: var(--accent-text);
 }
 
+/* What `[[Note#^id]]` goes to keeps the same distance from the edge as a heading. */
+.markdown-preview [id^='block-'] { scroll-margin-top: var(--space-6); }
+
 @media (prefers-reduced-motion: reduce) {
   .markdown-preview .heading-anchor { transition: none; }
 }

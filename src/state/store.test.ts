@@ -904,6 +904,84 @@ describe('openLink', () => {
     expect(state.activeTab()?.path).toBe('Concepts/Brand New.md')
     expect(state.activeTab()?.mode).toBe('edit')
   })
+
+  /** What clicking `target` in Start Here did: the notes it made, and what the reader was told. */
+  async function click(target: string, files: Record<NotePath, string> = {}): Promise<{ made: NotePath[]; told: string[] }> {
+    await openSeededVault({ ...SEED, ...files })
+    const before = new Set(useAppStore.getState().notes.keys())
+    await useAppStore.getState().openLink(target, 'Start Here.md')
+    const { notes, toasts, adapter } = useAppStore.getState()
+    const stored = (await adapter!.list()).filter((file) => file.isMarkdown).map((file) => file.path)
+    expect(stored.sort()).toEqual([...notes.keys()].sort())
+    return { made: [...notes.keys()].filter((path) => !before.has(path)), told: toasts.map((toast) => toast.message) }
+  }
+
+  it.each([
+    ['Report.pdf', 'Report.pdf'],
+    ['Docs/Report.pdf', 'Report.pdf'],
+    ['../Docs/Report.pdf', 'Report.pdf'],
+    ['Report.pdf#page=3', 'Report.pdf'],
+    ['Report.pdf|the report', 'Report.pdf'],
+    ['Photo.PNG', 'Photo.PNG'],
+    ['Plan.canvas', 'Plan.canvas'],
+    ['Books.base', 'Books.base'],
+  ])('makes no note for a link to a file that is not there: %s', async (target, name) => {
+    expect(await click(target)).toEqual({ made: [], told: [`"${name}" is not in this vault.`] })
+    expect(useAppStore.getState().activeTab()?.path).toBe('Start Here.md')
+  })
+
+  it.each([
+    ['Report.pdf', 'Docs/Report.pdf'],
+    ['docs/report.pdf', 'Docs/Report.pdf'],
+    ['Plan.canvas', 'Plan.canvas'],
+    // An extension the app does not know, and names that only the listing tells from a note's.
+    ['Budget.xlsx', 'Docs/Budget.xlsx'],
+    ['main.js', 'code/main.js'],
+    ['Docs/C# notes.pdf', 'Docs/C# notes.pdf'],
+  ])('makes no note for a link to a file that is there: %s', async (target, path) => {
+    const name = target.slice(target.lastIndexOf('/') + 1)
+    expect(await click(target, { [path]: 'x' })).toEqual({
+      made: [],
+      told: [`"${name}" is not a note, and cannot be opened here yet.`],
+    })
+    expect(useAppStore.getState().activeTab()?.path).toBe('Start Here.md')
+  })
+
+  it.each(['v1.2 plan', 'Node.js', 'Release 2.0', 'Dr. Who', 'example.com'])(
+    'still makes a note whose name has a dot: %s',
+    async (name) => {
+      expect(await click(name)).toEqual({ made: [`${name}.md`], told: [`Created ${name}.md`] })
+      expect(useAppStore.getState().activeTab()?.path).toBe(`${name}.md`)
+    },
+  )
+
+  it.each([
+    ['Later.md', 'Later.md'],
+    ['Later.MD#Some part', 'Later.md'],
+    ['Later#Some part', 'Later.md'],
+    ['Later^id', 'Later.md'],
+    ['Plans/Later', 'Plans/Later.md'],
+    ['Plans/2027/Later.md', 'Plans/2027/Later.md'],
+    ['concepts/Later', 'Concepts/Later.md'],
+    ['./Later.md', 'Later.md'],
+    ['../../Later.md', 'Later.md'],
+  ])('makes the note that the link leads to: %s', async (target, path) => {
+    expect(await click(target)).toEqual({ made: [path], told: [`Created ${path}`] })
+    expect(useAppStore.getState().notes.get(path)?.content).toBe('# Later\n\n')
+    // The next click opens it, and does not make one more.
+    await useAppStore.getState().openLink(target, 'Start Here.md')
+    expect(useAppStore.getState().toasts).toHaveLength(1)
+  })
+
+  it('takes a path that goes up from the folder of the note', async () => {
+    await openSeededVault()
+    await useAppStore.getState().openLink('../Plans/Later.md', 'Concepts/Zettelkasten.md')
+    expect(useAppStore.getState().activeTab()?.path).toBe('Plans/Later.md')
+  })
+
+  it('still makes a note named like a file without an extension', async () => {
+    expect((await click('License', { 'code/LICENSE': 'x' })).made).toEqual(['License.md'])
+  })
 })
 
 describe('backlink selectors', () => {

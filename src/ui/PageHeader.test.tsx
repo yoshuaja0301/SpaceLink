@@ -58,6 +58,11 @@ function text(): string {
   return useAppStore.getState().notes.get(PATH)?.content ?? ''
 }
 
+/** What the reader has been told, oldest first. */
+function toasts(): string[] {
+  return useAppStore.getState().toasts.map((toast) => toast.message)
+}
+
 /** Type into a field and blur it, which is when the header commits. */
 function type(field: HTMLElement, value: string): void {
   act(() => {
@@ -141,18 +146,28 @@ describe('the page header', () => {
     expect(text()).toBe('---\ntags: []\n---\n\n# Body\n')
   })
 
-  it('leaves the note alone for a name the file could not hold', () => {
-    // No guard of its own: the serialiser refuses these, and the note comes
-    // back unchanged. Asserted here because that is the behaviour somebody
-    // meets, wherever it is enforced.
-    show('# Body\n')
-    for (const bad of ['has space', 'has:colon', '']) {
+  it('adds a property under any name but an empty one', () => {
+    for (const [name, block] of [
+      ['has space', 'has space: ""'],
+      ['has:colon', 'has:colon: ""'],
+      ['a: b', '"a: b": ""'],
+    ] as const) {
+      cleanup()
+      show('# Body\n')
       act(() => {
         fireEvent.click(screen.getByRole('button', { name: 'Add a property' }))
       })
-      type(screen.getByLabelText('Name of the new property'), bad)
-      expect(text(), `"${bad}" was written`).toBe('# Body\n')
+      type(screen.getByLabelText('Name of the new property'), name)
+      expect(text()).toBe(`---\n${block}\n---\n\n# Body\n`)
     }
+    cleanup()
+    show('# Body\n')
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add a property' }))
+    })
+    type(screen.getByLabelText('Name of the new property'), '')
+    expect(text()).toBe('# Body\n')
+    expect(toasts()).toEqual([])
   })
 
   it('does not empty a property by adding one that is already there', () => {
@@ -165,6 +180,60 @@ describe('the page header', () => {
     })
     type(screen.getByLabelText('Name of the new property'), 'status')
     expect(text()).toBe('---\nstatus: draft\n---\n\nBody\n')
+    expect(toasts()).toEqual(['This note already has a property called "status".'])
+  })
+
+  it('keeps what it does not understand when a property beside it changes', () => {
+    const note =
+      '---\n# a comment\nstatus: draft # why\nDue date: 2026-01-02\ngeo:\n  lat: 1.5\nratings: [1, 2]\nup: [[Home]]\n' +
+      'summary: |\n  one\n  two\n---\n\nBody\n'
+    show(note)
+    type(screen.getByLabelText('status'), 'done')
+    expect(text()).toBe(note.replace('draft', 'done'))
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove geo' }))
+    })
+    expect(text()).toBe(note.replace('draft', 'done').replace('geo:\n  lat: 1.5\n', ''))
+    expect(toasts()).toEqual([])
+  })
+
+  it('keeps numbers numbers in a list, and the commas of an item in the item', () => {
+    show('---\nratings: [1, 2.50]\nmixed: [1, "1", a]\nnames:\n  - "Doe, Ann"\n  - Bob\n---\n\nBody\n')
+    type(screen.getByLabelText('ratings'), '1, 2.5, 3')
+    type(screen.getByLabelText('mixed'), '1, 1, a, b')
+    expect((screen.getByLabelText('names') as HTMLInputElement).value).toBe('"Doe, Ann", Bob')
+    type(screen.getByLabelText('names'), '"Doe, Ann", Bob, Cy')
+    expect(text()).toBe(
+      '---\nratings: [1, 2.50, 3]\nmixed: [1, "1", a, b]\nnames:\n  - "Doe, Ann"\n  - Bob\n  - Cy\n---\n\nBody\n',
+    )
+  })
+
+  it('shows what one line cannot hold, and does not let it be edited there', () => {
+    show('---\ngeo:\n  lat: 1.5\n  tags: [a, b]\nup: [[Home]]\nsummary: |\n  one\n  two\nplain: x\n---\n\nBody\n')
+    const field = (name: string): HTMLInputElement => screen.getByLabelText(name) as HTMLInputElement
+    expect(field('geo').value).toBe('lat: 1.5, tags: [a, b]')
+    expect(field('up').value).toBe('[[Home]]')
+    for (const name of ['geo', 'up']) {
+      expect(field(name).readOnly).toBe(true)
+      expect(field(name).title).toBe('This property has several levels. Edit it in the text of the note.')
+    }
+    expect(field('summary').readOnly).toBe(true)
+    expect(field('summary').title).toBe('This property has several lines. Edit it in the text of the note.')
+    expect(field('plain').readOnly).toBe(false)
+  })
+
+  it('says why an edit was refused, puts the field back, and leaves the note alone', () => {
+    const note = '---\nstatus: a\nstatus: b\nother: &x 1\n---\n\nBody\n'
+    show(note)
+    type(screen.getByLabelText('status'), 'c')
+    expect((screen.getByLabelText('status') as HTMLInputElement).value).toBe('b')
+    type(screen.getByLabelText('Name of the property other'), 'status')
+    expect((screen.getByLabelText('Name of the property other') as HTMLInputElement).value).toBe('other')
+    expect(text()).toBe(note)
+    expect(toasts()).toEqual([
+      '"status" is there twice. Edit the properties in the text of the note.',
+      'This note already has a property called "status".',
+    ])
   })
 
   it('sets an icon as an ordinary property, so it travels with the file', () => {
@@ -229,6 +298,72 @@ describe('the page header', () => {
     // An empty name is not a rename to nothing — that is what the × is for.
     expect(text()).toBe('---\nstatus: draft\n---\n\nBody\n')
     expect(field.value).toBe('status')
+  })
+
+  it('writes nothing when a value is abandoned with Escape', () => {
+    const source = '---\nstatus: draft\n---\n'
+    show(source)
+    const field = screen.getByLabelText('status') as HTMLInputElement
+    act(() => field.focus())
+    act(() => {
+      fireEvent.change(field, { target: { value: 'half ty' } })
+    })
+    act(() => {
+      fireEvent.keyDown(field, { key: 'Escape' })
+    })
+    expect(document.activeElement).not.toBe(field)
+    expect(text()).toBe(source)
+    expect(field.value).toBe('draft')
+  })
+
+  it('does not undo a change from elsewhere when a field nobody typed in is left', () => {
+    show('---\nstatus: draft\n---\n')
+    const field = screen.getByLabelText('status') as HTMLInputElement
+    act(() => field.focus())
+    const elsewhere = '---\nstatus: done\n---\n'
+    act(() => useAppStore.setState({ notes: new Map([[PATH, makeNote(PATH, elsewhere, 1)]]) }))
+    expect(field.value).toBe('done')
+    act(() => field.blur())
+    expect(text()).toBe(elsewhere)
+
+    // What was typed is somebody's, and wins.
+    act(() => field.focus())
+    act(() => {
+      fireEvent.change(field, { target: { value: 'mine' } })
+    })
+    act(() => useAppStore.setState({ notes: new Map([[PATH, makeNote(PATH, '---\nstatus: theirs\n---\n', 2)]]) }))
+    expect(field.value).toBe('mine')
+    act(() => field.blur())
+    expect(text()).toBe('---\nstatus: mine\n---\n')
+  })
+
+  it('writes what was typed into the note it was typed in, when a shortcut shows another', () => {
+    // Ctrl+Tab takes the field away without a blur.
+    const other = 'Other.md' as NotePath
+    const source = '---\nstatus: open\n---\n'
+    useAppStore.setState({
+      notes: new Map([
+        [PATH, makeNote(PATH, '---\nstatus: draft\n---\n', 0)],
+        [other, makeNote(other, source, 0)],
+      ]),
+    })
+    const { rerender } = render(<PageHeader path={PATH} />)
+    fireEvent.click(screen.getByRole('button', { name: /propert/i }))
+    const field = screen.getByLabelText('status') as HTMLInputElement
+    act(() => field.focus())
+    act(() => {
+      fireEvent.change(field, { target: { value: 'mine' } })
+    })
+    rerender(<PageHeader path={other} />)
+    const now = screen.getByLabelText('status') as HTMLInputElement
+    expect(now.value).toBe('open')
+    act(() => {
+      fireEvent.blur(now)
+    })
+    expect(useAppStore.getState().notes.get(other)?.content).toBe(source)
+    expect(text()).toBe('---\nstatus: mine\n---\n')
+    // Still open: that is about the tab, not about the note.
+    expect(screen.getByRole('button', { name: '1 property' }).getAttribute('aria-expanded')).toBe('true')
   })
 
   it('keeps the properties collapsed until they are asked for', () => {

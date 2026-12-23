@@ -12,52 +12,53 @@
  * and are tested without a DOM. This draws them.
  */
 import type { JSX } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
-import { setProperty } from '../core/markdown/frontmatter'
+import { lockedProperties } from '../core/markdown/frontmatter'
 import type { SortDirection, TableRow } from '../core/table/folderTable'
-import { buildFolderTable, cellText, filterRows, sortRows } from '../core/table/folderTable'
+import { buildFolderTable, filterRows, sortRows } from '../core/table/folderTable'
 import { useAppStore } from '../state/store'
-import type { NotePath } from '../types'
-import { textToValue } from './PageHeader'
+import type { Note, NotePath, ParsedNote } from '../types'
+import { editPropertyText, useField, valueToText } from './PageHeader'
+
+/** The locked properties of each note, by what was read from its text: kept until that changes. */
+const lockedByNote = new WeakMap<ParsedNote, ReadonlyMap<string, string>>()
+
+/** Why a property of a note can only be changed in its text, if so. */
+function lockedIn(notes: ReadonlyMap<NotePath, Note>, path: NotePath, key: string): string | undefined {
+  const note = notes.get(path)
+  if (!note) return undefined
+  let locked = lockedByNote.get(note.parsed)
+  if (!locked) {
+    locked = lockedProperties(note.content)
+    lockedByNote.set(note.parsed, locked)
+  }
+  return locked.get(key)
+}
 
 /** One editable cell. Commits on blur and on Enter, reverts on Escape. */
 function Cell({
   row,
   column,
+  locked,
   onCommit,
 }: {
   row: TableRow
   column: string
-  onCommit: (path: NotePath, key: string, text: string) => void
+  /** Why the value can only be changed in the text of the note, if so. */
+  locked: string | undefined
+  /** Whether the note was changed. */
+  onCommit: (path: NotePath, key: string, text: string) => boolean
 }): JSX.Element {
-  const value = row.values[column]
-  const [draft, setDraft] = useState(() => cellText(value))
-  const field = useRef<HTMLInputElement>(null)
-
-  // The note can change underneath this cell — an edit in a tab, a sync from
-  // another device — and the field has to follow unless it is being typed into.
-  useEffect(() => {
-    if (document.activeElement !== field.current) setDraft(cellText(value))
-  }, [value])
+  const field = useField(valueToText(row.values[column]), (text) => onCommit(row.path, column, text))
 
   return (
     <input
-      ref={field}
+      {...field}
       className="table-cell-input"
-      value={draft}
       aria-label={`${column} of ${row.name}`}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => {
-        if (draft !== cellText(value)) onCommit(row.path, column, draft)
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur()
-        if (event.key === 'Escape') {
-          setDraft(cellText(value))
-          event.currentTarget.blur()
-        }
-      }}
+      readOnly={locked !== undefined}
+      title={locked}
     />
   )
 }
@@ -66,6 +67,7 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
   const notes = useAppStore((state) => state.notes)
   const openPath = useAppStore((state) => state.openPath)
   const setNoteContent = useAppStore((state) => state.setNoteContent)
+  const pushToast = useAppStore((state) => state.pushToast)
 
   const [query, setQuery] = useState('')
   const [sortKey, setSortKey] = useState<string | null>(null)
@@ -84,13 +86,16 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
   }, [table.columns, sortKey])
 
   const commit = useCallback(
-    (path: NotePath, key: string, text: string) => {
+    (path: NotePath, key: string, text: string): boolean => {
       const note = useAppStore.getState().notes.get(path)
-      if (!note) return
-      const next = setProperty(note.content, key, textToValue(text, note.parsed.frontmatter[key], key))
-      if (next !== note.content) setNoteContent(path, next)
+      if (!note) return false
+      const edit = editPropertyText(note.content, key, text)
+      if (edit.refused !== undefined) pushToast(edit.refused, 'error')
+      if (edit.refused !== undefined || edit.source === note.content) return false
+      setNoteContent(path, edit.source)
+      return true
     },
-    [setNoteContent],
+    [pushToast, setNoteContent],
   )
 
   const toggleSort = useCallback(
@@ -163,7 +168,12 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
                   </th>
                   {table.columns.map((column) => (
                     <td key={column.key}>
-                      <Cell row={row} column={column.key} onCommit={commit} />
+                      <Cell
+                        row={row}
+                        column={column.key}
+                        locked={lockedIn(notes, row.path, column.key)}
+                        onCommit={commit}
+                      />
                     </td>
                   ))}
                 </tr>
