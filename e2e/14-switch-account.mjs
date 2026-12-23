@@ -263,11 +263,10 @@ try {
     await writeFile(join(folder('anna'), 'Rho.md'), '# Rho\n')
     await writeFile(join(folder('anna'), 'Link.md'), 'see [[Rho]]\n')
     await signIn('anna', 'Home of Anna')
+    const annas = await token()
     let unanswered = 0
-    let atSignOut = null
     await page.route('**/api/**', async (route) => {
       const request = route.request()
-      if (request.url().includes('/auth/logout')) atSignOut = unanswered
       if (request.method() === 'GET' || request.url().includes('/auth/')) return route.continue()
       unanswered += 1
       await new Promise((resolve) => setTimeout(resolve, 4000))
@@ -284,9 +283,10 @@ try {
     await page.keyboard.type('Sigma')
     await page.keyboard.press('Enter')
     await signOut('anna')
-    // The app says so at once, which can be before the request is seen here.
-    await eventually(() => atSignOut !== null, 'the session was never ended')
-    must(atSignOut === 0, `the session was ended with ${atSignOut} changes on their way`)
+    // Not looked for among the requests above: a browser may send one that is
+    // to outlive its page (`keepalive`) past them. The app says it as it sends it.
+    must(unanswered === 0, `the session was ended with ${unanswered} changes on their way`)
+    await eventually(async () => (await answerTo(annas)) === 401, 'the session is still good')
     const link = await readFile(join(folder('anna'), 'Link.md'), 'utf8')
     must(link === 'see [[Sigma]]\n', 'the note on disk still has ' + JSON.stringify(link))
     const said = await page.locator('.toast').allInnerTexts()
