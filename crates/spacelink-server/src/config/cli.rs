@@ -13,7 +13,7 @@ use super::runtime::{
 };
 use super::{ConfigPaths, HELP, Options, blocking, default_dist_dir, load_or_create_token, parse_args, tighten_mode};
 use crate::common::util::path_text;
-use crate::common::{ServerConfig, TlsFiles, WatchMode};
+use crate::common::{HistoryOptions, ServerConfig, TlsFiles, WatchMode};
 
 /// What the banner names as the token's file when `--token` was given (IX:1814).
 const TOKEN_FROM_COMMAND_LINE: &str = "(passed on the command line)";
@@ -212,6 +212,11 @@ fn server_config(options: &Options, accounts_file: &str, token: &str) -> ServerC
         port: options.port,
         tls: tls_files(options),
         watch_mode: WatchMode::platform_default(),
+        keys_file: None,
+        device: None,
+        history: HistoryOptions::default(),
+        record_outside: true,
+        meaning_dir: None,
     }
 }
 

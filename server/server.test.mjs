@@ -2713,6 +2713,38 @@ describe('two devices saving the same note at the same moment', () => {
   })
 })
 
+// Several AIs that take the same task save its note at the same moment. The one
+// answer of 200 is what tells which of them has it.
+describe('twenty devices saving the same note at the same moment', () => {
+  /** @param {string} condition what every one of them sends as `If-Match` */
+  async function saveAtOnce(condition) {
+    const texts = Array.from({ length: 20 }, (_, index) => `# Race\n\nclaimed by ${index}\n`)
+    const answers = await Promise.all(
+      texts.map(async (body, index) => {
+        const headers = { 'if-match': condition, 'x-spacelink-client': `device-${index}` }
+        const response = await call('/api/file?path=Race.md', { method: 'PUT', headers, body })
+        return { status: response.status, etag: response.headers.get('etag'), said: await response.json() }
+      }),
+    )
+    expect(answers.map(({ status }) => status).sort()).toEqual([200, ...Array(19).fill(409)])
+    const winner = answers.findIndex(({ status }) => status === 200)
+    const hash = hashOf(texts[winner])
+    expect(await onDisk('Race.md')).toBe(texts[winner])
+    expect(answers[winner]).toMatchObject({ etag: `"${hash}"`, said: { path: 'Race.md', hash } })
+    // Each of the others is told what is there instead.
+    for (const { status, said } of answers) if (status === 409) expect(said.currentHash).toBe(hash)
+  }
+
+  afterEach(() => rm(join(vault, 'Race.md'), { force: true }))
+
+  it('lets exactly one of them replace the version they all read', async () => {
+    await writeFile(join(vault, 'Race.md'), '# Race\n')
+    await saveAtOnce(`"${hashOf('# Race\n')}"`)
+  })
+
+  it('lets exactly one of them make it', () => saveAtOnce('*'))
+})
+
 describe('a link inside the vault', () => {
   /** @type {string} */
   let outside
@@ -5165,6 +5197,123 @@ describe('conditional writes and deletes', () => {
     expect(different.status).toBe(409)
     expect(await onDisk('Fresh.md')).toBe('new note')
     await rm(join(vault, 'Fresh.md'), { force: true })
+  })
+})
+
+// Text to the app and an attachment to the listing: it is these the app edits
+// with nothing but the hash of what it read to go by.
+describe.each(['Board/Plan.canvas', 'Books.base'])('a file that is text but not a note (%s)', (path) => {
+  const at = `/api/file?path=${encodeURIComponent(path)}`
+  // Line endings of both kinds, an accent and no line break at the end.
+  const first = '{"nodes":[],\r\n"name":"caf\u00e9"}\nfirst'
+  const second = `${first}, then second`
+
+  /**
+   * @param {string} body
+   * @param {string} condition
+   */
+  const save = (body, condition) => call(at, { method: 'PUT', headers: { 'if-match': condition }, body })
+
+  const cleanUp = async () => {
+    for (const name of ['Board', 'Books.base', 'Moved', 'Same.md']) await rm(join(vault, name), { recursive: true, force: true })
+  }
+  beforeEach(cleanUp)
+  afterEach(cleanUp)
+
+  /**
+   * What the same refusal says of a note, with the hash it names taken out.
+   * @param {'PUT' | 'DELETE'} method
+   */
+  async function refusalOfANote(method) {
+    await writeFile(join(vault, 'Same.md'), 'a note\n')
+    const body = method === 'PUT' ? 'another\n' : undefined
+    const refused = await call('/api/file?path=Same.md', { method, headers: { 'if-match': `"${hashOf('older\n')}"` }, body })
+    const { currentHash, ...said } = await refused.json()
+    expect(currentHash).toBe(hashOf('a note\n'))
+    return said
+  }
+
+  it('is made once, and read back as the same bytes with their hash', async () => {
+    const made = await save(first, '*')
+    expect(made.status).toBe(200)
+    expect(made.headers.get('etag')).toBe(`"${hashOf(first)}"`)
+    expect(await made.json()).toMatchObject({ path, hash: hashOf(first) })
+
+    const read = await call(at)
+    expect(read.status).toBe(200)
+    expect(read.headers.get('etag')).toBe(`"${hashOf(first)}"`)
+    expect(Buffer.from(await read.arrayBuffer()).equals(Buffer.from(first))).toBe(true)
+
+    const again = await save(second, '*')
+    expect(again.status).toBe(409)
+    expect((await again.json()).currentHash).toBe(hashOf(first))
+    expect(await onDisk(path)).toBe(first)
+  })
+
+  it('is replaced by whoever read it last, and refused to others as a note is', async () => {
+    await save(first, '*')
+    expect((await save(second, `"${hashOf(first)}"`)).status).toBe(200)
+    expect(await onDisk(path)).toBe(second)
+
+    const stale = await save('third', `"${hashOf(first)}"`)
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toEqual({ ...(await refusalOfANote('PUT')), currentHash: hashOf(second) })
+    expect(await onDisk(path)).toBe(second)
+  })
+
+  it('is not deleted on the word of an older version', async () => {
+    await save(first, '*')
+    await save(second, `"${hashOf(first)}"`)
+    const stale = await call(at, { method: 'DELETE', headers: { 'if-match': `"${hashOf(first)}"` } })
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toEqual({ ...(await refusalOfANote('DELETE')), currentHash: hashOf(second) })
+    expect(await onDisk(path)).toBe(second)
+
+    expect((await call(at, { method: 'DELETE', headers: { 'if-match': `"${hashOf(second)}"` } })).status).toBe(200)
+    expect(existsSync(join(vault, path))).toBe(false)
+  })
+
+  it('is announced when it is saved, renamed and deleted', async () => {
+    const to = `Moved/${path.split('/').pop()}`
+    const origin = 'device-a'
+    const stream = await openStream(base, TOKEN)
+    const about = () => stream.events.filter((event) => [event.path, event.from].some((name) => name === path || name === to))
+    const heard = (/** @type {number} */ count) => vi.waitFor(() => expect(about()).toHaveLength(count), { timeout: 10_000 })
+    try {
+      await call(at, { method: 'PUT', headers: { 'x-spacelink-client': origin }, body: first })
+      await heard(1)
+      const renamed = await call('/api/rename', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-spacelink-client': origin },
+        body: JSON.stringify({ from: path, to }),
+      })
+      expect(renamed.status).toBe(200)
+      await heard(2)
+      await call(`/api/file?path=${encodeURIComponent(to)}`, { method: 'DELETE', headers: { 'x-spacelink-client': origin } })
+      await heard(3)
+      // Long enough for the watcher to have said any of it a second time.
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(about()).toEqual([
+        { type: 'upsert', path, hash: hashOf(first), origin },
+        { type: 'rename', from: path, to, origin },
+        { type: 'remove', path: to, origin },
+      ])
+    } finally {
+      await stream.close()
+    }
+  })
+
+  it('is in the bundle as an attachment, under the listing\'s hash and not that of its bytes', async () => {
+    await save(first, '*')
+    const lines = (await (await call('/api/bundle')).text()).trim().split('\n').map((line) => JSON.parse(line))
+    const about = lines.filter((line) => line.path === path)
+    const listed = (await (await call('/api/files')).json()).files.find((/** @type {any} */ file) => file.path === path)
+    expect(about).toEqual([{ type: 'attachment', ...listed }])
+    expect(listed).toMatchObject({ size: Buffer.byteLength(first), isMarkdown: false })
+    // So a device keeps the hash that GET and PUT gave it: a save on this one
+    // is refused.
+    expect(listed.hash).not.toBe(hashOf(first))
+    expect((await save(second, `"${listed.hash}"`)).status).toBe(409)
   })
 })
 

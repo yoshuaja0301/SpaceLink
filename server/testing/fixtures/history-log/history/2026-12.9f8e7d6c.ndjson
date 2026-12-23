@@ -1,0 +1,18 @@
+
+{"v":1,"id":"0mx4l5280-7bc4956f","time":1796122800000,"action":"edit","path":"Work/Plan.md","before":"80fb3cdbb5e1670b1b8bb89313803a27b93e1eb285fa9d26169a6010fe011ddb","after":"8a28813a5f150aedd827ccc11f6a59bc6a5baf3edcf36c13e6d43f94c50f1644","size":33,"actor":{"kind":"outside","id":"outside","name":"Outside SpaceLink"},"session":"out-1","late":true}
+
+{"v":1,"id":"0mx5yfr40-bb61787a","time":1796205600000,"action":"edit","path":"Home.md","before":"8c7343efc147cfd35a0894510e8101b82ac1c157a75853403b74e2a2dfb5039c","after":"8fad1f926f4e0307ffeca0663b44a4e2755d72dba5fd94e2549b8cf72859ecd4","size":24,"actor":{"kind":"outside","id":"outside","name":"Outside SpaceLink"},"session":"out-2"}
+
+{"v":1,"id":"0mx7dvls0-afea3b48","time":1796292000000,"action":"edit","path":"Home.md","before":"8fad1f926f4e0307ffeca0663b44a4e2755d72dba5fd94e2549b8cf72859ecd4","after":"8c7343efc147cfd35a0894510e8101b82ac1c157a75853403b74e2a2dfb5039c","size":30,"actor":{"kind":"outside","id":"outside","name":"Outside SpaceLink"},"session":"out-3"}
+
+{"v":1,"id":"0mx7g0rk0-1e073457","time":1796295600000,"action":"create","path":"Ideas/Seed.md","after":"55bfcba6326329972f32ce58bf0027b5af8dd721ceec4803a226bf67b0c245dc","size":7,"actor":{"kind":"ai","id":"claude-server","name":"Claude on the server","via":"key"},"session":"none"}
+
+{"v":1,"id":"0mx7i5xc0-dc0750e6","time":1796299200000,"action":"edit","path":"Ideas/Seed.md","before":"55bfcba6326329972f32ce58bf0027b5af8dd721ceec4803a226bf67b0c245dc","after":"cdce15d9cedb2b15564a9f655468d4e29d5fc505e52694362b2a6c991be73b6d","size":16,"actor":{"kind":"ai","id":"claude-server","name":"Claude on the server","via":"key"},"session":"none"}
+
+{"v":1,"id":"0mx8p14w0-6d955314","time":1796371200000,"action":"create","path":"Accounts/Old login.md","after":"2749dcd30ce1e89ccf6657cf387f210331fe1a3707f0017f9ac14b247cda946b","size":20,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mx8r6ao0-4d4f84eb","time":1796374800000,"action":"rename","path":"Accounts/Login.md","from":"Accounts/Old login.md","after":"2749dcd30ce1e89ccf6657cf387f210331fe1a3707f0017f9ac14b247cda946b","actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mxa8rb40-33326c56","time":1796464800000,"action":"remove","path":"photo.png","noBefore":"unknown","actor":{"kind":"outside","id":"outside","name":"Outside SpaceLink"},"session":"out-4"}
+
+{"v":1,"id":"0mxad1mo0-b9e451ca","time":1796472000000,"action":"edit","path":"Home.md","before":"8c7343efc147cfd35a089

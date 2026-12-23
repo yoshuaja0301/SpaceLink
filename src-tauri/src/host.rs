@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use spacelink_server::{RunningServer, ServerConfig, StartError, WatchMode, http};
+use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, StartError, WatchMode, http};
 use tokio_util::sync::CancellationToken;
 
 /// The longest the share listener is given to close its connections.
@@ -216,6 +216,11 @@ async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError
         port,
         tls: None,
         watch_mode: WatchMode::platform_default(),
+        keys_file: None,
+        device: None,
+        history: HistoryOptions::default(),
+        record_outside: true,
+        meaning_dir: None,
     };
     let error = match spacelink_server::start(config(options.port)).await {
         Err(error) if options.port != 0 && may_fall_back(&error) => error,

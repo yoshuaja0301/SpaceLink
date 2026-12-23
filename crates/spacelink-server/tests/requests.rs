@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use spacelink_server::common::util::now_ms;
-use spacelink_server::{RunningServer, ServerConfig, WatchMode, accounts, start};
+use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode, accounts, start};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -42,6 +42,11 @@ impl World {
             port: 0,
             tls: None,
             watch_mode: WatchMode::platform_default(),
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            record_outside: true,
+            meaning_dir: None,
         })
         .await
         .unwrap();

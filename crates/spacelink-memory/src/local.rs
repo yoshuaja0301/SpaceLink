@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use spacelink_server::common::util::random_base64url;
-use spacelink_server::{RunningServer, ServerConfig, WatchMode};
+use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode};
 
 /// A running server of our own. Stopped when dropped.
 pub struct Local {
@@ -47,6 +47,12 @@ impl Local {
             port: 0,
             tls: None,
             watch_mode: WatchMode::platform_default(),
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            // The app does that; this server is there for a moment.
+            record_outside: false,
+            meaning_dir: None,
         };
         let server = runtime
             .block_on(spacelink_server::start(config))

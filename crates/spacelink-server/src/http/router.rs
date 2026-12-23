@@ -184,7 +184,7 @@ pub(super) fn parse_target(raw: &str) -> Target {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{ServerConfig, WatchMode};
+    use crate::common::{HistoryOptions, ServerConfig, WatchMode};
     use http_body_util::{BodyExt, Full};
     use std::path::{Path, PathBuf};
 
@@ -200,6 +200,11 @@ mod tests {
             port: 0,
             tls: None,
             watch_mode: WatchMode::Folders,
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            record_outside: false,
+            meaning_dir: None,
         })
     }
 
@@ -494,6 +499,11 @@ mod tests {
             port: 0,
             tls: None,
             watch_mode: WatchMode::Folders,
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            record_outside: false,
+            meaning_dir: None,
         });
         let mut sessions = Vec::new();
         for (n, folder) in folders.into_iter().enumerate() {

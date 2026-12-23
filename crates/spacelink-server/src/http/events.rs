@@ -149,7 +149,7 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{ChangeEvent, ServerConfig, WatchMode};
+    use crate::common::{ChangeEvent, HistoryOptions, ServerConfig, WatchMode};
     use std::path::PathBuf;
 
     fn state() -> Arc<ServerState> {
@@ -162,6 +162,11 @@ mod tests {
             port: 0,
             tls: None,
             watch_mode: WatchMode::Folders,
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            record_outside: false,
+            meaning_dir: None,
         })
     }
 
@@ -215,6 +220,11 @@ mod tests {
             port: 0,
             tls: None,
             watch_mode: WatchMode::Folders,
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            record_outside: false,
+            meaning_dir: None,
         });
         let account = accounts::add_account(&file, "me@example.com", "correct horse", &old).await.unwrap();
         let session = accounts::create_session(&file, &account, "a device", crate::common::util::now_ms());

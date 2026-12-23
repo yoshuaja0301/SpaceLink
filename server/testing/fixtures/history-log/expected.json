@@ -1,0 +1,237 @@
+{
+  "about": [
+    "What a reader makes of the logs of two PCs in history/, which stands for <vault>/.spacelink/history.",
+    "Times are fixed, so read it at the time `now`, or keep it long enough: at 90 days it ages.",
+    "A test that opens it as a vault writes `files` first, and is the PC 1a2b3c4d; it then finds nothing new."
+  ],
+  "now": 1796515200000,
+  "device": "1a2b3c4d",
+  "files": {
+    "Work/Plan 2.md": "# Plan\n\nMonday\nTuesday\n",
+    "Home.md": "# Home\r\n\r\nWindows wrote this\r\n",
+    "Ideas/Seed.md": "# Seed\n\nwater it",
+    "Accounts/Login.md": "# Login\n\nAsk me for it.\n",
+    "Ideas/Idea.md": "# Idea\n"
+  },
+  "lists": [
+    {
+      "about": "everything, newest first",
+      "query": {
+        "limit": 500
+      },
+      "ids": [
+        "0mxaawgw0-bf006797",
+        "0mxa8rb40-33326c56",
+        "0mxa6m5c0-a655fdf4",
+        "0mxa4gzk0-d2ba9614",
+        "0mx8xls00-533fbf8d",
+        "0mx7mg8w0-fe504b79",
+        "0mx7kb340-4db3eea6",
+        "0mx7i5xc0-dc0750e6",
+        "0mx7g0rk0-1e073457",
+        "0mx7dvls0-afea3b48",
+        "0mx5yfr40-bb61787a",
+        "0mx5walc0-c3ef3248",
+        "0mx5u5fk0-d7610a0d",
+        "0mx4pfds0-1218017b",
+        "0mx4na800-106c4112",
+        "0mx4guqo0-40093ead",
+        "0mx4epkw0-690396b0",
+        "0mx3xjnio-a8e17765"
+      ]
+    },
+    {
+      "about": "a note, back through its earlier name",
+      "query": {
+        "path": "Work/Plan 2.md"
+      },
+      "ids": [
+        "0mx4pfds0-1218017b",
+        "0mx4na800-106c4112",
+        "0mx4guqo0-40093ead",
+        "0mx4epkw0-690396b0",
+        "0mx3xjnio-a8e17765"
+      ]
+    },
+    {
+      "about": "a note erased, and then made again",
+      "query": {
+        "path": "Accounts/Login.md"
+      },
+      "ids": [
+        "0mx8xls00-533fbf8d"
+      ]
+    },
+    {
+      "about": "AIs",
+      "query": {
+        "kind": "ai"
+      },
+      "ids": [
+        "0mx7i5xc0-dc0750e6",
+        "0mx7g0rk0-1e073457",
+        "0mx4guqo0-40093ead"
+      ]
+    },
+    {
+      "about": "one actor",
+      "query": {
+        "actor": "claude-server"
+      },
+      "ids": [
+        "0mx7i5xc0-dc0750e6",
+        "0mx7g0rk0-1e073457"
+      ]
+    },
+    {
+      "about": "outside",
+      "query": {
+        "kind": "outside"
+      },
+      "ids": [
+        "0mxa8rb40-33326c56",
+        "0mx7dvls0-afea3b48",
+        "0mx5yfr40-bb61787a"
+      ]
+    },
+    {
+      "about": "one session",
+      "query": {
+        "session": "kX3-plan_1"
+      },
+      "ids": [
+        "0mx4guqo0-40093ead"
+      ]
+    },
+    {
+      "about": "a day",
+      "query": {
+        "since": 1796169600000,
+        "until": 1796256000000
+      },
+      "ids": [
+        "0mx5yfr40-bb61787a",
+        "0mx5walc0-c3ef3248",
+        "0mx5u5fk0-d7610a0d"
+      ]
+    },
+    {
+      "about": "a page",
+      "query": {
+        "limit": 2
+      },
+      "ids": [
+        "0mxaawgw0-bf006797",
+        "0mxa8rb40-33326c56"
+      ]
+    },
+    {
+      "about": "the next one",
+      "query": {
+        "limit": 2,
+        "before": "0mxa8rb40-33326c56"
+      },
+      "ids": [
+        "0mxa6m5c0-a655fdf4",
+        "0mxa4gzk0-d2ba9614"
+      ]
+    },
+    {
+      "about": "without what a hidden folder is named in",
+      "rules": [
+        {
+          "folder": "",
+          "access": "read"
+        },
+        {
+          "folder": "Private",
+          "access": "none"
+        }
+      ],
+      "query": {
+        "limit": 500
+      },
+      "ids": [
+        "0mxaawgw0-bf006797",
+        "0mxa8rb40-33326c56",
+        "0mx8xls00-533fbf8d",
+        "0mx7mg8w0-fe504b79",
+        "0mx7kb340-4db3eea6",
+        "0mx7i5xc0-dc0750e6",
+        "0mx7g0rk0-1e073457",
+        "0mx7dvls0-afea3b48",
+        "0mx5yfr40-bb61787a",
+        "0mx5walc0-c3ef3248",
+        "0mx5u5fk0-d7610a0d",
+        "0mx4pfds0-1218017b",
+        "0mx4na800-106c4112",
+        "0mx4guqo0-40093ead",
+        "0mx4epkw0-690396b0",
+        "0mx3xjnio-a8e17765"
+      ]
+    }
+  ],
+  "undone": [
+    "0mx4guqo0-40093ead",
+    "0mx7kb340-4db3eea6"
+  ],
+  "joined": {
+    "id": "0mx4epkw0-690396b0",
+    "after": "80fb3cdbb5e1670b1b8bb89313803a27b93e1eb285fa9d26169a6010fe011ddb",
+    "until": 1796112240000,
+    "saves": 3
+  },
+  "leftOut": {
+    "0mx4gw0yo-2351aa42": "void: it did not happen",
+    "0mx4l5280-7bc4956f": "outside, and made by another actor with the same texts less than 24 hours away",
+    "0mx8p14w0-6d955314": "erased",
+    "0mx8r6ao0-4d4f84eb": "erased",
+    "0mx8tbgg0-bab0c4c1": "erased",
+    "0mx8ue1c0-286cf09a": "erased",
+    "0mx8vgm80-19af3a02": "no change"
+  },
+  "texts": [
+    {
+      "about": "the text a joined run ended with",
+      "id": "0mx4epkw0-690396b0",
+      "side": "after",
+      "text": "# Plan\n\nMonday\nTuesday\n"
+    },
+    {
+      "about": "a text no longer kept",
+      "id": "0mx4epkw0-690396b0",
+      "side": "before",
+      "text": null
+    },
+    {
+      "about": "line endings and accents as they were",
+      "id": "0mx5yfr40-bb61787a",
+      "side": "before",
+      "text": "# Home\r\n\r\nWindows wrote this\r\n"
+    },
+    {
+      "about": "also of the other PC",
+      "id": "0mx5yfr40-bb61787a",
+      "side": "after",
+      "text": "# Home\n\nTea: \u8336, caf\u00e9\n"
+    },
+    {
+      "about": "without a line break at the end",
+      "id": "0mx7i5xc0-dc0750e6",
+      "side": "after",
+      "text": "# Seed\n\nwater it"
+    },
+    {
+      "about": "not kept, but what the file says now",
+      "id": "0mx8xls00-533fbf8d",
+      "side": "after",
+      "text": "# Login\n\nAsk me for it.\n"
+    },
+    {
+      "about": "never known",
+      "id": "0mxa8rb40-33326c56",
+      "side": "before",
+      "text": null
+    }
+  ]
+}

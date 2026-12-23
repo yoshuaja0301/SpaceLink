@@ -1,0 +1,42 @@
+
+{"v":1,"id":"0mx4epkw0-690396b0","time":1796112000000,"action":"edit","path":"Work/Plan.md","before":"c3964bb3b70a957ec9b233c7dd3653f6ba17701ab00facf88ae1393dc6155577","after":"ac5abf9de45138c5ab242007365d7c3eb4cc579e8e95d146f1038e1b26d4550e","size":15,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mx4epkw0-690396b0","time":1796112000000,"action":"edit","path":"Work/Plan.md","before":"c3964bb3b70a957ec9b233c7dd3653f6ba17701ab00facf88ae1393dc6155577","after":"80fb3cdbb5e1670b1b8bb89313803a27b93e1eb285fa9d26169a6010fe011ddb","size":23,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"},"until":1796112240000,"saves":3}
+
+this is no line of a log
+
+null
+
+{"v":1,"id":"0mx4gw0yo-2351aa42","time":1796115660000,"action":"edit","path":"Work/Plan.md","befo
+
+{"v":1,"id":"0mx4guqo0-40093ead","time":1796115600000,"action":"edit","path":"Work/Plan.md","before":"80fb3cdbb5e1670b1b8bb89313803a27b93e1eb285fa9d26169a6010fe011ddb","after":"8a28813a5f150aedd827ccc11f6a59bc6a5baf3edcf36c13e6d43f94c50f1644","size":33,"actor":{"kind":"ai","id":"claude-code","name":"Claude Code","via":"app"},"session":"kX3-plan_1"}
+
+{"v":1,"id":"0mx4gw0yo-2351aa42","time":1796115660000,"action":"edit","path":"Work/Plan.md","before":"8a28813a5f150aedd827ccc11f6a59bc6a5baf3edcf36c13e6d43f94c50f1644","after":"09cbf2e33ef3c3ef115f9c851a3311623984a57f3004efbd6bfada70edacd930","size":16,"actor":{"kind":"ai","id":"claude-code","name":"Claude Code","via":"app"},"session":"kX3-plan_1"}
+
+{"v":1,"id":"0mx4gw0yo-2351aa42","time":1796115660000,"action":"edit","path":"Work/Plan.md","before":"8a28813a5f150aedd827ccc11f6a59bc6a5baf3edcf36c13e6d43f94c50f1644","after":"09cbf2e33ef3c3ef115f9c851a3311623984a57f3004efbd6bfada70edacd930","size":16,"actor":{"kind":"ai","id":"claude-code","name":"Claude Code","via":"app"},"session":"kX3-plan_1","void":true}
+
+{"v":1,"id":"0mx4na800-106c4112","time":1796126400000,"action":"rename","path":"Work/Plan 2.md","from":"Work/Plan.md","after":"8a28813a5f150aedd827ccc11f6a59bc6a5baf3edcf36c13e6d43f94c50f1644","actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mx4pfds0-1218017b","time":1796130000000,"action":"edit","path":"Work/Plan 2.md","before":"8a28813a5f150aedd827ccc11f6a59bc6a5baf3edcf36c13e6d43f94c50f1644","after":"80fb3cdbb5e1670b1b8bb89313803a27b93e1eb285fa9d26169a6010fe011ddb","size":23,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"},"undoes":["0mx4guqo0-40093ead"]}
+
+{"v":1,"id":"0mx5u5fk0-d7610a0d","time":1796198400000,"action":"edit","path":"Home.md","before":"7d48eefbcff2495cc4b0cd99ea783bbc46184d78af064c56e1a7dc7ae9dba3aa","after":"8fad1f926f4e0307ffeca0663b44a4e2755d72dba5fd94e2549b8cf72859ecd4","size":24,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mx5walc0-c3ef3248","time":1796202000000,"action":"edit","path":"Home.md","before":"8fad1f926f4e0307ffeca0663b44a4e2755d72dba5fd94e2549b8cf72859ecd4","after":"8c7343efc147cfd35a0894510e8101b82ac1c157a75853403b74e2a2dfb5039c","size":30,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mx7kb340-4db3eea6","time":1796302800000,"action":"edit","path":"Ideas/Seed.md","before":"cdce15d9cedb2b15564a9f655468d4e29d5fc505e52694362b2a6c991be73b6d","after":"55bfcba6326329972f32ce58bf0027b5af8dd721ceec4803a226bf67b0c245dc","size":7,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"},"undoes":["0mx7i5xc0-dc0750e6"]}
+
+{"v":1,"id":"0mx7mg8w0-fe504b79","time":1796306400000,"action":"edit","path":"Ideas/Seed.md","before":"55bfcba6326329972f32ce58bf0027b5af8dd721ceec4803a226bf67b0c245dc","after":"cdce15d9cedb2b15564a9f655468d4e29d5fc505e52694362b2a6c991be73b6d","size":16,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"},"undoes":["0mx7kb340-4db3eea6"]}
+
+{"v":1,"id":"0mx8tbgg0-bab0c4c1","time":1796378400000,"action":"edit","path":"Accounts/Login.md","before":"2749dcd30ce1e89ccf6657cf387f210331fe1a3707f0017f9ac14b247cda946b","after":"258ed7e3a4c72197b09216d6228a9f29e9c6f9fdcbd63d56428a14890045e022","size":24,"actor":{"kind":"ai","id":"claude-server","name":"Claude on the server","via":"key"},"session":"none"}
+
+{"v":1,"id":"0mx8ue1c0-286cf09a","time":1796380200000,"action":"remove","path":"Accounts/Login.md","before":"258ed7e3a4c72197b09216d6228a9f29e9c6f9fdcbd63d56428a14890045e022","actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mx8vgm80-19af3a02","time":1796382000000,"action":"forget","path":"Accounts/Login.md","names":["Accounts/Login.md","Accounts/Old login.md"],"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mx8xls00-533fbf8d","time":1796385600000,"action":"create","path":"Accounts/Login.md","after":"a38f5bcfd01e9292f03108ed8b4e9b48e481caa875e820e33932c628f8aac40b","size":24,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mxa4gzk0-d2ba9614","time":1796457600000,"action":"create","path":"Private/Idea.md","after":"25ec1fffebeb4b54346d7df2c71511065bf99f571ac1c615e3fc1d4ce17ca5f9","size":7,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mxa6m5c0-a655fdf4","time":1796461200000,"action":"rename","path":"Ideas/Idea.md","from":"Private/Idea.md","after":"25ec1fffebeb4b54346d7df2c71511065bf99f571ac1c615e3fc1d4ce17ca5f9","actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}
+
+{"v":1,"id":"0mxaawgw0-bf006797","time":1796468400000,"action":"remove","path":"film.mp4","noBefore":"too-big","size":9437184,"actor":{"kind":"person","id":"owner","name":"Owner","via":"token","device":"Firefox on Linux"}}

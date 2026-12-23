@@ -8,24 +8,32 @@
 //! - [`config`]: the command line (owner: cli).
 //! - [`vault`]: the vault on disk (owner: vault).
 //! - [`accounts`]: accounts, sessions, scrypt, the sign-in limiter (owner: accounts).
+//! - [`access`]: the rules on who may see and change what.
+//! - [`history`], [`keys`], [`proposals`], [`meaning`]: names and shapes so far;
+//!   nothing calls them yet.
 //! - [`feed`]: per-folder contexts, echo suppression, watchers, listeners (owner: feed).
 //! - [`http`]: the listener, routing, every endpoint (owner: http, who also owns this file).
 //!
 //! The command line and the Tauri app both start a server with [`start`] and
 //! stop it with [`RunningServer::shutdown`].
 
+pub mod access;
 pub mod accounts;
 pub mod common;
 pub mod config;
 pub mod feed;
+pub mod history;
 pub mod http;
+pub mod keys;
+pub mod meaning;
+pub mod proposals;
 pub mod vault;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use common::{ServerConfig, ServerState, StartError, TlsFiles, WatchMode};
+pub use common::{HistoryOptions, ServerConfig, ServerState, StartError, TlsFiles, WatchMode};
 
 /// Starts a server: makes the vault folder if it is missing, starts watching
 /// it, reads the TLS files if any, and binds and serves the address. That is
@@ -141,6 +149,11 @@ mod tests {
             port,
             tls: None,
             watch_mode: WatchMode::platform_default(),
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            record_outside: false,
+            meaning_dir: None,
         }
     }
 

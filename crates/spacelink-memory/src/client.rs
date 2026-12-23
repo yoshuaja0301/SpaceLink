@@ -3,15 +3,18 @@
 //! this process runs itself while the app is closed, so a save is refused over
 //! a newer version in each of them alike.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
-use ureq::Agent;
+use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig};
+use ureq::{Agent, Body};
 
 /// Sent with every change, so that the app takes it for another device's.
 const CLIENT: &str = "assistant";
@@ -57,6 +60,8 @@ pub enum VaultError {
     Denied,
     /// The server said no, in a sentence.
     Refused(String),
+    /// The change is kept, in a sentence, and made once a person agrees to it.
+    Waiting(String),
     /// No answer.
     Unreachable(String),
     /// No answer to a save, which may have been done or not.
@@ -69,7 +74,7 @@ impl fmt::Display for VaultError {
             VaultError::Conflict => write!(f, "the note was changed by someone else at the same moment"),
             VaultError::NotFound => write!(f, "there is no such note"),
             VaultError::Denied => write!(f, "SpaceLink did not accept the access token"),
-            VaultError::Refused(why) => write!(f, "{why}"),
+            VaultError::Refused(why) | VaultError::Waiting(why) => write!(f, "{why}"),
             VaultError::Unreachable(why) => write!(f, "SpaceLink could not be reached ({why})"),
             VaultError::Unsure(why) => write!(f, "the connection broke while it was being saved ({why})"),
         }
@@ -82,6 +87,10 @@ pub struct Vault {
     agent: Agent,
     base: String,
     token: String,
+    /// How many milliseconds the server's clock is ahead of this PC's, as its
+    /// last answer had it, to about a second. AIs on several PCs tell by one
+    /// clock how long something is theirs. 0 when no answer said the time.
+    pub(crate) ahead: Cell<i64>,
 }
 
 #[derive(Deserialize)]
@@ -133,7 +142,12 @@ impl Vault {
             .user_agent("SpaceLink")
             .build()
             .new_agent();
-        Vault { agent, base: base.trim().trim_end_matches('/').to_string(), token: token.trim().to_string() }
+        Vault {
+            agent,
+            base: base.trim().trim_end_matches('/').to_string(),
+            token: token.trim().to_string(),
+            ahead: Cell::new(0),
+        }
     }
 
     /// Whether a SpaceLink server answers there. `connecting` is the time for
@@ -185,7 +199,7 @@ impl Vault {
             .build()
             .call()
             .map_err(unreachable)?;
-        let answer = accept(answer)?;
+        let answer = self.accept(answer)?;
         let mut ended = false;
         for line in BufReader::new(answer.into_body().into_reader()).lines() {
             let line = line.map_err(unreachable)?;
@@ -231,7 +245,7 @@ impl Vault {
             .header("if-match", condition)
             .send(text.as_bytes())
             .map_err(unreachable)?;
-        let answer = accept(answer)?;
+        let answer = self.accept(answer)?;
         Ok(answer
             .headers()
             .get("etag")
@@ -241,13 +255,21 @@ impl Vault {
             .to_string())
     }
 
-    fn get(&self, target: &str) -> Result<ureq::http::Response<ureq::Body>, VaultError> {
+    fn get(&self, target: &str) -> Result<Response<Body>, VaultError> {
         let answer = self
             .agent
             .get(format!("{}{target}", self.base))
             .header("authorization", format!("Bearer {}", self.token))
             .call()
             .map_err(unreachable)?;
+        self.accept(answer)
+    }
+
+    fn accept(&self, answer: Response<Body>) -> Result<Response<Body>, VaultError> {
+        let date = answer.headers().get("date").and_then(|value| value.to_str().ok());
+        if let Some(date) = date.and_then(|date| DateTime::parse_from_rfc2822(date).ok()) {
+            self.ahead.set(date.timestamp_millis() - Utc::now().timestamp_millis());
+        }
         accept(answer)
     }
 
@@ -271,7 +293,7 @@ fn unreachable(error: impl fmt::Display) -> VaultError {
     VaultError::Unreachable(error.to_string())
 }
 
-fn accept(mut answer: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Response<ureq::Body>, VaultError> {
+fn accept(mut answer: Response<Body>) -> Result<Response<Body>, VaultError> {
     match answer.status().as_u16() {
         200..=299 => Ok(answer),
         401 | 403 => Err(VaultError::Denied),
@@ -281,6 +303,7 @@ fn accept(mut answer: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Re
             let text = answer.body_mut().with_config().limit(64 << 10).read_to_string().unwrap_or_default();
             match serde_json::from_str::<Refusal>(&text) {
                 Ok(refusal) if status == 429 => Err(VaultError::Unreachable(refusal.error)),
+                Ok(refusal) if status == 423 => Err(VaultError::Waiting(refusal.error)),
                 Ok(refusal) => Err(VaultError::Refused(refusal.error)),
                 // Something on the way, such as a proxy, answers for a server
                 // that is away: that a note is not there is not known.
@@ -290,5 +313,62 @@ fn accept(mut answer: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Re
                 Err(_) => Err(VaultError::Refused(format!("the server answered {status}"))),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// A server that gives this answer to one request.
+    fn answering(head: &str, body: &str) -> Vault {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let vault = Vault::new(&format!("http://{}", listener.local_addr().unwrap()), "token");
+        let answer = format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+                let mut part = [0; 1024];
+                match stream.read(&mut part).unwrap() {
+                    0 => return,
+                    read => asked.extend_from_slice(&part[..read]),
+                }
+            }
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        vault
+    }
+
+    #[test]
+    fn the_servers_clock_is_known_from_its_answers() {
+        let hour = 3_600_000;
+        let later = (Utc::now() + chrono::Duration::hours(1)).format("%a, %d %b %Y %H:%M:%S GMT");
+        let vault = answering(&format!("200 OK\r\nDate: {later}"), r#"{"files":[]}"#);
+        assert_eq!(vault.ahead.get(), 0);
+        vault.list().unwrap();
+        // Dates are written without the part of a second.
+        let ahead = vault.ahead.get();
+        assert!((hour - 10_000..=hour).contains(&ahead), "{ahead}");
+        for head in ["200 OK", "200 OK\r\nDate: tomorrow"] {
+            let vault = answering(head, r#"{"files":[]}"#);
+            vault.list().unwrap();
+            assert_eq!(vault.ahead.get(), 0, "{head}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_waits_for_a_person_is_no_refusal() {
+        let why = "\"A.md\" was not changed. The change is waiting for the user's approval.";
+        let body = serde_json::json!({ "error": why, "proposal": { "id": "0mk3" } }).to_string();
+        let write = |head: &str, body: &str| answering(head, body).write("A.md", "x", Over::Nothing).unwrap_err();
+        assert_eq!(write("423 Locked", &body), VaultError::Waiting(why.into()));
+        assert_eq!(write("423 Locked", &body).to_string(), why);
+        assert_eq!(write("400 Bad Request", &body), VaultError::Refused(why.into()));
+        // Not a word of SpaceLink's.
+        assert_eq!(write("423 Locked", "locked"), VaultError::Refused("the server answered 423".into()));
     }
 }

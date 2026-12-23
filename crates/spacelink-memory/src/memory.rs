@@ -88,6 +88,7 @@ struct State {
     local: Option<Local>,
     index: Index,
     shown: RefCell<HashMap<String, Shown>>,
+    claims: RefCell<HashMap<String, String>>,
 }
 
 /// What this assistant has read of a note: the version, and how far from the
@@ -98,12 +99,16 @@ struct Shown {
 }
 
 /// One call's view: where, how far, and the notes as they are now.
-struct View<'a> {
-    vault: Vault,
-    access: Access,
-    index: &'a Index,
+pub(crate) struct View<'a> {
+    pub(crate) vault: Vault,
+    pub(crate) access: Access,
+    pub(crate) index: &'a Index,
     shown: &'a RefCell<HashMap<String, Shown>>,
-    by: &'a str,
+    /// The tasks this assistant has taken: the note's path, and the id that
+    /// stands in it for as long as it is theirs.
+    #[expect(dead_code, reason = "read by the tools of `tasks`, which are still to come")]
+    pub(crate) claims: &'a RefCell<HashMap<String, String>>,
+    pub(crate) by: &'a str,
     stopped: &'a dyn Fn() -> bool,
     /// The notes' folder, when it is on this PC.
     root: Option<PathBuf>,
@@ -158,8 +163,8 @@ impl Memory {
             Place::Here { root, .. } => Some(root),
             Place::Elsewhere { .. } => None,
         };
-        let (access, index, shown) = (settings.access, &state.index, &state.shown);
-        act(&View { vault, access, index, shown, by: &self.by, stopped, root })
+        let (access, index, shown, claims) = (settings.access, &state.index, &state.shown, &state.claims);
+        act(&View { vault, access, index, shown, claims, by: &self.by, stopped, root })
     }
 
     pub fn overview(&self, max_tokens: Option<usize>) -> Answer {
@@ -840,7 +845,7 @@ impl View<'_> {
         key(path).is_some_and(|path| path.starts_with(&folder))
     }
 
-    fn note(&self, path: &str) -> Result<&Note, String> {
+    pub(crate) fn note(&self, path: &str) -> Result<&Note, String> {
         let inside = self.inside(path).unwrap_or_else(|_| path.to_string());
         self.index.find(&inside).ok_or_else(|| {
             if self.index.is_large(path) {
@@ -906,7 +911,7 @@ impl View<'_> {
     }
 
     /// `path`, if it may be written to.
-    fn allowed(&self, path: &str) -> Result<String, String> {
+    pub(crate) fn allowed(&self, path: &str) -> Result<String, String> {
         if self.access.can_write(path) {
             return Ok(path.to_string());
         }
@@ -918,7 +923,7 @@ impl View<'_> {
 
     /// The path to write to, as the vault spells it if the note is there in
     /// other capitals, once it is known to be allowed.
-    fn spelled(&self, path: &str) -> Result<String, String> {
+    pub(crate) fn spelled(&self, path: &str) -> Result<String, String> {
         let path = clean(path.trim()).ok_or_else(|| {
             format!("SpaceLink cannot save to \"{path}\". No name in a path may be `..` or end with a dot or a space.")
         })?;
@@ -948,7 +953,7 @@ impl View<'_> {
 
     /// Saves, unless the call was taken back meanwhile. When the answer does not
     /// come, the note says whether it was done.
-    fn save(&self, path: &str, text: &str, over: Over<'_>) -> Result<String, VaultError> {
+    pub(crate) fn save(&self, path: &str, text: &str, over: Over<'_>) -> Result<String, VaultError> {
         if (self.stopped)() {
             return Err(VaultError::Refused(STOPPED.into()));
         }
@@ -971,7 +976,7 @@ impl View<'_> {
     /// Reads a note, has `edit` make its new text (`None` leaves it), and saves
     /// it only over the version that was read. When someone else got in first,
     /// their version is edited instead. Returns the new hash, if it was changed.
-    fn change(
+    pub(crate) fn change(
         &self,
         path: &str,
         mut edit: impl FnMut(Option<&Text>) -> Result<Option<String>, String>,

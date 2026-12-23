@@ -591,7 +591,7 @@ pub(super) fn address_key(peer: Option<SocketAddr>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{ServerConfig, WatchMode};
+    use crate::common::{HistoryOptions, ServerConfig, WatchMode};
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::path::PathBuf;
     use tokio::io::{AsyncBufReadExt, BufReader};
@@ -609,6 +609,11 @@ mod tests {
             port: 0,
             tls: None,
             watch_mode: WatchMode::Folders,
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            record_outside: false,
+            meaning_dir: None,
         })
     }
 

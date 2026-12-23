@@ -10,10 +10,14 @@
 pub mod access;
 pub mod cli;
 mod client;
+mod front;
 mod index;
 mod local;
+mod meaning;
 mod memory;
+mod review;
 mod server;
+mod tasks;
 mod text;
 pub mod turn;
 

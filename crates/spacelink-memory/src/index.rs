@@ -137,7 +137,7 @@ impl Index {
             for entry in missing {
                 match vault.read(&entry.path) {
                     Ok(text) => self.put(entry.path.clone(), text),
-                    Err(VaultError::NotFound | VaultError::Refused(_)) => {}
+                    Err(VaultError::NotFound | VaultError::Refused(_) | VaultError::Waiting(_)) => {}
                     Err(error) => return Err(error),
                 }
             }

@@ -37,6 +37,32 @@ pub struct ServerConfig {
     pub tls: Option<TlsFiles>,
     /// How the vault folders are watched.
     pub watch_mode: WatchMode,
+    /// Where the keys of AIs and people live, with the rules of the AI apps on
+    /// this PC. `None`: there are none.
+    pub keys_file: Option<PathBuf>,
+    /// Which PC this is, in the names of the history files it writes: a vault
+    /// in a synced folder is changed by several. `None`: a new name for each
+    /// process.
+    pub device: Option<String>,
+    pub history: HistoryOptions,
+    /// Whether changes made without a server are recorded too. One process of a
+    /// PC does that: not one that is there for a moment beside the app.
+    pub record_outside: bool,
+    /// Where the model for search by meaning lives. `None`: no such search.
+    pub meaning_dir: Option<PathBuf>,
+}
+
+/// How long old versions are kept, and how much room they may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryOptions {
+    pub days: u32,
+    pub megabytes: u32,
+}
+
+impl Default for HistoryOptions {
+    fn default() -> Self {
+        HistoryOptions { days: 90, megabytes: 1000 }
+    }
 }
 
 /// The two PEM files of `--tls-cert` and `--tls-key`, each read whole at start-up.

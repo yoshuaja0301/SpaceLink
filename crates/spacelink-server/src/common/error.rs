@@ -23,6 +23,9 @@ pub enum VaultError {
     /// 409, `VaultConflictError`. `current_hash` is the 64-hex hash of what is on
     /// disk, or `""` when nothing readable is there.
     Conflict { message: String, current_hash: String },
+    /// Another refusal, by the status it is answered with: a change whose
+    /// history cannot be kept, or a suggestion.
+    Refused { status: u16, message: String },
     /// Anything else: a 500 whose message goes to stderr only. It may hold the
     /// vault's absolute path, so it must never be sent to a client.
     Internal(String),
@@ -36,6 +39,7 @@ impl VaultError {
             VaultError::NotFound(_) => 404,
             VaultError::Unreachable(_) => 503,
             VaultError::Conflict { .. } => 409,
+            VaultError::Refused { status, .. } => *status,
             VaultError::Internal(_) => 500,
         }
     }
@@ -49,7 +53,7 @@ impl VaultError {
     pub fn message(&self) -> &str {
         match self {
             VaultError::Path(m) | VaultError::NotFound(m) | VaultError::Unreachable(m) | VaultError::Internal(m) => m,
-            VaultError::Conflict { message, .. } => message,
+            VaultError::Conflict { message, .. } | VaultError::Refused { message, .. } => message,
         }
     }
 

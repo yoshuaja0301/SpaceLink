@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use spacelink_memory::access::{Access, Level};
 use spacelink_memory::{Memory, Place, Settings, turn};
-use spacelink_server::{RunningServer, ServerConfig, WatchMode};
+use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode};
 
 const TOKEN: &str = "a-token-that-is-long-enough-0123456789";
 
@@ -84,6 +84,11 @@ impl Bench {
             port: 0,
             tls: None,
             watch_mode: WatchMode::platform_default(),
+            keys_file: None,
+            device: None,
+            history: HistoryOptions::default(),
+            record_outside: true,
+            meaning_dir: None,
         };
         let server = runtime.block_on(spacelink_server::start(config)).map_err(|e| e.message).unwrap();
         self.set_port(server.local_addr().port());
