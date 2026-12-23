@@ -95,10 +95,14 @@ export function useTaskReminders(): { reminders: readonly Reminder[]; dismiss(id
   const [given, setGiven] = useState<readonly Reminder[]>([])
   /** When it last looked, and at which vault. */
   const last = useRef<{ epoch: number; now: number } | null>(null)
+  // This runs after every letter typed. A state set each time, even to what it
+  // was, is an update inside the last one, and React throws after fifty.
+  const there = useRef(given)
+  there.current = given
   useEffect(() => {
     if (!on || !ready) {
       last.current = null
-      setGiven([])
+      if (there.current.length > 0) setGiven([])
       return
     }
     const before = last.current?.epoch === epoch ? last.current.now : null
@@ -121,11 +125,10 @@ export function useTaskReminders(): { reminders: readonly Reminder[]; dismiss(id
       }
     }
     said.forEach(notify)
-    setGiven((there) => {
-      const kept = before === null ? [] : there
-      return said.length === 0 && kept.length === there.length
-        ? there
-        : [...kept.filter(({ id }) => !said.some((one) => one.id === id)), ...said]
+    if (said.length === 0 && (before !== null || there.current.length === 0)) return
+    setGiven((all) => {
+      const kept = before === null ? [] : all
+      return [...kept.filter(({ id }) => !said.some((one) => one.id === id)), ...said]
     })
   }, [items, now, on, ready, epoch])
 

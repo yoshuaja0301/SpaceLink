@@ -1,5 +1,7 @@
 /** What is said of due tasks, when, and only once. */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createMemoryVault } from '../core/vault/memoryVault'
@@ -148,5 +150,26 @@ describe('notifications of the system', () => {
     pass('11:00')
     expect(shown).toEqual(['Due now: B'])
     expect(said()).toEqual(['Due now: A', 'Due now: B'])
+  })
+})
+
+describe('while somebody types', () => {
+  // The browser may give React many letters with no pause between them. A state
+  // set after each is one more update inside the last, and after fifty of those
+  // React throws at whoever was typing.
+  it.each([true, false])('asks for no update of its own after each letter, with reminders %s', async (taskReminders) => {
+    await store().openVault(createMemoryVault({ 'A.md': '# A\n- [ ] Box (due 2027-01-01)\n' }, { name: 'Test' }))
+    store().updateSettings({ taskReminders })
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    const root = createRoot(document.createElement('div'))
+    flushSync(() => root.render(<TaskReminders />))
+    const problems = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let text = '# A\n- [ ] Box (due 2027-01-01)\n'
+    for (let i = 0; i < 200; i += 1) {
+      text += 'x'
+      flushSync(() => store().setNoteContent('A.md', text))
+    }
+    expect(problems).not.toHaveBeenCalled()
+    root.unmount()
   })
 })
