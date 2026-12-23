@@ -400,9 +400,10 @@ on any error in these three steps: remove tmp (ignore errors), then throw pathRe
 - `afterChange` is called with the same path and hash once the rename (or the `rm`) is over, whether
   it worked or not; both servers do so for all three operations.
 - `beforeChange` throwing would also land in this catch. The server's hook does not throw.
-- The target keeps its mode (Unix): the temp file is created with it, and never has a wider one.
-  A mode that cannot be set does not fail the save.
-- The target gets a new inode: owner, xattrs, ACLs, hard links and birth time are not kept.
+- The target keeps its group, owner and mode (Unix), as far as the server may set them; the temp
+  file is its owner's alone until then. Where the group cannot be kept, the new one gets what
+  everyone has. None of this fails a save.
+- The target gets a new inode: xattrs, ACLs, hard links and birth time are not kept.
 - Orphaned temp files from a crash are never cleaned up. They are invisible.
 
 ---

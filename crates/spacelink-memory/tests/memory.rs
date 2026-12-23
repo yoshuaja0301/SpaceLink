@@ -869,7 +869,7 @@ fn a_note_that_cannot_be_read_is_said_to_be_there() {
     let bench = Bench::new(Level::Full);
     bench.put("Memory/General.md", "- 2026-01-01: x\n");
     let file = bench.root().join("Memory/General.md");
-    fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o0)).unwrap();
     // Root reads it all the same.
     if fs::read(&file).is_ok() {
         return;
@@ -934,6 +934,8 @@ impl Way {
             let does = *told.lock().unwrap();
             let save = buffer.starts_with(b"PUT ");
             match does {
+                // The rest of a save that is passed on.
+                _ if quiet.load(Ordering::SeqCst) => {}
                 Does::Answer(with) => {
                     let head = format!("HTTP/1.1 {with}\r\ncontent-length: 3\r\nconnection: close\r\n\r\nno.");
                     let _ = from.write_all(head.as_bytes());
@@ -994,4 +996,108 @@ fn a_connection_that_breaks_during_a_save_leaves_no_doubt() {
     does(Does::Pass);
     assert!(memory.read_note("Plan.md", 0, None).unwrap().contains("third"));
     app.quit();
+}
+
+#[test]
+fn how_far_a_project_is_is_told_by_its_newest_conversation() {
+    let day = |ago: i64| (chrono::Local::now().date_naive() - chrono::Duration::days(ago)).to_string();
+    let bench = Bench::new(Level::Read);
+    for nth in 1..40 {
+        let text = format!("# Aurora\n\n## 09:00, Claude\n\nAurora progress: Aurora step {}.\n", 40 - nth);
+        bench.put(&format!("Memory/Conversations/{} Aurora.md", day(nth * 4)), text);
+    }
+    let text = format!("# Webhooks\n\n## 10:00, ChatGPT Codex\n\n{}Aurora: webhooks work.\n", "Details. ".repeat(100));
+    bench.put(&format!("Memory/Conversations/{} Aurora webhooks.md", day(1)), text);
+    bench.put("Reading.md", "# Last read\nLast session, reading progress: chapter 4.\n");
+    bench.put("Memory/About me.md", "- 2026-01-02: My last name is Sari.\n");
+    let memory = bench.memory();
+    for question in
+        ["Aurora progress", "last session on Aurora", "lanjutkan Aurora", "Aurora", "what did Codex do last"]
+    {
+        let found = memory.recall(question, None, None).unwrap();
+        let first = found.lines().find(|line| line.starts_with("## ")).unwrap();
+        assert!(first.contains(&format!("{} Aurora webhooks.md", day(1))), "{question}: {found}");
+        assert!(found.contains("webhooks work."), "{question}: {found}");
+    }
+    // What only sounds like it is searched for as ever.
+    assert!(memory.recall("last name", None, Some(300)).unwrap().contains("is Sari"));
+    assert!(memory.recall("reading progress", None, None).unwrap().contains("chapter 4"));
+}
+
+#[test]
+fn all_of_a_day_is_told_or_named() {
+    let day = |ago: i64| (chrono::Local::now().date_naive() - chrono::Duration::days(ago)).to_string();
+    let bench = Bench::new(Level::Full);
+    for name in ["Login", "Payment", "Garden", "Bali", "Tax"] {
+        bench.put(&format!("Memory/Conversations/{} {name}.md", day(1)), format!("Open: the {name} list.\n"));
+    }
+    let many: String = (0..60).map(|n| format!("- {}: Aurora fact number {n} of the day.\n", day(1))).collect();
+    bench.put("Memory/Aurora.md", many);
+    bench.put(&format!("Daily/{}.md", day(1)), "Met Ana for lunch.\n");
+    bench.put("Memory/Pond.md", format!("- {}: Dug a pond.\n", day(2)));
+    bench.put("Memory/Conversations/Kickoff.md", format!("---\ndate: {}\n---\nFirst talk.\n", day(400)));
+    let memory = bench.memory();
+    let found = memory.recall("what did we do yesterday", None, None).unwrap();
+    for part in ["Login list", "Payment list", "Garden list", "Bali list", "Tax list", "number 59", "Met Ana"] {
+        assert!(found.contains(part), "{part}: {found}");
+    }
+    for budget in [200, 300, 500] {
+        let found = memory.recall("kemarin", None, Some(budget)).unwrap();
+        assert!(!found.contains("Nothing was saved"), "{found}");
+        let named = ["Login.md", "Payment.md", "Garden.md", "Bali.md", "Tax.md", "Daily/", "Memory/Aurora.md"];
+        let left = named.iter().filter(|name| !found.contains(**name)).count();
+        assert!(left == 0 || found.contains(&format!("- and {left} more of that day")), "{budget}: {found}");
+    }
+    for question in ["day before yesterday", "kemarin lusa"] {
+        let found = memory.recall(question, None, None).unwrap();
+        assert!(found.contains("Dug a pond.") && !found.contains("list."), "{question}: {found}");
+    }
+    // Its properties say when it was, whenever the file was touched.
+    assert!(memory.recall("today", None, None).unwrap().contains("Nothing was saved that day."));
+    for question in ["latest work", "what did we work on last", "tugas terakhir"] {
+        let found = memory.recall(question, None, None).unwrap();
+        assert!(found.starts_with("# Latest work") && found.contains(" list."), "{question}: {found}");
+    }
+
+    // What answers the question is told beside what was saved that day.
+    let health = format!("- {}: The dentist appointment is at 15:30.\n\n- {}: Has a fever.\n", day(20), day(0));
+    bench.put("Memory/Health.md", health);
+    let found = memory.recall("dentist appointment today", None, None).unwrap();
+    assert!(found.contains("15:30") && found.contains("Has a fever."), "{found}");
+}
+
+#[test]
+fn a_note_is_replaced_by_the_name_it_was_read_by() {
+    let bench = Bench::new(Level::Full);
+    bench.put("People/Bob.md", "---\naliases: [Bobby]\n---\nCall him.\n");
+    let memory = bench.memory();
+    for name in ["Bob", "Bobby", "[[Bob]]"] {
+        let text = bench.get("People/Bob.md");
+        let read = version(&memory.read_note(name, 0, None).unwrap());
+        let said = memory.write_note(name, &format!("{text}{name}\n"), Some(&read)).unwrap();
+        assert!(said.starts_with("Replaced People/Bob.md"), "{name}: {said}");
+    }
+    // Without a version it is a new note, at the top.
+    memory.write_note("Bob", "Another.\n", None).unwrap();
+    assert_eq!(bench.files(), ["Bob.md", "People/Bob.md"]);
+}
+
+#[test]
+fn a_command_can_do_what_its_errors_advise() {
+    let bench = Bench::new(Level::Full);
+    bench.put("A.md", "one one\n");
+    let run = |words: &[&str]| {
+        let settings = bench.settings.clone();
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        spacelink_memory::cli::run(Box::new(move || Ok(settings.lock().unwrap().clone())), &words, std::io::empty())
+    };
+    let said = run(&["edit", "A.md", "--old", "one", "--new", "two"]).unwrap_err();
+    assert!(said.contains("add `--replace-all`"), "{said}");
+    run(&["edit", "A.md", "--old", "one", "--new", "two", "--replace-all"]).unwrap();
+    assert_eq!(bench.get("A.md"), "two two\n");
+    // Asking a command for help writes nothing down.
+    assert!(run(&["remember", "-h"]).unwrap().contains("Options:"));
+    assert_eq!(bench.files(), ["A.md"]);
+    run(&["remember", "df", "-h", "shows the space"]).unwrap();
+    assert!(bench.get("Memory/General.md").contains("df -h shows the space"));
 }

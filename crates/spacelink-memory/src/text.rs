@@ -26,6 +26,7 @@ pub struct FrontMatter {
     pub end: usize,
     pub tags: Vec<String>,
     pub aliases: Vec<String>,
+    pub date: Option<NaiveDate>,
     /// The lines between the `---`.
     pub inside: Range<usize>,
     /// Whether it says more than tags, aliases and a date.
@@ -78,7 +79,7 @@ pub fn front_matter(text: &str) -> FrontMatter {
         match name.to_ascii_lowercase().as_str() {
             "tags" | "tag" => found.tags.extend(values),
             "aliases" | "alias" => found.aliases.extend(values),
-            "date" => {}
+            "date" => found.date = found.date.or(values.filter_map(|v| dated(&v).map(|(day, _)| day)).next()),
             _ => found.tells |= values.count() > 0,
         }
     }
@@ -119,12 +120,20 @@ pub fn dated(text: &str) -> Option<(NaiveDate, &str)> {
 
 /// Tells the lines inside a fenced code block, fences included.
 #[derive(Default)]
-pub struct Fence(Option<(char, usize)>);
+pub struct Fence(Option<Opener>);
+
+#[derive(Clone, Copy)]
+struct Opener {
+    mark: char,
+    length: usize,
+    /// How far in it stands.
+    column: usize,
+}
 
 impl Fence {
     /// The line that would end the block it is in.
     pub fn open(&self) -> Option<String> {
-        self.0.map(|(mark, length)| mark.to_string().repeat(length))
+        self.0.map(|open| format!("{}{}", " ".repeat(open.column), open.mark.to_string().repeat(open.length)))
     }
 
     pub fn holds(&mut self, line: &str) -> bool {
@@ -133,22 +142,51 @@ impl Fence {
         if self.0.is_none() {
             bare = list_item(bare).unwrap_or(bare);
         }
+        let column = line.len() - bare.len();
         let mark = bare.chars().next().unwrap_or(' ');
         let run = bare.chars().take_while(|c| *c == mark).count();
         let is_mark = matches!(mark, '`' | '~') && run >= 3;
         match self.0 {
-            Some((open, length)) => {
-                if is_mark && mark == open && run >= length && bare[run..].trim().is_empty() {
+            Some(open) => {
+                // Further in than its opener it is a line of the code.
+                let ends = is_mark && mark == open.mark && run >= open.length && column <= open.column.max(3);
+                if ends && bare[run..].trim().is_empty() {
                     self.0 = None;
                 }
                 true
             }
             None if is_mark && !(mark == '`' && bare[run..].contains('`')) => {
-                self.0 = Some((mark, run));
+                self.0 = Some(Opener { mark, length: run, column });
                 true
             }
             None => false,
         }
+    }
+}
+
+/// `text` with the code block ended that it leaves open: all that is added
+/// later would be code.
+pub fn closed(text: &str) -> String {
+    let mut fence = Fence::default();
+    // How far in the text of the list item stands that the lines are in.
+    let mut item = None;
+    for line in text.lines() {
+        let bare = line.trim_start();
+        let column = line.len() - bare.len();
+        if !bare.is_empty() && item.is_some_and(|item| column < item) {
+            // The item ends here, and a block in it with it.
+            item = None;
+            fence = Fence::default();
+        }
+        let within = fence.0.is_some();
+        fence.holds(line);
+        if !within && let Some(rest) = list_item(bare) {
+            item = Some(line.len() - rest.len());
+        }
+    }
+    match fence.open() {
+        Some(end) => format!("{}\n{end}", text.trim_end()),
+        None => text.to_string(),
     }
 }
 
@@ -501,6 +539,27 @@ mod tests {
         }
         assert_eq!(links("-```\n[[Ana]]"), ["Ana"]);
         assert_eq!(links("> ```\n[[Ana]]"), ["Ana"]);
+    }
+
+    #[test]
+    fn a_block_ends_where_the_reading_view_ends_it() {
+        // A fence further in is a line of the code.
+        let code = "```py\ndef a():\n    \"\"\"\n    ```\n    # Run it\n    ```\n    \"\"\"\n```";
+        assert_eq!(closed(code), code);
+        assert!(shown(&format!("{code}\n# Next\nx")).len() == 2);
+        for (open, end) in [
+            ("```sh\nls", "```"),
+            ("- a\n  ```sh\n  ls", "  ```"),
+            ("- ```sh\n  ls", "  ```"),
+            ("- a\n  - b\n    ~~~\n    ls\n", "    ~~~"),
+            ("1. a\n\n   ```\n   ls", "   ```"),
+        ] {
+            assert_eq!(closed(open), format!("{}\n{end}", open.trim_end()), "{open}");
+        }
+        // The list has ended, and the block in it too.
+        for whole in ["- a\n  ```sh\n  ls\nAll done.", "- ```\n  ls\n\nAll done.", "a\n~~~\n- x\n~~~\nb"] {
+            assert_eq!(closed(whole), whole);
+        }
     }
 
     #[test]

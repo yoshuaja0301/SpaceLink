@@ -311,7 +311,7 @@ impl View<'_> {
         if !talks.is_empty() {
             let room = left(&out) / 2;
             let _ = writeln!(out, "\n# Latest work, newest first, by all the user's AI apps");
-            let shown = self.latest(&mut out, &talks, room);
+            let shown = self.latest(&mut out, &talks, 3, room);
             let room = left(&out) / 2;
             let rest = &talks[shown..];
             let from = out.len();
@@ -355,12 +355,12 @@ impl View<'_> {
         Ok(text::within(&out, budget).to_string())
     }
 
-    /// Writes what the newest of `talks` say, at most three, the newest with the
-    /// most room. Returns how many.
-    fn latest(&self, out: &mut String, talks: &[&Note], budget: usize) -> usize {
+    /// Writes what the newest of `talks` say, at most `most`, the newest with
+    /// the most room. Returns how many.
+    fn latest(&self, out: &mut String, talks: &[&Note], most: usize, budget: usize) -> usize {
         let from = out.len();
         let mut shown = 0;
-        let few = talks.len().min(3);
+        let few = talks.len().min(most);
         for note in &talks[..few] {
             let left = budget.saturating_sub(text::tokens(&out[from..]));
             let share = if shown + 1 == few { left } else { left / 2 };
@@ -384,42 +384,91 @@ impl View<'_> {
         talks
     }
 
-    /// What was done on a day, or last: the conversations, and what was
-    /// remembered on that day.
-    fn lately(&self, day: Option<NaiveDate>, inside: &Filter, budget: usize) -> String {
+    /// What was done last, or on a day: the conversations, what was remembered
+    /// on it, and the notes named after it. `else_last` tells of the latest work
+    /// when there is nothing of that day.
+    fn lately(&self, day: Option<NaiveDate>, else_last: bool, inside: &Filter, budget: usize) -> String {
         let talks = self.talks(inside);
         let mut out = String::new();
         let Some(day) = day else {
             if !talks.is_empty() {
                 let _ = writeln!(out, "# Latest work, newest first");
-                self.latest(&mut out, &talks, budget);
+                self.latest(&mut out, &talks, 3, budget);
             }
             return out;
         };
-        let of_day: Vec<&Note> = talks.iter().filter(|note| day_of_talk(note) == Some(day)).copied().collect();
         let _ = writeln!(out, "# Work of {day}");
-        self.latest(&mut out, &of_day, budget * 2 / 3);
+        let of_day: Vec<&Note> = talks.iter().filter(|note| day_of_talk(note) == Some(day)).copied().collect();
+        let shown = self.latest(&mut out, &of_day, 12, budget * 2 / 3);
         let mut any = !of_day.is_empty();
+        let mut others: Vec<&str> = of_day[shown..].iter().map(|note| note.path.as_str()).collect();
         for note in self.index.by_date() {
-            if !self.access.in_memory(&note.path) || self.is_talk(&note.path) || !inside(&note.path) {
+            if self.is_talk(&note.path) || !inside(&note.path) {
                 continue;
             }
-            let said = memories_of(&note.text, day);
-            let piece = format!("## {}\n{said}\n", note.path);
-            if !said.is_empty() && text::tokens(&out) + text::tokens(&piece) <= budget {
-                out.push_str(&piece);
-                any = true;
+            let said = if self.access.in_memory(&note.path) { memories_of(&note.text, day) } else { String::new() };
+            let diary = said.is_empty() && note.day == Some(day);
+            let said = if diary { body(note) } else { &said };
+            if said.is_empty() && !diary {
+                continue;
+            }
+            any = true;
+            let head = format!("## {}", note.path);
+            let room = budget.saturating_sub(text::tokens(&out) + text::tokens(&head) + 45);
+            if room < 40 {
+                others.push(&note.path);
+                continue;
+            }
+            // Something is left for those after it.
+            let room = room.min((room / 2).max(80));
+            let part = if diary { text::within(said, room) } else { ending(said, room).1 };
+            let cut = match (part.len() < said.len(), diary) {
+                (true, true) => " (its start)",
+                (true, false) => " (its end)",
+                _ => "",
+            };
+            let _ = writeln!(out, "{head}{cut}\n{}\n", part.trim_end());
+        }
+        for (nth, path) in others.iter().enumerate() {
+            let line = format!("- also of that day: {path}\n");
+            if text::tokens(&out) + text::tokens(&line) + 10 > budget {
+                let _ = writeln!(out, "- and {} more of that day", others.len() - nth);
+                break;
+            }
+            out.push_str(&line);
+        }
+        if !any {
+            let _ = writeln!(out, "Nothing was saved that day.");
+            if else_last && !talks.is_empty() {
+                let _ = writeln!(out, "\n# Latest work, newest first");
+                self.latest(&mut out, &talks, 3, budget.saturating_sub(40));
             }
         }
-        if any {
-            return out;
-        }
-        let _ = writeln!(out, "Nothing was saved that day.\n");
-        if !talks.is_empty() {
-            let _ = writeln!(out, "# Latest work, newest first");
-            self.latest(&mut out, &talks, budget.saturating_sub(40));
-        }
         out
+    }
+
+    /// The newest conversations about what is asked, when it asks how far that
+    /// is, or is the name of some. However well an older one fits, the newest
+    /// has what is done and what is open now.
+    fn last_about(&self, query: &str, inside: &Filter) -> Vec<&Note> {
+        let words = asked(query);
+        let rest: Vec<&str> = words.iter().map(String::as_str).filter(|word| !LATELY.contains(word)).collect();
+        if rest.is_empty() {
+            return Vec::new();
+        }
+        let of_talks = |path: &str| self.is_talk(path) && inside(path);
+        let hits = self.index.search(&rest.join(" "), &self.access, Zone::now().timestamp_millis(), &of_talks);
+        let how_far = rest.len() < words.len();
+        let mut talks: Vec<&Note> = Vec::new();
+        for hit in hits.iter().filter(|hit| if how_far { hit.all } else { hit.named }) {
+            if !talks.iter().any(|note| note.path == hit.note.path) {
+                talks.push(hit.note);
+            }
+        }
+        // Those of one day in the order they were changed.
+        talks.sort_by_key(|note| std::cmp::Reverse((day_of_talk(note), note.mtime)));
+        talks.truncate(if how_far { 3 } else { 1 });
+        talks
     }
 
     fn recall(&self, query: &str, folder: Option<&str>, budget: usize) -> Answer {
@@ -434,14 +483,23 @@ impl View<'_> {
         }
         let hits = self.index.search(query, &self.access, Zone::now().timestamp_millis(), &inside);
         let mut out = String::new();
+        let some = if hits.is_empty() { budget } else { budget / 2 };
         // "What did we do yesterday" is not about the word yesterday.
         if let Some((day, more)) = about_time(query, Zone::now().date_naive())
             && (day.is_some() || !more)
         {
-            out = self.lately(day, &inside, if hits.is_empty() { budget } else { budget * 2 / 3 });
-            if !out.is_empty() && !hits.is_empty() {
-                out.push_str("\n# Notes with these words\n");
+            out = self.lately(day, !more || hits.is_empty(), &inside, some);
+        } else {
+            let talks = self.last_about(query, &inside);
+            if !talks.is_empty() {
+                let _ = writeln!(out, "# Latest work on this, newest first");
+                if self.latest(&mut out, &talks, 3, some) == 0 {
+                    talks.iter().for_each(|note| _ = writeln!(out, "- {}", note.path));
+                }
             }
+        }
+        if !out.is_empty() && !hits.is_empty() {
+            out.push_str("\n# Notes with these words\n");
         }
         let Some(best) = hits.first().map(|hit| hit.score) else {
             if !out.is_empty() {
@@ -467,10 +525,12 @@ impl View<'_> {
             if hit.score < best * 0.2 {
                 break;
             }
-            if before.contains(&format!("## {}\n", hit.note.path)) {
+            let passage = &hit.note.passages[hit.passage];
+            let whole = hit.note.text[passage.range.clone()].trim();
+            let talk = self.is_talk(&hit.note.path) && before.contains(&format!("## {}\n", hit.note.path));
+            if talk || (!whole.is_empty() && before.contains(whole)) {
                 continue;
             }
-            let passage = &hit.note.passages[hit.passage];
             let mut head = format!("## {}", hit.note.path);
             for heading in &passage.headings {
                 let _ = write!(head, " > {heading}");
@@ -486,7 +546,6 @@ impl View<'_> {
                 left_out += 1;
                 continue;
             }
-            let whole = hit.note.text[passage.range.clone()].trim();
             let part = around(whole, left, &asked);
             if part.is_empty() && !whole.is_empty() {
                 left_out += 1;
@@ -564,13 +623,14 @@ impl View<'_> {
     fn remember(&self, what: &str, topic: &str) -> Answer {
         let path = self.topic(topic)?;
         let topic = title(&path);
-        let entry = entry(what, &Zone::now().format("%Y-%m-%d").to_string(), self.by);
+        let today = Zone::now().format("%Y-%m-%d").to_string();
+        let entry = entry(what, &today, self.by);
         let mut known = false;
         self.change(&path, |now| {
             let Some(now) = now else {
                 return Ok(Some(format!("# {topic}\n\n{entry}\n")));
             };
-            known = holds(&now.text, what);
+            known = holds(&now.text, what, &today);
             Ok((!known).then(|| append(&now.text, &entry)))
         })?;
         Ok(if known { format!("{path} already says so.") } else { format!("Remembered in {path}.") })
@@ -584,7 +644,7 @@ impl View<'_> {
         if !self.by.is_empty() {
             let _ = write!(time, ", {}", self.by);
         }
-        let part = closed(&under(&summary.replace("\r\n", "\n")));
+        let part = text::closed(&under(&summary.replace("\r\n", "\n")));
         let date = now.format("%Y-%m-%d").to_string();
         let path = self.spelled(&format!("{}/{CONVERSATIONS}/{date} {name}.md", self.access.folder()))?;
         let (mut added, mut said) = (false, false);
@@ -649,7 +709,10 @@ impl View<'_> {
     }
 
     fn write_note(&self, path: &str, content: &str, version: Option<&str>) -> Answer {
-        let path = match self.index.at(path) {
+        // With a version it was read: by its name alone, maybe.
+        let read = version.is_some_and(|version| !version.trim().is_empty());
+        let there = self.index.at(path).or_else(|| read.then(|| self.note(path).ok()).flatten());
+        let path = match there {
             Some(note) => self.allowed(&note.path)?,
             None => self.spelled(&with_md(&self.inside(path)?))?,
         };
@@ -989,7 +1052,7 @@ fn body(note: &Note) -> &str {
 /// A conversation's day: its name starts with it. A word corrected later makes
 /// the file newer, not the conversation.
 fn day_of_talk(note: &Note) -> Option<NaiveDate> {
-    note.day.or_else(|| day_of(note.mtime))
+    note.day.or(note.date).or_else(|| day_of(note.mtime))
 }
 
 /// Newest day first; those of a day stay as they are.
@@ -1095,8 +1158,12 @@ const LATELY: &[&str] = &[
 fn about_time(query: &str, today: NaiveDate) -> Option<(Option<NaiveDate>, bool)> {
     let words = text::words(query);
     let says = |word: &str| words.iter().any(|said| said == word);
-    let this_day = words.windows(2).any(|pair| pair[0] == "hari" && pair[1] == "ini");
-    let day = if says("yesterday") || says("kemarin") {
+    let pair = |first: &str, second: &str| words.windows(2).any(|pair| pair[0] == first && pair[1] == second);
+    let this_day = pair("hari", "ini");
+    let two_ago = pair("before", "yesterday") || pair("kemarin", "lusa") || pair("lusa", "kemarin");
+    let day = if two_ago {
+        today.checked_sub_days(chrono::Days::new(2))
+    } else if says("yesterday") || says("kemarin") {
         today.pred_opt()
     } else {
         (says("today") || this_day).then_some(today)
@@ -1104,7 +1171,15 @@ fn about_time(query: &str, today: NaiveDate) -> Option<(Option<NaiveDate>, bool)
     if day.is_none() && !LATELY.iter().any(|word| says(word)) {
         return None;
     }
-    let of_time = |word: &String| LATELY.contains(&word.as_str()) || (this_day && word == "hari");
+    // Nothing in particular: `the latest work`, `what we worked on last`.
+    let any = ["work", "thing", "things", "task", "tasks", "pekerjaan", "kerjaan", "tugas"];
+    let of_time = |word: &String| {
+        let word = word.as_str();
+        LATELY.contains(&word)
+            || any.contains(&word)
+            || (this_day && word == "hari")
+            || (two_ago && matches!(word, "day" | "before" | "lusa"))
+    };
     Some((day, asked(query).iter().any(|word| !of_time(word))))
 }
 
@@ -1152,19 +1227,6 @@ fn under(summary: &str) -> String {
     moved.collect::<Vec<_>>().join("\n")
 }
 
-/// `text` with the code block ended that it leaves open: all that is added
-/// later would be code.
-fn closed(text: &str) -> String {
-    let mut fence = text::Fence::default();
-    for line in text.lines() {
-        fence.holds(line);
-    }
-    match fence.open() {
-        Some(end) => format!("{}\n{end}", text.trim_end()),
-        None => text.to_string(),
-    }
-}
-
 /// Enough of a hash to tell versions apart, for less to read and copy.
 fn short(hash: &str) -> &str {
     hash.get(..12).unwrap_or(hash)
@@ -1208,7 +1270,7 @@ fn entry(what: &str, date: &str, by: &str) -> String {
 
 /// What is remembered, as it stands after the date.
 fn item(what: &str) -> String {
-    let what = closed(&what.strip_prefix("- ").unwrap_or(what).replace("\r\n", "\n"));
+    let what = text::closed(&what.strip_prefix("- ").unwrap_or(what).replace("\r\n", "\n"));
     let mut out = String::new();
     let code = text::Fence::default().holds(what.lines().next().unwrap_or_default());
     for (nth, line) in what.lines().enumerate() {
@@ -1225,15 +1287,20 @@ fn item(what: &str) -> String {
     out
 }
 
-/// Whether a note ends with this very memory, whatever day and app it is from.
-/// One further up does not count: what was so, and then was not, can be so again.
-fn holds(note: &str, what: &str) -> bool {
+/// Whether a note ends with this very memory, said `today` or on no day at all,
+/// by whatever app. One further up does not count: what was so, and then was
+/// not, can be so again; and what was so yesterday can happen today too.
+fn holds(note: &str, what: &str, today: &str) -> bool {
     let note = note.replace("\r\n", "\n");
     let start = if note.starts_with("- ") { Some(0) } else { None };
     let Some(start) = note.rfind("\n- ").map(|at| at + 1).or(start) else { return false };
     let last = &note[start + 2..];
     // After `2026-12-23: ` or `2026-12-23 (Claude): `.
-    let said = text::dated(last).and_then(|(_, rest)| {
+    let dated = text::dated(last);
+    if dated.is_some_and(|(day, _)| day.to_string() != today) {
+        return false;
+    }
+    let said = dated.and_then(|(_, rest)| {
         let rest = rest.strip_prefix(" (").and_then(|by| by.split_once(')')).map_or(rest, |(_, rest)| rest);
         rest.strip_prefix(':')
     });
@@ -1405,9 +1472,11 @@ mod tests {
         assert_eq!(entry("likes tea\n\nwith milk", "2026-01-02", ""), "- 2026-01-02: likes tea\n\n  with milk");
         assert_eq!(entry("likes tea", "2026-01-02", "Claude"), "- 2026-01-02 (Claude): likes tea");
         assert_eq!(entry("```sh\nls", "2026-01-02", ""), "- 2026-01-02:\n  ```sh\n  ls\n  ```");
+        let holds = |note: &str, what: &str| holds(note, what, "2026-01-02");
+        assert!(!holds("- 2026-01-01: took the pill\n", "took the pill"), "again, on another day");
         assert!(holds("- 2026-01-02 (Claude Code): likes tea\n", "likes tea"));
         assert!(holds("x\n- 2026-01-02:\n  ```sh\n  ls\n  ```\n", "```sh\nls\n```"));
-        let note = "# T\n\n- 2026-01-02: likes tea\n- 2026-01-03: likes tea with milk\n- plain\n";
+        let note = "# T\n\n- 2026-01-01: likes tea\n- 2026-01-02: likes tea with milk\n- plain\n";
         assert!(holds(note, "plain") && holds(note, "- plain"));
         let note = note.strip_suffix("- plain\n").unwrap();
         assert!(holds(note, "likes tea with milk"));

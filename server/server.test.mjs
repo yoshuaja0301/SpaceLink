@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { createHash } from 'node:crypto'
-import { chmod, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, chown, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -2508,6 +2508,14 @@ describe.skipIf(process.platform === 'win32')('a note with permissions of its ow
         await chmod(join(folder, 'Own.md'), mode)
         expect((await saved('Own.md')).toString(8)).toBe(mode.toString(8))
         await rm(join(folder, 'Own.md'))
+      }
+      // Root gives a note back to whom it belongs.
+      if (process.getuid?.() === 0) {
+        await writeFile(join(folder, 'Theirs.md'), 'old text', { mode: 0o600 })
+        await chown(join(folder, 'Theirs.md'), 1234, 2345)
+        expect((await saved('Theirs.md')).toString(8)).toBe('600')
+        const { uid, gid } = await stat(join(folder, 'Theirs.md'))
+        expect([uid, gid]).toEqual([1234, 2345])
       }
       await writeFile(join(folder, 'Usual.md'), 'x')
       expect(await saved('New.md')).toBe((await stat(join(folder, 'Usual.md'))).mode & 0o777)

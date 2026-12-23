@@ -374,7 +374,7 @@ fn connections(program: &str, home: Option<&str>) -> Vec<Connection> {
             "GitHub Copilot CLI",
             once,
             format!("copilot mcp add spacelink{} {end} {quoted_program} {MCP}", variable("--env")),
-            &[],
+            &["Connecting again, after SpaceLink moved? Run `copilot mcp remove spacelink` first."],
         ),
         app(
             "other",

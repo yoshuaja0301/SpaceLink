@@ -455,11 +455,22 @@ fn sync_folder(folder: &Path) {
 fn create_as(path: &Path, old: Option<&Metadata>) -> io::Result<File> {
     #[cfg(unix)]
     if let Some(old) = old {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mode = old.permissions().mode() & 0o777;
-        let file = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(path)?;
-        // The umask may have taken something off. Some disks know no modes.
-        if file.metadata()?.permissions().mode() & 0o777 != mode {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
+        let mut mode = old.permissions().mode() & 0o777;
+        let file = fs::OpenOptions::new().write(true).create_new(true).mode(mode & 0o600).open(path)?;
+        let new = file.metadata()?;
+        // The group of a shared folder keeps its note, and so does its owner
+        // when the server may give it back (root). Each alone: anyone may give a
+        // file to a group of theirs, and only root to a user.
+        if new.gid() != old.gid() && fchown(&file, None, Some(old.gid())).is_err() {
+            // What the group could do was not meant for this other one.
+            mode = (mode & 0o707) | ((mode & 0o007) << 3);
+        }
+        if new.uid() != old.uid() {
+            let _ = fchown(&file, Some(old.uid()), None);
+        }
+        // Some disks know no modes.
+        if new.permissions().mode() & 0o777 != mode {
             let _ = file.set_permissions(fs::Permissions::from_mode(mode));
         }
         return Ok(file);

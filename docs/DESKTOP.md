@@ -502,8 +502,9 @@ Windows, add `| Out-String`, or nothing is shown.
   it does not, ask it to; adding "use SpaceLink as your memory" to its own
   instructions helps.
 - Moving the app to another folder breaks the connection, and so does a new
-  AppImage, whose file has another name. Copy the text from settings again; for
-  Claude Code, first run `claude mcp remove --scope user spacelink`.
+  AppImage, whose file has another name. Copy the text from settings again. Claude
+  Code, Copilot and OpenClaw first want the old one removed: settings shows the
+  command for each.
 - On a Mac, the AI app may have to be allowed to read your notes folder: *System
   Settings → Privacy & Security → Files and Folders*. While SpaceLink is open it
   need not be.
@@ -743,8 +744,8 @@ yang sama. Ingatannya berupa file Markdown biasa di folder `Memory`, bisa Anda
 baca dan ubah, dan ikut tersinkron. SpaceLink boleh dalam keadaan tertutup.
 
 Jika SpaceLink dipindah atau AppImage diganti versi baru, salin lagi teksnya dari
-pengaturan. Untuk Claude Code, jalankan dulu
-`claude mcp remove --scope user spacelink`.
+pengaturan. Untuk Claude Code, Copilot, dan OpenClaw, hapus dulu sambungan yang
+lama; perintahnya ada di pengaturan.
 
 Isi catatan yang dibaca AI dikirim ke perusahaan penyedia AI tersebut, jadi
 sembunyikan folder yang bersifat pribadi. AI di browser atau HP (chatgpt.com,

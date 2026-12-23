@@ -23,6 +23,8 @@ pub struct Note {
     pub tags: Vec<String>,
     /// The day its name starts with.
     pub day: Option<NaiveDate>,
+    /// The day its properties give.
+    pub date: Option<NaiveDate>,
     /// Per passage, the day of its last memory: `- 2026-12-23: …`.
     days: Vec<Option<NaiveDate>>,
     aliases: Vec<String>,
@@ -69,6 +71,9 @@ pub struct Hit<'a> {
     pub note: &'a Note,
     pub passage: usize,
     pub score: f32,
+    /// Whether it holds every word asked, and whether the note's name does.
+    pub all: bool,
+    pub named: bool,
     /// The day it is from, as far as it says; else that of the note's last change.
     pub day: Option<NaiveDate>,
 }
@@ -187,6 +192,7 @@ impl Index {
         let links = text::links(&text);
         let days = passages.iter().map(|passage| last_day(&text[passage.range.clone()])).collect();
         let note = Note {
+            date: front.date,
             day: text::dated(title(&path)).map(|(day, _)| day),
             days,
             path: path.clone(),
@@ -463,7 +469,10 @@ impl Index {
                 let day = self.day(f.note, f.passage, access, today);
                 let days = today.zip(day).map_or(0, |(today, day)| (today - day).num_days().max(0)) as f32;
                 score *= 1.0 + 0.15 * (-days / 30.0).exp();
-                Hit { note: f.note, passage: f.passage, score, day }
+                let each = |holds: &dyn Fn(usize) -> bool| (0..asked.len()).all(holds);
+                let all = each(&|nth| f.times[nth] > 0.0 || f.named[nth] > 0.0);
+                let named = each(&|nth| f.named[nth] > 0.0);
+                Hit { note: f.note, passage: f.passage, score, all, named, day }
             })
             .collect();
         hits.sort_by(|a, b| {

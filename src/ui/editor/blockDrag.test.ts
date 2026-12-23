@@ -10,6 +10,7 @@
  * `e2e/13-block-drag.mjs` asks it.
  */
 import { markdown } from '@codemirror/lang-markdown'
+import { ensureSyntaxTree } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -23,7 +24,10 @@ afterEach(() => {
 })
 
 function stateFor(doc: string): EditorState {
-  return EditorState.create({ doc, extensions: [markdown()] })
+  const state = EditorState.create({ doc, extensions: [markdown()] })
+  // On a busy PC the first few milliseconds may not be enough to parse it.
+  ensureSyntaxTree(state, state.doc.length, 5000)
+  return state
 }
 
 function editor(doc: string): EditorView {

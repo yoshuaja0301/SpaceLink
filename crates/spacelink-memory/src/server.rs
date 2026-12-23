@@ -265,9 +265,7 @@ pub(crate) fn call(memory: &Memory, name: &str, mut arguments: JsonObject) -> Op
 }
 
 fn answer(memory: &Memory, name: &str, mut arguments: JsonObject) -> Answer {
-    if let Err(why) = tidy(&mut arguments) {
-        return Err(why);
-    }
+    tidy(&mut arguments)?;
     let a: Arguments = match serde_json::from_value(Value::Object(arguments)) {
         Ok(arguments) => arguments,
         Err(error) => return Err(format!("The arguments are not right: {error}.")),
@@ -379,6 +377,10 @@ fn repaired(from: impl AsyncRead + Send + Unpin + 'static) -> impl AsyncRead + S
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
         while from.read_until(b'\n', &mut line).await.is_ok_and(|read| read > 0) {
+            // The last one, unended, would be left out.
+            if !line.ends_with(b"\n") {
+                line.push(b'\n');
+            }
             if to.write_all(&repair(&line)).await.is_err() {
                 return;
             }
@@ -541,6 +543,14 @@ mod tests {
             let tool = tools().into_iter().find(|tool| tool.name == name).unwrap();
             assert!(tool.description.unwrap()[..90].contains(when), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_last_line_counts_without_its_end() {
+        use tokio::io::AsyncReadExt;
+        let mut read = String::new();
+        repaired(&b"{\"a\":\"\\ud83c\"}\r\n\n{\"b\":1}"[..]).read_to_string(&mut read).await.unwrap();
+        assert_eq!(read, "{\"a\":\"\\ufffd\"}\r\n\n{\"b\":1}\n");
     }
 
     #[test]

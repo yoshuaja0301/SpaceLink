@@ -17,7 +17,7 @@ pub const USAGE: &str = r#"SpaceLink's memory for AI apps, from the command line
   memory read "Memory/About me.md"         a note, in parts if it is long
   memory list "Memory/Conversations"       the notes in a folder, or all of them
   memory links "Memory/About me.md"        the notes it links to, and those that link to it
-  memory edit "Memory/About me.md" --old "text there" --new "text instead"
+  memory edit "Memory/About me.md" --old "text there" --new "text instead" [--replace-all]
 
 Options:
   --as "OpenBot"      the AI app that asks; it is written beside what it saves
@@ -50,7 +50,10 @@ fn command(name: &str) -> Option<Command> {
 /// Runs one command, `arguments` being what follows `memory`.
 pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer {
     let Some(name) = arguments.first() else { return Err(USAGE.into()) };
-    if matches!(name.as_str(), "help" | "--help" | "-h") || arguments[1..].iter().any(|word| word == "--help") {
+    // Beside other words `-h` is text: `remember df -h shows the space`.
+    let asks =
+        arguments[1..] == ["-h"] || arguments[1..].iter().take_while(|word| *word != "--").any(|w| w == "--help");
+    if matches!(name.as_str(), "help" | "--help" | "-h") || asks {
         return Ok(USAGE.into());
     }
     let Some((tool, takes, options)) = command(name) else {
@@ -66,6 +69,10 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
                 Some((option, value)) => (option, Some(value.to_string())),
                 None => (word.as_str(), None),
             };
+            if name == "edit" && word == "--replace-all" {
+                given.insert("replace_all".into(), Value::Bool(true));
+                continue;
+            }
             let argument = options.iter().find(|(known, _)| *known == option).map(|(_, argument)| *argument);
             if argument.is_none() && option != "--as" {
                 return Err(format!("`memory {name}` has no option {option}. Put `--` before text that starts so."));
@@ -98,7 +105,10 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
         return Err(format!("`memory {name}` takes no \"{word}\"."));
     }
     let memory = Memory::new(source).asked_by(&app, || false);
-    call(&memory, tool, given).expect("each command has its tool")
+    // The tools name their argument, and here it is an option.
+    call(&memory, tool, given)
+        .expect("each command has its tool")
+        .map_err(|error| error.replace("set `replace_all`", "add `--replace-all`"))
 }
 
 #[cfg(test)]
@@ -125,6 +135,9 @@ mod tests {
             &["list", "Work", "--limit", "5", "--offset", "5"],
             &["links", "A.md"],
             &["edit", "A.md", "--old", "a", "--new", ""],
+            &["edit", "A.md", "--replace-all", "--old", "a", "--new", "b"],
+            &["remember", "--", "-h"],
+            &["remember", "df", "-h", "shows the space"],
         ] {
             assert_eq!(told(words).unwrap_err(), "off", "{words:?}");
         }
@@ -145,6 +158,6 @@ mod tests {
             let said = told(words).unwrap_err();
             assert!(said.contains(why), "{words:?}: {said}");
         }
-        assert!(told(&["--help"]).is_ok() && told(&["recall", "--help"]).is_ok());
+        assert!(told(&["--help"]).is_ok() && told(&["remember", "-h"]).is_ok() && told(&["recall", "--help"]).is_ok());
     }
 }

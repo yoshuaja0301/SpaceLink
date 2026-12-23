@@ -10,10 +10,30 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 /** Prefix for the scratch file an atomic write moves into place. */
+/**
+ * Gives a new file the group, owner and mode of the one it takes the place of.
+ * Each alone: anyone may give a file to a group of theirs, and only root to a
+ * user. Some disks know none of them, which is no reason to refuse a save.
+ * @param {import('node:fs/promises').FileHandle} handle
+ * @param {import('node:fs').Stats} old
+ */
+async function takeAfter(handle, old) {
+  const now = await handle.stat()
+  let mode = old.mode & 0o777
+  if (now.gid !== old.gid) {
+    await handle.chown(-1, old.gid).catch(() => {
+      // What the group could do was not meant for this other one.
+      mode = (mode & 0o707) | ((mode & 0o007) << 3)
+    })
+  }
+  if (now.uid !== old.uid) await handle.chown(old.uid, -1).catch(() => {})
+  if ((now.mode & 0o777) !== mode) await handle.chmod(mode).catch(() => {})
+}
+
 export const TEMP_PREFIX = '.spacelink-tmp-'
 
 /** Directories never walked, watched, written to, or served, at any depth. */
@@ -681,10 +701,13 @@ export class VaultStore {
     try {
       // Open to nobody the old file is closed to: a note its owner alone could
       // read must not become everyone's with the next save.
-      const mode = target ? target.mode & 0o777 : 0o666
-      await writeFile(temporary, body, { mode })
-      // The umask may have taken something off. Some disks know no modes.
-      if (target && process.platform !== 'win32') await chmod(temporary, mode).catch(() => {})
+      const handle = await open(temporary, 'wx', target ? target.mode & 0o600 : 0o666)
+      try {
+        if (target && process.platform !== 'win32') await takeAfter(handle, target)
+        await handle.writeFile(body)
+      } finally {
+        await handle.close()
+      }
       this.beforeChange?.(rel, incoming)
       await rename(temporary, absolute).finally(() => this.afterChange?.(rel, incoming))
     } catch (error) {
