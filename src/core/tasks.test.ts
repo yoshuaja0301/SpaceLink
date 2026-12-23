@@ -310,6 +310,10 @@ describe('reading', () => {
     expect(memoryFolder(vault({ 'B/Tasks/A.md': task(''), 'A/Tasks/A.md': task('') }))).toBe('A')
     expect(memoryFolder(vault({ ...more, 'Z/Review.md': '---\ntype: review\n---\n' }))).toBe('Z')
     expect(memoryFolder(vault({ 'Tasks/A.md': task('') }))).toBe('Memory')
+    // What somebody wrote about a book is no list of what to look at again.
+    const review = '---\ntype: review\n---\n'
+    expect(memoryFolder(vault({ 'Books/Dune.md': review, 'Memory/Review.md': review }))).toBe('Memory')
+    expect(memoryFolder(vault({ 'Books/Dune.md': review, 'AI/Conversations/C.md': talk }))).toBe('AI')
   })
 })
 

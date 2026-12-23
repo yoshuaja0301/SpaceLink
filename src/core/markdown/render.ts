@@ -308,6 +308,8 @@ function commentRule(state: StateInline): boolean {
  * Inline rule: [[wiki links]] and ![[embeds]]
  * ------------------------------------------------------------------ */
 
+const WIKI_END = /\]\]|\[\[|\n/g
+
 function wikiLinkRule(state: StateInline, silent: boolean): boolean {
   const src = state.src
   const start = state.pos
@@ -319,12 +321,14 @@ function wikiLinkRule(state: StateInline, silent: boolean): boolean {
   }
   if (src.charCodeAt(pos) !== 0x5b /* [ */ || src.charCodeAt(pos + 1) !== 0x5b) return false
 
-  const close = src.indexOf(']]', pos + 2)
-  if (close === -1 || close + 2 > state.posMax) return false
+  // Wiki links never span lines and never nest. The search ends at either, or
+  // each `[[` of a long row of them would read all that follows, in vain.
+  WIKI_END.lastIndex = pos + 2
+  const close = WIKI_END.exec(src)?.index ?? -1
+  if (close === -1 || src[close] !== ']' || close + 2 > state.posMax) return false
 
   const inner = src.slice(pos + 2, close)
-  // Wiki links never span lines and never nest.
-  if (inner.length === 0 || inner.includes('\n') || inner.includes('[[')) return false
+  if (inner.length === 0) return false
 
   if (!silent) {
     const token = state.push(embed ? 'sf_embed' : 'sf_wikilink', '', 0)

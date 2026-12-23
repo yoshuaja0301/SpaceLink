@@ -938,7 +938,7 @@ describe('%%comments%% are not indexed', () => {
   })
 
   it('stays linear on hostile notes', () => {
-    for (const piece of ['%%', '%% ` ', '%% `` $$ <!-- ', '%%a%%\n', '> %%\n', '- ```\n%%\n', '%%[', '[^', '# `x\n', '    %%\n', '$$%%\n\n']) {
+    for (const piece of ['%%', '%% ` ', '%% `` $$ <!-- ', '%%a%%\n', '> %%\n', '- ```\n%%\n', '%%[', '[^', '# `x\n', '    %%\n', '$$%%\n\n', '<a ', '<a:', '<a:x ', '</a', '<a="']) {
       const from = performance.now()
       parseNote(piece.repeat(400_000 / piece.length), 'N.md')
       expect(performance.now() - from).toBeLessThan(5_000)

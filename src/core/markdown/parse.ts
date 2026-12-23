@@ -1578,8 +1578,10 @@ function stripToProse(text: string): string {
   out = out.replace(/[ \t]\^[A-Za-z0-9-]+[ \t]*$/gm, '') // block ids
   out = out.replace(/\[([^[\]\n]*)\]\([^[)\n]*\)/g, '$1')
   out = out.replace(/\[([^[\]\n]*)\]\[[^[\]\n]*\]/g, '$1') // reference links
-  out = out.replace(/<((?:[a-z][a-z0-9+.-]*:|www\.)[^>\s]*)>/gi, '$1') // autolinks
-  out = out.replace(/<\/?[a-z][^>\n]*>/gi, '') // html tags
+  // An address has no `<` in it; with it allowed, each `<a:` of a row searched the same rest of the line.
+  out = out.replace(/<((?:[a-z][a-z0-9+.-]*:|www\.)[^<>\s]*)>/gi, '$1') // autolinks
+  // Up to the last `>` of a line, for the same reason: what opens behind it never closes.
+  out = out.replace(/^.*>/gm, (line) => line.replace(/<\/?[a-z][^>\n]*>/gi, '')) // html tags
   out = out.replace(/`+/g, '')
   out = out.replace(/\*\*|__|~~|==/g, '')
   out = out.replace(/\*/g, '')

@@ -507,7 +507,10 @@ export function memoryFolder(notes: ReadonlyMap<NotePath, Note>): string {
     if (isAside(note.path)) continue
     const top = note.path.split('/', 1)[0]!
     if (top !== note.path && sameName(top, 'Memory')) usual ??= top
-    if (textOf(note.parsed.frontmatter, 'type')?.toLowerCase() === 'review') count(reviews, dirName(note.path), 0)
+    // Only under its own name: `type: review` is what somebody writes on notes about books, too.
+    if (sameName(baseName(note.path), 'Review.md') && textOf(note.parsed.frontmatter, 'type')?.toLowerCase() === 'review') {
+      count(reviews, dirName(note.path), 0)
+    }
     if (readTask(note)) count(tasks, holder(note.path, 'Tasks') || null)
     if (note.parsed.allTags.some((tag) => sameName(tag, 'conversation'))) {
       count(talks, holder(note.path, 'Conversations') || null, 0)

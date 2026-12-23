@@ -1534,7 +1534,7 @@ describe('time to render a hostile note', () => {
   const HOSTILE: Array<[name: string, source: string]> = [
     ['1 MB with one open %%', `${'word '.repeat(200_000)}%% word`],
     ['1 MB in one comment', `%%${'word\n'.repeat(200_000)}%%`],
-    ...['%%a%% b\n\n', '%%', '%% ` ', '^[a ', ' ^a', '^a\n\n', '==a ', '[a](spacelink:b) ', '![[a.pdf]] '].map((piece): [string, string] => [
+    ...['%%a%% b\n\n', '%%', '%% ` ', '^[a ', ' ^a', '^a\n\n', '==a ', '[a](spacelink:b) ', '![[a.pdf]] ', '[a][', '!['].map((piece): [string, string] => [
       `${JSON.stringify(piece)} over and over`,
       piece.repeat(200_000 / piece.length),
     ]),
