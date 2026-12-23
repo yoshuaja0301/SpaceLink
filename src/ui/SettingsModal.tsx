@@ -23,7 +23,7 @@ import { Row, Section } from './settings/parts'
 import { formatShortcut } from './useHotkeys'
 
 /** Kept in step with `package.json` by hand — importing JSON would bloat the bundle. */
-const APP_VERSION = '0.3.1'
+const APP_VERSION = '0.4.0'
 
 /**
  * Where "View the source" goes. It has to name the repository this app is
