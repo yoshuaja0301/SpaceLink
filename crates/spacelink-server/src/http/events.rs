@@ -19,8 +19,9 @@ use tokio_util::sync::CancellationToken;
 use super::auth::identify;
 use super::response::{ChannelBody, respond};
 use super::{BoxError, REVOCATION_CHECK_MS, ResponseBody, SSE_PING_MS};
-use crate::common::ServerState;
-use crate::feed::{Subscription, VaultContext};
+use crate::access::{Access, Caller};
+use crate::common::{ChangeEvent, ServerState};
+use crate::feed::{FeedItem, News, Subscription, VaultContext};
 
 /// How many framed items may wait for hyper to write them. The subscription
 /// has its own bounded queue behind this one, which is what ends a stalled
@@ -44,9 +45,38 @@ pub(super) fn open(
     state: Arc<ServerState>,
     context: &Arc<VaultContext>,
     credential: String,
+    caller: Caller,
     stop: CancellationToken,
 ) -> Response<ResponseBody> {
-    open_with(state, context, credential, stop, Timing::NODE)
+    open_with(state, context, credential, caller, stop, Timing::NODE)
+}
+
+/// What `caller` hears of an event: `None` for one about a file they may not
+/// read. The feed knows nothing of that.
+fn framed(item: &FeedItem, caller: &Caller) -> Option<Bytes> {
+    let may = |path: &str| caller.may(path, Access::Read);
+    let data = |json: &str| Bytes::from(format!("data: {json}\n\n"));
+    match &item.news {
+        News::Entry { path, from } => {
+            let framed = || Bytes::from(format!("event: history\ndata: {}\n\n", item.json));
+            caller.may_read_both(path, from.as_deref()).then(framed)
+        }
+        News::Change(ChangeEvent::Upsert { path, .. } | ChangeEvent::Remove { path, .. }) => {
+            may(path).then(|| data(&item.json))
+        }
+        // Somebody who may see only one of the names sees a file come or go.
+        News::Change(ChangeEvent::Rename { from, to, hash, origin }) => match (may(from), may(to)) {
+            (true, true) => Some(data(&item.json)),
+            (false, true) => {
+                let (path, hash, origin) = (to.clone(), hash.clone(), Some(origin.clone()));
+                Some(data(&ChangeEvent::Upsert { path, hash, origin }.to_json()))
+            }
+            (true, false) => {
+                Some(data(&ChangeEvent::Remove { path: from.clone(), origin: Some(origin.clone()) }.to_json()))
+            }
+            (false, false) => None,
+        },
+    }
 }
 
 /// How often a stream pings and re-checks. Node's values everywhere but in
@@ -66,6 +96,7 @@ fn open_with(
     state: Arc<ServerState>,
     context: &Arc<VaultContext>,
     credential: String,
+    caller: Caller,
     stop: CancellationToken,
     timing: Timing,
 ) -> Response<ResponseBody> {
@@ -73,7 +104,7 @@ fn open_with(
     let _ = sender.try_send(Ok(Bytes::from_static(CONNECTED)));
     let _ = sender.try_send(Ok(Bytes::from_static(PING)));
     let subscription = context.subscribe();
-    tokio::spawn(run(state, Arc::clone(context), subscription, credential, sender, stop, timing));
+    tokio::spawn(run(state, Arc::clone(context), subscription, (credential, caller), sender, stop, timing));
     respond(
         200,
         &[
@@ -93,7 +124,7 @@ async fn run(
     state: Arc<ServerState>,
     context: Arc<VaultContext>,
     mut subscription: Subscription,
-    credential: String,
+    (credential, caller): (String, Caller),
     sender: mpsc::Sender<Result<Bytes, BoxError>>,
     stop: CancellationToken,
     timing: Timing,
@@ -112,7 +143,10 @@ async fn run(
             _ = stop.cancelled() => return,
             _ = sender.closed() => return,
             event = subscription.next() => match event {
-                Some(json) => Bytes::from(format!("data: {json}\n\n")),
+                Some(item) => match framed(&item, &caller) {
+                    Some(framed) => framed,
+                    None => continue,
+                },
                 None => return,
             },
             _ = ping.tick() => Bytes::from_static(PING),
@@ -149,7 +183,8 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{ChangeEvent, HistoryOptions, ServerConfig, WatchMode};
+    use crate::access::Rules;
+    use crate::common::{Actor, ActorKind, HistoryOptions, ServerConfig, WatchMode};
     use std::path::PathBuf;
 
     fn state() -> Arc<ServerState> {
@@ -168,6 +203,64 @@ mod tests {
             record_outside: false,
             meaning_dir: None,
         })
+    }
+
+    /// Whom a stream belongs to does not say what its credential is worth.
+    fn owner() -> Caller {
+        Caller::of(
+            &hyper::HeaderMap::new(),
+            Actor { kind: ActorKind::Person, id: "owner".into(), name: "Owner".into(), via: None, device: None },
+        )
+    }
+
+    #[test]
+    fn a_listener_hears_only_of_what_it_may_read() {
+        let hidden = serde_json::json!([{"folder":"","access":"write"},{"folder":"Private","access":"none"}]);
+        let some = Caller { rules: Some(Rules::read(&hidden)), ..owner() };
+        let change = |event: ChangeEvent| FeedItem { json: event.to_json(), news: News::Change(event) };
+        let rename = |from: &str, to: &str| {
+            let (from, to) = (from.to_string(), to.to_string());
+            change(ChangeEvent::Rename { from, to, hash: "h".into(), origin: "o".into() })
+        };
+        let entry = |path: &str, from: Option<&str>| {
+            let news = News::Entry { path: path.into(), from: from.map(str::to_string) };
+            FeedItem { news, json: "{}".into() }
+        };
+        let both = r#"data: {"type":"rename","from":"Private/a.md","to":"b.md","origin":"o"}"#;
+        for (item, to_the_owner, to_the_other) in [
+            (
+                change(ChangeEvent::Upsert { path: "a.md".into(), hash: "h".into(), origin: None }),
+                r#"data: {"type":"upsert","path":"a.md","hash":"h"}"#,
+                Some(r#"data: {"type":"upsert","path":"a.md","hash":"h"}"#),
+            ),
+            (
+                change(ChangeEvent::Remove { path: "private/a.md".into(), origin: None }),
+                r#"data: {"type":"remove","path":"private/a.md"}"#,
+                None,
+            ),
+            (
+                rename("Private/a.md", "b.md"),
+                both,
+                Some(r#"data: {"type":"upsert","path":"b.md","hash":"h","origin":"o"}"#),
+            ),
+            (
+                rename("b.md", "Private/a.md"),
+                r#"data: {"type":"rename","from":"b.md","to":"Private/a.md","origin":"o"}"#,
+                Some(r#"data: {"type":"remove","path":"b.md","origin":"o"}"#),
+            ),
+            (
+                rename("Private/a.md", "Private/b.md"),
+                r#"data: {"type":"rename","from":"Private/a.md","to":"Private/b.md","origin":"o"}"#,
+                None,
+            ),
+            (entry("a.md", Some("b.md")), "event: history\ndata: {}", Some("event: history\ndata: {}")),
+            (entry("a.md", Some("Private/b.md")), "event: history\ndata: {}", None),
+            (entry("Private/a.md", None), "event: history\ndata: {}", None),
+        ] {
+            let whole = |text: &str| Bytes::from(format!("{text}\n\n"));
+            assert_eq!(framed(&item, &owner()), Some(whole(to_the_owner)));
+            assert_eq!(framed(&item, &some), to_the_other.map(whole), "{to_the_owner}");
+        }
     }
 
     async fn next_chunk(body: &mut ResponseBody) -> Option<Bytes> {
@@ -193,7 +286,7 @@ mod tests {
         let state = state();
         let context = Arc::clone(state.vaults.primary());
         let started = Instant::now();
-        let response = open_with(Arc::clone(&state), &context, "wrong".into(), CancellationToken::new(), FAST);
+        let response = open_with(Arc::clone(&state), &context, "wrong".into(), owner(), CancellationToken::new(), FAST);
         let mut body = response.into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
@@ -232,7 +325,7 @@ mod tests {
         let context = Arc::clone(identify(&state, &token).await.unwrap().unwrap().context());
         assert_eq!(context.root(), old);
         let mut body =
-            open_with(Arc::clone(&state), &context, token.clone(), CancellationToken::new(), FAST).into_body();
+            open_with(Arc::clone(&state), &context, token.clone(), owner(), CancellationToken::new(), FAST).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         // Several re-checks pass while nothing changes.
@@ -254,13 +347,14 @@ mod tests {
         let context = Arc::clone(state.vaults.primary());
         let token = state.token.clone();
         let started = Instant::now();
-        let mut body = open_with(Arc::clone(&state), &context, token, CancellationToken::new(), FAST).into_body();
+        let mut body =
+            open_with(Arc::clone(&state), &context, token, owner(), CancellationToken::new(), FAST).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         // The first heartbeat comes at once, before any timer has run.
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         assert!(started.elapsed() < FAST.ping);
         assert_eq!(context.listener_count(), 1);
-        context.broadcast(&ChangeEvent::Upsert { path: "a.md".into(), hash: "h".into(), origin: Some(String::new()) });
+        context.broadcast(ChangeEvent::Upsert { path: "a.md".into(), hash: "h".into(), origin: Some(String::new()) });
         assert_eq!(
             next_chunk(&mut body).await.as_deref(),
             Some(&b"data: {\"type\":\"upsert\",\"path\":\"a.md\",\"hash\":\"h\",\"origin\":\"\"}\n\n"[..])
@@ -277,13 +371,14 @@ mod tests {
         let state = state();
         let context = Arc::clone(state.vaults.primary());
         let stop = CancellationToken::new();
-        let mut body = open(Arc::clone(&state), &context, state.token.clone(), stop.clone()).into_body();
+        let mut body = open(Arc::clone(&state), &context, state.token.clone(), owner(), stop.clone()).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         stop.cancel();
         assert_eq!(next_chunk(&mut body).await, None);
 
-        let mut body = open(Arc::clone(&state), &context, state.token.clone(), CancellationToken::new()).into_body();
+        let mut body =
+            open(Arc::clone(&state), &context, state.token.clone(), owner(), CancellationToken::new()).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         state.shutdown.cancel();
@@ -294,7 +389,8 @@ mod tests {
     async fn a_client_that_goes_away_leaves_the_listener_list() {
         let state = state();
         let context = Arc::clone(state.vaults.primary());
-        let body = open(Arc::clone(&state), &context, state.token.clone(), CancellationToken::new()).into_body();
+        let body =
+            open(Arc::clone(&state), &context, state.token.clone(), owner(), CancellationToken::new()).into_body();
         assert_eq!(context.listener_count(), 1);
         drop(body);
         for _ in 0..100 {

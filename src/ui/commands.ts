@@ -44,6 +44,7 @@ import {
   rename as renameHistory,
 } from './paneHistory'
 import { formatShortcut } from './useHotkeys'
+import { sizeOf, undoSentence } from './useHistory'
 import { getActiveEditor } from './editor/activeEditor'
 
 export const SECTIONS = ['File', 'Navigation', 'Editor', 'View'] as const
@@ -397,12 +398,12 @@ export function buildCommands(context: CommandContext): Command[] {
         const state = store()
         const file = activeFile()
         if (file) {
-          if (await confirmed(`Delete "${basename(file)}"?`, 'This cannot be undone.')) await state.deleteFile(file)
+          if (await confirmed(`Delete "${basename(file)}"?`, undoSentence(sizeOf(file)))) await state.deleteFile(file)
           return
         }
         const note = state.activeNote()
         if (!note) return
-        if (!(await confirmed(`Delete "${note.name}"?`, 'This cannot be undone.'))) return
+        if (!(await confirmed(`Delete "${note.name}"?`, undoSentence(sizeOf(note.path))))) return
         await state.deleteNote(note.path)
       },
     },

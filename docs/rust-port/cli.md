@@ -48,6 +48,8 @@ both drive the server this way.
 | `--dist <dir>` | `dist` | `null` = the `dist` folder beside `server/` | resolved lexically when given (`--dist ""` is the working directory); served instead of the built app (http.md §7) |
 | `--tls-cert <file>` | `tlsCert` | `null` | |
 | `--tls-key <file>` | `tlsKey` | `null` | exactly one of the pair throws ‹--tls-cert and --tls-key must be given together.› (CF:240) |
+| `--history-days <n>` | `historyDays` | `90` | 1 to 3650, digits only (not `Number()`), else ‹--history-days must be a number from 1 to 3650, not "${value}".› with what was typed |
+| `--history-size <MB>` | `historySize` | `1000` | 10 to 100000, the same way (history.md §7) |
 | `--print-ready` | `printReady` | `false` | §7, §8 |
 | `--help`, `-h` | `help` | `false` | |
 
@@ -135,12 +137,15 @@ Accounts — sign in from any device instead of pasting a token
 +                         An empty value (--accounts "") turns accounts off:
 +                         the server is reached with the access token alone.
 
++History — every change is kept, with who made it and the text before
++ --history-days <n>      How long old versions are kept, 1 to 3650 (default 90).
++ --history-size <MB>     How much space they may take, 10 to 100000 (default 1000).
+
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.
 ```
 
-(The `+` and the space after it are not part of the text; the added lines keep the indentation
-shown after them.)
+(The `+` is not part of the text. Of an indented line it stands in the place of the first space.)
 
 ---
 
@@ -296,6 +301,7 @@ signal); use `crossterm` raw mode.
    one line on stderr says it is short and that nothing slows down a device guessing at it.
    Bearer guesses are not counted or delayed by either server: the stored token is 256 random
    bits, and the warning is for the one way to pick a weaker one.
+   Then the PC's `device` (accounts.md §1.3).
 8. `createSyncServer({vault, token, accountsFile, distDir?})` (IX:1816-1821; `distDir` only with
    `--dist`), then `ensureRoot()`: make the vault folder and those above it that are missing. A failure (a file at the
    vault path, no permission, a place where no folder can be made, such as `/proc/nope`) writes
@@ -303,7 +309,8 @@ signal); use `crossterm` raw mode.
    reason is each build's own: the errno in Node (`EEXIST`), the system's text in the port
    (`File exists (os error 17)`). Not Node's recursive `mkdir`, which goes round for ever in such a
    place (vault.md §7).
-9. `startWatching(abortSignal)` with the platform's mode (IX:1824-1825; feed.md §3).
+9. `startWatching(abortSignal)` with the platform's mode (IX:1824-1825; feed.md §3). The port does this
+   after step 11: with the watch the history of the folder begins (history.md §10).
 10. The listener (IX:1827-1833): HTTPS when both TLS files are given (each read whole as PEM; a
     read failure rejects `main`: stack trace, exit 1; bad PEM throws from `createServer`, the
     same), else HTTP. In Rust (rustls) accept a certificate chain and a PKCS#8, PKCS#1 or SEC1 key.
@@ -320,8 +327,8 @@ signal); use `crossterm` raw mode.
 Before all of it, Node raises the process's open-file soft limit to the hard limit (node.cc
 `PlatformInit`; with an unlimited hard limit, the highest value `setrlimit` takes up to 2^20).
 The port does the same in `crate::start` (`raise_open_file_limit`), so the Tauri app gets it
-too. A failure at step 10 or 11 stops the watcher started at step 9 before the error is
-written, so a walk still running then has nothing to add to the one line.
+too. In Node a failure at step 10 or 11 stops the watcher started at step 9 before the error is
+written, so a walk still running then has nothing to add to the one line. The port has none by then.
 
 `scheme = "https"` when `--tls-cert` was given, else `"http"`.
 
@@ -417,7 +424,9 @@ that `nohup` still keeps a server running.
    gone;
 4. `endStreams()` (feed.md §5.6), then `closeIdleConnections()`: the change streams are ended and
    their now idle keep-alive connections closed, so `close` has nothing left to wait for and the
-   process exits within milliseconds;
+   process exits within milliseconds. Meanwhile, beside the requests that still end and not after them,
+   every folder's history writes down what it has only in memory and gives its watch lock back. A drive
+   that does not answer therefore costs the 2 s of step 5 once;
 5. a fallback `process.exit(0)` after **2000 ms**, on an unref'd timer (it does not by itself keep
    the process alive).
 

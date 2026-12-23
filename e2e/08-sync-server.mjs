@@ -623,7 +623,12 @@ try {
     must(health === 200, 'health should stay open so a device can find the server')
   })
 } finally {
-  server.kill('SIGTERM')
+  if (server.exitCode === null && server.signalCode === null) {
+    // It writes the history down on its way out, into the folder that goes below.
+    const gone = new Promise((done) => server.once('exit', done))
+    server.kill('SIGTERM')
+    await gone
+  }
   await phone?.context().close().catch(() => {})
   await browser.close()
   await rm(vault, { recursive: true, force: true })

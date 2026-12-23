@@ -167,7 +167,7 @@ CORS headers are applied to **every** request, before anything else (static file
 ```
 access-control-allow-origin: <Origin header value, verbatim>
 vary: Origin
-access-control-allow-headers: authorization, content-type, if-match, x-spacelink-client, x-spacelink-device
+access-control-allow-headers: authorization, content-type, if-match, x-spacelink-client, x-spacelink-device, x-spacelink-actor, x-spacelink-actor-name, x-spacelink-session, x-spacelink-undo, x-spacelink-restore, x-spacelink-proposal
 access-control-allow-methods: GET, PUT, POST, DELETE, OPTIONS
 access-control-expose-headers: etag, x-spacelink-mtime, retry-after
 access-control-max-age: 600
@@ -222,7 +222,9 @@ access-control-max-age: 600
 9. **`GET /api/auth/me`** (§6.4) (IX:790-797).
 10. **`handleApi`** (IX:831-1032), in this order, each matching on the exact pathname and method:
     `GET /api/vault`, `GET /api/files`, `GET /api/bundle`, `/api/file` with `GET`, `PUT` or
-    `DELETE`, `POST /api/rename`, `GET /api/events`. Otherwise 404 (§6.13).
+    `DELETE`, `POST /api/rename`, `GET /api/events`, and the three of
+    [history.md](history.md) §8: `GET /api/history`, `GET /api/history/text`,
+    `POST /api/history/forget`. Otherwise 404 (§6.13).
 
 ---
 
@@ -278,6 +280,9 @@ now is compared with the one the request began on:
 - for a change stream, every 5 s (feed.md §5.4).
 
 The static token always passes.
+
+**Who it is, for the history.** The credential says whose folder this is; `X-SpaceLink-Actor` can say that it
+is an AI app that came with it, which takes rights away and never gives any (history.md §3).
 
 **A drive that does not answer.** When a folder has to be looked at to tell which context is the
 caller's, and its drive has not answered after 15 s, `identify` fails with the `503` of a folder that
@@ -392,8 +397,9 @@ a revoked sign-in. A 401 makes it stop reconnecting (remoteVault.ts:635-637).
    gone since the server started is said to be gone here as it is by `/api/files`. ENOENT: `503` ‹The folder this vault lives in
    is not there. It may have been moved or renamed, or its drive may not be mounted.›. ENOTDIR:
    `503` ‹The path this vault points at is not a folder.›. Any other error: 500.
-2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true, "id": <id>}`.
-   `writable` is always `true`.
+2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true, "id": <id>, "features": ["history"], "you": {kind, id, name, via}, "history": {"working": <bool>, "days": <n>, "problem"?: <sentence>}}`.
+   `writable` is always `true`. `features` and what follows it are newer than the port (history.md §3,
+   §4); a client that finds no `features` asks nothing about a history.
 3. `id` is the lowercase hex SHA-256 of the text `<inode>:<birth time>`, both in decimal, of the
    folder the root leads to (`stat`, links followed): the birth time in whole milliseconds since
    1970, rounded down. Left out when the inode or the birth time is 0 or not known. Node and Rust
@@ -508,10 +514,14 @@ Record details (text decoding, escaping) are in vault.md §4.
    - a file where a parent folder must go: `400` ‹"${rel}" cannot be created: a file sits where
      one of its folders would be.›;
    - a disk refusal of the name: `400` ‹That path, or a name in it, is too long for the disk the
-     vault is on.› **(f67b534)**.
+     vault is on.› **(f67b534)**;
+   - the history: 400 for a mark that names no change; for an AI, 413 or 503 when the text from before
+     cannot be kept (history.md §3, §4). Never for a person.
 4. **Broadcast** `{"type":"upsert","path":<rel>,"hash":<hash>,"origin":<client>}` only if the
    write changed the file (IX:928) **(f67b534)**. It goes out **before** the HTTP response.
-   The store noted the change for the echo filter before the file landed (feed.md §4).
+   The store noted the change for the echo filter before the file landed (feed.md §4). After it
+   comes `event: history`, when the change is a new entry of the history (history.md §8.4); so for a
+   delete and a rename.
 5. `200 {"path": <rel>, "hash": "<hex>", "mtime": <int>}` with the extra header
    `etag: "<hash>"` (IX:929). **(f67b534)** `path` is the canonical relative path as a listing
    names it (`Notes\a.md`, `Notes//a.md` and `./Notes/a.md` all give `Notes/a.md`), not the raw
@@ -526,7 +536,8 @@ Record details (text decoding, escaping) are in vault.md §4.
    - not a regular file: `400` ‹"${rel}" is a folder, not a file.›;
    - `expected` present and not `*`, and the current hash differs: `409` ‹The file changed since
      you last read it.› with `currentHash` **(f67b534)**. `If-Match: ""` therefore refuses every
-     existing file.
+     existing file;
+   - the history, as for PUT. The file is read before it goes, unless it is over 8 MiB.
 3. Broadcast `{"type":"remove","path":<rel>,"origin":<client>}`, then
    `200 {"path": <rel>, "removed": true}` (IX:937-938). `rel` is canonical **(f67b534)**.
 
@@ -669,11 +680,14 @@ The lookup key is the extension lowercased (`.PNG` gives `image/png`).
 | `Authorization` | authenticated routes, logout | `Bearer <token>` (§5.1) |
 | `If-Match` | `PUT` and `DELETE /api/file` **(f67b534: DELETE)** | conditional write or delete |
 | `X-SpaceLink-Client` | `PUT`/`DELETE /api/file`, `POST /api/rename` | copied into the event's `origin`; the client drops events carrying its own id |
-| `X-SpaceLink-Device` | `POST /api/auth/login` | device label for the session |
+| `X-SpaceLink-Device` | `POST /api/auth/login`; the change routes with the static token | device label for the session; for the history |
+| `X-SpaceLink-Actor`, `-Actor-Name`, `-Session` | every route after identify | an AI app, its name, and what its changes are grouped by (history.md §3) |
+| `X-SpaceLink-Undo`, `-Restore` | the change routes | which entries a person's change takes back or puts back |
 | `Content-Type` | never | ignored |
 | `X-Forwarded-For` | never, on purpose | rate-limit keys use the socket address |
 
-Query parameters read: `path` (file routes) and `token` (`/api/events` only).
+Query parameters read: `path` (file routes), `token` (`/api/events` only) and those of the history
+(history.md §8).
 
 ## 9. Response headers sent (complete list)
 
@@ -756,7 +770,10 @@ Query parameters read: `path` (file routes) and `token` (`/api/events` only).
 | `etag` = `"<sha256>"` | test, client |
 | bundle `content-type` matches `/ndjson/` | test |
 | SSE `content-type` contains `text/event-stream` | test |
-| OPTIONS: 204, reflected origin, allow-headers holds all five, expose-headers holds `retry-after` | test |
+| `features` in `/api/vault` holds `history` | client: no History, Changes or new headers without it |
+| ‹…could not be kept…›, ‹…is full…›, ‹…too big to keep a copy of…›, ‹Only a person can erase history.› | tests |
+| 410 on `GET /api/history/text` means the version is no longer kept | test |
+| OPTIONS: 204, reflected origin, allow-headers holds all eleven, expose-headers holds `retry-after` | test |
 | `/%ZZ`: 400 | test |
 | `GET /api/file` of a missing file: 404 (`File not found: <path>` in the client) | client remoteVault.ts:905, test |
 

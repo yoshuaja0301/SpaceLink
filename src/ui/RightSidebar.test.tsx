@@ -151,6 +151,22 @@ describe('RightSidebar local graph', () => {
     expect(graph.getAttribute('data-compact')).toBe('true')
   })
 
+  it('brings a tab chosen from outside into sight', () => {
+    const seen: (string | null)[] = []
+    const before = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function scrolled(this: Element) {
+      seen.push(this.textContent)
+    }
+    try {
+      seed({ 'a.md': '# A' })
+      render(<RightSidebar />)
+      act(() => openRightSidebarTab('info'))
+      expect(seen.at(-1)).toBe('Info')
+    } finally {
+      Element.prototype.scrollIntoView = before
+    }
+  })
+
   it('opens on the tab a command asked for, sidebar already on screen', async () => {
     render(<RightSidebar />)
     expect(screen.getByTestId('backlinks')).not.toBeNull()

@@ -54,6 +54,9 @@ scrypt = { version = "0.12.0", default-features = false }
 subtle = "2.6.1"
 getrandom = "0.4.4"
 base64 = "0.23.1"
+# The old versions of the notes, as gzip files that Node's zlib reads and writes
+# too. The default backend, which is all Rust.
+flate2 = "1.1.11"
 
 # Request targets and query strings, parsed the WHATWG way; decodeURIComponent.
 url = "2.5.9"

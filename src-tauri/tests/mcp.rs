@@ -18,8 +18,13 @@ struct Program {
 
 impl Program {
     fn start(home: &Path) -> Program {
+        Program::start_with(home, &[])
+    }
+
+    fn start_with(home: &Path, words: &[&str]) -> Program {
         let mut child = Command::new(env!("CARGO_BIN_EXE_spacelink-desktop"))
             .arg("mcp")
+            .args(words)
             .env("XDG_CONFIG_HOME", home)
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
@@ -120,4 +125,46 @@ fn an_app_of_the_2026_07_28_protocol_needs_no_opening() {
 fn opened_and_closed_without_a_word_it_stops() {
     let home = tempfile::tempdir().unwrap();
     Program::start(home.path()).finish();
+}
+
+/// Under the id its command gives, or the name the app gives itself, and with
+/// one session for each program; the app of SpaceLink is closed all the while.
+#[test]
+fn what_an_app_changes_is_in_the_history_under_its_name() {
+    let home = tempfile::tempdir().unwrap();
+    let notes = set_up(home.path(), true);
+    let runs = [
+        (&["--app", "claude-desktop"][..], "claude-ai", "claude-desktop", "Claude"),
+        (&[], "codex-mcp-client", "codex", "ChatGPT Codex"),
+        (&["--app"], "Open Bot", "open-bot", "Open Bot"),
+    ];
+    for (words, client, ..) in runs {
+        let mut program = Program::start_with(home.path(), words);
+        let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1" } });
+        program.ask(1, "initialize", hello);
+        program.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        for (id, fact) in [(2, "one"), (3, "two")] {
+            let fact = json!({ "name": "remember", "arguments": { "text": format!("{client} knows {fact}.") } });
+            let said = program.ask(id, "tools/call", fact);
+            assert_eq!(said["result"]["isError"], false, "{said}");
+        }
+        program.finish();
+    }
+    let logs = fs::read_dir(notes.join(".spacelink/history")).unwrap().map(|entry| entry.unwrap().path());
+    let logs: Vec<_> = logs.filter(|path| path.extension().is_some_and(|end| end == "ndjson")).collect();
+    assert_eq!(logs.len(), 1, "one for this PC: {logs:?}");
+    let log = fs::read_to_string(&logs[0]).unwrap();
+    let entries: Vec<Value> =
+        log.lines().filter(|line| !line.is_empty()).map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(entries.len(), 6, "{log}");
+    let mut sessions = Vec::new();
+    for ((.., id, name), entries) in runs.iter().zip(entries.chunks(2)) {
+        for entry in entries {
+            assert_eq!(entry["actor"], json!({ "kind": "ai", "id": id, "name": name, "via": "app" }));
+        }
+        assert_eq!(entries[0]["session"], entries[1]["session"]);
+        sessions.push(entries[0]["session"].to_string());
+    }
+    sessions.dedup();
+    assert!(sessions.len() == 3 && !sessions.contains(&json!("none").to_string()), "{sessions:?}");
 }

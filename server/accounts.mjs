@@ -538,6 +538,19 @@ export function plainText(text) {
 }
 
 /**
+ * A label somebody sent along, safe to print and at most `longest` characters.
+ *
+ * Cut by character, not by code unit: a label of emoji cut at eighty units was
+ * stored with half a surrogate pair on the end, and the listing printed a
+ * replacement mark where the last one should be.
+ * @param {unknown} text
+ * @param {number} longest
+ */
+export function shortText(text, longest) {
+  return [...plainText(text)].slice(0, longest).join('').trim()
+}
+
+/**
  * Refuse an address that would not survive being written down and read back.
  *
  * Not an attempt at RFC 5322 — addresses are stranger than anyone expects and
@@ -741,12 +754,9 @@ export async function createSession({ file, account, device = 'a device', now = 
   const session = {
     id: sessionId(token),
     accountId: account.id,
-    // Cut by character, not by code unit: a label of emoji cut at eighty
-    // units was stored with half a surrogate pair on the end, and the listing
-    // printed a replacement mark where the last one should be. A label that
-    // is blank once its control characters are gone is no label — the list
-    // showed "signed in   —" with nothing before the dash.
-    device: [...plainText(device)].slice(0, 80).join('').trim() || 'a device',
+    // A label that is blank once its control characters are gone is no label —
+    // the list showed "signed in   —" with nothing before the dash.
+    device: shortText(device, 80) || 'a device',
     createdAt: now,
     expiresAt: now + SESSION_DAYS * 24 * 60 * 60 * 1000,
   }
@@ -765,7 +775,7 @@ export async function createSession({ file, account, device = 'a device', now = 
 }
 
 /**
- * The account a session token belongs to, or null.
+ * The account a session token belongs to, with that session, or null.
  *
  * Takes the store it was handed rather than reading the file: this runs on
  * every request, and reading and parsing a file per request would be a poor
@@ -773,9 +783,9 @@ export async function createSession({ file, account, device = 'a device', now = 
  * @param {AccountsFile} store
  * @param {string} token
  * @param {number} [now]
- * @returns {Account | null}
+ * @returns {{ account: Account, session: Session } | null}
  */
-export function accountForSession(store, token, now = Date.now()) {
+export function signedInWith(store, token, now = Date.now()) {
   if (typeof token !== 'string' || token === '') return null
   const id = sessionId(token)
   const session = store.sessions.find((candidate) => candidate.id === id)
@@ -787,7 +797,18 @@ export function accountForSession(store, token, now = Date.now()) {
   // vault, and was served somebody else's notes, silently. There is no answer
   // here that is better than none.
   const owners = store.accounts.filter((account) => account.id === session.accountId)
-  return owners.length === 1 ? owners[0] : null
+  return owners.length === 1 ? { account: owners[0], session } : null
+}
+
+/**
+ * The account a session token belongs to, or null.
+ * @param {AccountsFile} store
+ * @param {string} token
+ * @param {number} [now]
+ * @returns {Account | null}
+ */
+export function accountForSession(store, token, now = Date.now()) {
+  return signedInWith(store, token, now)?.account ?? null
 }
 
 /**

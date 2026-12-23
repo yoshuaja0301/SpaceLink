@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{Local as Zone, NaiveDate};
+use spacelink_server::common::util::random_base64url;
 use spacelink_server::vault::windows_refuses;
 
 use crate::access::{Access, Level, clean, fold, key};
+use crate::app::App;
 use crate::client::{Over, Text, Vault, VaultError, too_large};
 use crate::index::{Index, Note, answers, asked, day_of, strip_md, title};
 use crate::local::Local;
@@ -73,8 +75,12 @@ const TRIES: usize = 5;
 #[derive(Clone)]
 pub struct Memory {
     shared: Arc<Shared>,
-    /// The app, as it is written beside what it saves. Empty when not known.
-    by: String,
+    app: App,
+    /// The id the app was connected with. Empty when its command says none.
+    given: String,
+    /// What the changes of one run have in common in the history. Without it
+    /// they are put together by their time.
+    session: Option<String>,
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -117,12 +123,22 @@ pub(crate) struct View<'a> {
 impl Memory {
     pub fn new(source: Source) -> Memory {
         let shared = Arc::new(Shared { source, state: Mutex::default() });
-        Memory { shared, by: String::new(), stopped: Arc::new(|| false) }
+        Memory { shared, app: App::default(), given: String::new(), session: None, stopped: Arc::new(|| false) }
+    }
+
+    /// With the id of the app it is for, as `--app` gives it.
+    pub fn set_up_as(self, id: &str) -> Memory {
+        Memory { app: App::new(id, ""), given: id.to_string(), ..self }
+    }
+
+    /// For one app until it stops: what it changes meanwhile is one piece of work.
+    pub fn in_one_session(self) -> Memory {
+        Memory { session: Some(random_base64url(16)), ..self }
     }
 
     /// For one call: which app asks, and whether it has taken the call back.
     pub fn asked_by(&self, app: &str, stopped: impl Fn() -> bool + Send + Sync + 'static) -> Memory {
-        Memory { shared: self.shared.clone(), by: app_name(app), stopped: Arc::new(stopped) }
+        Memory { app: App::new(&self.given, app), stopped: Arc::new(stopped), ..self.clone() }
     }
 
     fn reading(&self, act: impl FnOnce(&View<'_>) -> Answer) -> Answer {
@@ -154,7 +170,7 @@ impl Memory {
             // The port may be another one since.
             settings = (self.shared.source)()?;
         }
-        let vault = connect(&settings.place, &mut state.local)?;
+        let vault = self.connect(&settings.place, &mut state.local)?;
         state
             .index
             .refresh(&vault, &settings.access)
@@ -164,7 +180,7 @@ impl Memory {
             Place::Elsewhere { .. } => None,
         };
         let (access, index, shown, claims) = (settings.access, &state.index, &state.shown, &state.claims);
-        act(&View { vault, access, index, shown, claims, by: &self.by, stopped, root })
+        act(&View { vault, access, index, shown, claims, by: &self.app.name, stopped, root })
     }
 
     pub fn overview(&self, max_tokens: Option<usize>) -> Answer {
@@ -225,35 +241,37 @@ impl Memory {
         }
         self.changing(|view| view.save_conversation(&name, text_start(&whole, 300), summary))
     }
-}
 
-/// The running app when there is one, else a server of our own. Ours stops as
-/// soon as the app is back: two would each keep their own order of writes.
-fn connect(place: &Place, local: &mut Option<Local>) -> Result<Vault, String> {
-    match place {
-        Place::Elsewhere { address, token } => {
-            *local = None;
-            let vault = Vault::new(address, token);
-            if !vault.is_there(Duration::from_secs(5)) {
-                return Err(format!(
-                    "The PC that has the notes does not answer at {address}. SpaceLink must be running there, with sharing on."
-                ));
-            }
-            Ok(vault)
-        }
-        Place::Here { root, port, token, .. } => {
-            let app = Vault::new(&format!("http://127.0.0.1:{port}"), token);
-            // The name is asked too: another vault's server may hold the port.
-            if *port != 0 && app.is_there(Duration::from_millis(500)) && app.name().is_ok() {
+    /// The running app when there is one, else a server of our own. Ours stops as
+    /// soon as the app is back: two would each keep their own order of writes.
+    fn connect(&self, place: &Place, local: &mut Option<Local>) -> Result<Vault, String> {
+        let vault = |address: &str, token: &str| Vault::new(address, token, &self.app, self.session.as_deref());
+        match place {
+            Place::Elsewhere { address, token } => {
                 *local = None;
-                return Ok(app);
+                let vault = vault(address, token);
+                if !vault.is_there(Duration::from_secs(5)) {
+                    return Err(format!(
+                        "The PC that has the notes does not answer at {address}. SpaceLink must be running there, with sharing on."
+                    ));
+                }
+                Ok(vault)
             }
-            if local.as_ref().is_none_or(|local| local.root() != root) {
-                *local = None;
-                *local = Some(Local::start(root).map_err(|why| format!("Could not open the notes: {why}."))?);
+            Place::Here { root, port, token, lock } => {
+                let app = vault(&format!("http://127.0.0.1:{port}"), token);
+                // The vault is asked too: another one's server may hold the port.
+                if *port != 0 && app.is_there(Duration::from_millis(500)) && app.about().is_ok() {
+                    *local = None;
+                    return Ok(app);
+                }
+                if local.as_ref().is_none_or(|local| local.root() != root) {
+                    *local = None;
+                    let started = Local::start(root, lock.parent());
+                    *local = Some(started.map_err(|why| format!("Could not open the notes: {why}."))?);
+                }
+                let local = local.as_ref().expect("started above");
+                Ok(vault(&local.address(), local.token()))
             }
-            let local = local.as_ref().expect("started above");
-            Ok(Vault::new(&local.address(), local.token()))
         }
     }
 }
@@ -263,13 +281,17 @@ impl View<'_> {
         let access = &self.access;
         let folder = access.folder();
         let mut out = String::new();
-        let name = self.vault.name().unwrap_or_default();
+        let about = self.vault.about().ok();
+        let name = about.as_ref().map(|about| about.name.as_str()).unwrap_or_default();
         let reach = match access.level() {
             Level::Memory => format!("You can see and change only the folder `{folder}/`."),
             Level::Read => format!("You can read these notes, and change only those in `{folder}/`."),
             Level::Full => "You can read and change these notes.".to_string(),
         };
         let _ = writeln!(out, "Vault \"{name}\": {}. {reach}", many(self.index.len(), "note"));
+        if about.is_some_and(|about| !about.keeps_history()) {
+            let _ = writeln!(out, "This server keeps no history, so changes made here cannot be undone in SpaceLink.");
+        }
         let notes = self.index.by_date();
         let (mut talks, topics): (Vec<&Note>, Vec<&Note>) =
             notes.into_iter().filter(|note| access.in_memory(&note.path)).partition(|note| self.is_talk(&note.path));
@@ -295,7 +317,7 @@ impl View<'_> {
         by_day(&mut talks);
         // Each part leaves room for those after it: who the reader is, what was
         // done last, what there is, and what it says as far as that goes.
-        let about = key(&format!("{folder}/{ABOUT}.md"));
+        let about = key(&self.in_there(format!("{folder}/{ABOUT}.md")));
         let (first, rest): (Vec<&Note>, Vec<&Note>) = topics.iter().partition(|note| key(&note.path) == about);
         let left = |out: &str| budget.saturating_sub(text::tokens(out));
         let tell = |out: &mut String, note: &Note, room: usize| {
@@ -841,8 +863,7 @@ impl View<'_> {
     }
 
     fn is_talk(&self, path: &str) -> bool {
-        let folder = key(&format!("{}/{CONVERSATIONS}", self.access.folder())).unwrap_or_default();
-        key(path).is_some_and(|path| path.starts_with(&folder))
+        self.access.in_part(CONVERSATIONS, path)
     }
 
     pub(crate) fn note(&self, path: &str) -> Result<&Note, String> {
@@ -928,6 +949,7 @@ impl View<'_> {
             format!("SpaceLink cannot save to \"{path}\". No name in a path may be `..` or end with a dot or a space.")
         })?;
         self.allowed(&path)?;
+        let path = self.in_there(path);
         if self.index.get(&path).is_some() {
             return Ok(path);
         }
@@ -951,11 +973,26 @@ impl View<'_> {
         Ok(path)
     }
 
+    /// `path` with the memory folder as the notes spell it, when it is there in
+    /// other letters only.
+    fn in_there(&self, path: String) -> String {
+        let parts: Vec<&str> = path.split('/').collect();
+        let depth = self.access.folder().split('/').count();
+        let folders = self.index.folders();
+        if !self.access.in_memory(&path) || folders.contains(&parts[..depth].join("/")) {
+            return path;
+        }
+        match folders.iter().find(|folder| self.access.is_memory(folder)) {
+            Some(there) => format!("{there}/{}", parts[depth..].join("/")),
+            None => path,
+        }
+    }
+
     /// Saves, unless the call was taken back meanwhile. When the answer does not
     /// come, the note says whether it was done.
     pub(crate) fn save(&self, path: &str, text: &str, over: Over<'_>) -> Result<String, VaultError> {
         if (self.stopped)() {
-            return Err(VaultError::Refused(STOPPED.into()));
+            return Err(VaultError::NotDone(STOPPED.into()));
         }
         let error = match self.vault.write(path, text, over) {
             Err(VaultError::Unreachable(why)) => why,
@@ -1021,7 +1058,7 @@ fn unreadable(path: &str) -> String {
 
 fn failed(path: &str, error: &VaultError) -> String {
     match error {
-        VaultError::Refused(why) if why == STOPPED => return STOPPED.into(),
+        VaultError::NotDone(why) => return why.clone(),
         VaultError::Unsure(_) => {
             return format!(
                 "{path}: {}. It may have been saved or not: read the note before you try again.",
@@ -1186,33 +1223,6 @@ fn about_time(query: &str, today: NaiveDate) -> Option<(Option<NaiveDate>, bool)
             || (two_ago && matches!(word, "day" | "before" | "lusa"))
     };
     Some((day, asked(query).iter().any(|word| !of_time(word))))
-}
-
-/// An AI app by the name people know it by, from the one it gives itself.
-fn app_name(client: &str) -> String {
-    let given = client.to_lowercase();
-    for (part, name) in [
-        ("codex", "ChatGPT Codex"),
-        ("chatgpt", "ChatGPT"),
-        ("openai", "ChatGPT"),
-        ("claude-code", "Claude Code"),
-        ("claude code", "Claude Code"),
-        ("claude", "Claude"),
-        ("antigravity", "Gemini Antigravity"),
-        ("gemini", "Gemini"),
-        ("openclaw", "OpenClaw"),
-        ("copilot", "GitHub Copilot"),
-        ("cursor", "Cursor"),
-    ] {
-        if given.contains(part) {
-            return name.to_string();
-        }
-    }
-    // It is written into a line, in brackets and before a colon.
-    let plain: String =
-        client.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { ' ' }).collect();
-    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    text_start(plain.trim_end_matches("-mcp-client"), 40).trim_end().to_string()
 }
 
 /// A summary's headings below that of its part, which is a `##`.

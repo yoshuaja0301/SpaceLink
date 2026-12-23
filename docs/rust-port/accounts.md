@@ -54,6 +54,19 @@ RUNTIME_FILE  = CONFIG_DIRECTORY/runtime.json      (IX:51)
 - `--accounts` is **not** resolved: it is used and printed as typed. The in-process write queue
   keys on `resolve(file)` (AC:265). Only a write follows links, to the real file (§3.3).
 
+### 1.3 `device`: which PC this is
+
+Newer than the port. Eight lower-case hex digits and a `\n`, mode 0600, in the folder of the accounts file:
+the name of this PC in the history files it writes (history.md §2).
+
+- Read, trimmed and used if it is `^[0-9a-f]{8}$`. Otherwise made: written to a temp file beside it, then
+  `link`ed into place, so of two servers started at once one names the PC and the other reads that name.
+  Where links are not possible, or something else is in the file, `rename`.
+- `~/.spacelink` is made for it (0700). A folder named with `--accounts` is not: it may be on a drive that is away.
+- When it cannot be kept, and with `--accounts ""`, a name is made for this process alone. Never a reason not to
+  start.
+- The desktop app keeps it in its settings folder, and the server its memory command runs uses the same one.
+
 ---
 
 ## 2. `server.json`: the static token

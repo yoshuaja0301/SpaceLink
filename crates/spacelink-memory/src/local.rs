@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use spacelink_server::common::util::random_base64url;
+use spacelink_server::config::load_or_create_device;
 use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode};
 
 /// A running server of our own. Stopped when dropped.
@@ -16,10 +17,14 @@ pub struct Local {
 }
 
 impl Local {
+    /// `settings` is the folder of the app's settings, where this PC's name in the
+    /// files of the history is: with a name of its own, every run of every AI app
+    /// would leave a file there.
+    ///
     /// Fails for a folder that is not there. The server would make it, and an
     /// empty folder in the place of a disk that is not plugged in reads as
     /// every note being gone.
-    pub fn start(root: &Path) -> Result<Local, String> {
+    pub fn start(root: &Path, settings: Option<&Path>) -> Result<Local, String> {
         if !root.is_dir() {
             return Err(format!("the notes folder {} is not there right now", root.display()));
         }
@@ -48,7 +53,7 @@ impl Local {
             tls: None,
             watch_mode: WatchMode::platform_default(),
             keys_file: None,
-            device: None,
+            device: settings.and_then(load_or_create_device),
             history: HistoryOptions::default(),
             // The app does that; this server is there for a moment.
             record_outside: false,

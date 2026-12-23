@@ -21,6 +21,7 @@ pub const USAGE: &str = r#"SpaceLink's memory for AI apps, from the command line
 
 Options:
   --as "OpenBot"      the AI app that asks; it is written beside what it saves
+  --app openbot       its id, when that is not its name in small letters
   --max-tokens 1500   the size of an answer (overview, recall, read)
   --offset 0          where to go on (read, list)
   --folder "Work"     look only there (recall)
@@ -59,7 +60,8 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
     let Some((tool, takes, options)) = command(name) else {
         return Err(format!("There is no command \"{name}\".\n\n{USAGE}"));
     };
-    let (mut given, mut words, mut app) = (Map::new(), Vec::new(), String::new());
+    let (mut given, mut words) = (Map::new(), Vec::new());
+    let (mut app, mut id) = (String::new(), String::new());
     let mut rest = arguments[1..].iter();
     while let Some(word) = rest.next() {
         if word == "--" {
@@ -74,7 +76,7 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
                 continue;
             }
             let argument = options.iter().find(|(known, _)| *known == option).map(|(_, argument)| *argument);
-            if argument.is_none() && option != "--as" {
+            if argument.is_none() && !matches!(option, "--as" | "--app") {
                 return Err(format!("`memory {name}` has no option {option}. Put `--` before text that starts so."));
             }
             let Some(value) = value.or_else(|| rest.next().cloned()) else {
@@ -82,6 +84,7 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
             };
             match argument {
                 Some(argument) => _ = given.insert(argument.into(), Value::String(value)),
+                None if option == "--app" => id = value,
                 None => app = value,
             }
         } else {
@@ -104,7 +107,7 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
     if let Some(word) = words.first() {
         return Err(format!("`memory {name}` takes no \"{word}\"."));
     }
-    let memory = Memory::new(source).asked_by(&app, || false);
+    let memory = Memory::new(source).set_up_as(&id).asked_by(&app, || false);
     // The tools name their argument, and here it is an option.
     call(&memory, tool, given)
         .expect("each command has its tool")
@@ -126,6 +129,7 @@ mod tests {
             &["overview", "--max-tokens", "500"][..],
             &["recall", "green", "tea", "--folder=Work", "--max-tokens=500"],
             &["remember", "likes tea", "--topic", "About me", "--as", "OpenBot"],
+            &["overview", "--app", "open-bot"],
             &["remember", "-"],
             &["remember", "--", "--quiet is the flag"],
             &["save", "Title", "text"],

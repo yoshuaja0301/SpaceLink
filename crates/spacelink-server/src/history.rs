@@ -1,18 +1,41 @@
 //! What was changed, by whom, and the text from before.
 //!
-//! Only the names and shapes so far, and what they say of a vault that keeps no
-//! history: every change goes ahead, and none is remembered. Nothing calls this
-//! yet. The files it will keep are a contract with the Node server
-//! (`server/history.mjs`), since a vault may be opened by either in turn.
+//! It lives in `<vault>/.spacelink/history`: a log for each month and PC, and
+//! the texts by their hash. The files are a contract with the Node server
+//! (`server/history.mjs`), since a vault may be opened by either in turn, or by
+//! several PCs through a synced folder: `server/testing/fixtures/history-log/`.
 //!
 //! Everything here may read and write files, and blocks while it does.
+//!
+//! Layout:
+//! - this file: the shapes, and [`History`], which everybody else uses;
+//! - `record`: what a change is written down as, and the saves joined into one;
+//! - `outside`: what changed without a server, while one ran and before;
+//! - `logs`: reading the logs, and what is listed of them;
+//! - `files`: the folder, the texts and the ids;
+//! - `sweep`: keeping it small, and erasing.
+//!
+//! Two locks, `state` before `logs` where both are taken, and never one of them
+//! while [`History::on_entry`]'s listener is called.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{Actor, ActorKind, HistoryOptions, VaultError};
+
+mod files;
+mod logs;
+mod outside;
+mod record;
+mod sweep;
+
+use record::{Recorder, TakeBack};
+
+/// The most bytes a text may have to be kept.
+pub const MAX_KEPT_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,12 +49,14 @@ pub enum Action {
     Forget,
 }
 
-/// The bytes a file held or is to hold, by their hash. `body` is `None` when
-/// they are too many to keep a copy of.
+/// The bytes a file held or is to hold, by their hash, which is empty when
+/// nobody read them. `body` is `None` when they are more than
+/// [`MAX_KEPT_BYTES`], too many to keep a copy of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
     pub hash: String,
     pub body: Option<Bytes>,
+    pub size: u64,
 }
 
 /// What was there before a change.
@@ -205,6 +230,7 @@ pub struct Token {
     /// The entry that was written. `None` when the change stands in an earlier
     /// one, or could not be remembered.
     pub entry: Option<Entry>,
+    take_back: Option<TakeBack>,
 }
 
 /// What `GET /api/vault` says of the history. `problem` is a sentence.
@@ -217,54 +243,104 @@ pub struct Working {
 }
 
 /// The history of one vault.
-#[derive(Debug)]
-pub struct History {}
+pub struct History {
+    recorder: Arc<Recorder>,
+}
+
+impl std::fmt::Debug for History {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("History").field("root", &self.recorder.root).finish_non_exhaustive()
+    }
+}
+
+impl Drop for History {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
 
 impl History {
     /// For the folder of notes at `root`. `device` and `record_outside` are as
-    /// in [`crate::ServerConfig`].
-    pub fn new(_root: PathBuf, _options: HistoryOptions, _device: Option<String>, _record_outside: bool) -> History {
-        History {}
+    /// in [`crate::ServerConfig`]. Touches nothing on disk yet.
+    pub fn new(root: PathBuf, options: HistoryOptions, device: Option<String>, record_outside: bool) -> History {
+        History { recorder: Arc::new(Recorder::new(root, options, device, record_outside)) }
     }
 
-    /// Keeps the texts and the entry, before the change is made. An error is the
-    /// refusal of the change, never one of a person's.
-    pub fn prepare(&self, _change: Change, _by: &By) -> Result<Token, VaultError> {
-        Ok(Token::default())
+    /// `tell` is given each entry that did not come from the change of a
+    /// [`History::prepare`]: one from outside, also when it is written later
+    /// than that was seen, and one found late, just before a change. Not those of
+    /// [`History::catch_up`]. Set once, before the first use.
+    pub fn on_entry(&self, tell: Box<dyn Fn(&Entry) + Send + Sync>) {
+        let _ = self.recorder.tell.set(tell);
+    }
+
+    /// The folder is watched from now on: compare it with what was known of it.
+    /// Returns at once; the work is done on a thread of its own.
+    pub fn catch_up(&self) {
+        self.recorder.ask_to_catch_up(false);
+        Recorder::start(&self.recorder);
+    }
+
+    /// [`Self::catch_up`] when it is not the folder that was there before, so that
+    /// what is remembered of that one says nothing about this one: an empty mount
+    /// point is not a folder whose notes were all deleted.
+    pub fn catch_up_replaced(&self) {
+        self.recorder.ask_to_catch_up(true);
+        Recorder::start(&self.recorder);
+    }
+
+    /// Keeps the texts and the entry, before the change is made, with the file's
+    /// lock held. An error is the refusal of the change, never one of a person's.
+    pub fn prepare(&self, change: Change, by: &By) -> Result<Token, VaultError> {
+        Recorder::start(&self.recorder);
+        self.recorder.prepare(change, by)
     }
 
     /// The change that was prepared did not happen.
-    pub fn failed(&self, _token: Token) {}
+    pub fn failed(&self, token: Token) {
+        self.recorder.failed(token);
+    }
 
     /// A change seen in the folder that no request made: what is at `path` now,
-    /// or `None` when nothing is.
-    pub fn outside(&self, _path: &str, _after: Option<Version>) {}
+    /// or `None` when nothing is. Called with the file's lock held.
+    pub fn outside(&self, path: &str, after: Option<Version>) {
+        self.recorder.outside(path, after);
+    }
 
     /// Writes down what is still only in memory.
-    pub fn flush(&self) {}
+    pub fn flush(&self) {
+        self.recorder.flush();
+    }
+
+    /// [`History::flush`], and lets another process record what changes outside.
+    /// A change made after this is still recorded.
+    pub fn close(&self) {
+        self.recorder.close();
+    }
 
     /// Only what `can` lets the caller read.
-    pub fn list(&self, _query: &Query, _can: &dyn Fn(&str) -> bool) -> Result<Page, VaultError> {
-        Ok(Page::default())
+    pub fn list(&self, query: &Query, can: &dyn Fn(&str) -> bool) -> Result<Page, VaultError> {
+        self.recorder.list(query, can)
     }
 
     /// `None` when there is no such change.
-    pub fn text(&self, _id: &str, _side: Side) -> Result<Option<KeptText>, VaultError> {
-        Ok(None)
+    pub fn text(&self, id: &str, side: Side) -> Result<Option<KeptText>, VaultError> {
+        self.recorder.text(id, side)
     }
 
     /// Erases what is known of a file. Returns how many entries that were.
-    pub fn forget(&self, _path: &str, _by: &By) -> Result<usize, VaultError> {
-        Ok(0)
+    /// Called with the file's lock held.
+    pub fn forget(&self, path: &str, by: &By) -> Result<usize, VaultError> {
+        self.recorder.forget(path, by)
     }
 
     pub fn working(&self) -> Working {
-        Working { working: false, days: 0, problem: None }
+        self.recorder.working()
     }
 }
 
 #[cfg(test)]
-mod tests {
+mod shapes {
     use super::*;
     use crate::common::Via;
 
@@ -327,3 +403,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

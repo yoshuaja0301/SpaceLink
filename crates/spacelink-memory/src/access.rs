@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
+use spacelink_server::access::{Access as Allowed, Rule, Rules, can};
+use spacelink_server::common::ActorKind;
 use spacelink_server::common::rules::fold_name;
 
 /// The memory folder unless the reader names another.
@@ -31,8 +33,39 @@ pub enum Level {
 pub struct Access {
     level: Level,
     folder: String,
-    folder_key: Vec<String>,
-    hidden: Vec<Vec<String>>,
+    memory: Folder,
+    /// Everything but what is hidden.
+    shown: Rules,
+}
+
+/// One folder and what is in it, by the server's own comparison of names, so
+/// that what is hidden here is what is hidden there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Folder {
+    rules: Rules,
+    depth: usize,
+}
+
+impl Folder {
+    fn new(folder: &str) -> Folder {
+        Folder { rules: rules(&[folder], Allowed::Write, Allowed::None), depth: folder.split('/').count() }
+    }
+
+    /// Whether `path` is somewhere in it. Not so for the note beside it with its
+    /// name, nor for a folder whose name is this one's with a dot at the end.
+    fn holds(&self, path: &str) -> bool {
+        let Some(path) = tidy(path) else { return false };
+        let mut parts = path.split('/');
+        let same = parts.by_ref().take(self.depth).all(|part| !part.ends_with(['.', ' ']));
+        same && parts.next().is_some() && can(Some(&self.rules), ActorKind::Ai, &path, Allowed::Write)
+    }
+}
+
+fn rules(folders: &[&str], in_them: Allowed, elsewhere: Allowed) -> Rules {
+    let rule = |folder: &str, access| Rule { folder: folder.to_string(), access };
+    let mut list = vec![rule("", elsewhere)];
+    list.extend(folders.iter().map(|folder| rule(folder, in_them)));
+    Rules::new(list)
 }
 
 impl Access {
@@ -40,12 +73,11 @@ impl Access {
     /// assistant sees, whatever the level says.
     pub fn new(level: Level, folder: &str, hidden: &[String]) -> Self {
         let folder = clean(folder.trim()).unwrap_or_else(|| DEFAULT_FOLDER.to_string());
-        Access {
-            level,
-            folder_key: key(&folder).unwrap_or_default(),
-            folder,
-            hidden: hidden.iter().filter_map(|path| key(path.trim())).map(bare).collect(),
-        }
+        // One that is no path would hide everything.
+        let hidden: Vec<String> = hidden.iter().filter_map(|path| tidy(path.trim())).collect();
+        let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
+        let shown = rules(&hidden, Allowed::None, Allowed::Write);
+        Access { level, memory: Folder::new(&folder), folder, shown }
     }
 
     pub fn level(&self) -> Level {
@@ -59,7 +91,17 @@ impl Access {
 
     /// Whether `path` is in the memory folder.
     pub fn in_memory(&self, path: &str) -> bool {
-        key(path).is_some_and(|key| key.len() > self.folder_key.len() && key.starts_with(&self.folder_key))
+        self.memory.holds(path)
+    }
+
+    /// Whether `path` is in the folder `part` of the memory folder.
+    pub(crate) fn in_part(&self, part: &str, path: &str) -> bool {
+        Folder::new(&format!("{}/{part}", self.folder)).holds(path)
+    }
+
+    /// Whether `folder` is the memory folder, maybe in other letters.
+    pub(crate) fn is_memory(&self, folder: &str) -> bool {
+        folder.split('/').count() == self.memory.depth && self.memory.holds(&format!("{folder}/x"))
     }
 
     pub fn can_read(&self, path: &str) -> bool {
@@ -70,19 +112,10 @@ impl Access {
         clean(path).is_some() && !self.is_hidden(path) && (self.level == Level::Full || self.in_memory(path))
     }
 
-    /// A path that cannot be compared is hidden: nothing is let through for
-    /// being spelled oddly.
+    /// `Private/Diary` hides the note `Private/Diary.md` too. A path that cannot
+    /// be compared is hidden: nothing is let through for being spelled oddly.
     fn is_hidden(&self, path: &str) -> bool {
-        let Some(path) = key(path).map(bare) else { return true };
-        self.hidden.iter().any(|hidden| {
-            if path.starts_with(hidden) {
-                return true;
-            }
-            // `Private/Diary` hides the note `Private/Diary.md` too.
-            path.len() == hidden.len()
-                && path[..path.len() - 1] == hidden[..hidden.len() - 1]
-                && path.last().and_then(|name| name.strip_suffix(".md")) == hidden.last().map(String::as_str)
-        })
+        !can(Some(&self.shown), ActorKind::Ai, path, Allowed::Read)
     }
 }
 
@@ -102,11 +135,6 @@ pub fn clean(path: &str) -> Option<String> {
     tidy(path).filter(|path| !path.split('/').any(|part| part.ends_with(['.', ' '])))
 }
 
-/// A [`key`] with every part as Windows reads it, for comparing with what is hidden.
-fn bare(key: Vec<String>) -> Vec<String> {
-    key.into_iter().map(|part| part.trim_end_matches(['.', ' ']).to_string()).collect()
-}
-
 /// A path as a disk that ignores letter case compares it, whatever way its
 /// accents are composed.
 pub fn key(path: &str) -> Option<Vec<String>> {
@@ -116,10 +144,17 @@ pub fn key(path: &str) -> Option<Vec<String>> {
 /// Whether hiding `path` hides anything in the folder of notes at `root`, by
 /// the same rules. What cannot be looked into counts as there.
 pub fn hides_something(root: &Path, path: &str) -> bool {
-    let Some(parts) = key(path).map(bare) else { return false };
+    let Some(path) = tidy(path) else { return false };
+    let parts: Vec<&str> = path.split('/').collect();
     let mut at: Vec<PathBuf> = vec![root.to_path_buf()];
     for (nth, part) in parts.iter().enumerate() {
         let last = nth + 1 == parts.len();
+        let meant = rules(&[part], Allowed::Write, Allowed::None);
+        // A note counts only for the last part, where its folder's name is enough.
+        let is_meant = |name: &str| {
+            let path = if last { name.to_string() } else { format!("{name}/x") };
+            can(Some(&meant), ActorKind::Ai, &path, Allowed::Write)
+        };
         let mut next = Vec::new();
         for folder in &at {
             let entries = match fs::read_dir(folder) {
@@ -129,10 +164,7 @@ pub fn hides_something(root: &Path, path: &str) -> bool {
                 Err(_) => return true,
             };
             for entry in entries.flatten() {
-                let Some(name) = entry.file_name().to_str().map(|name| bare(vec![fold(name)]).remove(0)) else {
-                    continue;
-                };
-                if name == *part || (last && name.strip_suffix(".md") == Some(part)) {
+                if entry.file_name().to_str().is_some_and(is_meant) {
                     next.push(entry.path());
                 }
             }
@@ -227,6 +259,29 @@ mod tests {
         let access = Access::new(Level::Full, "Ingatan", &["Caf\u{e9}".into()]);
         assert!(!access.can_read("Cafe\u{301}/Menu.md"));
         assert_eq!(access.folder(), "Ingatan");
+    }
+
+    /// Small letters that share a capital are one, as the server's own rules and
+    /// a disk that ignores letter case have it.
+    #[test]
+    fn letters_with_one_capital_are_one() {
+        for (typed, there) in
+            [("\u{39d}\u{3cc}\u{3bc}\u{3bf}\u{3c2}", "\u{39d}\u{38c}\u{39c}\u{39f}\u{3a3}"), ("Gro\u{17f}s", "GROSS")]
+        {
+            for (typed, there) in [(typed, there), (there, typed)] {
+                let access = Access::new(Level::Full, "Memory", &[typed.into(), format!("Work/{typed}")]);
+                for path in [format!("{there}/Diary.md"), format!("{there}.md"), format!("work/{there}/Pay.md")] {
+                    assert!(!access.can_read(&path) && !access.can_write(&path), "{typed}: {path}");
+                }
+                assert!(access.can_read(&format!("{there}2/Diary.md")));
+                let access = Access::new(Level::Memory, typed, &[]);
+                assert!(access.in_memory(&format!("{there}/Tea.md")) && access.can_write(&format!("{there}/a/b.md")));
+                assert!(!access.can_read(&format!("{there}.md")) && !access.can_read(&format!("{there}.md/a.md")));
+                let vault = tempfile::tempdir().unwrap();
+                fs::create_dir_all(vault.path().join(there).join("Pay")).unwrap();
+                assert!(hides_something(vault.path(), typed) && hides_something(vault.path(), &format!("{typed}/pay")));
+            }
+        }
     }
 
     #[test]

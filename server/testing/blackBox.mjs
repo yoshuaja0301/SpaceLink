@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { NODE_ENTRY } from './serverUnderTest.mjs'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const FILES = ['server/server.test.mjs', 'src/core/vault/remoteVault.test.ts']
+const FILES = ['server/server.test.mjs', 'server/history.test.mjs', 'src/core/vault/remoteVault.test.ts']
 
 if (!process.env.SPACELINK_SERVER_CMD?.trim()) {
   process.env.SPACELINK_SERVER_CMD = JSON.stringify([process.execPath, NODE_ENTRY])

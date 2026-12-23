@@ -395,3 +395,58 @@ async fn the_vault_is_said_to_be_there_only_while_it_is() {
     fs::rename(world.home.path().join("Away"), world.vault()).unwrap();
     assert!(world.ask("GET /api/vault").await.starts_with("HTTP/1.1 200 "));
 }
+
+/// A request with a body, and its answer.
+async fn send_with(world: &World, head: &str, body: &str) -> String {
+    let mut stream = world.send(&format!("{head}\nConnection: close\nContent-Length: {}", body.len())).await;
+    stream.write_all(body.as_bytes()).await.unwrap();
+    rest(stream).await
+}
+
+/// The JSON an answer ends with.
+fn json(answer: &str) -> serde_json::Value {
+    serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap_or_else(|_| panic!("no JSON: {answer}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_told_and_listed_with_who_made_it() {
+    let world = World::new().await;
+    let mut stream = world.send("GET /api/events").await;
+    until(&mut stream, "event: ping").await;
+    let about = json(&world.ask("GET /api/vault").await);
+    assert_eq!(about["features"], serde_json::json!(["history"]));
+    let you = &about["you"];
+    assert_eq!((&you["kind"], &you["name"], &you["via"]), (&"person".into(), &EMAIL.into(), &"account".into()));
+    assert_eq!(about["history"], serde_json::json!({ "working": true, "days": 90 }));
+
+    let as_ai = "X-SpaceLink-Actor: helper\nX-SpaceLink-Actor-Name: My%20Helper\nX-SpaceLink-Session: s1";
+    let saved = send_with(&world, &format!("PUT /api/file?path=Home.md\n{as_ai}"), "changed").await;
+    assert!(saved.starts_with("HTTP/1.1 200 "), "{saved}");
+    let heard = until(&mut stream, "\"via\":\"app\"}}\n\n").await;
+    let entry = heard.split_once("event: history\ndata: ").unwrap().1.lines().next().unwrap();
+    let entry: serde_json::Value = serde_json::from_str(entry).unwrap();
+    // After the announcement, which is all an older app knows of.
+    assert!(heard.find("{\"type\":\"upsert\"").is_some_and(|at| at < heard.find("event: history").unwrap()), "{heard}");
+    let maker = serde_json::json!({ "kind": "ai", "id": "helper", "name": "My Helper", "via": "app" });
+    assert_eq!((&entry["action"], &entry["path"], &entry["actor"]), (&"edit".into(), &"Home.md".into(), &maker));
+
+    let page = json(&world.ask("GET /api/history?path=Home.md").await);
+    assert_eq!(page["entries"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!((&page["entries"][0]["id"], &page["next"]), (&entry["id"], &serde_json::Value::Null));
+    assert_eq!(page["entries"][0]["session"], "s1");
+    let id = entry["id"].as_str().unwrap();
+    let before = world.ask(&format!("GET /api/history/text?id={id}&side=before")).await;
+    assert!(before.ends_with("\r\n\r\n# Home\n"), "{before}");
+    let after = world.ask(&format!("GET /api/history/text?id={id}&side=after")).await;
+    assert!(after.ends_with("\r\n\r\nchanged"), "{after}");
+    let none = world.ask("GET /api/history/text?id=0mk3x9r00-11ffab09&side=after").await;
+    assert!(none.starts_with("HTTP/1.1 404 "), "{none}");
+
+    let forget = |head: &str| format!("POST /api/history/forget{head}");
+    let refused = send_with(&world, &forget(&format!("\n{as_ai}")), r#"{"path":"Home.md"}"#).await;
+    assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
+    assert_eq!(json(&refused)["error"], "Only a person can erase history.");
+    let forgotten = send_with(&world, &forget(""), r#"{"path":"Home.md"}"#).await;
+    assert_eq!(json(&forgotten), serde_json::json!({ "path": "Home.md", "forgotten": 1 }));
+    assert_eq!(json(&world.ask("GET /api/history").await)["entries"], serde_json::json!([]));
+}

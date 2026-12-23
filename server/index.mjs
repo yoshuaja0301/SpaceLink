@@ -30,6 +30,7 @@ import { networkInterfaces } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { can } from './access.mjs'
 import {
   accountForSession,
   accountProblems,
@@ -43,9 +44,21 @@ import {
   revokeSession,
   setPassword,
   setVault,
+  shortText,
+  signedInWith,
   verifyLogin,
 } from './accounts.mjs'
-import { ACCOUNTS_FILE, HELP, loadOrCreateToken, MIN_TOKEN_LENGTH, parseArgs, tightenMode, tokensMatch } from './config.mjs'
+import {
+  ACCOUNTS_FILE,
+  HELP,
+  loadOrCreateDevice,
+  loadOrCreateToken,
+  MIN_TOKEN_LENGTH,
+  parseArgs,
+  tightenMode,
+  tokensMatch,
+} from './config.mjs'
+import { createHistory } from './history.mjs'
 import {
   TEMP_PREFIX,
   VaultConflictError,
@@ -54,6 +67,7 @@ import {
   VaultStore,
   VaultUnreachableError,
   MAX_FILE_BYTES,
+  MAX_KEPT_BYTES,
   ROOT_MISSING,
   attachmentHash,
   isSkippedDirectory,
@@ -110,6 +124,16 @@ const LOGIN_BODY_BYTES = 4 * 1024
  * chunk of one being copied in is a change, and nothing is read to slow them.
  */
 const BIG_FILE_EVERY_MS = 1000
+
+/**
+ * How long a file too big for its text to be kept has to be left alone before a
+ * change of it is written down. It is one change that way, and not one for each
+ * piece of a film on its way into the vault.
+ */
+const BIG_FILE_STILL_MS = 2000
+
+/** How long, at most, a piece of the history's own work lets requests go first. */
+const LET_GO_FIRST_MS = 500
 
 /** How long an API write suppresses the watcher's echo for the same content. */
 const ECHO_WINDOW_MS = 4000
@@ -192,6 +216,9 @@ const WATCH_FIRST_RETRY_MS = 100
  * at once cannot keep the server, or the devices told to catch up, busy.
  */
 const WATCH_FAILING_RETRY_MS = 60_000
+
+/** Where the server keeps what is its own, in a vault or in one inside it. */
+const OWN_FOLDER = /(^|[\\/])\.spacelink([\\/]|$)/
 
 /** How often, at most, reports that name nothing make the devices catch up. */
 const NAMELESS_EVERY_MS = 1000
@@ -334,6 +361,28 @@ function readBody(request, limit = MAX_BODY_BYTES, tooLarge = 'That file is too 
     request.on('end', () => resolvePromise(Buffer.concat(chunks)))
     request.on('error', rejectPromise)
   })
+}
+
+/**
+ * The JSON object a request was sent with.
+ *
+ * Valid JSON is not the same as a JSON object: `null` parsed cleanly and then
+ * threw on `.from`, which reached the caller as a 500.
+ * @param {import('node:http').IncomingMessage} request
+ * @param {string} holding what it is to hold, for whoever sent something else
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function readObject(request, holding) {
+  let body
+  try {
+    body = JSON.parse((await readBody(request)).toString('utf8') || '{}')
+  } catch {
+    throw new VaultPathError('The request body is not valid JSON.')
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new VaultPathError(`The request body must be a JSON object with ${holding}.`)
+  }
+  return body
 }
 
 /**
@@ -558,6 +607,148 @@ function ifMatchOf(request) {
   return typeof header === 'string' ? header.replace(/^"|"$/g, '') : undefined
 }
 
+/** What a page on another origin may send along: the app opened from elsewhere. */
+const ALLOW_HEADERS = [
+  'authorization',
+  'content-type',
+  'if-match',
+  'x-spacelink-client',
+  'x-spacelink-device',
+  'x-spacelink-actor',
+  'x-spacelink-actor-name',
+  'x-spacelink-session',
+  'x-spacelink-undo',
+  'x-spacelink-restore',
+  'x-spacelink-proposal',
+].join(', ')
+
+/** The features `GET /api/vault` names: only what this version really does. */
+const FEATURES = ['history']
+
+/** What an AI app may call itself, and what it may group its changes by. */
+const APP_ID = /^[a-z0-9-]{1,40}$/
+const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/
+const ENTRY_ID = /^[0-9a-z]{9}-[0-9a-f]{8}$/
+
+/** @typedef {import('./access.mjs').Actor} Actor */
+/** @typedef {import('./history.mjs').By} By */
+/** @typedef {import('./history.mjs').Entry} Entry */
+
+/**
+ * @param {import('node:http').IncomingMessage} request
+ * @param {string} name in lower case
+ */
+function headerOf(request, name) {
+  const value = request.headers[name]
+  return typeof value === 'string' ? value : undefined
+}
+
+/**
+ * Who a request comes from: whoever its credential belongs to, or the AI app
+ * it says it is. That can only take something away from the credential.
+ *
+ * An app whose name is no name is an AI all the same: a mistake must not turn
+ * one into the owner. And so is every memory command from before this header,
+ * which says no more than that it is an assistant.
+ * @param {import('node:http').IncomingMessage} request
+ * @param {Actor} credential
+ * @returns {Actor}
+ */
+function actorOf(request, credential) {
+  const id = headerOf(request, 'x-spacelink-actor')
+  if (id === undefined && headerOf(request, 'x-spacelink-client') !== 'assistant') {
+    if (credential.device) return credential
+    const device = shortText(headerOf(request, 'x-spacelink-device'), 80)
+    return device ? { ...credential, device } : credential
+  }
+  if (id === undefined || !APP_ID.test(id)) return { kind: 'ai', id: 'ai-app', name: 'An AI app', via: 'app' }
+  return { kind: 'ai', id, name: appName(headerOf(request, 'x-spacelink-actor-name')) || id, via: 'app' }
+}
+
+/** @param {string} [sent] percent-encoded UTF-8 */
+function appName(sent = '') {
+  if (!/^[\x20-\x7e]*$/.test(sent)) return ''
+  try {
+    return shortText(decodeURIComponent(sent), 64)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * The changes a header names, or undefined when it is not there.
+ * @param {import('node:http').IncomingMessage} request
+ * @param {string} name
+ * @param {number} most
+ */
+function changesNamed(request, name, most) {
+  const sent = headerOf(request, name.toLowerCase())
+  if (sent === undefined) return undefined
+  const ids = sent.split(',').map((id) => id.replace(/^[ \t]+|[ \t]+$/g, ''))
+  if (ids.length > most || !ids.every((id) => ENTRY_ID.test(id))) throw new VaultPathError(`${name} does not name a change.`)
+  return ids
+}
+
+/**
+ * Who asks for a change, and what the request says about it, for the history.
+ * @param {import('node:http').IncomingMessage} request
+ * @param {Actor} actor
+ * @returns {By}
+ */
+function byOf(request, actor) {
+  const client = headerOf(request, 'x-spacelink-client') || undefined
+  if (actor.kind === 'ai') {
+    const session = headerOf(request, 'x-spacelink-session') ?? ''
+    return { actor, client, session: SESSION_ID.test(session) ? session : 'none' }
+  }
+  return {
+    actor,
+    client,
+    undoes: changesNamed(request, 'X-SpaceLink-Undo', 100),
+    restores: changesNamed(request, 'X-SpaceLink-Restore', 1)?.[0],
+  }
+}
+
+/**
+ * What `GET /api/history` is asked for. A parameter that cannot be read is
+ * refused: left out, the answer would be about something else.
+ * @param {URLSearchParams} asked
+ * @param {(path: string) => string} pathOf the name a listing has for a path
+ * @returns {import('./history.mjs').Query}
+ */
+function historyQuery(asked, pathOf) {
+  /** @param {string} sentence */
+  const bad = (sentence) => new VaultPathError(sentence)
+  /** @param {string} name @param {string} what @param {number} least @param {number} most */
+  const number = (name, what, least, most) => {
+    const typed = asked.get(name)
+    if (typed === null) return undefined
+    const value = /^\d{1,15}$/.test(typed) ? Number(typed) : -1
+    if (value < least || value > most) throw bad(`${name} must be ${what}.`)
+    return value
+  }
+  /** @type {import('./history.mjs').Query} */
+  const query = {}
+  query.limit = number('limit', 'a number from 1 to 500', 1, 500) ?? 100
+  query.since = number('since', 'a time in milliseconds', 0, Infinity)
+  query.until = number('until', 'a time in milliseconds', 0, Infinity)
+  const kind = asked.get('kind')
+  if (kind !== null) {
+    if (kind !== 'person' && kind !== 'ai' && kind !== 'outside') throw bad('kind must be person, ai or outside.')
+    query.kind = kind
+  }
+  const before = asked.get('before')
+  if (before !== null) {
+    if (!ENTRY_ID.test(before)) throw bad('before does not name a change.')
+    query.before = before
+  }
+  const path = asked.get('path')
+  if (path !== null) query.path = pathOf(path)
+  query.actor = asked.get('actor') ?? undefined
+  query.session = asked.get('session') ?? undefined
+  return query
+}
+
 /** Addresses this machine can be reached on, for the startup banner. */
 function localAddresses() {
   /** @type {string[]} */
@@ -585,12 +776,64 @@ function localAddresses() {
  * @param {string} root
  * @param {(folder: FolderIdentity | null) => void} [onLook] told which folder
  *   the watch finds at `root`, each time it looks
+ * @param {{ days?: number, megabytes?: number, device?: string, recordOutside?: boolean }} [kept]
+ *   how its history is kept
  */
-function createVault(root, onLook = () => {}) {
+function createVault(root, onLook = () => {}, kept = {}) {
   const store = new VaultStore(root)
+  /** How many requests are being answered, and what waits for there to be none. */
+  let serving = 0
+  /** @type {Set<() => void>} */
+  const waiting = new Set()
+
+  /**
+   * Do what a request asks for, ahead of what this server does by itself.
+   * @template T
+   * @param {() => Promise<T>} work
+   */
+  async function serve(work) {
+    serving += 1
+    try {
+      return await work()
+    } finally {
+      serving -= 1
+      if (serving === 0) for (const go of [...waiting]) go()
+    }
+  }
+
+  /**
+   * What the history does by itself asks here before each piece of it. It lets
+   * requests go first, or the first look at a vault of 5,000 notes took twice
+   * as long while they were being copied; but not for ever, since somebody may
+   * always be asking. And as a request does it asks whether the drive answers:
+   * see `ownFolder`.
+   */
+  async function answering() {
+    if (serving > 0) {
+      await new Promise((done) => {
+        const go = () => {
+          clearTimeout(timer)
+          waiting.delete(go)
+          done(undefined)
+        }
+        const timer = setTimeout(go, LET_GO_FIRST_MS)
+        waiting.add(go)
+      })
+    }
+    await ownFolder(store.root)
+  }
+  const options = { ...kept, store, onEntry: tellEntry, answering }
+  const history = createHistory(root, options)
+  store.history = history
 
   /** @type {Set<import('node:http').ServerResponse>} */
   const listeners = new Set()
+  /**
+   * What each listener may read, for the events that are not for everybody. One
+   * that is not in here hears none of them.
+   * @type {WeakMap<object, (path: string) => boolean>}
+   */
+  const readers = new WeakMap()
   /**
    * Every hash a path was given in the last few seconds, not only the latest.
    *
@@ -632,7 +875,27 @@ function createVault(root, onLook = () => {}) {
 
   /** @param {{ type: string, path?: string, from?: string, to?: string, hash?: string, origin?: string }} event */
   function broadcast(event) {
-    const payload = `data: ${JSON.stringify(event)}\n\n`
+    send(`data: ${JSON.stringify(event)}\n\n`)
+  }
+
+  /**
+   * Tell of a new entry in the history. A named event, as the heartbeat is:
+   * an app from before it, which listens with `onmessage` only, never sees it.
+   * @param {Entry | null | undefined} entry
+   */
+  function tellEntry(entry) {
+    if (!entry) return
+    const { id, action, path, from, actor } = entry
+    const payload = `event: history\ndata: ${JSON.stringify({ id, action, path, from, actor })}\n\n`
+    send(payload, (mayRead) => mayRead(path) && (from === undefined || mayRead(from)))
+  }
+
+  /**
+   * @param {string} payload
+   * @param {(mayRead: (path: string) => boolean) => boolean} [wanted] whether
+   *   it is for a listener that may read this much; left out, it is for all
+   */
+  function send(payload, wanted) {
     for (const listener of listeners) {
       /*
        * A listener the server has ended itself — a stream dropped because the
@@ -647,12 +910,64 @@ function createVault(root, onLook = () => {}) {
         listeners.delete(listener)
         continue
       }
+      if (wanted && !wanted(readers.get(listener) ?? (() => false))) continue
       try {
         listener.write(payload)
       } catch {
         listeners.delete(listener)
       }
     }
+  }
+
+  /** The outside changes on their way into the history, one after another. */
+  let writingDown = Promise.resolve()
+  /**
+   * Big files that changed a moment ago, and the timers that write that down.
+   * @type {Map<string, ReturnType<typeof setTimeout>>}
+   */
+  const unsettled = new Map()
+
+  /**
+   * Write down a change nobody made through this server. Behind the
+   * announcements and not in their way: a `git checkout` is thousands.
+   * @param {string} path
+   * @param {number} size
+   */
+  function writeDown(path, size) {
+    clearTimeout(unsettled.get(path))
+    unsettled.delete(path)
+    if (size > MAX_KEPT_BYTES) {
+      const timer = setTimeout(() => writeDown(path, 0), BIG_FILE_STILL_MS)
+      timer.unref?.()
+      unsettled.set(path, timer)
+      return
+    }
+    writingDown = writingDown.then(() => ownFolder(store.root)).then(() => store.noteOutside(path)).catch((error) => {
+      // One raised on purpose: the vault's folder, or the path to this file, is
+      // not what it was when the change was seen.
+      if (deliberateStatus(error) === null) sayUnwritten(error)
+    })
+  }
+
+  /** @param {any} error */
+  function sayUnwritten(error) {
+    process.stderr.write(`SpaceLink: could not write a change down (${error?.message ?? error}).\n`)
+  }
+
+  /** @type {Promise<void> | null} */
+  let closing = null
+  /**
+   * Write down what the history still has only in memory, and let another
+   * process look after this folder. Done once, for all who ask.
+   */
+  function closeHistory() {
+    closing ??= (async () => {
+      for (const timer of unsettled.values()) clearTimeout(timer)
+      unsettled.clear()
+      await writingDown
+      await history.close().catch(sayUnwritten)
+    })()
+    return closing
   }
 
   /**
@@ -810,12 +1125,14 @@ function createVault(root, onLook = () => {}) {
       // that comes back with the same bytes is news, not an echo of that write.
       noteSeen(entry.relative, '', mark)
       broadcast({ type: 'remove', path: entry.relative })
+      writeDown(entry.relative, 0)
       return
     }
     if (isOwnEcho(entry.relative, hash, mark)) return
     if (big) bigFiles.set(entry.relative, performance.now())
     noteSeen(entry.relative, hash, mark)
     broadcast({ type: 'upsert', path: entry.relative, hash })
+    writeDown(entry.relative, info?.size ?? 0)
   }
 
   /**
@@ -841,6 +1158,7 @@ function createVault(root, onLook = () => {}) {
   function abandon() {
     stopWatching()
     endListeners()
+    void closeHistory()
   }
 
   /**
@@ -918,6 +1236,9 @@ function createVault(root, onLook = () => {}) {
     // When a report without a name last ended the streams.
     let namelessAt = -Infinity
     watcher.on('change', (_eventType, filename) => {
+      // What this server keeps for itself. Nothing in there is announced, and
+      // the first copy of a big vault's notes looked like a flood of changes.
+      if (OWN_FOLDER.test(String(filename ?? ''))) return
       if (!filename) {
         // Windows drops every report waiting when its buffer runs over, and
         // libuv says so with a change to nothing. It was passed over, and what
@@ -983,7 +1304,9 @@ function createVault(root, onLook = () => {}) {
         settling = null
         const taken = watching
         const found = await lookAgain()
-        if (found && !closed && watching === taken) endListeners()
+        if (closed || watching !== taken) return
+        if (found) endListeners()
+        void history.catchUp()
       }, LOOK_AGAIN_MS)
       settling.unref?.()
     }
@@ -997,6 +1320,13 @@ function createVault(root, onLook = () => {}) {
      * @type {FolderIdentity | null}
      */
     let watching = null
+    /**
+     * The folder the watch was last on, kept while there is none.
+     * @type {FolderIdentity | null}
+     */
+    let watchedLast = null
+    /** Whether that is another one than the history was last told of. */
+    let replaced = false
     /** When that watch was taken, by a clock that only goes forward. */
     let takenAt = 0
     /** Whether there was a time without a watch that no device has caught up on. */
@@ -1107,12 +1437,16 @@ function createVault(root, onLook = () => {}) {
         takenAt = performance.now()
         missing = 0
         watched = true
-        if (starting) {
-          behind = false
-          return
-        }
+        // What the history knows of another folder says nothing about this one:
+        // compared with an empty mount point, every note had been deleted.
+        if (watchedLast !== null && !sameIdentity(watchedLast, identity)) replaced = true
+        watchedLast = identity
+        if (starting) behind = false
         void taken.walked.then(() => {
           if (watching !== identity) return // lost again: the next one tells them
+          void history.catchUp({ replaced })
+          replaced = false
+          if (starting) return
           behind = false
           endListeners()
         })
@@ -1176,18 +1510,50 @@ function createVault(root, onLook = () => {}) {
       attachLater(0, WATCH_RETRY_MS)
     }
 
-    signal?.addEventListener('abort', () => watcher.close(), { once: true })
+    signal?.addEventListener(
+      'abort',
+      () => {
+        watcher.close()
+        void closeHistory()
+      },
+      { once: true },
+    )
     stopWatching = () => watcher.close()
     return watcher
   }
 
-  return { root, store, listeners, broadcast, noteOwnWrite, isOwnEcho, announceChange, startWatching, abandon }
+  return { root, store, history, serve, listeners, readers, broadcast, tellEntry, noteOwnWrite, isOwnEcho, announceChange, startWatching, abandon, closeHistory }
 }
 
 /**
- * @param {{ vault: string, token: string, distDir?: string, accountsFile?: string | null }} options
+ * @typedef {object} ServerOptions
+ * @property {string} vault
+ * @property {string} token
+ * @property {string} [distDir]
+ * @property {string | null} [accountsFile]
+ * @property {string | null} [device] which PC this is, in the names of the
+ *   history files it writes; left out, a new name for each server
+ * @property {{ days?: number, megabytes?: number }} [history] how long old
+ *   versions are kept, and how much room they may take
+ * @property {boolean} [recordOutside] whether changes made without a server are
+ *   written down too
  */
-export function createSyncServer({ vault, token, distDir = DIST, accountsFile = null }) {
+
+/**
+ * Who a credential belongs to, and which notes are theirs.
+ * @typedef {object} Caller
+ * @property {'token' | 'account'} kind
+ * @property {import('./accounts.mjs').Account} [account]
+ * @property {Actor} actor
+ * @property {import('./access.mjs').Rules} rules
+ * @property {ReturnType<typeof createVault>} context
+ * @property {boolean} remembered only memory says that the account's path leads there
+ */
+
+/** @param {ServerOptions} options */
+export function createSyncServer({ vault, token, distDir = DIST, accountsFile = null, device = null, history = {}, recordOutside = true }) {
+  const kept = { ...history, device: device ?? randomBytes(4).toString('hex'), recordOutside }
+
   // The folder named on the command line. It is what the static token serves —
   // the macOS app, and every device paired before accounts existed — and it is
   // what an account gets when none was chosen for it.
@@ -1284,7 +1650,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     const context = createVault(path, (folder) => {
       remember(context, folder)
       if (folder) void settle(context)
-    })
+    }, kept)
     return context
   }
 
@@ -1470,8 +1836,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    * is compared in constant time, and a session is looked up by the hash of
    * itself.
    *
+   * `actor` is who that credential belongs to, and `rules` what they may do;
+   * nobody has rules yet, which is a list that allows everything.
+   *
    * @param {unknown} presented
-   * @returns {Promise<{ kind: 'token' | 'account', account?: any, context: ReturnType<typeof createVault>, remembered: boolean } | null>}
+   * @returns {Promise<Caller | null>}
    */
   async function identify(presented) {
     // No credential is never a credential. `tokensMatch` compares two strings,
@@ -1482,12 +1851,18 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     if (typeof presented !== 'string' || presented === '') return null
     if (tokensMatch(presented, token)) {
       await settled(primary)
-      return { kind: 'token', context: primary, remembered: false }
+      /** @type {Actor} */
+      const actor = { kind: 'person', id: 'owner', name: 'Owner', via: 'token' }
+      return { kind: 'token', actor, rules: null, context: primary, remembered: false }
     }
-    const store = await accountsStore()
-    const account = accountForSession(store, presented)
-    if (account) return { kind: 'account', account, ...(await vaultFor(account)) }
-    return null
+    const signedIn = signedInWith(await accountsStore(), presented)
+    if (!signedIn) return null
+    const { account, session } = signedIn
+    /** @type {Actor} */
+    const actor = { kind: 'person', id: account.id, name: account.email, via: 'account' }
+    const device = shortText(session.device, 80)
+    if (device) actor.device = device
+    return { kind: 'account', account, actor, rules: null, ...(await vaultFor(account)) }
   }
 
   /**
@@ -1526,10 +1901,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     if (typeof origin === 'string') {
       response.setHeader('access-control-allow-origin', origin)
       response.setHeader('vary', 'Origin')
-      response.setHeader(
-        'access-control-allow-headers',
-        'authorization, content-type, if-match, x-spacelink-client, x-spacelink-device',
-      )
+      response.setHeader('access-control-allow-headers', ALLOW_HEADERS)
       response.setHeader('access-control-allow-methods', 'GET, PUT, POST, DELETE, OPTIONS')
       response.setHeader('access-control-expose-headers', 'etag, x-spacelink-mtime, retry-after')
       response.setHeader('access-control-max-age', '600')
@@ -1577,7 +1949,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         ? String(url.searchParams.get('token')).trim()
         : bearerToken(request)
 
-    /** @type {Awaited<ReturnType<typeof identify>>} */
+    /** @type {Caller | null} */
     let caller
     try {
       caller = await identify(presented)
@@ -1605,7 +1977,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // The credential is handed along so an open change stream can ask again
       // later whether it is still one, and whose, and a change whose body took
       // its time can ask before it is made.
-      await handleApi(request, response, url, caller.context, () => identify(presented))
+      const answer = () => handleApi(request, response, url, caller, () => identify(presented))
+      await (url.pathname === '/api/events' ? answer() : caller.context.serve(answer))
     } catch (error) {
       // Only an error raised on purpose carries a status and a message written
       // for the caller. Anything else is Node's own, and those name the file
@@ -1646,10 +2019,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    * @param {import('node:http').IncomingMessage} request
    * @param {import('node:http').ServerResponse} response
    * @param {URL} url
-   * @param {ReturnType<typeof createVault>} context
+   * @param {Caller} caller
    * @param {() => ReturnType<typeof identify>} askAgain who the request's credential belongs to now
    */
-  async function handleApi(request, response, url, context, askAgain) {
+  async function handleApi(request, response, url, caller, askAgain) {
+    const { context } = caller
     const path = url.searchParams.get('path') ?? ''
     const client = String(request.headers['x-spacelink-client'] ?? '')
     const opened = performance.now()
@@ -1668,6 +2042,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
      * else's. A 503 leaves it unsaved, and the device sends it again. The same
      * when that path does not answer: it may have been pointed elsewhere, and a
      * save on a disk that was only slow followed it there.
+     * @returns {Promise<Caller>} who asks for the change, as of now
      */
     const refuseIfTooLate = async () => {
       const now = await askAgain()
@@ -1675,7 +2050,25 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       if (now.context !== context || now.remembered) throw new VaultUnreachableError(FOLDER_CHANGED_MESSAGE)
       await answering()
       refuseWhileStopping()
+      return now
     }
+
+    /**
+     * Whether somebody may do as much as `level` with the file at `path`. What
+     * is asked about the history goes through here; so the rules of a key, once
+     * there are any, count there from the start.
+     * @param {string} file
+     * @param {import('./access.mjs').Access} level
+     * @param {Caller} [who]
+     */
+    const may = (file, level, who = caller) => can(who.rules, actorOf(request, who.actor).kind, file, level)
+
+    /**
+     * Whether an entry may be seen: both names of a rename, or it would tell of
+     * a file in a folder that is hidden.
+     * @param {Entry} entry
+     */
+    const maySee = (entry) => may(entry.path, 'read') && (entry.from === undefined || may(entry.from, 'read'))
 
     if (url.pathname === '/api/vault' && request.method === 'GET') {
       // The folder is checked, not just named. This is the call a device makes
@@ -1685,10 +2078,14 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // reconnected to the same unreadable vault on every launch afterwards.
       await answering()
       await context.store.checkRoot()
+      const actor = actorOf(request, caller.actor)
       sendJson(response, 200, {
         name: context.store.root.split(/[\\/]/).pop() || 'vault',
         writable: true,
         ...(await vaultId(context.store.root)),
+        features: FEATURES,
+        you: { kind: actor.kind, id: actor.id, name: actor.name, via: actor.via },
+        history: context.store.historyWorking(),
       })
       return
     }
@@ -1799,11 +2196,12 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announced the same write again, anonymously.
       if (request.method === 'PUT') {
         const body = await readBody(request)
-        await refuseIfTooLate()
-        const written = await context.store.write(path, body, ifMatchOf(request))
+        const by = byOf(request, actorOf(request, (await refuseIfTooLate()).actor))
+        const written = await context.store.write(path, body, ifMatchOf(request), by)
         // A save that changed nothing is not news: every other device would
         // read the note again to find exactly what it already has.
         if (written.changed) context.broadcast({ type: 'upsert', path: written.path, hash: written.hash, origin: client })
+        context.tellEntry(written.entry)
         sendJson(response, 200, { path: written.path, hash: written.hash, mtime: written.mtime }, { etag: `"${written.hash}"` })
         return
       }
@@ -1811,35 +2209,75 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       if (request.method === 'DELETE') {
         // Conditional exactly as a save is. No header still deletes whatever is
         // there, which is what every client written before this expects.
-        await refuseIfTooLate()
-        const removed = await context.store.remove(path, ifMatchOf(request))
+        const by = byOf(request, actorOf(request, (await refuseIfTooLate()).actor))
+        const removed = await context.store.remove(path, ifMatchOf(request), by)
         context.broadcast({ type: 'remove', path: removed.path, origin: client })
+        context.tellEntry(removed.entry)
         sendJson(response, 200, { path: removed.path, removed: true })
         return
       }
     }
 
     if (url.pathname === '/api/rename' && request.method === 'POST') {
-      let body
-      try {
-        body = JSON.parse((await readBody(request)).toString('utf8') || '{}')
-      } catch {
-        throw new VaultPathError('The request body is not valid JSON.')
-      }
-      // Valid JSON is not the same as a JSON object: `null` parsed cleanly and
-      // then threw on `.from`, which reached the caller as a 500.
-      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-        throw new VaultPathError('The request body must be a JSON object with a from and a to.')
-      }
+      const body = await readObject(request, 'a from and a to')
       // Both names, old and new, are noted by the store before the move: the
       // watcher sees a file go and one appear, and without that it would
       // announce them as an anonymous delete and write — which the renaming
       // device, whose note is still marked unsaved, takes for somebody else's
       // edit.
-      await refuseIfTooLate()
-      const renamed = await context.store.rename(textOf(body.from ?? ''), textOf(body.to ?? ''))
+      const by = byOf(request, actorOf(request, (await refuseIfTooLate()).actor))
+      const renamed = await context.store.rename(textOf(body.from ?? ''), textOf(body.to ?? ''), by)
       context.broadcast({ type: 'rename', from: renamed.from, to: renamed.to, origin: client })
+      context.tellEntry(renamed.entry)
       sendJson(response, 200, { from: renamed.from, to: renamed.to, renamed: true })
+      return
+    }
+
+    if (url.pathname === '/api/history' && request.method === 'GET') {
+      const query = historyQuery(url.searchParams, (asked) => context.store.resolvePath(asked).relative)
+      await answering()
+      sendJson(response, 200, await context.store.readHistory((history) => history.list(query, (file) => may(file, 'read'))))
+      return
+    }
+
+    if (url.pathname === '/api/history/text' && request.method === 'GET') {
+      const side = url.searchParams.get('side')
+      if (side !== 'before' && side !== 'after') throw new VaultPathError('side must be before or after.')
+      await answering()
+      const found = await context.store.readHistory((history) => history.text(url.searchParams.get('id') ?? '', side))
+      // One that may not be seen is one that is not there, in the same words.
+      if (!found || !maySee(found.entry)) {
+        sendJson(response, 404, { error: 'There is no such change.' })
+        return
+      }
+      if (!found.body) {
+        sendJson(response, 410, { error: 'That version is no longer kept.' })
+        return
+      }
+      response.writeHead(200, {
+        'content-type': CONTENT_TYPES[extname(found.entry.path).toLowerCase()] ?? 'application/octet-stream',
+        'content-length': found.body.length,
+        etag: `"${found.entry[side]}"`,
+        'cache-control': 'no-store',
+      })
+      response.end(found.body)
+      return
+    }
+
+    if (url.pathname === '/api/history/forget' && request.method === 'POST') {
+      const body = await readObject(request, 'a path')
+      const now = await refuseIfTooLate()
+      const by = byOf(request, actorOf(request, now.actor))
+      if (by.actor.kind !== 'person') {
+        sendJson(response, 403, { error: 'Only a person can erase history.' })
+        return
+      }
+      const { relative: file } = context.store.resolvePath(textOf(body.path ?? ''))
+      if (!may(file, 'write', now)) {
+        sendJson(response, 403, { error: `You are not allowed to change "${file}".` })
+        return
+      }
+      sendJson(response, 200, await context.store.forget(file, by))
       return
     }
 
@@ -1855,6 +2293,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       })
       response.write(': connected\n\n')
       response.write(SSE_PING)
+      context.readers.set(response, (file) => may(file, 'read'))
       context.listeners.add(response)
       // A heartbeat every 25s keeps proxies and phone radios from closing an
       // idle stream, and lets the client notice one that died (SSE_PING_MS).
@@ -2111,7 +2550,15 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     return Promise.all(ended).then(() => undefined)
   }
 
-  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams, beginStopping }
+  /**
+   * Write down, in every vault, what the history still has only in memory: the
+   * last minute of somebody's typing. For when the server stops.
+   */
+  async function closeHistory() {
+    await Promise.all([...new Set(byFolder.values())].map((context) => context.closeHistory()))
+  }
+
+  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams, beginStopping, closeHistory }
 }
 
 /**
@@ -2235,6 +2682,14 @@ function watchEachFolder(root, facade, refused) {
    */
   const forgotten = new Map()
   let closed = false
+  /**
+   * When the report before has been passed on. Each needs a look at the disk
+   * first, and those come back in any order: a note moved to another folder was
+   * now and then announced as made there before it was gone from here, and the
+   * history, which tells a move by what went first, wrote down two changes.
+   * @type {Promise<void>}
+   */
+  let earlier = Promise.resolve()
   /** How many watches were taken so far. */
   let watchesTaken = 0
 
@@ -2332,9 +2787,12 @@ function watchEachFolder(root, facade, refused) {
     native.on('change', (type, name) => {
       // A watch that has been replaced, or closed, has nothing more to say.
       if (!name || watchers.get(folder) !== entry) return
-      onEntry(folder, entry, String(type), String(name)).catch((error) => {
+      const turn = earlier
+      let next = () => {}
+      earlier = new Promise((done) => (next = done))
+      onEntry(folder, entry, String(type), String(name), turn, next).catch((error) => {
         process.stderr.write(`SpaceLink: could not follow a change in ${folder} (${error?.message ?? error}).\n`)
-      })
+      }).finally(next)
     })
     watchers.set(folder, entry)
     watchesTaken += 1
@@ -2407,9 +2865,17 @@ function watchEachFolder(root, facade, refused) {
    * @param {Watched} entry the watch on `folder` that reported this
    * @param {string} type
    * @param {string} name
+   * @param {Promise<void>} turn when the reports before this one were passed on
+   * @param {() => void} next lets the one after it go: called before a folder
+   *   is walked, which no other report waits for
    */
-  const onEntry = async (folder, entry, type, name) => {
+  const onEntry = async (folder, entry, type, name, turn, next) => {
     const absolute = join(folder, name)
+    // Looked at right away, whatever is waited for: many at once cost no more than one.
+    const look = async () => {
+      const [info] = await Promise.all([lstat(absolute).catch(() => null), turn])
+      return info
+    }
     // A watch reports its own folder going — deleted, moved, or its drive
     // unmounted — under the folder's own name, as if it were an entry inside
     // it, and a change to the folder's own details (`chmod`, `touch`) the
@@ -2417,7 +2883,8 @@ function watchEachFolder(root, facade, refused) {
     // had gone. It is only the folder itself if nothing inside has that name,
     // or had it a moment ago; and a change to its details is no news.
     if (name === basename(folder) && !entry.files.has(name) && !watchers.has(absolute)) {
-      if (!(await lstat(absolute).catch(() => null))) {
+      if (!(await look())) {
+        next()
         if (type === 'rename') await folderGone(folder, entry)
         return
       }
@@ -2426,13 +2893,14 @@ function watchEachFolder(root, facade, refused) {
       // `lstat`, not `stat`: a link made while the server runs is not
       // followed, any more than the listing follows one. Following one into
       // a big tree, or to `/`, ran the system out of watches for the vault.
-      const info = await lstat(absolute).catch(() => null)
+      const info = await look()
       const watched = watchers.get(absolute)
       if (info?.isDirectory()) {
         entry.files.delete(name)
         // A folder deleted and made again under the same name before this
         // was handled: the watch kept under the name is on the old one.
         if (watched && !sameFolder(info, watched)) forget(absolute)
+        next()
         if (!watchers.has(absolute)) await walk(absolute, true)
         return
       }
@@ -2943,6 +3411,8 @@ async function main() {
     vault: options.vault,
     token: stored.token,
     accountsFile,
+    device: accountsFile ? await loadOrCreateDevice(dirname(resolve(accountsFile))) : null,
+    history: { days: options.historyDays, megabytes: options.historySize },
     ...(options.dist !== null ? { distDir: options.dist } : {}),
   })
   try {
@@ -3017,7 +3487,11 @@ async function main() {
     stopping = true
     if (options.printReady) removeRuntimeFile()
     server.beginStopping()
-    listener.close(leave)
+    // Again once the last request is done: that may have been the first one to
+    // open a vault. A drive that does not answer does not keep the process: see
+    // the timer below.
+    const written = server.closeHistory()
+    listener.close(() => void written.then(server.closeHistory).then(leave))
     // Open change streams are ended first; once they are, their connections
     // are idle and can be closed, and nothing is left for `close` to wait on.
     void server.endStreams().then(() => listener.closeIdleConnections())

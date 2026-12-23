@@ -32,6 +32,12 @@ use crate::common::util::path_text;
 /// How many reports are handed to the tree in one trip to a blocking thread.
 const BATCH: usize = 4_096;
 
+/// How long the reports of what was done before a file was found in a new folder
+/// may take to get here, and how often that is waited for while folders keep
+/// appearing.
+const FOUND_WAIT: Duration = Duration::from_millis(20);
+const FOUND_ROUNDS: usize = 5;
+
 type Reports = mpsc::UnboundedReceiver<notify::Result<notify::Event>>;
 
 /// The waits of feed.md §3.2. Tests shorten them.
@@ -179,6 +185,8 @@ struct Supervisor {
     reports: Option<Reports>,
     /// Which folder the watch was taken on, while there is one.
     watching: Option<Identity>,
+    /// The folder the watch was last on, kept while there is none.
+    watched_last: Option<Identity>,
     /// When that watch was taken.
     taken_at: Instant,
     /// When to take the watch again, while there is none.
@@ -211,6 +219,7 @@ impl Supervisor {
             tree: None,
             reports: None,
             watching: None,
+            watched_last: None,
             taken_at: Instant::now(),
             retry_at: None,
             behind: false,
@@ -297,6 +306,7 @@ impl Supervisor {
                 self.tree = Some(tree);
                 self.reports = Some(reports);
                 self.watching = Some(identity);
+                let replaced = self.watched_last.replace(identity).is_some_and(|last| last != identity);
                 self.taken_at = Instant::now();
                 self.missing = 0;
                 self.behind = false;
@@ -307,6 +317,11 @@ impl Supervisor {
                 if !starting {
                     self.context.end_streams();
                 }
+                // From here on every change is seen, and none falls between this
+                // and what is found now. What is known of another folder says
+                // nothing of this one: compared with an empty mount point, every
+                // note had been deleted.
+                self.context.catch_up(replaced);
             }
             Ok(Err((true, _))) => {
                 if self.missing == 0 {
@@ -336,14 +351,41 @@ impl Supervisor {
     async fn on_reports(&mut self, first: notify::Result<notify::Event>) {
         let mut batch = Vec::new();
         reports_of(first, &mut batch);
+        // A note moved into a folder made for it is found there before the report
+        // that it went from where it was, and looked like a new one. So what is
+        // found is announced after what was already on its way here.
+        let mut found = Vec::new();
+        for round in 0..FOUND_ROUNDS {
+            if round > 0 {
+                tokio::time::sleep(FOUND_WAIT).await;
+            }
+            self.take_waiting(&mut batch);
+            let before = found.len();
+            self.handle_batch(std::mem::take(&mut batch), &mut found).await;
+            if found.len() == before {
+                break;
+            }
+        }
+        for path in found {
+            let _ = self.announce.send(path);
+        }
+    }
+
+    /// Adds the reports that are here already to the batch.
+    fn take_waiting(&mut self, batch: &mut Vec<Report>) {
         if let Some(reports) = self.reports.as_mut() {
             while batch.len() < BATCH {
                 match reports.try_recv() {
-                    Ok(next) => reports_of(next, &mut batch),
+                    Ok(next) => reports_of(next, batch),
                     Err(_) => break,
                 }
             }
         }
+    }
+
+    /// Announces what a batch comes to, but for the files a walk found, which are
+    /// added to `found`.
+    async fn handle_batch(&mut self, batch: Vec<Report>, found: &mut Vec<String>) {
         if batch.is_empty() {
             return;
         }
@@ -369,13 +411,18 @@ impl Supervisor {
             self.say(line);
         }
         for path in output.changes {
-            let _ = self.announce.send(path);
+            if output.found.contains(&path) {
+                found.push(path);
+            } else {
+                let _ = self.announce.send(path);
+            }
         }
         if output.missed {
             // Left open, the streams stayed quiet about every change the system
             // dropped until each device happened to reconnect. Ended, each one
             // reconnects and catches up from a listing, which holds them all.
             self.context.end_streams();
+            self.context.catch_up(false);
         }
         if output.failed.is_some() || output.gone {
             // The watch failed, or says the vault's own folder went.

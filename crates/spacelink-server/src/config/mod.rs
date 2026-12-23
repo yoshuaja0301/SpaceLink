@@ -21,11 +21,12 @@ pub mod token;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::common::HistoryOptions;
 use crate::common::js;
 use crate::common::util::{self, resolve_from_cwd, resolve_lexical};
 
 pub use paths::{ConfigPaths, home_dir};
-pub use token::{StoredToken, generate_token, load_or_create_token, tighten_mode, tokens_match};
+pub use token::{StoredToken, generate_token, load_or_create_device, load_or_create_token, tighten_mode, tokens_match};
 
 /// The default port (CF:141).
 pub const DEFAULT_PORT: u16 = 4899;
@@ -78,6 +79,10 @@ Accounts — sign in from any device instead of pasting a token
                           An empty value (--accounts "") turns accounts off:
                           the server is reached with the access token alone.
 
+History — every change is kept, with who made it and the text before
+  --history-days <n>      How long old versions are kept, 1 to 3650 (default 90).
+  --history-size <MB>     How much space they may take, 10 to 100000 (default 1000).
+
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.
 "#;
@@ -103,6 +108,8 @@ pub struct Options {
     pub password: Option<String>,
     /// Lexically resolved when given.
     pub dist: Option<PathBuf>,
+    /// How long old versions are kept, and how much room they may take.
+    pub history: HistoryOptions,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub print_ready: bool,
@@ -134,6 +141,7 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
     let mut list_accounts = false;
     let mut password: Option<String> = None;
     let mut dist: Option<String> = None;
+    let mut history = HistoryOptions::default();
     let mut tls_cert: Option<String> = None;
     let mut tls_key: Option<String> = None;
     let mut print_ready = false;
@@ -167,6 +175,8 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
             "--list-accounts" => list_accounts = true,
             "--password" => password = Some(value()?),
             "--dist" => dist = Some(value()?),
+            "--history-days" => history.days = whole_number(argument, &value()?, 1..=3650)?,
+            "--history-size" => history.megabytes = whole_number(argument, &value()?, 10..=100_000)?,
             "--tls-cert" => tls_cert = Some(value()?),
             "--tls-key" => tls_key = Some(value()?),
             "--print-ready" => print_ready = true,
@@ -236,11 +246,22 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
         list_accounts,
         password,
         dist,
+        history,
         tls_cert: tls_cert.map(PathBuf::from),
         tls_key: tls_key.map(PathBuf::from),
         print_ready,
         help,
     })
+}
+
+/// The value of a flag that takes digits only.
+fn whole_number(flag: &str, typed: &str, range: std::ops::RangeInclusive<u32>) -> Result<u32, String> {
+    let digits = (1..=9).contains(&typed.len()) && typed.bytes().all(|b| b.is_ascii_digit());
+    typed
+        .parse()
+        .ok()
+        .filter(|number| digits && range.contains(number))
+        .ok_or_else(|| format!("{flag} must be a number from {} to {}, not \"{typed}\".", range.start(), range.end()))
 }
 
 /// JavaScript's `Number(text)` for `--port` (cli.md §2.1): `""` is 0, JS
@@ -445,6 +466,7 @@ mod tests {
                 list_accounts: false,
                 password: None,
                 dist: None,
+                history: HistoryOptions { days: 90, megabytes: 1000 },
                 tls_cert: None,
                 tls_key: None,
                 print_ready: false,
@@ -479,6 +501,10 @@ mod tests {
             "secret",
             "--dist",
             "../web/",
+            "--history-days",
+            "30",
+            "--history-size",
+            "00500",
             "--tls-cert",
             "c.pem",
             "--tls-key",
@@ -502,6 +528,7 @@ mod tests {
                 list_accounts: true,
                 password: Some("secret".into()),
                 dist: Some(PathBuf::from("/web")),
+                history: HistoryOptions { days: 30, megabytes: 500 },
                 tls_cert: Some(PathBuf::from("c.pem")),
                 tls_key: Some(PathBuf::from("k.pem")),
                 print_ready: true,
@@ -509,6 +536,21 @@ mod tests {
             }
         );
         assert!(parsed(&["--help"]).help);
+    }
+
+    #[test]
+    fn the_history_is_kept_within_bounds() {
+        let ask = |flag: &str, typed: &str| parse_args_in(&[flag.into(), typed.into()], Path::new("/work"));
+        for (flag, least, most, below) in
+            [("--history-days", "1", "3650", "0"), ("--history-size", "10", "100000", "9")]
+        {
+            assert!(ask(flag, least).is_ok() && ask(flag, most).is_ok(), "{flag}");
+            for typed in [below, &format!("{most}0"), "", "-5", "1e2", "0x20", " 20", "abc", "10000000000"] {
+                let said = format!("{flag} must be a number from {least} to {most}, not \"{typed}\".");
+                assert_eq!(ask(flag, typed), Err(said));
+            }
+            assert_eq!(ask(flag, "--help"), Err(format!("{flag} needs a value.")));
+        }
     }
 
     #[test]
@@ -716,6 +758,8 @@ mod tests {
             "--list-accounts",
             "--accounts",
             "--dist",
+            "--history-days",
+            "--history-size",
             "--print-ready",
         ] {
             assert!(HELP.contains(flag), "{flag}");

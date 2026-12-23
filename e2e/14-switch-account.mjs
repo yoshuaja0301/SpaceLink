@@ -295,8 +295,13 @@ try {
   })
 } finally {
   await browser?.close()
-  server?.kill('SIGTERM')
-  await rm(root, { recursive: true, force: true })
+  if (server && server.exitCode === null && server.signalCode === null) {
+    // It writes the history down on its way out, into the folder that goes next.
+    const gone = new Promise((done) => server.once('exit', done))
+    server.kill('SIGTERM')
+    await gone
+  }
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }
 
 process.exitCode = report(problems, 'switch account') > 0 ? 1 : 0

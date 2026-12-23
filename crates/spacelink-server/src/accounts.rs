@@ -1002,6 +1002,16 @@ pub fn plain_text(text: &str) -> String {
     text.chars().filter(|&c| !is_control(c) && !is_direction_control(c)).collect()
 }
 
+/// How much of a device's label is kept.
+pub const DEVICE_CHARS: usize = 80;
+
+/// `shortText`: a label somebody sent along, safe to print and at most `longest`
+/// characters. Cut by character, never inside one.
+pub fn short_text(text: &str, longest: usize) -> String {
+    let short: String = plain_text(text).chars().take(longest).collect();
+    js_trim(&short).to_string()
+}
+
 /// `addAccount` (accounts.md §3.11). `vault` is stored as its lexical
 /// resolution; the disk is not asked about it. Returns the new record.
 pub async fn add_account(file: &Path, email: &str, password: &str, vault: &Path) -> Result<Record, AccountsError> {
@@ -1298,12 +1308,10 @@ pub async fn create_session(
     now: i64,
 ) -> Result<Option<NewSession>, AccountsError> {
     let token = random_base64url(32);
-    // Cut by character, never inside one, and a label that is blank once its
-    // control characters are gone is no label at all.
-    let label: String = plain_text(device).chars().take(80).collect();
-    let label = match js_trim(&label) {
-        "" => DEFAULT_DEVICE.to_string(),
-        trimmed => trimmed.to_string(),
+    // A label that is blank once its control characters are gone is no label at all.
+    let label = match short_text(device, DEVICE_CHARS) {
+        label if label.is_empty() => DEFAULT_DEVICE.to_string(),
+        label => label,
     };
     let mut session = Map::new();
     session.insert("id".into(), Value::String(session_id(&token)));
@@ -1348,6 +1356,11 @@ pub async fn create_session(
 /// hand-edited `expiresAt` (quirk 3). Returns the one account that owns the
 /// session, or `None`.
 pub fn account_for_session<'a>(store: &'a AccountsFile, token: &str, now: i64) -> Option<&'a Record> {
+    signed_in_with(store, token, now).map(|(account, _)| account)
+}
+
+/// [`account_for_session`], with that session.
+pub fn signed_in_with<'a>(store: &'a AccountsFile, token: &str, now: i64) -> Option<(&'a Record, &'a Record)> {
     if token.is_empty() {
         return None;
     }
@@ -1364,7 +1377,7 @@ pub fn account_for_session<'a>(store: &'a AccountsFile, token: &str, now: i64) -
     let mut owners =
         store.accounts.iter().filter(|account| js_strict_equal(account.get("id"), session.get("accountId")));
     match (owners.next(), owners.next()) {
-        (Some(owner), None) => Some(owner),
+        (Some(owner), None) => Some((owner, session)),
         _ => None,
     }
 }

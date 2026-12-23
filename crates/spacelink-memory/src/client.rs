@@ -14,7 +14,9 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig};
-use ureq::{Agent, Body};
+use ureq::{Agent, Body, RequestBuilder};
+
+use crate::app::App;
 
 /// Sent with every change, so that the app takes it for another device's.
 const CLIENT: &str = "assistant";
@@ -60,6 +62,9 @@ pub enum VaultError {
     Denied,
     /// The server said no, in a sentence.
     Refused(String),
+    /// The server will not do it, in a sentence that leaves nothing to add: it
+    /// is not allowed, or it could not be undone.
+    NotDone(String),
     /// The change is kept, in a sentence, and made once a person agrees to it.
     Waiting(String),
     /// No answer.
@@ -74,7 +79,7 @@ impl fmt::Display for VaultError {
             VaultError::Conflict => write!(f, "the note was changed by someone else at the same moment"),
             VaultError::NotFound => write!(f, "there is no such note"),
             VaultError::Denied => write!(f, "SpaceLink did not accept the access token"),
-            VaultError::Refused(why) | VaultError::Waiting(why) => write!(f, "{why}"),
+            VaultError::Refused(why) | VaultError::NotDone(why) | VaultError::Waiting(why) => write!(f, "{why}"),
             VaultError::Unreachable(why) => write!(f, "SpaceLink could not be reached ({why})"),
             VaultError::Unsure(why) => write!(f, "the connection broke while it was being saved ({why})"),
         }
@@ -86,11 +91,30 @@ impl fmt::Display for VaultError {
 pub struct Vault {
     agent: Agent,
     base: String,
-    token: String,
+    /// What goes with everything but the question whether a server is there: the
+    /// token, and which AI app asks. With its reads too, for a server may keep
+    /// something from it.
+    sent: Vec<(&'static str, String)>,
     /// How many milliseconds the server's clock is ahead of this PC's, as its
     /// last answer had it, to about a second. AIs on several PCs tell by one
     /// clock how long something is theirs. 0 when no answer said the time.
     pub(crate) ahead: Cell<i64>,
+}
+
+/// What a server says of its vault. Those from before the history say nothing of
+/// what they can do.
+#[derive(Deserialize)]
+pub struct About {
+    pub name: String,
+    #[serde(default)]
+    features: Vec<String>,
+}
+
+impl About {
+    /// Whether every change is kept with the text before it.
+    pub fn keeps_history(&self) -> bool {
+        self.features.iter().any(|feature| feature == "history")
+    }
 }
 
 #[derive(Deserialize)]
@@ -118,8 +142,9 @@ struct Refusal {
 }
 
 impl Vault {
-    /// `base` is the server's address, `http://…` or `https://…`.
-    pub fn new(base: &str, token: &str) -> Vault {
+    /// `base` is the server's address, `http://…` or `https://…`; `session` is
+    /// what an app's changes of one run have in common, if they are told apart.
+    pub fn new(base: &str, token: &str, app: &App, session: Option<&str>) -> Vault {
         // Deprecated for lacking post-quantum key exchange; still the provider
         // that builds on Windows without cmake or nasm, as in the server crate.
         #[allow(deprecated)]
@@ -142,12 +167,14 @@ impl Vault {
             .user_agent("SpaceLink")
             .build()
             .new_agent();
-        Vault {
-            agent,
-            base: base.trim().trim_end_matches('/').to_string(),
-            token: token.trim().to_string(),
-            ahead: Cell::new(0),
-        }
+        let (id, name) = app.told();
+        let mut sent = vec![
+            ("authorization", format!("Bearer {}", token.trim())),
+            ("x-spacelink-actor", id.to_string()),
+            ("x-spacelink-actor-name", utf8_percent_encode(name, NON_ALPHANUMERIC).to_string()),
+        ];
+        sent.extend(session.map(|session| ("x-spacelink-session", session.to_string())));
+        Vault { agent, base: base.trim().trim_end_matches('/').to_string(), sent, ahead: Cell::new(0) }
     }
 
     /// Whether a SpaceLink server answers there. `connecting` is the time for
@@ -172,13 +199,9 @@ impl Vault {
             && serde_json::from_str::<Health>(&text).is_ok_and(|health| health.service == "spacelink")
     }
 
-    /// The vault's name; also whether the token opens it.
-    pub fn name(&self) -> Result<String, VaultError> {
-        #[derive(Deserialize)]
-        struct About {
-            name: String,
-        }
-        Ok(self.json::<About>("/api/vault")?.name)
+    /// What vault it is; also whether the token opens it.
+    pub fn about(&self) -> Result<About, VaultError> {
+        self.json("/api/vault")
     }
 
     pub fn list(&self) -> Result<Vec<Entry>, VaultError> {
@@ -190,9 +213,7 @@ impl Vault {
         // As long as it takes while something still comes: cut off at a time, a
         // slow connection would begin anew at every call and never be done.
         let answer = self
-            .agent
-            .get(format!("{}/api/bundle", self.base))
-            .header("authorization", format!("Bearer {}", self.token))
+            .signed(self.agent.get(format!("{}/api/bundle", self.base)))
             .config()
             .timeout_global(None)
             .timeout_per_read(Some(Duration::from_secs(30)))
@@ -237,9 +258,7 @@ impl Vault {
             Over::Version(hash) => format!("\"{hash}\""),
         };
         let answer = self
-            .agent
-            .put(format!("{}{}", self.base, file(path)))
-            .header("authorization", format!("Bearer {}", self.token))
+            .signed(self.agent.put(format!("{}{}", self.base, file(path))))
             .header("content-type", "text/markdown; charset=utf-8")
             .header("x-spacelink-client", CLIENT)
             .header("if-match", condition)
@@ -255,13 +274,13 @@ impl Vault {
             .to_string())
     }
 
+    fn signed<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
+        self.sent.iter().fold(request, |request, (name, value)| request.header(*name, value))
+    }
+
     fn get(&self, target: &str) -> Result<Response<Body>, VaultError> {
-        let answer = self
-            .agent
-            .get(format!("{}{target}", self.base))
-            .header("authorization", format!("Bearer {}", self.token))
-            .call()
-            .map_err(unreachable)?;
+        let request = self.signed(self.agent.get(format!("{}{target}", self.base)));
+        let answer = request.call().map_err(unreachable)?;
         self.accept(answer)
     }
 
@@ -296,7 +315,7 @@ fn unreachable(error: impl fmt::Display) -> VaultError {
 fn accept(mut answer: Response<Body>) -> Result<Response<Body>, VaultError> {
     match answer.status().as_u16() {
         200..=299 => Ok(answer),
-        401 | 403 => Err(VaultError::Denied),
+        401 => Err(VaultError::Denied),
         404 => Err(VaultError::NotFound),
         409 => Err(VaultError::Conflict),
         status => {
@@ -304,7 +323,12 @@ fn accept(mut answer: Response<Body>) -> Result<Response<Body>, VaultError> {
             match serde_json::from_str::<Refusal>(&text) {
                 Ok(refusal) if status == 429 => Err(VaultError::Unreachable(refusal.error)),
                 Ok(refusal) if status == 423 => Err(VaultError::Waiting(refusal.error)),
+                // A server that cannot keep the history says 503 too: whoever asks
+                // is told so, and nothing here tries it again.
+                Ok(refusal) if matches!(status, 403 | 413 | 503) => Err(VaultError::NotDone(refusal.error)),
                 Ok(refusal) => Err(VaultError::Refused(refusal.error)),
+                // With no word on what is not allowed, it is the token.
+                Err(_) if status == 403 => Err(VaultError::Denied),
                 // Something on the way, such as a proxy, answers for a server
                 // that is away: that a note is not there is not known.
                 Err(_) if status == 429 || status >= 500 => {
@@ -326,7 +350,7 @@ mod tests {
     /// A server that gives this answer to one request.
     fn answering(head: &str, body: &str) -> Vault {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let vault = Vault::new(&format!("http://{}", listener.local_addr().unwrap()), "token");
+        let vault = Vault::new(&format!("http://{}", listener.local_addr().unwrap()), "token", &App::default(), None);
         let answer = format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();

@@ -14,6 +14,9 @@ import { useCallback, useMemo } from 'react'
 
 import type { NotePath } from '../types'
 import { useAppStore } from '../state/store'
+import { Icon } from './Icon'
+import { openRightSidebarTab } from './RightSidebar'
+import { useHistoryState } from './useHistory'
 
 /* ------------------------------------------------------------------ *
  * Formatting
@@ -121,6 +124,7 @@ export function NoteInfo({ path }: NoteInfoProps): JSX.Element {
   const sidebarPanel = useAppStore((state) => state.sidebarPanel)
   const setSearchQuery = useAppStore((state) => state.setSearchQuery)
   const setSidebarPanel = useAppStore((state) => state.setSidebarPanel)
+  const keepsHistory = useHistoryState() !== null
 
   const links = useMemo(() => {
     const outgoing = index.outgoing.get(path) ?? []
@@ -175,6 +179,12 @@ export function NoteInfo({ path }: NoteInfoProps): JSX.Element {
         <div className="note-info-path" title={path}>
           {path}
         </div>
+
+        {keepsHistory && (
+          <button type="button" className="btn note-info-history" onClick={() => openRightSidebarTab('history')}>
+            <Icon name="history" size={14} /> Show history
+          </button>
+        )}
 
         <dl className="note-info-stats">
           {created !== null && (

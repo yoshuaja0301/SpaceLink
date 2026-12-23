@@ -15,7 +15,12 @@
  * finds the running server through the discovery file the server writes when it
  * is started with `--print-ready` — `~/.spacelink/runtime.json` — so nobody has
  * to hand it a port or a token.
+ *
+ * What it changes is in the history of the notes under the name of the app that
+ * runs it. `--app my-app` gives that app an id of your own choice; without it
+ * the id comes from the name the app gives itself.
  */
+import { randomBytes } from 'node:crypto'
 import { readFile as fsReadFile, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
@@ -43,6 +48,72 @@ const TEXT_EXTENSIONS = new Set([
 const SKIP_DIRECTORIES = new Set(['.git', '.obsidian', '.spacelink', '.spacefore', 'node_modules', '.trash', 'Library', 'Applications'])
 
 const log = (message) => process.stderr.write(`spacelink-mcp: ${message}\n`)
+
+/* ------------------------------------------------------------------- the app */
+
+/**
+ * What an app calls itself holds the first of these; the second is its id, the
+ * third what people call it. As in crates/spacelink-memory/src/app.rs, so that
+ * an app is one in the history however it is connected.
+ */
+const KNOWN_APPS = [
+  ['codex', 'codex', 'ChatGPT Codex'],
+  ['chatgpt', 'codex', 'ChatGPT'],
+  ['openai', 'codex', 'ChatGPT'],
+  ['claude-code', 'claude-code', 'Claude Code'],
+  ['claude code', 'claude-code', 'Claude Code'],
+  ['claude', 'claude-desktop', 'Claude'],
+  ['antigravity', 'antigravity', 'Gemini Antigravity'],
+  ['gemini', 'gemini-cli', 'Gemini'],
+  ['openclaw', 'openclaw', 'OpenClaw'],
+  ['copilot', 'copilot', 'GitHub Copilot'],
+  ['cursor', 'cursor', 'Cursor'],
+]
+
+/** @param {string} name */
+const knownApp = (name) => KNOWN_APPS.find(([part]) => name.toLowerCase().includes(part))
+
+/** Small letters, digits and single hyphens: all that an id may be made of. @param {string} name */
+const slug = (name) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-/, '')
+    .slice(0, 40)
+    .replace(/-$/, '')
+
+/** A name without the signs and the ending that say nothing. @param {string} name */
+const plain = (name) =>
+  [...name.replace(/[^\p{L}\p{N}_.-]+/gu, ' ').trim().replace(/(-mcp-client)+$/, '')].slice(0, 40).join('').trim()
+
+/** What `--app` says, or nothing. */
+function givenApp(words = process.argv.slice(2)) {
+  const at = words.findIndex((word) => word === '--app' || word.startsWith('--app='))
+  if (at === -1) return ''
+  return words[at] === '--app' ? (words[at + 1] ?? '') : words[at].slice('--app='.length)
+}
+
+/**
+ * What a server is told of the app with every request: with its reads too, for
+ * a server may keep something from it. The changes of one run are one session.
+ * @param {string} client what the app calls itself
+ */
+function introduce(client) {
+  const given = givenApp()
+  const known = knownApp(client)
+  return {
+    'x-spacelink-client': 'assistant',
+    'x-spacelink-actor': slug(given) || known?.[1] || slug(plain(client)) || 'ai-app',
+    'x-spacelink-actor-name': encodeURIComponent(
+      (known ?? knownApp(given))?.[2] ?? (plain(client) || plain(given) || 'An AI app'),
+    ),
+    'x-spacelink-session': SESSION,
+  }
+}
+
+const SESSION = randomBytes(16).toString('base64url')
+
+let introduction = introduce('')
 
 /* ------------------------------------------------------------------ discovery */
 
@@ -116,16 +187,34 @@ class ConflictError extends Error {}
 /** An answer of 404. */
 class GoneError extends Error {}
 
+/**
+ * What a server will not do, and why: not allowed, too big to keep a copy of,
+ * no history kept of it. Its sentence is for whoever asked, and says it all.
+ */
+const REFUSALS = new Set([403, 413, 503])
+
+/** The sentence in an answer of the server, if it has one. @param {string} answer */
+function sentence(answer) {
+  try {
+    const { error } = JSON.parse(answer)
+    return typeof error === 'string' ? error : ''
+  } catch {
+    return ''
+  }
+}
+
 /** @param {string} path @param {{ method?: string, body?: Buffer | string, headers?: Record<string,string> }} options */
 async function request(path, options) {
   const { url, token } = await discoverServer()
   const response = await fetch(`${url}${path}`, {
     method: options.method ?? 'GET',
-    headers: { authorization: `Bearer ${token}`, ...(options.headers ?? {}) },
+    headers: { authorization: `Bearer ${token}`, ...introduction, ...(options.headers ?? {}) },
     body: options.body,
   })
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
+    const refusal = REFUSALS.has(response.status) && sentence(detail)
+    if (refusal) throw new Error(refusal)
     const message = `SpaceLink API ${response.status} on ${options.method ?? 'GET'} ${path}${detail ? `: ${detail}` : ''}`
     const Kind = { 404: GoneError, 409: ConflictError }[response.status] ?? Error
     throw new Kind(message)
@@ -421,6 +510,7 @@ async function handle(message) {
   const isRequest = id !== undefined && id !== null
 
   if (method === 'initialize') {
+    introduction = introduce(String(params?.clientInfo?.name ?? ''))
     return reply(id, {
       protocolVersion: params?.protocolVersion ?? '2024-11-05',
       capabilities: { tools: {} },

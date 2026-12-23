@@ -174,3 +174,44 @@ fn a_person_who_asks_twice_does_not_wait() {
         assert_eq!(save_while_stopping(stops), "", "{stops:?}");
     }
 }
+
+/// The files of the history below `vault` whose names start with `start`.
+#[cfg(unix)]
+fn history_files(vault: &Path, start: &str) -> Vec<String> {
+    let files = fs::read_dir(vault.join(".spacelink").join("history"));
+    let names = files.into_iter().flatten().map(|file| file.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.starts_with(start)).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pc_has_one_name_in_the_history_and_a_server_that_stops_lets_go_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("Notes");
+    let args = ["--vault", "Notes", "--port", "0", "--token", "a-token-for-the-tests-0123456789", "--print-ready"];
+    let device = home.path().join(".spacelink").join("device");
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let (mut child, _out) = started(home.path(), &args, "\"spacelink\":\"ready\"");
+        let since = std::time::Instant::now();
+        while history_files(&vault, "known.").is_empty() || history_files(&vault, "watch.").is_empty() {
+            assert!(since.elapsed().as_secs() < 10, "the folder was never looked through");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        signal(&child, "-TERM");
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        let name = fs::read_to_string(&device).unwrap();
+        assert_eq!(history_files(&vault, "known."), [format!("known.{}.json", name.trim_end())]);
+        assert_eq!(history_files(&vault, "watch."), Vec::<String>::new(), "it still holds the lock");
+        names.push(name);
+    }
+    assert_eq!(names[0], names[1]);
+
+    // Without a file of accounts nothing is written in the home folder.
+    let bare = tempfile::tempdir().unwrap();
+    let args: Vec<&str> = args.into_iter().chain(["--accounts", ""]).collect();
+    let (mut child, _out) = started(bare.path(), &args, "\"spacelink\":\"ready\"");
+    signal(&child, "-TERM");
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(!bare.path().join(".spacelink").join("device").exists());
+}

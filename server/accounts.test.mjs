@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, removeAccount, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setPassword, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
+import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, removeAccount, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setPassword, shortText, signedInWith, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
 
 /** @type {string} */
 let home
@@ -348,6 +348,25 @@ describe('sessions', () => {
     const found = accountForSession(store, token)
     expect(found?.id).toBe(mine.id)
     expect(found?.vault).not.toBe(theirs.vault)
+  })
+})
+
+describe('who a request is from, for the history', () => {
+  it('has the session with the account, and neither when it has run out', () => {
+    const session = { id: sessionId('a token'), accountId: 'an-id', device: 'a Mac', createdAt: 1_000, expiresAt: 3_000 }
+    /** @type {any} */
+    const store = { accounts: [{ id: 'an-id', email: 'me@example.com' }], sessions: [session] }
+    expect(signedInWith(store, 'a token', 2_000)).toEqual({ account: store.accounts[0], session })
+    expect(signedInWith(store, 'a token', 3_000)).toBeNull()
+    expect(signedInWith(store, 'another', 2_000)).toBeNull()
+    expect(signedInWith(store, '', 2_000)).toBeNull()
+  })
+
+  it('has a name of whole characters on one line', () => {
+    expect(shortText('Claude\nCode\u202e ', 64)).toBe('ClaudeCode')
+    expect(shortText('😀'.repeat(70), 64)).toBe('😀'.repeat(64))
+    expect(shortText('ab cd', 3)).toBe('ab')
+    expect(shortText(undefined, 64)).toBe('')
   })
 })
 

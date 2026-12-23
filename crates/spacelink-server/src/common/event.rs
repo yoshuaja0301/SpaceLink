@@ -17,10 +17,12 @@ pub enum ChangeEvent {
         path: String,
         origin: Option<String>,
     },
-    /// Only the API renames, so a rename always has an origin, and carries no hash.
+    /// Only the API renames, so a rename always has an origin. The hash is not
+    /// sent: it is for whoever may see the new name only, to whom this is a new file.
     Rename {
         from: String,
         to: String,
+        hash: String,
         origin: String,
     },
 }
@@ -41,7 +43,7 @@ impl ChangeEvent {
             ChangeEvent::Remove { path, origin: o } => {
                 format!("{{\"type\":\"remove\",\"path\":{}{}}}", quote(path), origin(o))
             }
-            ChangeEvent::Rename { from, to, origin: o } => {
+            ChangeEvent::Rename { from, to, hash: _, origin: o } => {
                 format!("{{\"type\":\"rename\",\"from\":{},\"to\":{},\"origin\":{}}}", quote(from), quote(to), quote(o))
             }
         }
@@ -58,7 +60,12 @@ mod tests {
         assert_eq!(api.to_json(), r#"{"type":"upsert","path":"Ideas/Seed.md","hash":"ab","origin":""}"#);
         let seen = ChangeEvent::Remove { path: "a\nb.md".into(), origin: None };
         assert_eq!(seen.to_json(), r#"{"type":"remove","path":"a\nb.md"}"#);
-        let moved = ChangeEvent::Rename { from: "a.md".into(), to: "b.md".into(), origin: "device-a".into() };
+        let moved = ChangeEvent::Rename {
+            from: "a.md".into(),
+            to: "b.md".into(),
+            hash: "ab".into(),
+            origin: "device-a".into(),
+        };
         assert_eq!(moved.to_json(), r#"{"type":"rename","from":"a.md","to":"b.md","origin":"device-a"}"#);
     }
 }

@@ -3,13 +3,14 @@
  * built it: `node build/mcp-smoke.mjs <program>…`. Checks what only the real
  * thing shows, above all on Windows, where a program without a console still
  * has to talk over pipes: that it starts, remembers into a real folder, and
- * recalls it again; and that the `memory` command tells the same.
+ * recalls it again; that the history says which app did it; and that the
+ * `memory` command tells the same.
  *
  * It writes SpaceLink's settings file for the test, so it is for CI and stops
  * when there is one already.
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -26,7 +27,7 @@ if (existsSync(settings)) throw new Error(`${settings} exists: this PC uses Spac
 
 /** Sends each request in turn and gives back the answers. */
 async function talk(program, requests) {
-  const child = spawn(program, ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
+  const child = spawn(program, ['mcp', '--app', 'smoke-test'], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
   const ended = new Promise((done, failed) => {
     child.once('exit', done)
     child.once('error', failed)
@@ -67,6 +68,14 @@ function memory(program, words) {
   return answers
 }
 
+/** Who changed what, as the history in the notes folder has it. */
+function history(notes) {
+  const folder = join(notes, '.spacelink', 'history')
+  const logs = readdirSync(folder).filter((name) => name.endsWith('.ndjson'))
+  const lines = logs.flatMap((name) => readFileSync(join(folder, name), 'utf8').split('\n')).filter(Boolean)
+  return lines.map((line) => JSON.parse(line)).map(({ actor, path }) => `${actor.kind} ${actor.id}: ${path}`)
+}
+
 for (const given of process.argv.slice(2)) {
   const program = resolve(given)
   const notes = mkdtempSync(join(tmpdir(), 'spacelink-smoke-'))
@@ -89,6 +98,11 @@ for (const given of process.argv.slice(2)) {
     if (!found.result.content[0].text.includes('Likes green tea.')) throw new Error(JSON.stringify([saved, found]))
     if (!readFileSync(join(notes, 'Memory', 'About me.md'), 'utf8').includes('Likes green tea.')) throw new Error('not on disk')
     memory(program, ['remember', 'Built the login.', '--topic', 'Shop', '--as', 'Smoke'])
+    const changes = history(notes)
+    // The command was run more than once, in each shell of this system.
+    if (changes[0] !== 'ai smoke-test: Memory/About me.md' || changes[1] !== 'ai smoke: Memory/Shop.md') {
+      throw new Error(`the history has ${JSON.stringify(changes)}`)
+    }
     for (const answer of memory(program, ['recall', 'login'])) {
       if (!/\(Smoke\): Built the login\./.test(answer)) throw new Error(`recall said ${JSON.stringify(answer)}`)
     }

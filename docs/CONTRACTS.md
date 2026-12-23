@@ -410,7 +410,7 @@ Object stores: `files` (key = path) and `meta`. Version 1.
 ```ts
 change?(op: FileChange, marks?: ChangeMarks): Promise<'saved' | 'changed'>
 accessOf?(path: NotePath): Access          // 'none' | 'read' | 'propose' | 'write'
-readonly history?: VaultHistory            // list, text, forget, proposals, proposalText, settle
+readonly history?: VaultHistory            // below; only where the server keeps one
 readonly meaning?: VaultMeaning            // state, turn, search, related
 
 type Base = string | null | { hash: string }
@@ -435,6 +435,77 @@ Everything works with an adapter that has none of them.
 - What `change` wrote counts as seen by this device, as after `write`.
 - `marks` are sent only to a server that keeps a history.
 - Without `accessOf` everything may be changed.
+
+### `VaultHistory`
+
+```ts
+readonly state: HistoryState               // { working, days, problem? }: as the vault was opened, or at the last check
+check(): Promise<HistoryState>
+list(query?: ChangeQuery): Promise<{ entries: ChangeEntry[]; next: string | null }>   // newest first, 100 a page
+text(id: string, side: 'before' | 'after'): Promise<Blob>
+present(path: NotePath): Promise<{ data: Blob; hash: string } | null>
+forget(path: NotePath): Promise<number>
+watch(listener: (news: HistoryNews | null) => void): () => void
+proposals?(…); proposalText?(…); settle?(…)   // only where the server keeps suggestions as well
+```
+
+- What the server refuses is thrown in its own words (`RemoteSaid`), such as
+  `That version is no longer kept.`; a server that is away is another error.
+- `present` gives the file byte for byte, with a hash that can be compared with
+  the `before` and `after` of an entry and used as the `base` of `change`. The
+  browser cannot make that hash itself: `crypto.subtle` is missing on a page
+  that came over plain `http` from another PC.
+- `watch` tells of changes made here as well. `null` means that some may have
+  been missed: ask for the list again. The first one comes as the feed opens.
+  It hears only while the vault's own `watch` is in use, and does not open or
+  keep the feed by itself: after a sign-out nothing may go on asking.
+- `ChangeEntry.textKept` is about the text **before**; `undone` is for the
+  server to say.
+
+## `src/core/history/`
+
+Pure, and no dependency.
+
+```ts
+// diff.ts: lines keep their endings
+export interface Hunk { at: number; to: number; removed: string[]; added: string[] }
+export function splitLines(text: string): string[]
+export function diffLines(a: string, b: string): Hunk[]
+export function applyHunks(base: string, hunks: readonly Hunk[], chosen: ReadonlySet<number>): string
+export function countLines(hunks: readonly Hunk[]): { added: number; removed: number }
+
+// merge.ts
+export type MergePiece = { text: string } | { conflict: { ours: string; theirs: string; base: string } }
+export interface Merge { pieces: MergePiece[]; conflicts: number }
+export function merge3(base: string, ours: string, theirs: string): Merge
+/** `merge3`, but a `.canvas` that would be no JSON, or has a conflict, is one conflict as a whole. */
+export function mergeFile(path: string, base: string, ours: string, theirs: string): Merge
+/** Conflicts take `ours`, those numbered in `theirs` take `theirs`. */
+export function mergedText(merge: Merge, theirs?: ReadonlySet<number>): string
+/** null when the bytes are not text; a byte order mark stays in. */
+export function textIn(bytes: Uint8Array): string | null
+
+// changes.ts
+export interface ChangeGroup { key; actor; session?; from; to; notes; entries }
+export function groupChanges(entries: readonly ChangeEntry[]): ChangeGroup[]
+export function sameActor(a: Actor, b: Actor): boolean
+
+// undo.ts
+export interface UndoStep { action; file; path; newest; oldest; ids; problem? }
+export function undoPlan(entries: readonly ChangeEntry[], all?: readonly ChangeEntry[]): UndoStep[]
+export function nameBefore(rename: ChangeEntry, now: NotePath): NotePath | null
+export function planCounts(steps: readonly UndoStep[]): { changes: number; notes: number; stuck: number }
+```
+
+- An undo is `mergeFile(path, after, present, before)`: `ours` is what is there
+  now, `theirs` the old text. When the present hash is `after`, the bytes of
+  `before` are written as they are.
+- `all` is every change since the oldest of `entries`, by anybody. Only its
+  renames tell what a file is called today.
+- Steps are done in order. `path` is the name before the first of them; after a
+  rename the new name counts for later steps with the same `file`.
+- `ids` go into `ChangeMarks.undo`. There are at most 100, which is what the
+  server takes.
 
 ## `src/core/vault/memoryVault.ts`
 
@@ -502,8 +573,8 @@ export function probeServer(
 ): Promise<
   ({ ok: true; name: string; id?: string } & ServerSays) | { ok: false; error: string; refused?: true; said?: true }
 >
-/** `features` is empty, and `you` missing, from an older server. */
-export interface ServerSays { features: string[]; you?: Actor }
+/** `features` is empty, and the rest missing, from an older server. */
+export interface ServerSays { features: string[]; you?: Actor; history?: HistoryState }
 /** What the server behind `adapter` said as it was opened; no features for a vault on no server. */
 export function serverSays(adapter: VaultAdapter | null): ServerSays
 export function signIn(

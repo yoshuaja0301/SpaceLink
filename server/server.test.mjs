@@ -108,6 +108,9 @@ function call(path, init = {}) {
   })
 }
 
+/** What a folder holds beside the history that is kept in it. @param {string} folder */
+const notesIn = async (folder) => (await readdir(folder)).filter((name) => name !== '.spacelink')
+
 const onDisk = (name) => readFile(join(vault, name), 'utf8')
 
 describe('access control', () => {
@@ -1370,6 +1373,7 @@ describe('a watch that says it dropped reports without naming a file', () => {
       expect(ended, 'reports dropped later were forgotten').toBe(2)
     } finally {
       stop.abort()
+      await sync.closeHistory()
       await rm(folder, { recursive: true, force: true })
     }
   })
@@ -1407,6 +1411,7 @@ describe('a save on its way while the watcher reads the note', () => {
       expect(heard.join('')).toContain(hash('from the device\n'))
     } finally {
       stop.abort()
+      await sync.closeHistory()
       await rm(folder, { recursive: true, force: true })
     }
   })
@@ -1501,6 +1506,7 @@ describe('a device that stopped reading its stream', () => {
       stop.abort()
       listener.closeAllConnections()
       await new Promise((resolve) => listener.close(() => resolve(undefined)))
+      await sync.closeHistory()
       await rm(folder, { recursive: true, force: true })
     }
   })
@@ -1515,7 +1521,8 @@ describe('the id a vault goes by', () => {
     const start = async (folder) => {
       const server = await startServer({ vault: join(home, folder), token: TOKEN, distDir: join(home, '__no_dist__'), watch: false })
       running.push(server)
-      return (await fetch(`${server.base}/api/vault`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()
+      const { name, writable, id } = await (await fetch(`${server.base}/api/vault`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()
+      return { name, writable, id }
     }
     try {
       const [first, again, other] = [await start('One'), await start('One'), await start('Two')]
@@ -1530,7 +1537,7 @@ describe('the id a vault goes by', () => {
       expect(other.id).toMatch(/^[0-9a-f]{64}$/)
       expect(other.id).not.toBe(id)
       // A folder made anew under the same name is not the vault it was.
-      await rm(join(home, 'One'), { recursive: true })
+      await rm(join(home, 'One'), { recursive: true, maxRetries: 5 })
       await new Promise((resolve) => setTimeout(resolve, 20))
       await mkdir(join(home, 'One'))
       expect((await start('One')).id).not.toBe(id)
@@ -1586,7 +1593,13 @@ syncBuiltinESMExports()
         await new Promise((resolve) => setTimeout(resolve, 500))
       }
       expect(stream.state.closed, 'the vault was taken for another one').toBe(false)
-      expect(await (await fetch(`${at}/api/vault`, { headers })).json()).toEqual({ name: 'Notes', writable: true })
+      expect(await (await fetch(`${at}/api/vault`, { headers })).json()).toEqual({
+        name: 'Notes',
+        writable: true,
+        features: ['history'],
+        you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' },
+        history: { working: true, days: 90 },
+      })
       await stream.close()
     } finally {
       const gone = new Promise((resolve) => child.once('exit', resolve))
@@ -1915,6 +1928,7 @@ describeInProcess('emits errors into the server\'s own watcher, and reads this p
     } finally {
       process.stderr.write = write
       controller.abort()
+      await server.closeHistory()
       await rm(home, { recursive: true, force: true })
     }
   }, 20_000)
@@ -1977,6 +1991,7 @@ describeInProcess('emits errors into the server\'s own watcher, and reads this p
     } finally {
       restore()
       controller.abort()
+      await server.closeHistory()
       await rm(home, { recursive: true, force: true })
     }
   }, 20_000)
@@ -5838,7 +5853,9 @@ describe.skipIf(process.platform === 'win32')('an accounts file that is a link',
       expect((await signingIn).status).toBe(200)
       expect((await lstat(link)).isSymbolicLink(), 'the link was replaced by a file').toBe(true)
       expect((await loadAccounts(real)).sessions).toHaveLength(1)
-      expect((await readdir(join(home, 'config'))).sort()).toEqual(['accounts.json'])
+      // Which PC this is stands beside the file it was given; a server built in
+      // this process is not told.
+      expect((await readdir(join(home, 'config'))).sort()).toEqual(EXTERNAL ? ['accounts.json', 'device'] : ['accounts.json'])
       expect((await readdir(join(home, 'sync'))).sort()).toEqual(['accounts.json'])
     } finally {
       await server.stop()
@@ -6483,7 +6500,8 @@ describe('a folder that goes while the server runs', { timeout: 60_000 }, () => 
     }
     try {
       expect((await ask('/api/vault')).status).toBe(200)
-      await rm(folder, { recursive: true })
+      // Tried again: the server may still be writing its first history in there.
+      await rm(folder, { recursive: true, maxRetries: 5 })
       await writeFile(folder, 'not a folder\n')
       const refused = await ask('/api/vault')
       expect(refused).toEqual({ status: 503, body: { error: 'The path this vault points at is not a folder.' } })
@@ -6645,7 +6663,7 @@ describe.skipIf(process.platform === 'win32')('two accounts whose folders meet, 
     const them = await person('them@example.com', theirs)
     expect(await you.files()).toEqual([])
     expect(await them.files()).toEqual([])
-    await rm(theirs, { recursive: true })
+    await rm(theirs, { recursive: true, maxRetries: 5 })
     await symlink(mine, theirs)
     expect(await saveTogether(you, 'plan.md', them, 'plan.md', join(mine, 'plan.md'))).toEqual([])
   })
@@ -6680,7 +6698,7 @@ describe.skipIf(process.platform === 'win32')('two accounts whose folders meet, 
 
   it('does so for the folder the server was started on, too', async () => {
     const primary = join(home, 'Primary')
-    await rm(primary, { recursive: true, force: true })
+    await rm(primary, { recursive: true, force: true, maxRetries: 5 })
     await symlink(primary, theirs)
     const them = await person('them@example.com', theirs)
     expect(await them.files()).toBe(503)
@@ -6821,11 +6839,11 @@ describe.skipIf(process.platform === 'win32')('two accounts whose folders meet, 
         expect(answer).toContain(FOLDER_CHANGED)
       }
       expect(await readFile(join(mine, 'n.md'), 'utf8')).toBe('before\n')
-      expect(await readdir(mine)).toEqual(['n.md'])
-      expect(await readdir(theirs)).toEqual([])
+      expect(await notesIn(mine)).toEqual(['n.md'])
+      expect(await notesIn(theirs)).toEqual([])
       const again = await device(token).ask('/api/file?path=n.md', { method: 'PUT', body: 'after the move\n' })
       expect(again.status).toBe(200)
-      expect(await readdir(theirs)).toEqual(['n.md'])
+      expect(await notesIn(theirs)).toEqual(['n.md'])
     } finally {
       save.drop()
       move.drop()
@@ -7247,7 +7265,14 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
 
   /** From now on a look at that drive takes this long. @param {number} ms */
   const slowDown = (ms) => writeFile(join(home, 'slow'), String(ms))
-  const stopAnswering = () => slowDown(3_600_000)
+  /**
+   * It dies once the history has had its first look at it (`known`).
+   * @param {{ opened?: boolean }} [drive] whether anybody has opened a vault on it
+   */
+  const stopAnswering = async ({ opened = true } = {}) => {
+    if (opened) await known(away)
+    await slowDown(3_600_000)
+  }
   const stopClosing = () => writeFile(join(home, 'slow-closes'), '3600000')
   const answer = () => Promise.all(['slow', 'slow-closes'].map((name) => rm(join(home, name), { force: true })))
 
@@ -7292,6 +7317,16 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
     const asked = performance.now()
     const status = await within(ask(name, '/api/files').then(async (response) => (await response.text(), response.status)), ms)
     return status === 200 ? Math.round(performance.now() - asked) : -1
+  }
+  /**
+   * The history has had its first look at a folder. Until then it is reading
+   * there, on one of the two threads: these are about a drive that dies later.
+   * @param {string} folder
+   */
+  async function known(folder) {
+    const kept = join(folder, '.spacelink', 'history')
+    const looked = await until(async () => (await readdir(kept).catch(() => [])).some((name) => name.startsWith('known.')), 10_000)
+    expect(looked, `the history never had a look at ${folder}`).toBe(true)
   }
   /** @param {string} name */
   async function stream(name) {
@@ -7346,7 +7381,8 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
         : fetch(`${server.base}${path}`, { ...init, headers: { authorization: `Bearer ${TOKEN}` } })
     if (asker !== 'new') expect((await there('/api/files')).status).toBe(200)
     expect(await listed('here')).toBeGreaterThanOrEqual(0)
-    await stopAnswering()
+    await known(join(home, 'Here'))
+    await stopAnswering({ opened: asker !== 'new' })
     const asked = performance.now()
     const requests = Array.from({ length: 4 }, (_, index) => [
       there('/api/files'),
@@ -7366,7 +7402,7 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
     expect(performance.now() - asked).toBeGreaterThan(12_000)
     await answer()
     await pause(500)
-    expect(await readdir(away)).toEqual(['n.md'])
+    expect(await notesIn(away)).toEqual(['n.md'])
     expect((await there('/api/file?path=late0.md', { method: 'PUT', body: 'x' })).status).toBe(200)
   })
 
@@ -7381,12 +7417,13 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
     await answer()
     expect((await listing).status).toBe(200)
     expect((await save).status).toBe(200)
-    expect(await readdir(away)).toEqual(['late.md', 'n.md'])
+    expect(await notesIn(away)).toEqual(['late.md', 'n.md'])
   })
 
   it('is found again when it was mounted anew and the old look never comes back', { timeout: 90_000 }, async () => {
     await serve({ away })
     expect(await listed('away')).toBeGreaterThanOrEqual(0)
+    await known(away)
     await writeFile(join(home, 'slow'), 'lost')
     const first = ask('away', '/api/files')
     await pause(1_000)
@@ -7426,7 +7463,7 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
     ]
     const answers = await within(Promise.all(changes.map(async (change) => [(await change).status, await (await change).json()])), 25_000)
     for (const folder of [elsewhere, own]) {
-      expect(await readdir(folder)).toEqual(['n.md'])
+      expect(await notesIn(folder)).toEqual(['n.md'])
       expect(await readFile(join(folder, 'n.md'), 'utf8')).toBe(`in ${folder}\n`)
     }
     const changed = { error: "This account's folder has just changed. Try again in a moment." }
@@ -7452,7 +7489,7 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
     const answered = await save
     expect([answered.status, await answered.json()]).toEqual([503, FOLDER_GONE])
     expect(existsSync(folder), 'an empty vault took its place').toBe(false)
-    expect(await readdir(moved)).toEqual([])
+    expect(await notesIn(moved)).toEqual([])
   })
 
   it('does not hold up accounts that come for the first time', async () => {
@@ -7541,6 +7578,7 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
     await symlink(away, link)
     await serve({ first: away, second: link })
     expect(await listed('first')).toBeGreaterThanOrEqual(0)
+    await known(away)
     await slowDown(2_500) // each look comes back, too late to wait for
     expect(await listed('second')).toBeGreaterThanOrEqual(0)
     const waited = []

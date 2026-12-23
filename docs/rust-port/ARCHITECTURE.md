@@ -33,9 +33,14 @@ crates/spacelink-server/
       mod.rs  paths.rs  token.rs  runtime.rs  prompt.rs  commands.rs  cli.rs
     vault.rs                  the vault on disk                               owner: vault
     accounts.rs               accounts, sessions, scrypt, limiter, cache       owner: accounts
+    history.rs  history/      who changed what, and the text before            newer than the port (history.md)
+      files.rs  logs.rs  outside.rs  record.rs  sweep.rs  tests.rs
+    access.rs                 what an actor may do; nobody has rules yet
+    vault/patient.rs          asking the history without waiting for it for good
     feed.rs                   contexts, echo filter, watchers, listeners       owner: feed
     http/                     listener, routing, endpoints, static files      owner: http
       mod.rs  server.rs  router.rs  response.rs  body.rs  auth.rs  api.rs  events.rs  statics.rs
+      caller.rs               who a request comes from (history.md §3)
 ```
 
 An owner may turn their single file into a folder (`vault.rs` into `vault/mod.rs`
@@ -89,7 +94,7 @@ can be built in any branch's tests.
 
 | Item | What it is |
 |---|---|
-| `ServerConfig` | What `start` takes: `vault` (absolute, resolved), `token`, `accounts_file: Option<PathBuf>` (`None` is `--accounts ""`), `dist_dir`, `host`, `port`, `tls: Option<TlsFiles>`, `watch_mode`. |
+| `ServerConfig` | What `start` takes: `vault` (absolute, resolved), `token`, `accounts_file: Option<PathBuf>` (`None` is `--accounts ""`), `dist_dir`, `host`, `port`, `tls: Option<TlsFiles>`, `watch_mode`; for the history `device: Option<String>`, `history: HistoryOptions { days, megabytes }` and `record_outside` (false in the memory command's own server). `keys_file` and `meaning_dir` are there and not used yet. |
 | `TlsFiles` | `{cert, key}` PEM paths. |
 | `WatchMode` | `Folders` or `Recursive`. `WatchMode::platform_default()` gives Node's choice per platform. |
 | `ServerState` | What every request shares, behind an `Arc`: `token`, `accounts_file`, `accounts: AccountsCache`, `sign_in: SignInLimiter`, `vaults: Vaults`, `dist_dir`, `shutdown: CancellationToken`. Built by `ServerState::new(&config)`. |
@@ -155,16 +160,17 @@ Calls only go downward:
              feed  (Vaults, VaultContext, Subscription)
                │
                ▼
-             vault (VaultStore)          all of them ──► common
+             vault (VaultStore) ───► history     all of them ──► common
 ```
 
 - **Start** (`lib::start`, Node's order from cli.md §6):
   1. `ServerState::new` builds `Vaults::new(vault)`, which calls `VaultContext::new`,
      which calls `VaultStore::new(root, hook)`. The hook calls `EchoFilter::note_own_write`.
   2. `primary.store().ensure_root()`.
-  3. `vaults.start_watching(shutdown.child_token(), mode)`.
-  4. `http::load_tls`.
-  5. `http::bind`.
+  3. `http::load_tls`.
+  4. `http::bind`.
+  5. `vaults.start_watching(shutdown.child_token(), mode)`: after the port is this server's, which is not
+     Node's order (cli.md §6).
   6. `http::serve`.
 - **A request** (`http::handle`):
   - CORS, then OPTIONS, then static files, then health.
@@ -194,7 +200,8 @@ Calls only go downward:
     and it closes idle connections.
   - Then it calls `vaults.end_streams()`. Every subscription ends, so every stream
     writes its last chunk.
-  - Then it waits up to 2 s for the connections and the requests under way to finish.
+  - Then it waits up to 2 s for the connections and the requests under way to finish, and in
+    the same 2 s for `vaults.close_histories()`, on a blocking thread.
   - The CLI exits 0.
   - The Tauri app calls the same `shutdown()` from `RunEvent::Exit`.
 
@@ -227,6 +234,11 @@ Calls only go downward:
 - **Accounts file writes run one at a time per resolved file inside the process** (a
   FIFO, as `updateAccounts` does). Across processes they go through `<file>.lock`. The
   lock's sleeps happen on a blocking thread.
+- **The history has locks of its own** (`state`, then `logs`), taken inside a file's lock and never
+  held while its listener is called. It blocks, so `vault::patient` puts each question on a thread and waits 3 s
+  or 10 s: a drive that never answers would keep the file's lock, and every save after it.
+  Its first copy, catching up and the daily sweep run on one thread of its own, which ends at `close` or
+  `Drop`.
 - **scrypt runs on `spawn_blocking`** behind a small semaphore. Each verification costs
   about 32 MiB and 50-100 ms.
 - **The watchers.**
@@ -266,6 +278,7 @@ committed.
 | subtle | 2.6.1 | config, accounts | constant-time compares |
 | getrandom | 0.4.4 | common | every random byte (tokens, salts, ids, temp names, lock jitter); no `rand` |
 | base64 | 0.23.1 | common, accounts | base64url tokens, standard base64 salts and hashes |
+| flate2 | 1.1.11 | history | gzip for the kept texts; the default backend, which is Rust only |
 | url | 2.5.9 | http | WHATWG target parsing, `form_urlencoded` queries |
 | percent-encoding | 2.3.2 | http | `decodeURIComponent` for static paths |
 | notify | 9.0.1 | feed | folder watching on all three platforms (§7.2) |

@@ -3356,3 +3356,47 @@ describe('renameNote with marks', () => {
     expect(toasts().at(-1)).toMatch(/^Could not rename: "Taken.md" already exists/)
   })
 })
+
+describe('the Changes tab and what an undo writes', () => {
+  const retype = (): null => null
+  const store = () => useAppStore.getState()
+  async function openWritable(write = vi.fn(async (): Promise<{ hash: string } | 'changed'> => ({ hash: 'new' }))): Promise<typeof write> {
+    const adapter = createMemoryVault({ 'Plan.md': 'by the AI', 'Home.md': '[[Plan]]' })
+    Object.assign(adapter, { change: write })
+    await store().openVault(adapter)
+    return write
+  }
+
+  it('is told what to show each time it is asked for, also the same twice', async () => {
+    await openWritable()
+    store().openChanges({ path: 'Plan.md' })
+    const first = store().changesFocus!
+    expect(store().activeTab()?.kind).toBe('changes')
+    expect(first).toMatchObject({ path: 'Plan.md' })
+    store().openChanges({ path: 'Plan.md' })
+    expect(store().changesFocus!.seq).toBeGreaterThan(first.seq)
+    await openWritable()
+    expect(store().changesFocus).toBeNull()
+  })
+
+  it('is not written over a text that is not saved', async () => {
+    const write = await openWritable()
+    store().setNoteContent('Plan.md', 'typed')
+    expect(await store().putBack({ kind: 'write', path: 'Plan.md', data: 'old', base: { hash: 'x' } }, {}, retype)).toBe('changed')
+    expect(write).not.toHaveBeenCalled()
+    expect(store().notes.get('Plan.md')?.content).toBe('typed')
+  })
+
+  it('leaves the note as it is when the file was another one by then', async () => {
+    await openWritable(vi.fn(async () => 'changed' as const))
+    expect(await store().putBack({ kind: 'write', path: 'Plan.md', data: 'old', base: { hash: 'x' } }, {}, retype)).toBe('changed')
+    expect(store().notes.get('Plan.md')?.content).toBe('by the AI')
+  })
+
+  it('says whether a note was renamed', async () => {
+    await openWritable()
+    expect(await store().renameNote('Plan.md', 'Home.md')).toBe(false)
+    expect(await store().renameNote('Plan.md', 'Ideas.md')).toBe(true)
+    expect(store().notes.get('Home.md')?.content).toBe('[[Ideas]]')
+  })
+})

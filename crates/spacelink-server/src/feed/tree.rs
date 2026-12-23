@@ -231,6 +231,9 @@ pub(super) enum Report {
 pub(super) struct Output {
     /// Paths to announce, relative to the root and `/`-separated, in order.
     pub changes: Vec<String>,
+    /// Those of them that no report named: a walk found them in a folder that
+    /// appeared. What happened before may still wait to be reported.
+    pub found: HashSet<String>,
     /// Lines for stderr, without the `SpaceLink: ` prefix's newline.
     pub said: Vec<String>,
     /// The vault's own folder went, or is no longer the one being watched: the
@@ -531,7 +534,9 @@ impl<N: Native> Tree<N> {
             }
             if announce {
                 for name in &files {
-                    self.emit(&folder.join(name));
+                    let file = folder.join(name);
+                    self.out.found.extend(self.relative(&file));
+                    self.emit(&file);
                 }
             }
             pending.extend(folders.into_iter().rev());

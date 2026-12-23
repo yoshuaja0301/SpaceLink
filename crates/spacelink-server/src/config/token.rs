@@ -86,6 +86,42 @@ fn write_token_file(directory: &Path, file: &Path, token: &str) -> io::Result<()
     write_private_file_atomically(file, text.as_bytes())
 }
 
+/// `loadOrCreateDevice(folder)`: which PC this is, in the names of the history
+/// files it writes: eight hex digits, kept in a file `device` in `folder`. A
+/// vault in a synced folder is changed by several, and each writes only its own
+/// files.
+///
+/// `None` when it cannot be kept, and a name is then made for this process
+/// alone: no reason not to start. The folder is not made here; one somebody
+/// named may be on a drive that is away.
+pub fn load_or_create_device(folder: &Path) -> Option<String> {
+    let file = folder.join("device");
+    let kept = || {
+        let text = std::fs::read_to_string(&file).ok()?;
+        let text = text.trim();
+        let whole = text.len() == 8 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        whole.then(|| text.to_string())
+    };
+    if let Some(device) = kept() {
+        return Some(device);
+    }
+    let made = crate::common::util::random_hex(4);
+    let temporary = folder.join(format!("device.{}.tmp", crate::common::util::random_hex(6)));
+    write_private_file_atomically(&temporary, format!("{made}\n").as_bytes()).ok()?;
+    // A link is never made over what is there: of two servers started at once one
+    // gives the PC its name, and the other reads it.
+    let device = match std::fs::hard_link(&temporary, &file) {
+        Ok(()) => Some(made),
+        // Something else is in it, or this disk knows no links.
+        Err(_) => kept().or_else(|| {
+            std::fs::rename(&temporary, &file).ok()?;
+            Some(kept().unwrap_or(made))
+        }),
+    };
+    let _ = std::fs::remove_file(&temporary);
+    device
+}
+
 /// `mkdir -p` with mode 0700 for every folder it makes (Node's `{recursive,
 /// mode: 0o700}`). Folders that already exist keep their mode.
 pub(super) fn make_private_dir(directory: &Path) -> io::Result<()> {
@@ -185,6 +221,47 @@ mod tests {
 
         let second = load_or_create_token(&paths).unwrap();
         assert_eq!(second, StoredToken { token: first.token, created: false, file: paths.config_file.clone() });
+    }
+
+    #[test]
+    fn a_pc_keeps_the_name_it_was_given() {
+        let home = tempfile::tempdir().unwrap();
+        let away = home.path().join("away");
+        assert_eq!(load_or_create_device(&away), None, "its folder is not made here");
+        assert!(!away.exists());
+
+        let first = load_or_create_device(home.path()).unwrap();
+        assert!(first.len() == 8 && first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
+        assert_eq!(std::fs::read_to_string(home.path().join("device")).unwrap(), format!("{first}\n"));
+        assert_eq!(load_or_create_device(home.path()), Some(first.clone()));
+        // What is no name is replaced; one with other line ends is read.
+        std::fs::write(home.path().join("device"), "not a name").unwrap();
+        let second = load_or_create_device(home.path()).unwrap();
+        assert_ne!(second, "not a name");
+        std::fs::write(home.path().join("device"), "0a1b2c3d\r\n").unwrap();
+        assert_eq!(load_or_create_device(home.path()).as_deref(), Some("0a1b2c3d"));
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1, "nothing is left beside it");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(home.path().join("device")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn servers_started_at_once_agree_on_the_name() {
+        let home = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(8);
+        let names = std::thread::scope(|scope| {
+            let one = || {
+                start.wait();
+                load_or_create_device(home.path())
+            };
+            let started: Vec<_> = (0..8).map(|_| scope.spawn(one)).collect();
+            started.into_iter().map(|thread| thread.join().unwrap().unwrap()).collect::<std::collections::HashSet<_>>()
+        });
+        assert_eq!(names.len(), 1, "{names:?}");
     }
 
     #[cfg(unix)]

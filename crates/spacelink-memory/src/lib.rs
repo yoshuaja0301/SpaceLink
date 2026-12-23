@@ -8,6 +8,7 @@
 //! never saves over a version it has not read.
 
 pub mod access;
+mod app;
 pub mod cli;
 mod client;
 mod front;

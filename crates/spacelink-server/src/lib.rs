@@ -9,8 +9,9 @@
 //! - [`vault`]: the vault on disk (owner: vault).
 //! - [`accounts`]: accounts, sessions, scrypt, the sign-in limiter (owner: accounts).
 //! - [`access`]: the rules on who may see and change what.
-//! - [`history`], [`keys`], [`proposals`], [`meaning`]: names and shapes so far;
-//!   nothing calls them yet.
+//! - [`history`]: every change, with who made it and the text before.
+//! - [`keys`], [`proposals`], [`meaning`]: names and shapes so far; nothing
+//!   calls them yet.
 //! - [`feed`]: per-folder contexts, echo suppression, watchers, listeners (owner: feed).
 //! - [`http`]: the listener, routing, every endpoint (owner: http, who also owns this file).
 //!
@@ -35,10 +36,14 @@ use std::time::Duration;
 
 pub use common::{HistoryOptions, ServerConfig, ServerState, StartError, TlsFiles, WatchMode};
 
-/// Starts a server: makes the vault folder if it is missing, starts watching
-/// it, reads the TLS files if any, and binds and serves the address. That is
-/// Node's order (cli.md §6 steps 8-11). Returns once the server is listening;
-/// it then runs on the current tokio runtime until [`RunningServer::shutdown`].
+/// Starts a server: makes the vault folder if it is missing, reads the TLS files
+/// if any, binds the address, starts watching the folder and serves. Returns
+/// once the server is listening; it then runs on the current tokio runtime until
+/// [`RunningServer::shutdown`].
+///
+/// The folder is watched only once the address is this server's. With the watch
+/// its history begins, and one that could not start (the port is taken) would
+/// leave files in the folder, beside those of the server that has the port.
 pub async fn start(config: ServerConfig) -> Result<RunningServer, StartError> {
     let state = ServerState::new(&config);
     let primary = Arc::clone(state.vaults.primary());
@@ -46,21 +51,12 @@ pub async fn start(config: ServerConfig) -> Result<RunningServer, StartError> {
         StartError::new(format!("could not make the vault folder {} ({error})", config.vault.display()))
     })?;
     raise_open_file_limit();
-    state.vaults.start_watching(state.shutdown.child_token(), config.watch_mode);
-    // A server that fails from here on stops its watcher before it says why,
-    // so the watcher has nothing to add.
-    let stop_watching = |error: StartError| {
-        state.shutdown.cancel();
-        error
-    };
-    let tls = match &config.tls {
-        Some(files) => Some(http::load_tls(files).map_err(stop_watching)?),
-        None => None,
-    };
+    let tls = config.tls.as_ref().map(http::load_tls).transpose()?;
     let listener = http::bind(&config.host, config.port).await.map_err(|error| {
-        stop_watching(StartError::io(format!("could not listen on {}:{} ({error})", config.host, config.port), &error))
+        StartError::io(format!("could not listen on {}:{} ({error})", config.host, config.port), &error)
     })?;
     let local_addr = listener.local_addr()?;
+    state.vaults.start_watching(state.shutdown.child_token(), config.watch_mode);
     let serving = http::serve(listener, tls, Arc::clone(&state), state.shutdown.clone());
     Ok(RunningServer { state, local_addr, serving })
 }
@@ -126,12 +122,18 @@ impl RunningServer {
     /// Stops the server (cli.md §10.1, tauri.md §3.3): the watchers stop and the
     /// listener stops accepting; every open change stream is ended cleanly; idle
     /// keep-alive connections close at once and busy ones are given up to 2 s.
-    /// Safe to call more than once (cli.md quirk 7).
+    /// Meanwhile what the history still has only in memory is written down, within
+    /// the same 2 s. Safe to call more than once (cli.md quirk 7).
     pub async fn shutdown(&self) {
         self.begin_stopping();
         self.state.vaults.end_streams();
+        let state = Arc::clone(&self.state);
+        // Beside the requests that still end, so that a drive that no longer
+        // answers keeps nobody waiting twice. A closed history writes down what
+        // one of them changes before it is changed, and needs no closing after.
+        let written = tokio::task::spawn_blocking(move || state.vaults.close_histories());
         let grace = Duration::from_millis(http::SHUTDOWN_GRACE_MS);
-        let _ = tokio::time::timeout(grace, self.serving.closed()).await;
+        let _ = tokio::time::timeout(grace, async { tokio::join!(self.serving.closed(), written) }).await;
     }
 }
 

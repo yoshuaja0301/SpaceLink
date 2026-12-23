@@ -1,1 +1,263 @@
 /* SpaceLink — the history of the vault: the Changes tab and the History panel. */
+
+/* Said by a screen reader where the eye has a sign or a colour. */
+.changes-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.changes-note { margin: 0; color: var(--text-muted); font-size: var(--font-size-ui); line-height: 1.5; }
+
+/* ---- who, what, when ---------------------------------------------------- */
+
+.change-who { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.change-who-name { overflow: hidden; color: var(--text-normal); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+/* What an AI did is what the reader looks for: it has the one filled mark. */
+.change-ai {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+}
+.change-who.is-outside .change-who-name { font-style: italic; }
+.change-counts { position: relative; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.change-added { color: var(--text-success); font-weight: 600; }
+.change-removed { color: var(--text-error); font-weight: 600; }
+
+/* ---- one row ------------------------------------------------------------ */
+
+.change-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-right: var(--space-2);
+  border-radius: var(--radius-md);
+  /* Thousands of them: what is not on the screen is not laid out. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+.change-row:hover { background: var(--bg-hover); }
+.change-row.is-open { background: var(--bg-active); }
+.change-open {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  min-height: 48px;
+  justify-content: center;
+  padding: 6px var(--space-2) 6px var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-normal);
+  font-size: var(--font-size-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.change-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.change-line { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.change-file { flex: 1 1 auto; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.change-folder { margin-left: var(--space-2); color: var(--text-faint); font-weight: 400; }
+.change-line > .change-who { flex: 1 1 auto; }
+.change-when { flex: none; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.change-what { flex-wrap: wrap; column-gap: 6px; color: var(--text-muted); font-size: 12px; }
+.change-gone { color: var(--text-error); }
+.change-undo { flex: none; height: 26px; padding: 0 var(--space-3); font-size: 12px; }
+.change-undone { flex: none; padding: 0 var(--space-2); color: var(--text-faint); font-size: 12px; }
+.change-row.is-undone .change-file, .change-row.is-undone .change-who-name { color: var(--text-muted); font-weight: 400; }
+
+/* ---- the Changes tab ---------------------------------------------------- */
+
+.changes-view { height: 100%; min-height: 0; background: var(--bg-primary); container: changes / inline-size; }
+.changes-columns { display: grid; grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); height: 100%; min-height: 0; }
+.changes-list { min-width: 0; min-height: 0; padding: 0 var(--space-3) var(--space-6); overflow: auto; overscroll-behavior: contain; }
+.changes-detail { min-width: 0; min-height: 0; padding: var(--space-5) var(--space-6) var(--space-8); border-left: 1px solid var(--border); overflow: auto; overscroll-behavior: contain; }
+.changes-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 calc(-1 * var(--space-3));
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--divider);
+  background: var(--bg-primary);
+}
+.changes-filters { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.changes-filter {
+  height: 30px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-size-ui);
+  cursor: pointer;
+}
+.changes-filter:hover { background: var(--bg-hover); color: var(--text-normal); }
+.changes-filter[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.changes-bar .select { flex: 1 1 130px; min-width: 0; max-width: 220px; }
+.changes-only { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-3) 0 0; }
+.changes-older { display: flex; margin: var(--space-2) auto; }
+.changes-list > .changes-note { padding: var(--space-3) 0; text-align: center; }
+
+.change-group { padding-top: var(--space-3); }
+.change-group + .change-group { margin-top: var(--space-3); border-top: 1px solid var(--divider); }
+.change-group > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); padding-left: var(--space-3); }
+.change-group h3 { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; min-width: 0; margin: 0; font-size: var(--font-size-ui); }
+.change-group-when { color: var(--text-muted); font-weight: 400; white-space: pre-wrap; }
+/* Under the name when it does not fit beside it, and then in line with it. */
+.change-group > header .btn { margin-left: calc(-1 * var(--space-2)); padding: 0 var(--space-2); color: var(--accent-text); }
+
+.history-off {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3);
+  border: 1px solid var(--text-error);
+  border-radius: var(--radius-md);
+  color: var(--text-normal);
+  font-size: var(--font-size-ui);
+  line-height: 1.5;
+}
+.history-off strong { color: var(--text-error); }
+
+/* ---- one change --------------------------------------------------------- */
+
+.change-detail { max-width: 860px; font-size: var(--font-size-ui); line-height: 1.5; }
+.change-detail h2 { margin: 0; font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; outline: none; }
+.change-detail h2:focus-visible { border-radius: var(--radius-sm); outline: 2px solid var(--accent); outline-offset: 4px; }
+.change-path { margin: 2px 0 0; color: var(--text-faint); overflow-wrap: anywhere; }
+.change-about { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; margin: var(--space-1) 0 0; color: var(--text-muted); }
+.change-back { display: none; }
+.change-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0 0; }
+.change-detail > .changes-note { margin-top: var(--space-3); }
+.change-asked { outline: none; }
+.change-question {
+  margin-top: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+.change-question > p { margin: 0; color: var(--text-normal); }
+.change-question fieldset { min-width: 0; margin: var(--space-3) 0 0; padding: 0; border: 0; }
+.change-question legend { padding: 0; color: var(--text-muted); font-weight: 600; }
+.change-choice {
+  display: block;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  cursor: pointer;
+}
+.change-choice.is-chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.change-choice-label { display: flex; align-items: center; gap: var(--space-2); min-height: 24px; color: var(--text-normal); font-weight: 600; }
+.change-choice input { margin: 0; accent-color: var(--accent); }
+.change-choice pre { max-height: 240px; margin: var(--space-1) 0 0; overflow: auto; font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- the difference ----------------------------------------------------- */
+
+.diff {
+  margin-top: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.diff-line { display: flex; color: var(--text-muted); }
+.diff-sign { flex: none; width: 26px; text-align: center; font-weight: 700; user-select: none; }
+.diff-text { position: relative; flex: 1 1 auto; min-width: 0; padding-right: var(--space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-line.is-added, .diff-line.is-removed { color: var(--text-normal); }
+.diff-line.is-added { background: color-mix(in srgb, var(--text-success) 13%, transparent); box-shadow: inset 3px 0 var(--text-success); }
+.diff-line.is-removed { background: color-mix(in srgb, var(--text-error) 11%, transparent); box-shadow: inset 3px 0 var(--text-error); }
+.diff-line.is-added .diff-sign { color: var(--text-success); }
+.diff-line.is-removed .diff-sign { color: var(--text-error); }
+.diff-line mark { border-radius: 2px; color: inherit; }
+.diff-line.is-added mark { background: color-mix(in srgb, var(--text-success) 30%, transparent); }
+.diff-line.is-removed mark { background: color-mix(in srgb, var(--text-error) 27%, transparent); }
+.diff-skipped {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.diff-skipped:hover { color: var(--accent-text); }
+.diff-skipped:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ---- the History tab ---------------------------------------------------- */
+
+.history-panel { padding: 0 var(--space-2) var(--space-6); }
+.history-panel > .changes-note { padding: var(--space-2) var(--space-3); }
+.history-panel > .history-off { margin: 0 var(--space-1) var(--space-2); }
+.history-panel .change-open { padding-left: var(--space-2); }
+.history-panel .change-row { padding-right: var(--space-1); }
+.history-end { margin-top: var(--space-3); padding: var(--space-3) var(--space-2) 0; border-top: 1px solid var(--divider); color: var(--text-muted); font-size: 12px; }
+.history-end p { margin: 0 0 var(--space-2); }
+.history-end .btn { height: auto; min-height: 30px; padding: 0 var(--space-2); margin-left: calc(-1 * var(--space-2)); font-size: 12px; }
+.note-info-history { align-self: flex-start; margin: var(--space-2) 0; }
+
+/* ---- the undo dialog ---------------------------------------------------- */
+
+.undo-choose, .undo-running, .undo-ended { display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--font-size-ui); }
+.undo-choose p, .undo-running p, .undo-ended p { margin: 0; }
+.undo-who { display: flex; align-items: center; gap: var(--space-3); }
+.undo-who .select { flex: 1 1 auto; min-width: 0; }
+.undo-scopes { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-5); min-width: 0; margin: 0; padding: 0; border: 0; }
+.undo-scopes legend { padding: 0 0 var(--space-1); color: var(--text-muted); }
+.undo-scopes label { display: flex; align-items: center; gap: var(--space-2); min-height: 28px; cursor: pointer; }
+.undo-scopes input[type='radio'] { margin: 0; accent-color: var(--accent); }
+.undo-scopes .input { flex: 1 1 100%; }
+.undo-sum { color: var(--text-normal); font-size: 15px; font-weight: 600; }
+.undo-files { max-height: 40vh; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: auto; list-style: none; }
+.undo-files li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); padding: 6px var(--space-3); }
+.undo-files li + li { border-top: 1px solid var(--divider); }
+.undo-file { flex: 1 1 auto; font-weight: 600; overflow-wrap: anywhere; }
+.undo-running progress { width: 100%; height: 8px; accent-color: var(--accent); }
+
+/* ---- the question before a file is deleted ------------------------------ */
+
+.nav-confirm { flex-wrap: wrap; }
+.nav-confirm-after { order: 1; flex: 1 1 100%; padding-bottom: 2px; color: var(--text-muted); font-size: 12px; white-space: normal; }
+
+/* ---- where there is room for one column --------------------------------- */
+
+@container changes (max-width: 760px) {
+  .changes-columns { grid-template-columns: minmax(0, 1fr); }
+  .changes-detail { display: none; padding: var(--space-3) var(--space-4) var(--space-8); border-left: 0; }
+  .changes-view.has-detail .changes-list { display: none; }
+  .changes-view.has-detail .changes-detail { display: block; }
+  .changes-bar { position: static; }
+  .change-back { display: inline-flex; margin-bottom: var(--space-3); }
+}
+
+/* A finger is wider than a pointer. */
+@media (max-width: 800px) {
+  .changes-view .btn, .changes-view .select, .changes-filter, .diff-skipped,
+  .history-panel .btn, .undo-choose .select, .undo-scopes .input, .undo-files .btn, .note-info-history { height: auto; min-height: 44px; }
+  /* All five beside each other, on a phone as well. */
+  .changes-filter { padding: 0 var(--space-2); }
+  .changes-bar .select { max-width: none; }
+  .changes-view .change-undo, .history-panel .change-undo { min-width: 60px; }
+  .undo-scopes label, .change-choice-label { min-height: 44px; }
+  .change-buttons .btn { flex: 1 1 auto; }
+}

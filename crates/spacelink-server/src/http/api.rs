@@ -1,6 +1,7 @@
 //! The authenticated vault API (http.md §6.5-§6.11, §6.13): `GET /api/vault`,
 //! `GET /api/files`, `GET /api/bundle`, `GET|PUT|DELETE /api/file`,
-//! `POST /api/rename`, and the 404 fallback. Each route calls the store of the
+//! `POST /api/rename`, `GET /api/history`, `GET /api/history/text`,
+//! `POST /api/history/forget`, and the 404 fallback. Each route calls the store of the
 //! caller's context, broadcasts on that context before answering, and lets the
 //! `handleApi` catch layer (§2.3 item 1) turn a `VaultError` into its answer.
 
@@ -10,24 +11,32 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use hyper::header::HeaderMap;
 use hyper::{Method, Response};
+use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_util::sync::CancellationToken;
 
-use super::auth::{identify, last_segment, parse_object, refuse_a_silent_drive};
+use super::auth::{Identity, identify, last_segment, parse_object, refuse_a_silent_drive};
 use super::body::{BodyError, read_body};
+use super::caller::is_entry_id;
 use super::response::{ApiError, ChannelBody, content_type_for, error_body, extname, quote, respond, send_json};
 use super::router::Target;
 use super::{BoxError, MAX_BODY_BYTES, REVOCATION_CHECK_MS, ResponseBody, headers};
+use crate::access::{self, Access};
 use crate::common::js::js_string_or_empty;
 use crate::common::util::path_text;
-use crate::common::{ChangeEvent, ServerState, VaultError};
+use crate::common::{Actor, ActorKind, ChangeEvent, ServerState, VaultError};
 use crate::feed::VaultContext;
-use crate::vault::VaultEntry;
+use crate::history::{Page, Query, Side};
+use crate::vault::{VaultEntry, VaultStore};
 
 /// How many bundle lines may wait for a slow client. The task reading notes
 /// waits once this many are queued, which is the bundle's back-pressure.
 const BUNDLE_QUEUE: usize = 16;
+
+/// The features `GET /api/vault` names: only what this version really does.
+const FEATURES: &str = "[\"history\"]";
 
 /// What a vault route needs from the request.
 pub(super) struct ApiRequest<'a> {
@@ -39,6 +48,8 @@ pub(super) struct ApiRequest<'a> {
     /// ([`refuse_while_stopping`]).
     pub state: &'a Arc<ServerState>,
     pub credential: &'a str,
+    /// Who the credential belongs to.
+    pub identity: &'a Identity,
 }
 
 /// What a request without a credential that holds is told.
@@ -78,14 +89,17 @@ fn refuse_while_stopping(stopping: &CancellationToken) -> Result<(), ApiError> {
 /// on with, the save landed in the folder just left, or, through a link pointed
 /// elsewhere, in the one of another account. The same while nothing but memory
 /// says that the account still has this one: that link may lead elsewhere by now.
-async fn refuse_if_too_late(request: &ApiRequest<'_>, context: &Arc<VaultContext>) -> Result<(), ApiError> {
+///
+/// Gives who asks for the change, as of now.
+async fn refuse_if_too_late(request: &ApiRequest<'_>, context: &Arc<VaultContext>) -> Result<access::Caller, ApiError> {
     match identify(request.state, request.credential).await {
         Ok(Some(now)) if now.is_remembered() || !Arc::ptr_eq(now.context(), context) => {
             Err(VaultError::Unreachable(FOLDER_CHANGED.into()).into())
         }
-        Ok(Some(_)) => {
+        Ok(Some(now)) => {
             wait_for_the_drive(request, context).await?;
-            refuse_while_stopping(&request.state.shutdown)
+            refuse_while_stopping(&request.state.shutdown)?;
+            Ok(access::Caller::of(request.headers, now.actor()))
         }
         Ok(None) => Err(ApiError::Unauthorized(NO_CREDENTIAL)),
         Err(error) => Err(error),
@@ -101,8 +115,71 @@ async fn wait_for_the_drive(request: &ApiRequest<'_>, context: &VaultContext) ->
 /// What `handleApi` decided.
 pub(super) enum ApiOutcome {
     Response(Response<ResponseBody>),
-    /// `GET /api/events`: the router opens the stream (it holds the credential).
-    Events,
+    /// `GET /api/events`: the router opens the stream (it holds the credential)
+    /// for whoever asks.
+    Events(access::Caller),
+}
+
+/// `readObject()`: the JSON object a request was sent with. Reading and parsing
+/// share one catch in Node, so an oversized or broken body is "not valid JSON"
+/// too, with no `connection: close`. `holding` is what it is to hold, for
+/// whoever sent something else.
+async fn read_object<B>(
+    body: B,
+    holding: &str,
+    body_abandoned: &(dyn Fn() + Sync),
+) -> Result<serde_json::Map<String, Value>, ApiError>
+where
+    B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
+    B::Error: Into<BoxError>,
+{
+    let not_json = || ApiError::Vault(VaultError::Path("The request body is not valid JSON.".into()));
+    let raw = match read_body(body, MAX_BODY_BYTES).await {
+        Ok(raw) => raw,
+        Err(BodyError::TooLarge) => {
+            body_abandoned();
+            return Err(not_json());
+        }
+        Err(BodyError::Failed(_)) => return Err(not_json()),
+    };
+    parse_object(&raw)
+        .ok_or_else(not_json)?
+        .ok_or_else(|| VaultError::Path(format!("The request body must be a JSON object with {holding}.")).into())
+}
+
+/// What `GET /api/history` is asked for. A parameter that cannot be read is
+/// refused: left out, the answer would be about something else.
+fn history_query(target: &Target, store: &VaultStore) -> Result<Query, VaultError> {
+    let bad = |sentence: &str| VaultError::Path(sentence.to_string());
+    let number = |name: &str| {
+        let typed = target.get(name)?;
+        let digits = (1..=15).contains(&typed.len()) && typed.bytes().all(|b| b.is_ascii_digit());
+        Some(typed.parse::<i64>().ok().filter(|_| digits))
+    };
+    let limit = match number("limit") {
+        None => 100,
+        Some(Some(limit @ 1..=500)) => limit as usize,
+        Some(_) => return Err(bad("limit must be a number from 1 to 500.")),
+    };
+    let time = |name: &str| match number(name) {
+        Some(None) => Err(bad(&format!("{name} must be a time in milliseconds."))),
+        given => Ok(given.flatten()),
+    };
+    let (since, until) = (time("since")?, time("until")?);
+    let kind = match target.get("kind") {
+        None => None,
+        Some("person") => Some(ActorKind::Person),
+        Some("ai") => Some(ActorKind::Ai),
+        Some("outside") => Some(ActorKind::Outside),
+        Some(_) => return Err(bad("kind must be person, ai or outside.")),
+    };
+    let text = |name: &str| target.get(name).map(str::to_string);
+    let before = text("before");
+    if before.as_deref().is_some_and(|before| !is_entry_id(before)) {
+        return Err(bad("before does not name a change."));
+    }
+    let path = target.get("path").map(|path| store.resolve_path(path)).transpose()?.map(|path| path.relative);
+    Ok(Query { path, actor: text("actor"), kind, session: text("session"), since, until, before, limit })
 }
 
 /// `ifMatchOf(request)` (http.md §6.9 step 2): `None` when the header is absent;
@@ -137,6 +214,7 @@ where
     let path = request.target.get("path").unwrap_or("").to_string();
     let client = headers::joined(request.headers, "x-spacelink-client").unwrap_or_default();
     let store = context.store();
+    let caller = access::Caller::of(request.headers, request.identity.actor());
 
     let response = match (pathname, method) {
         ("/api/vault", &Method::GET) => {
@@ -144,21 +222,23 @@ where
             store.check_root().await?;
             let name = last_segment(&path_text(store.root()));
             let id = store.id().await.map(|id| format!(",\"id\":\"{id}\"")).unwrap_or_default();
-            send_json(200, format!("{{\"name\":{},\"writable\":true{id}}}", quote(&name)), &[])
+            let you = Actor { device: None, ..caller.actor };
+            let history = store.history_working().await?;
+            let more = format!(",\"features\":{FEATURES},\"you\":{},\"history\":{}", json(&you)?, json(&history)?);
+            send_json(200, format!("{{\"name\":{},\"writable\":true{id}{more}}}", quote(&name)), &[])
         }
 
         ("/api/files", &Method::GET) => {
             wait_for_the_drive(&request, context).await?;
             let files = store.list().await?;
-            let files = serde_json::to_string(&files).map_err(|error| ApiError::Internal(error.to_string()))?;
-            send_json(200, format!("{{\"files\":{files}}}"), &[])
+            send_json(200, format!("{{\"files\":{}}}", json(&files)?), &[])
         }
 
         ("/api/bundle", &Method::GET) => {
             wait_for_the_drive(&request, context).await?;
             let every = Duration::from_millis(REVOCATION_CHECK_MS);
-            let caller = Caller::new(request.state, request.credential, context, every);
-            bundle(store.list().await?, caller)
+            let reader = Reader::new(request.state, request.credential, context, every);
+            bundle(store.list().await?, reader)
         }
 
         ("/api/file", &Method::GET) => {
@@ -188,16 +268,17 @@ where
                 }
                 Err(BodyError::Failed(message)) => return Err(ApiError::Internal(message)),
             };
-            refuse_if_too_late(&request, context).await?;
-            let written = store.write(&path, body, if_match_of(request.headers).as_deref()).await?;
+            let by = refuse_if_too_late(&request, context).await?.by(request.headers)?;
+            let written = store.write(&path, body, if_match_of(request.headers).as_deref(), &by).await?;
             // A save that changed nothing is not news to the other devices.
             if written.changed {
-                context.broadcast(&ChangeEvent::Upsert {
+                context.broadcast(ChangeEvent::Upsert {
                     path: written.path.clone(),
                     hash: written.hash.clone(),
                     origin: Some(client),
                 });
             }
+            context.tell_entry(written.entry.as_ref());
             send_json(
                 200,
                 format!(
@@ -211,39 +292,26 @@ where
         }
 
         ("/api/file", &Method::DELETE) => {
-            refuse_if_too_late(&request, context).await?;
-            let removed = store.remove(&path, if_match_of(request.headers).as_deref()).await?;
-            context.broadcast(&ChangeEvent::Remove { path: removed.path.clone(), origin: Some(client) });
+            let by = refuse_if_too_late(&request, context).await?.by(request.headers)?;
+            let removed = store.remove(&path, if_match_of(request.headers).as_deref(), &by).await?;
+            context.broadcast(ChangeEvent::Remove { path: removed.path.clone(), origin: Some(client) });
+            context.tell_entry(removed.entry.as_ref());
             send_json(200, format!("{{\"path\":{},\"removed\":true}}", quote(&removed.path)), &[])
         }
 
         ("/api/rename", &Method::POST) => {
-            // Reading and parsing share one catch in Node, so an oversized or
-            // broken body is "not valid JSON" too, with no `connection: close`.
-            let not_json = || ApiError::Vault(VaultError::Path("The request body is not valid JSON.".into()));
-            let raw = match read_body(body, MAX_BODY_BYTES).await {
-                Ok(raw) => raw,
-                Err(BodyError::TooLarge) => {
-                    body_abandoned();
-                    return Err(not_json());
-                }
-                Err(BodyError::Failed(_)) => return Err(not_json()),
-            };
-            let Some(body) = parse_object(&raw) else { return Err(not_json()) };
-            let Some(body) = body else {
-                return Err(
-                    VaultError::Path("The request body must be a JSON object with a from and a to.".into()).into()
-                );
-            };
+            let body = read_object(body, "a from and a to", body_abandoned).await?;
             let from = js_string_or_empty(body.get("from"));
             let to = js_string_or_empty(body.get("to"));
-            refuse_if_too_late(&request, context).await?;
-            let renamed = store.rename(&from, &to).await?;
-            context.broadcast(&ChangeEvent::Rename {
+            let by = refuse_if_too_late(&request, context).await?.by(request.headers)?;
+            let renamed = store.rename(&from, &to, &by).await?;
+            context.broadcast(ChangeEvent::Rename {
                 from: renamed.from.clone(),
                 to: renamed.to.clone(),
+                hash: renamed.hash.clone(),
                 origin: client,
             });
+            context.tell_entry(renamed.entry.as_ref());
             send_json(
                 200,
                 format!("{{\"from\":{},\"to\":{},\"renamed\":true}}", quote(&renamed.from), quote(&renamed.to)),
@@ -251,11 +319,73 @@ where
             )
         }
 
-        ("/api/events", &Method::GET) => return Ok(ApiOutcome::Events),
+        ("/api/history", &Method::GET) => {
+            let query = history_query(request.target, store)?;
+            wait_for_the_drive(&request, context).await?;
+            let list = store.ask_history(move |history| history.list(&query, &|path| caller.may(path, Access::Read)));
+            let page: Page = list.await?.unwrap_or_default();
+            send_json(200, json(&page)?, &[])
+        }
+
+        ("/api/history/text", &Method::GET) => {
+            let side = match request.target.get("side") {
+                Some("before") => Side::Before,
+                Some("after") => Side::After,
+                _ => return Err(VaultError::Path("side must be before or after.".into()).into()),
+            };
+            let id = request.target.get("id").unwrap_or("").to_string();
+            wait_for_the_drive(&request, context).await?;
+            let found = store.ask_history(move |history| history.text(&id, side)).await?.flatten();
+            // One that may not be seen is one that is not there, in the same words.
+            let Some(found) = found.filter(|found| caller.may_see(&found.entry)) else {
+                return Err(VaultError::NotFound("There is no such change.".into()).into());
+            };
+            let Some(body) = found.body else {
+                let message = "That version is no longer kept.".to_string();
+                return Err(VaultError::Refused { status: 410, message }.into());
+            };
+            let hash = match side {
+                Side::Before => found.entry.before,
+                Side::After => found.entry.after,
+            };
+            respond(
+                200,
+                &[
+                    ("content-type", content_type_for(&extname(&found.entry.path).to_lowercase()).to_string()),
+                    ("content-length", body.len().to_string()),
+                    ("etag", format!("\"{}\"", hash.unwrap_or_default())),
+                    ("cache-control", "no-store".to_string()),
+                ],
+                super::response::full(body),
+            )
+        }
+
+        ("/api/history/forget", &Method::POST) => {
+            let body = read_object(body, "a path", body_abandoned).await?;
+            let path = js_string_or_empty(body.get("path"));
+            let caller = refuse_if_too_late(&request, context).await?;
+            let by = caller.by(request.headers)?;
+            let refused = |message: String| Err(VaultError::Refused { status: 403, message }.into());
+            if caller.actor.kind != ActorKind::Person {
+                return refused("Only a person can erase history.".to_string());
+            }
+            let path = store.resolve_path(&path)?.relative;
+            if !caller.may(&path, Access::Write) {
+                return refused(format!("You are not allowed to change \"{path}\"."));
+            }
+            let (path, forgotten) = store.forget(&path, &by).await?;
+            send_json(200, format!("{{\"path\":{},\"forgotten\":{forgotten}}}", quote(&path)), &[])
+        }
+
+        ("/api/events", &Method::GET) => return Ok(ApiOutcome::Events(caller)),
 
         _ => send_json(404, error_body(&format!("No such endpoint: {} {}", method.as_str(), pathname)), &[]),
     };
     Ok(ApiOutcome::Response(response))
+}
+
+fn json(value: &impl Serialize) -> Result<String, ApiError> {
+    serde_json::to_string(value).map_err(|error| ApiError::Internal(error.to_string()))
 }
 
 /// The bundle's lines (http.md §6.7, vault.md §4), one `JSON.stringify` each.
@@ -287,7 +417,7 @@ fn attachment_line(file: &VaultEntry) -> String {
 const END_LINE: &str = "{\"type\":\"end\"}\n";
 
 /// Whose bundle it is and of which folder, and when that was last found to hold.
-struct Caller {
+struct Reader {
     state: Arc<ServerState>,
     credential: String,
     context: Arc<VaultContext>,
@@ -295,9 +425,9 @@ struct Caller {
     every: Duration,
 }
 
-impl Caller {
+impl Reader {
     fn new(state: &Arc<ServerState>, credential: &str, context: &Arc<VaultContext>, every: Duration) -> Self {
-        Caller {
+        Reader {
             state: Arc::clone(state),
             credential: credential.to_string(),
             context: Arc::clone(context),
@@ -327,7 +457,7 @@ impl Caller {
 /// written long after.
 struct BundleLines {
     sender: mpsc::Sender<Result<Bytes, BoxError>>,
-    caller: Caller,
+    reader: Reader,
 }
 
 impl BundleLines {
@@ -342,8 +472,8 @@ impl BundleLines {
                 Err(_) => return false,
             },
         };
-        if (waited || self.caller.asked.elapsed() >= self.caller.every)
-            && let Some(why) = self.caller.refused().await
+        if (waited || self.reader.asked.elapsed() >= self.reader.every)
+            && let Some(why) = self.reader.refused().await
         {
             place.send(Err(why.into()));
             return false;
@@ -362,10 +492,10 @@ impl BundleLines {
 /// account given another folder, an `Err` is sent, which makes hyper abort the connection with no terminating chunk,
 /// so the client's reader throws instead of loading a partial vault (http.md
 /// §14 fix 3).
-fn bundle(files: Vec<VaultEntry>, caller: Caller) -> Response<ResponseBody> {
+fn bundle(files: Vec<VaultEntry>, reader: Reader) -> Response<ResponseBody> {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, BoxError>>(BUNDLE_QUEUE);
-    let context = Arc::clone(&caller.context);
-    let mut lines = BundleLines { sender, caller };
+    let context = Arc::clone(&reader.context);
+    let mut lines = BundleLines { sender, reader };
     tokio::spawn(async move {
         if !lines.send(head_line(&files)).await {
             return;
@@ -400,6 +530,7 @@ fn bundle(files: Vec<VaultEntry>, caller: Caller) -> Response<ResponseBody> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::router::parse_target;
     use super::*;
     use hyper::header::HeaderValue;
 
@@ -426,6 +557,39 @@ mod tests {
         assert_eq!(if_match(&["abc\""]).as_deref(), Some("abc"));
         // Repeated headers are joined first, so a list never matches a hash.
         assert_eq!(if_match(&["\"a\"", "\"b\""]).as_deref(), Some("a\", \"b"));
+    }
+
+    #[test]
+    fn a_history_query_is_read_whole_or_refused() {
+        let ask = |query: &str| {
+            let target = parse_target(&format!("/api/history?{query}"));
+            history_query(&target, &VaultStore::new("/v".into(), None)).map_err(|error| error.message().to_string())
+        };
+        assert_eq!(ask(""), Ok(Query::default()));
+        let all = "path=./A//b.md&actor=owner&kind=ai&session=s&since=0&until=1782200600000&before=0mk3xa001-00000002&limit=500";
+        assert_eq!(
+            ask(all),
+            Ok(Query {
+                path: Some("A/b.md".into()),
+                actor: Some("owner".into()),
+                kind: Some(ActorKind::Ai),
+                session: Some("s".into()),
+                since: Some(0),
+                until: Some(1_782_200_600_000),
+                before: Some("0mk3xa001-00000002".into()),
+                limit: 500,
+            })
+        );
+        for limit in ["", "0", "501", "-1", "%2B5", "1.5", "abc", "1234567890123456"] {
+            assert_eq!(ask(&format!("limit={limit}")).unwrap_err(), "limit must be a number from 1 to 500.");
+        }
+        assert_eq!(ask("since=x").unwrap_err(), "since must be a time in milliseconds.");
+        assert_eq!(ask("until=1e3").unwrap_err(), "until must be a time in milliseconds.");
+        assert_eq!(ask("kind=robot").unwrap_err(), "kind must be person, ai or outside.");
+        assert_eq!(ask("before=x").unwrap_err(), "before does not name a change.");
+        assert!(ask("path=../x").is_err());
+        // The one that comes first is the one that is told.
+        assert_eq!(ask("path=../x&kind=&since=x").unwrap_err(), "since must be a time in milliseconds.");
     }
 
     #[test]

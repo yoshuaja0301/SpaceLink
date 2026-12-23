@@ -28,6 +28,8 @@ import { join } from 'node:path'
 import type { VaultAdapter } from '../../types'
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { startServer } from '../../../server/testing/serverUnderTest.mjs'
+import { mergedText, mergeFile } from '../history/merge'
+import { undoPlan } from '../history/undo'
 import { comparePaths } from './paths'
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { addAccount, setPassword } from '../../../server/accounts.mjs'
@@ -2970,22 +2972,215 @@ describe('a change that is not typing', () => {
   })
 })
 
-describe('what the server says of itself', () => {
-  const opened = (said: object): Promise<VaultAdapter> =>
-    withFetch(async (real, url, init) => {
-      if (!url.endsWith('/api/vault')) return real(url, init)
-      return new Response(JSON.stringify({ name: 'Notes', writable: true, ...said }))
-    }, connect)
+/** The vault, opened from a server that says this of itself. */
+const opened = (said: object, then: (remote: VaultAdapter) => Promise<void> = async () => {}): Promise<VaultAdapter> =>
+  withFetch(async (real, url, init) => {
+    if (!url.endsWith('/api/vault')) return real(url, init)
+    return new Response(JSON.stringify({ name: 'Notes', writable: true, ...said }))
+  }, async () => {
+    const remote = await connect()
+    await then(remote)
+    return remote
+  })
 
+describe('what the server says of itself', () => {
   it('is kept: what it can do, and who it takes this device for', async () => {
     const you = { kind: 'person', id: 'owner', name: 'Owner', via: 'token' }
-    expect(serverSays(await opened({ features: ['history', 'later'], you }))).toEqual({ features: ['history', 'later'], you })
+    const said = { features: ['history', 'later'], you, history: { working: true, days: 30 } }
+    expect(serverSays(await opened(said))).toEqual(said)
   })
 
   it('is nothing from an older server, or when it makes no sense', async () => {
     expect(serverSays(await opened({}))).toEqual({ features: [] })
     expect(serverSays(await opened({ features: 'all', you: 'Owner' }))).toEqual({ features: [] })
-    expect(serverSays(await opened({ features: [1, 'history'], you: { kind: 'person' } }))).toEqual({ features: ['history'] })
+    expect(serverSays(await opened({ features: [1, 'history'], you: { kind: 'person' } }))).toEqual({
+      features: ['history'],
+      // Nobody is promised an undo by an answer without sense.
+      history: { working: false, days: 90 },
+    })
     expect(serverSays(null)).toEqual({ features: [] })
+  })
+})
+
+describe('the history of the vault', () => {
+  /** What an AI does through its own program. */
+  async function byAi(method: string, path: string, body?: string): Promise<void> {
+    const response = await fetch(`${origin}/api/file?path=${encodeURIComponent(path)}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        'x-spacelink-actor': 'claude-code',
+        'x-spacelink-actor-name': 'Claude%20Code',
+        'x-spacelink-session': 'one',
+      },
+      body,
+    })
+    expect(response.status).toBe(200)
+  }
+  const textOf = async (blob: Blob): Promise<string> => new TextDecoder('utf-8', { ignoreBOM: true }).decode(await blob.arrayBuffer())
+  /** The entries about the note, newest first, once there are `count`. */
+  async function about(remote: VaultAdapter, path: string, count: number) {
+    return vi.waitFor(async () => {
+      const { entries } = await remote.history!.list({ path })
+      expect(entries).toHaveLength(count)
+      return entries
+    })
+  }
+  /** A name no other test has used: the history outlives the notes. */
+  let name = ''
+  let used = 0
+  beforeEach(() => {
+    name = `History ${(used += 1)}.md`
+    // Node's `fetch` cannot send the `Blob` of jsdom. A browser has one of each.
+    vi.stubGlobal('Blob', NodeBlob)
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('is there only where the server keeps one', async () => {
+    const remote = await connect()
+    expect(remote.history!.state).toEqual({ working: true, days: 90 })
+    expect(await remote.history!.check()).toEqual({ working: true, days: 90 })
+    expect(remote.history!.proposals).toBeUndefined()
+    expect(serverSays(remote).history).toEqual({ working: true, days: 90 })
+    expect((await opened({})).history).toBeUndefined()
+  })
+
+  it('says when it stopped being kept, and why', async () => {
+    const said = { features: ['history'], history: { working: true, days: 30 } as object }
+    await opened(said, async ({ history }) => {
+      expect(history!.state).toEqual({ working: true, days: 30 })
+      said.history = { working: false, days: 30, problem: 'History is full.' }
+      expect(history!.state.working).toBe(true)
+      await history!.check()
+      expect(history!.state).toEqual(said.history)
+    })
+  })
+
+  it('lists who changed what, and gives every text back byte for byte', async () => {
+    const remote = await connect()
+    await remote.change!({ kind: 'write', path: name, data: new NodeBlob(['\uFEFFone\r\ntwo']) as unknown as Blob, base: null })
+    await byAi('PUT', name, 'three\n')
+    const [edit, create] = await about(remote, name, 2)
+    expect(edit).toMatchObject({
+      action: 'edit',
+      actor: { kind: 'ai', id: 'claude-code', name: 'Claude Code' },
+      session: 'one',
+      undone: false,
+      textKept: true,
+    })
+    expect(create).toMatchObject({ action: 'create', actor: { kind: 'person' } })
+    expect(await textOf(await remote.history!.text(edit!.id, 'before'))).toBe('\uFEFFone\r\ntwo')
+    expect(await textOf(await remote.history!.text(edit!.id, 'after'))).toBe('three\n')
+
+    const { history } = remote
+    expect((await history!.list({ kind: 'ai', session: 'one', actor: 'claude-code', path: name })).entries).toHaveLength(1)
+    const page = await history!.list({ path: name, limit: 1 })
+    expect(page.next).toBe(edit!.id)
+    expect((await history!.list({ path: name, limit: 1, before: page.next! })).entries[0]!.id).toBe(create!.id)
+    expect((await history!.list({ path: name, since: create!.time, until: Date.now() + 1000 })).next).toBeNull()
+  })
+
+  it('throws what the server says, in its words', async () => {
+    const { history } = await connect()
+    const refused = history!.text('000000000-00000000', 'before')
+    await expect(refused).rejects.toBeInstanceOf(RemoteSaid)
+    await expect(refused).rejects.toThrow('There is no such change.')
+    await expect(history!.list({ limit: 501 })).rejects.toThrow('limit must be a number from 1 to 500.')
+    expect(await history!.present('Not there.md')).toBeNull()
+  })
+
+  it('undoes a change to the byte, by the hash of what is there, and marks it as undone', async () => {
+    const remote = await connect()
+    await remote.change!({ kind: 'write', path: name, data: new NodeBlob(['\uFEFFone\r\n']) as unknown as Blob, base: null })
+    await byAi('PUT', name, 'two\n')
+    const [edit] = await about(remote, name, 2)
+    const now = (await remote.history!.present(name))!
+    expect(now.hash).toBe(edit!.after)
+    expect(await textOf(now.data)).toBe('two\n')
+
+    const data = await remote.history!.text(edit!.id, 'before')
+    const undo = { kind: 'write', path: name, data, base: { hash: now.hash } } as const
+    expect(await remote.change!(undo, { undo: [edit!.id] })).toBe('saved')
+    expect(await onDisk(name)).toBe('\uFEFFone\r\n')
+    const [back, undone] = await about(remote, name, 3)
+    expect(back).toMatchObject({ undoes: [edit!.id], undone: false })
+    expect(undone).toMatchObject({ id: edit!.id, undone: true })
+    // Sent once more it is done already, and is no second change.
+    expect(await remote.change!(undo, { undo: [edit!.id] })).toBe('saved')
+    await about(remote, name, 3)
+    // Over anything else it does not go.
+    await byAi('PUT', name, 'three\n')
+    expect(await remote.change!(undo, { undo: [edit!.id] })).toBe('changed')
+    expect(await onDisk(name)).toBe('three\n')
+  })
+
+  it('takes back what an AI did to a note somebody typed in since, and keeps the typing', async () => {
+    const remote = await connect()
+    const text = 'a\nb\nc\nd\ne\n'
+    await remote.write(name, text, null)
+    await byAi('PUT', name, text.replace('a', 'A'))
+    await remote.write(name, `${await remote.read(name)}typed\n`, text.replace('a', 'A'))
+    const entries = await about(remote, name, 3)
+    const [step] = undoPlan(entries.filter(({ actor }) => actor.kind === 'ai'), entries)
+    const now = (await remote.history!.present(step!.path))!
+    const [after, before] = await Promise.all([
+      remote.history!.text(step!.newest.id, 'after').then(textOf),
+      remote.history!.text(step!.oldest.id, 'before').then(textOf),
+    ])
+    const merge = mergeFile(step!.path, after, await textOf(now.data), before)
+    expect(merge.conflicts).toBe(0)
+    const data = mergedText(merge)
+    expect(await remote.change!({ kind: 'write', path: name, data, base: { hash: now.hash } }, { undo: step!.ids })).toBe('saved')
+    expect(await onDisk(name)).toBe(`${text}typed\n`)
+  })
+
+  it('erases the history of one note after the saves that are under way', async () => {
+    const remote = await connect()
+    await remote.write(name, 'my password\n', null)
+    const saving = remote.write(name, 'nothing\n', 'my password\n')
+    const forgotten = remote.history!.forget(name)
+    await saving
+    expect(await forgotten).toBe(2)
+    expect(await about(remote, name, 0)).toEqual([])
+    expect(await onDisk(name)).toBe('nothing\n')
+  })
+
+  it('tells of each new entry, and when some may have been missed', async () => {
+    const streams: EventTarget[] = []
+    let closed = 0
+    ;(globalThis as { EventSource?: unknown }).EventSource = class extends EventTarget {
+      onopen: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor() {
+        super()
+        streams.push(this)
+      }
+      close(): void {
+        closed += 1
+      }
+    }
+    try {
+      const remote = await connect()
+      const heard: unknown[] = []
+      const stop = remote.history!.watch((news) => heard.push(news))
+      // It is no reason to stay connected: after a sign-out nobody but it would be left.
+      expect(streams).toHaveLength(0)
+      const away = remote.watch!(() => {})
+      expect(streams).toHaveLength(1)
+      const say = (data: string) => streams[0]!.dispatchEvent(new MessageEvent('history', { data }))
+      const news = { id: '0mk3x9q2f-7a1c22d0', action: 'rename', path: 'Work/B.md', from: 'A.md', actor: { kind: 'ai', id: 'x', name: 'X' } }
+      say(JSON.stringify(news))
+      for (const nonsense of ['', '{', 'null', '{"id":"1"}', JSON.stringify({ ...news, path: '../out.md' })]) say(nonsense)
+      expect(heard).toEqual([news])
+      ;(streams[0] as unknown as { onopen: () => void }).onopen()
+      expect(heard).toEqual([news, null])
+      away()
+      expect(closed).toBe(1)
+      stop()
+      say(JSON.stringify(news))
+      expect(heard).toHaveLength(2)
+    } finally {
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
   })
 })

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use spacelink_server::config::load_or_create_device;
 use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, StartError, WatchMode, http};
 use tokio_util::sync::CancellationToken;
 
@@ -206,7 +207,18 @@ impl Host {
     }
 }
 
+/// Where Tauri's `app_config_dir` puts the app's settings (tauri.conf.json).
+const IDENTIFIER: &str = "md.spacelink.desktop";
+
+/// Which PC this is, in the names of the history files it writes, kept beside
+/// the app's settings. That folder is there once there are settings; it is not
+/// made here, and without it a name is made for this run alone.
+fn device() -> Option<String> {
+    load_or_create_device(&dirs::config_dir()?.join(IDENTIFIER))
+}
+
 async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError> {
+    let device = tokio::task::spawn_blocking(device).await.ok().flatten();
     let config = |port| ServerConfig {
         vault: options.vault.clone(),
         token: options.token.clone(),
@@ -217,7 +229,7 @@ async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError
         tls: None,
         watch_mode: WatchMode::platform_default(),
         keys_file: None,
-        device: None,
+        device: device.clone(),
         history: HistoryOptions::default(),
         record_outside: true,
         meaning_dir: None,
@@ -270,6 +282,12 @@ mod tests {
             dist_dir: vault.join("no-dist"),
             port,
         }
+    }
+
+    #[test]
+    fn the_device_is_kept_where_tauri_keeps_the_settings() {
+        let tauri = include_str!("../tauri.conf.json");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(tauri).unwrap()["identifier"], IDENTIFIER);
     }
 
     #[tokio::test]

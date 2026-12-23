@@ -6,6 +6,8 @@
 
 use super::*;
 use crate::common::util::EMPTY_SHA256;
+use crate::common::{Actor, HistoryOptions, Via};
+use crate::history::{Listed, Query, Side};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -32,6 +34,17 @@ fn recorded(root: PathBuf) -> (VaultStore, Calls) {
         Arc::new(move |path: &str, hash: &str| calls.lock().unwrap().push((path.to_string(), hash.to_string())))
     };
     (VaultStore::new(root, Some(hook)), calls)
+}
+
+/// Whoever asks, where it makes no difference who.
+fn someone() -> &'static By {
+    static PERSON: LazyLock<By> = LazyLock::new(|| by(ActorKind::Person));
+    &PERSON
+}
+
+fn by(kind: ActorKind) -> By {
+    let actor = Actor { kind, id: "somebody".into(), name: "Somebody".into(), via: Some(Via::Token), device: None };
+    By { actor, client: None, session: None, undoes: Vec::new(), restores: None, accepts: None }
 }
 
 fn on_disk(store: &VaultStore, rel: &str) -> String {
@@ -341,12 +354,12 @@ async fn a_link_inside_the_vault_is_never_followed() {
 
     // Nothing was read, written or deleted through the link.
     assert_eq!(message(store.read("link/secret.md").await).0, 400);
-    assert_eq!(message(store.write("link/planted.md", Bytes::from("planted"), None).await).0, 400);
+    assert_eq!(message(store.write("link/planted.md", Bytes::from("planted"), None, someone()).await).0, 400);
     assert!(!outside.join("planted.md").exists());
-    assert_eq!(message(store.remove("link/secret.md", None).await).0, 400);
+    assert_eq!(message(store.remove("link/secret.md", None, someone()).await).0, 400);
     assert!(outside.join("secret.md").exists());
-    assert_eq!(message(store.rename("Home.md", "link/Home.md").await).0, 400);
-    assert_eq!(message(store.rename("link/secret.md", "Stolen.md").await).0, 400);
+    assert_eq!(message(store.rename("Home.md", "link/Home.md", someone()).await).0, 400);
+    assert_eq!(message(store.rename("link/secret.md", "Stolen.md", someone()).await).0, 400);
     assert!(outside.join("secret.md").exists());
 
     // And none of them is in the listing.
@@ -366,15 +379,15 @@ async fn a_link_to_nothing_is_a_missing_name() {
 
     // As Node: nothing to read or delete, and a save replaces the link itself.
     assert_eq!(message(store.read("dangling.md").await), (404, "\"dangling.md\" is not in the vault.".into()));
-    assert_eq!(message(store.remove("dangling.md", None).await).0, 404);
-    store.write("dangling.md", Bytes::from("x"), None).await.unwrap();
+    assert_eq!(message(store.remove("dangling.md", None, someone()).await).0, 404);
+    store.write("dangling.md", Bytes::from("x"), None, someone()).await.unwrap();
     assert!(fs::symlink_metadata(store.root().join("dangling.md")).unwrap().is_file());
     assert_eq!(on_disk(&store, "dangling.md"), "x");
     assert!(!nowhere.exists());
 
     // A folder that is a link to nothing cannot hold a new note. Node fails
     // there with a 500 (mkdir finds the link); this says why instead.
-    let (status, text) = message(store.write("DanglingDir/x.md", Bytes::from("x"), None).await);
+    let (status, text) = message(store.write("DanglingDir/x.md", Bytes::from("x"), None, someone()).await);
     assert_eq!(status, 400);
     assert!(text.contains("cannot be created"), "{text}");
     assert_eq!(message(store.read("DanglingDir/x.md").await).0, 404);
@@ -390,7 +403,7 @@ async fn a_symlinked_root_is_allowed() {
     let through = VaultStore::new(alias, None);
     assert_eq!(through.read("Ideas/Seed.md").await.unwrap().body, Bytes::from("# Seed\n"));
     assert_eq!(through.list().await.unwrap().len(), 2);
-    through.write("New.md", Bytes::from("x"), None).await.unwrap();
+    through.write("New.md", Bytes::from("x"), None, someone()).await.unwrap();
     assert_eq!(on_disk(&store, "New.md"), "x");
 }
 
@@ -401,16 +414,24 @@ async fn a_name_too_long_for_the_disk_is_said_so() {
         [format!("{}.md", "n".repeat(256)), format!("{}.md", "語".repeat(89)), format!("{}x.md", "deep/".repeat(1000))];
     for name in &long_names {
         let label: String = name.chars().take(20).collect();
-        assert_eq!(message(store.write(name, Bytes::from("x"), None).await), (400, TOO_LONG.into()), "{label}");
+        assert_eq!(
+            message(store.write(name, Bytes::from("x"), None, someone()).await),
+            (400, TOO_LONG.into()),
+            "{label}"
+        );
         assert_eq!(message(store.read(name).await), (400, TOO_LONG.into()), "{label}");
         // With a precondition too: the length is the problem, not the hash.
-        assert_eq!(message(store.write(name, Bytes::from("x"), Some("abc")).await), (400, TOO_LONG.into()), "{label}");
-        assert_eq!(message(store.remove(name, None).await), (400, TOO_LONG.into()), "{label}");
+        assert_eq!(
+            message(store.write(name, Bytes::from("x"), Some("abc"), someone()).await),
+            (400, TOO_LONG.into()),
+            "{label}"
+        );
+        assert_eq!(message(store.remove(name, None, someone()).await), (400, TOO_LONG.into()), "{label}");
     }
-    let renamed = store.rename("Home.md", &format!("{}.md", "n".repeat(300))).await;
+    let renamed = store.rename("Home.md", &format!("{}.md", "n".repeat(300)), someone()).await;
     assert_eq!(message(renamed), (400, TOO_LONG.into()));
     assert!(on_disk(&store, "Home.md").contains("# Home"));
-    let into_deep = store.rename("Home.md", &format!("{}x.md", "deep/".repeat(1000))).await;
+    let into_deep = store.rename("Home.md", &format!("{}x.md", "deep/".repeat(1000)), someone()).await;
     assert_eq!(message(into_deep), (400, TOO_LONG.into()));
     assert!(on_disk(&store, "Home.md").contains("# Home"));
     assert!(!store.root().join("deep").exists(), "nothing was made on the way to a refusal");
@@ -436,7 +457,7 @@ async fn a_root_that_is_missing_or_not_a_folder_is_unreachable() {
     let missing = VaultStore::new(dir.path().join("Gone"), None);
     assert_eq!(message(missing.list().await), (503, ROOT_MISSING.into()));
     assert_eq!(message(missing.real_root().await), (503, ROOT_MISSING.into()));
-    assert_eq!(message(missing.write("a.md", Bytes::from("x"), None).await), (503, ROOT_MISSING.into()));
+    assert_eq!(message(missing.write("a.md", Bytes::from("x"), None, someone()).await), (503, ROOT_MISSING.into()));
     assert!(!dir.path().join("Gone").exists(), "a write must not bring a missing vault back");
 
     // A failure is never remembered: the drive mounted again works at once.
@@ -474,10 +495,14 @@ async fn a_save_under_way_does_not_make_a_vault_folder_that_has_gone() {
         let (entry, _) = store.resolve_to_change(name).await.unwrap();
         let away = dir.path().join("Away");
         fs::rename(store.root(), &away).unwrap();
-        assert_eq!(message(store.disk.write_now(&entry, b"x", None)), (503, ROOT_MISSING.into()), "{name}");
+        assert_eq!(
+            message(store.disk.write_now(&entry, Bytes::from("x"), None, someone())),
+            (503, ROOT_MISSING.into()),
+            "{name}"
+        );
         assert!(!store.root().exists(), "an empty vault was made for {name}");
         fs::rename(&away, store.root()).unwrap();
-        store.disk.write_now(&entry, b"x", None).unwrap();
+        store.disk.write_now(&entry, Bytes::from("x"), None, someone()).unwrap();
         assert_eq!(on_disk(&store, name), "x");
     }
 }
@@ -494,10 +519,14 @@ async fn a_change_that_loses_the_vault_folder_half_way_says_so() {
             Arc::new(move |_: &str, _: &str| drop(fs::rename(&root, &away)))
         };
         let store = VaultStore::new(root.clone(), Some(hook));
-        assert_eq!(message(store.write(name, Bytes::from("x"), None).await), (503, ROOT_MISSING.into()), "{name}");
+        assert_eq!(
+            message(store.write(name, Bytes::from("x"), None, someone()).await),
+            (503, ROOT_MISSING.into()),
+            "{name}"
+        );
         assert!(!root.exists());
         fs::rename(&away, &root).unwrap();
-        assert_eq!(message(store.rename("Home.md", "Other.md").await), (503, ROOT_MISSING.into()));
+        assert_eq!(message(store.rename("Home.md", "Other.md", someone()).await), (503, ROOT_MISSING.into()));
         assert!(!root.exists());
     }
 }
@@ -684,11 +713,11 @@ async fn the_cache_forgets_a_removed_file_and_moves_with_a_rename() {
     let moved = store.root().join("Moved.md");
     let remembered_hash = remembered(&store, &home).unwrap().hash;
 
-    store.rename("Home.md", "Moved.md").await.unwrap();
+    store.rename("Home.md", "Moved.md", someone()).await.unwrap();
     assert!(remembered(&store, &home).is_none());
     assert_eq!(remembered(&store, &moved).unwrap().hash, remembered_hash);
 
-    store.remove("Moved.md", None).await.unwrap();
+    store.remove("Moved.md", None, someone()).await.unwrap();
     assert!(remembered(&store, &moved).is_none());
 }
 
@@ -696,7 +725,7 @@ async fn the_cache_forgets_a_removed_file_and_moves_with_a_rename() {
 async fn reads_and_writes_fill_the_cache_for_the_next_listing() {
     let (_dir, store) = vault();
     store.read("Home.md").await.unwrap();
-    store.write("Written.md", Bytes::from("w"), None).await.unwrap();
+    store.write("Written.md", Bytes::from("w"), None, someone()).await.unwrap();
     store.list().await.unwrap();
     assert_eq!(reads(&store), 1, "only Ideas/Seed.md is new to the cache");
 }
@@ -744,7 +773,8 @@ async fn a_fifo_is_never_opened() {
     }
     let read = tokio::time::timeout(Duration::from_secs(5), store.read("Pipe.md")).await.expect("the read hung");
     assert_eq!(message(read), (404, "\"Pipe.md\" is not in the vault.".into()));
-    let write = tokio::time::timeout(Duration::from_secs(5), store.write("Pipe.md", Bytes::from("x"), None)).await;
+    let write =
+        tokio::time::timeout(Duration::from_secs(5), store.write("Pipe.md", Bytes::from("x"), None, someone())).await;
     assert_eq!(message(write.expect("the write hung")), (400, "\"Pipe.md\" is a folder, not a file.".into()));
     let listed = tokio::time::timeout(Duration::from_secs(5), store.list()).await.expect("the listing hung");
     assert_eq!(listed.unwrap().len(), 2);
@@ -756,7 +786,7 @@ async fn a_fifo_is_never_opened() {
 #[tokio::test]
 async fn a_write_replaces_the_file_and_says_what_it_holds() {
     let (_dir, store) = vault();
-    let written = store.write("./Home.md", Bytes::from("# Home\n\nEdited.\n"), None).await.unwrap();
+    let written = store.write("./Home.md", Bytes::from("# Home\n\nEdited.\n"), None, someone()).await.unwrap();
     assert_eq!(on_disk(&store, "Home.md"), "# Home\n\nEdited.\n");
     let info = fs::metadata(store.root().join("Home.md")).unwrap();
     assert_eq!(
@@ -765,7 +795,8 @@ async fn a_write_replaces_the_file_and_says_what_it_holds() {
             path: "Home.md".into(),
             hash: hash("# Home\n\nEdited.\n"),
             mtime: Mtime::of(&info).millis(),
-            changed: true
+            changed: true,
+            entry: None,
         }
     );
     assert!(temp_files(store.root()).is_empty(), "no temporary file is left behind");
@@ -773,7 +804,7 @@ async fn a_write_replaces_the_file_and_says_what_it_holds() {
     assert_eq!(cached, Remembered { size: info.len(), mtime: Mtime::of(&info), hash: written.hash });
 
     // An empty body is a valid zero-byte file.
-    let empty = store.write("Empty.md", Bytes::new(), None).await.unwrap();
+    let empty = store.write("Empty.md", Bytes::new(), None, someone()).await.unwrap();
     assert_eq!(empty.hash, EMPTY_SHA256);
     assert_eq!(on_disk(&store, "Empty.md"), "");
 }
@@ -781,7 +812,7 @@ async fn a_write_replaces_the_file_and_says_what_it_holds() {
 #[tokio::test]
 async fn a_write_makes_the_folders_it_needs() {
     let (_dir, store) = vault();
-    let written = store.write("Deep\\Down//Here.md", Bytes::from("# Here\n"), Some("*")).await.unwrap();
+    let written = store.write("Deep\\Down//Here.md", Bytes::from("# Here\n"), Some("*"), someone()).await.unwrap();
     assert_eq!(written.path, "Deep/Down/Here.md");
     assert_eq!(on_disk(&store, "Deep/Down/Here.md"), "# Here\n");
 }
@@ -794,7 +825,7 @@ async fn a_same_content_save_touches_nothing_whatever_the_precondition() {
     let before = fs::metadata(&path).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     for expected in [None, Some("*"), Some("\"*\""), Some(""), Some("stale"), Some("W/\"x\"")] {
-        let outcome = store.write("Home.md", Bytes::from(body), expected).await.unwrap();
+        let outcome = store.write("Home.md", Bytes::from(body), expected, someone()).await.unwrap();
         assert!(!outcome.changed, "{expected:?}");
         assert_eq!(outcome.hash, hash(body));
         assert_eq!(outcome.mtime, Mtime::of(&before).millis());
@@ -821,7 +852,7 @@ async fn the_if_match_matrix_for_an_existing_file() {
     for (expected, refusal) in cases {
         let (_dir, store) = vault();
         fs::write(store.root().join("Note.md"), held).unwrap();
-        let result = store.write("Note.md", Bytes::from(other), expected.as_deref()).await;
+        let result = store.write("Note.md", Bytes::from(other), expected.as_deref(), someone()).await;
         match refusal {
             None => {
                 let outcome = result.unwrap_or_else(|e| panic!("{expected:?}: {e}"));
@@ -846,7 +877,7 @@ async fn a_note_that_cannot_be_read_is_still_there_for_a_precondition() {
         let path = store.root().join("Locked.md");
         fs::write(&path, held).unwrap();
         store.disk.unreadable.lock().unwrap().insert(path.clone());
-        let result = store.write("Locked.md", Bytes::from("new device text"), expected).await;
+        let result = store.write("Locked.md", Bytes::from("new device text"), expected, someone()).await;
         let sentence = if expected == Some("*") { ALREADY_EXISTS } else { CHANGED };
         assert_eq!(result, Err(conflict(sentence, "")), "{expected:?}");
         assert_eq!(fs::read_to_string(&path).unwrap(), held, "{expected:?}: nothing was overwritten");
@@ -855,7 +886,7 @@ async fn a_note_that_cannot_be_read_is_still_there_for_a_precondition() {
         // A conditional delete keeps it too, and says it changed rather than
         // that it is not there.
         if let Some(expected) = expected.filter(|e| *e != "*") {
-            assert_eq!(store.remove("Locked.md", Some(expected)).await, Err(conflict(CHANGED, "")));
+            assert_eq!(store.remove("Locked.md", Some(expected), someone()).await, Err(conflict(CHANGED, "")));
             assert!(path.exists());
         }
     }
@@ -864,7 +895,7 @@ async fn a_note_that_cannot_be_read_is_still_there_for_a_precondition() {
     let path = store.root().join("Locked.md");
     fs::write(&path, held).unwrap();
     store.disk.unreadable.lock().unwrap().insert(path.clone());
-    assert!(store.write("Locked.md", Bytes::from("new"), None).await.unwrap().changed);
+    assert!(store.write("Locked.md", Bytes::from("new"), None, someone()).await.unwrap().changed);
     assert_eq!(fs::read_to_string(&path).unwrap(), "new");
 }
 
@@ -884,8 +915,8 @@ async fn a_file_too_large_to_read_whole_is_not_in_the_vault() {
     assert!(paths.contains(&"huge.bin".to_string()));
     assert!(!paths.contains(&"huge.md".to_string()));
     // And one just under the limit is hashed without being held whole.
-    let (hash, info) = hash_with_stats(&store.root().join("Home.md")).unwrap();
-    assert_eq!(hash, sha256_hex(b"# Home\n\nSee [[Ideas/Seed]].\n"));
+    let (found, info) = version_with_stats(&store.root().join("Home.md"), false).unwrap();
+    assert_eq!((found.hash, found.body), (sha256_hex(b"# Home\n\nSee [[Ideas/Seed]].\n"), None));
     assert_eq!(info.len(), 28);
 }
 
@@ -893,13 +924,13 @@ async fn a_file_too_large_to_read_whole_is_not_in_the_vault() {
 async fn the_if_match_matrix_for_a_missing_file() {
     for expected in [None, Some("*"), Some("")] {
         let (_dir, store) = vault();
-        let outcome = store.write("Fresh.md", Bytes::from("new"), expected).await.unwrap();
+        let outcome = store.write("Fresh.md", Bytes::from("new"), expected, someone()).await.unwrap();
         assert!(outcome.changed, "{expected:?}");
         assert_eq!(on_disk(&store, "Fresh.md"), "new");
     }
     for expected in ["deadbeef", EMPTY_SHA256] {
         let (_dir, store) = vault();
-        let result = store.write("Fresh.md", Bytes::from("new"), Some(expected)).await;
+        let result = store.write("Fresh.md", Bytes::from("new"), Some(expected), someone()).await;
         assert_eq!(result, Err(conflict(CHANGED, "")), "{expected}");
         assert!(!store.root().join("Fresh.md").exists());
     }
@@ -909,18 +940,18 @@ async fn the_if_match_matrix_for_a_missing_file() {
 async fn an_existing_empty_file_hashes_as_empty_content() {
     let (_dir, store) = vault();
     fs::write(store.root().join("Empty.md"), "").unwrap();
-    assert_eq!(current_hash(store.write("Empty.md", Bytes::from("x"), Some("*")).await), EMPTY_SHA256);
-    assert_eq!(current_hash(store.write("Empty.md", Bytes::from("x"), Some("")).await), EMPTY_SHA256);
-    assert!(store.write("Empty.md", Bytes::from("x"), Some(EMPTY_SHA256)).await.unwrap().changed);
+    assert_eq!(current_hash(store.write("Empty.md", Bytes::from("x"), Some("*"), someone()).await), EMPTY_SHA256);
+    assert_eq!(current_hash(store.write("Empty.md", Bytes::from("x"), Some(""), someone()).await), EMPTY_SHA256);
+    assert!(store.write("Empty.md", Bytes::from("x"), Some(EMPTY_SHA256), someone()).await.unwrap().changed);
 }
 
 #[tokio::test]
 async fn create_only_saves_and_their_retries() {
     let (_dir, store) = vault();
-    assert!(store.write("Fresh.md", Bytes::from("new note"), Some("*")).await.unwrap().changed);
+    assert!(store.write("Fresh.md", Bytes::from("new note"), Some("*"), someone()).await.unwrap().changed);
     // The retry of a save whose answer was lost: same body, accepted.
-    assert!(!store.write("Fresh.md", Bytes::from("new note"), Some("*")).await.unwrap().changed);
-    let different = store.write("Fresh.md", Bytes::from("another note"), Some("*")).await;
+    assert!(!store.write("Fresh.md", Bytes::from("new note"), Some("*"), someone()).await.unwrap().changed);
+    let different = store.write("Fresh.md", Bytes::from("another note"), Some("*"), someone()).await;
     assert_eq!(different, Err(conflict(ALREADY_EXISTS, &hash("new note"))));
     assert_eq!(on_disk(&store, "Fresh.md"), "new note");
 }
@@ -928,11 +959,11 @@ async fn create_only_saves_and_their_retries() {
 #[tokio::test]
 async fn a_retried_conditional_save_is_accepted() {
     let (_dir, store) = vault();
-    let first = store.write("Retry.md", Bytes::from("r0"), None).await.unwrap();
-    assert!(store.write("Retry.md", Bytes::from("r1"), Some(&first.hash)).await.unwrap().changed);
-    let retried = store.write("Retry.md", Bytes::from("r1"), Some(&first.hash)).await.unwrap();
+    let first = store.write("Retry.md", Bytes::from("r0"), None, someone()).await.unwrap();
+    assert!(store.write("Retry.md", Bytes::from("r1"), Some(&first.hash), someone()).await.unwrap().changed);
+    let retried = store.write("Retry.md", Bytes::from("r1"), Some(&first.hash), someone()).await.unwrap();
     assert_eq!((retried.changed, retried.hash), (false, hash("r1")));
-    let other = store.write("Retry.md", Bytes::from("r2"), Some(&first.hash)).await;
+    let other = store.write("Retry.md", Bytes::from("r2"), Some(&first.hash), someone()).await;
     assert_eq!(other, Err(conflict(CHANGED, &hash("r1"))));
     assert_eq!(on_disk(&store, "Retry.md"), "r1");
 }
@@ -941,15 +972,15 @@ async fn a_retried_conditional_save_is_accepted() {
 async fn a_write_onto_a_folder_or_through_a_file_is_refused_as_a_mistake() {
     let (_dir, store) = vault();
     let folder = "\"Ideas\" is a folder, not a file.".to_string();
-    assert_eq!(message(store.write("Ideas", Bytes::from("x"), None).await), (400, folder.clone()));
+    assert_eq!(message(store.write("Ideas", Bytes::from("x"), None, someone()).await), (400, folder.clone()));
     // Before the precondition: `*` onto a folder is a 400, not a 409.
-    assert_eq!(message(store.write("Ideas/", Bytes::from("x"), Some("*")).await), (400, folder));
-    let through = store.write("Home.md/inside.md", Bytes::from("x"), None).await;
+    assert_eq!(message(store.write("Ideas/", Bytes::from("x"), Some("*"), someone()).await), (400, folder));
+    let through = store.write("Home.md/inside.md", Bytes::from("x"), None, someone()).await;
     let (status, text) = message(through);
     assert_eq!(status, 400);
     assert_eq!(text, "\"Home.md/inside.md\" cannot be created: a file sits where one of its folders would be.");
     assert!(!text.contains(&path_text(store.root())));
-    let deeper = store.write("Home.md/a/b.md", Bytes::from("x"), None).await;
+    let deeper = store.write("Home.md/a/b.md", Bytes::from("x"), None, someone()).await;
     assert_eq!(message(deeper).0, 400);
     assert!(on_disk(&store, "Home.md").contains("# Home"));
 }
@@ -970,7 +1001,7 @@ async fn the_echo_filter_is_told_after_the_temp_file_and_before_the_rename() {
         })
     };
     let store = VaultStore::new(root, Some(hook));
-    store.write("./Home.md", Bytes::from("new text"), None).await.unwrap();
+    store.write("./Home.md", Bytes::from("new text"), None, someone()).await.unwrap();
     let seen = seen.lock().unwrap().clone();
     assert_eq!(
         seen,
@@ -997,9 +1028,9 @@ async fn the_echo_filter_is_told_when_a_change_has_landed() {
         })
     };
     let store = VaultStore::with_hooks(root.clone(), Some(hook("before")), Some(hook("after")));
-    store.write("a.md", Bytes::from("one"), None).await.unwrap();
-    store.rename("a.md", "b.md").await.unwrap();
-    store.remove("b.md", None).await.unwrap();
+    store.write("a.md", Bytes::from("one"), None, someone()).await.unwrap();
+    store.rename("a.md", "b.md", someone()).await.unwrap();
+    store.remove("b.md", None, someone()).await.unwrap();
     assert_eq!(
         *told.lock().unwrap(),
         [
@@ -1019,9 +1050,9 @@ async fn the_echo_filter_is_told_when_a_change_has_landed() {
 async fn a_same_content_or_refused_save_tells_the_echo_filter_nothing() {
     let (_dir, plain) = vault();
     let (store, calls) = recorded(plain.root().to_path_buf());
-    store.write("Home.md", Bytes::from("# Home\n\nSee [[Ideas/Seed]].\n"), None).await.unwrap();
-    let _ = store.write("Home.md", Bytes::from("x"), Some("stale")).await;
-    let _ = store.write("Ideas", Bytes::from("x"), None).await;
+    store.write("Home.md", Bytes::from("# Home\n\nSee [[Ideas/Seed]].\n"), None, someone()).await.unwrap();
+    let _ = store.write("Home.md", Bytes::from("x"), Some("stale"), someone()).await;
+    let _ = store.write("Ideas", Bytes::from("x"), None, someone()).await;
     assert!(calls.lock().unwrap().is_empty());
 }
 
@@ -1033,11 +1064,15 @@ async fn two_conditional_writes_at_once_let_exactly_one_through() {
         let base = store.read("Home.md").await.unwrap().hash;
         let a = {
             let (store, base) = (Arc::clone(&store), base.clone());
-            tokio::spawn(async move { store.write("Home.md", Bytes::from("device A edit\n"), Some(&base)).await })
+            tokio::spawn(
+                async move { store.write("Home.md", Bytes::from("device A edit\n"), Some(&base), someone()).await },
+            )
         };
         let b = {
             let (store, base) = (Arc::clone(&store), base.clone());
-            tokio::spawn(async move { store.write("Home.md", Bytes::from("device B edit\n"), Some(&base)).await })
+            tokio::spawn(
+                async move { store.write("Home.md", Bytes::from("device B edit\n"), Some(&base), someone()).await },
+            )
         };
         let results = [a.await.unwrap(), b.await.unwrap()];
         let winners: Vec<&WriteOutcome> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
@@ -1054,7 +1089,7 @@ async fn two_saves_of_the_same_body_both_succeed() {
     let store = Arc::new(store);
     let base = store.read("Home.md").await.unwrap().hash;
     let save = |store: Arc<VaultStore>, base: String| async move {
-        store.write("Home.md", Bytes::from("same edit\n"), Some(&base)).await
+        store.write("Home.md", Bytes::from("same edit\n"), Some(&base), someone()).await
     };
     let (a, b) = tokio::join!(save(Arc::clone(&store), base.clone()), save(Arc::clone(&store), base));
     let (a, b) = (a.unwrap(), b.unwrap());
@@ -1073,7 +1108,7 @@ async fn the_listing_stays_true_when_a_note_is_read_while_it_is_being_saved() {
         {
             let store = Arc::clone(&store);
             tasks.push(tokio::spawn(async move {
-                let _ = store.write("Hot.md", Bytes::from(body), None).await;
+                let _ = store.write("Hot.md", Bytes::from(body), None, someone()).await;
             }));
         }
         for reader in 0..6u64 {
@@ -1103,12 +1138,12 @@ async fn a_file_and_a_folder_of_one_name_created_at_once_are_answered_with_a_sen
         let name = format!("Clash{attempt}");
         let file = {
             let (store, name) = (Arc::clone(&store), name.clone());
-            tokio::spawn(async move { store.write(&name, Bytes::from("file"), None).await.map(|_| ()) })
+            tokio::spawn(async move { store.write(&name, Bytes::from("file"), None, someone()).await.map(|_| ()) })
         };
         let inside = {
             let (store, name) = (Arc::clone(&store), name.clone());
             tokio::spawn(async move {
-                store.write(&format!("{name}/inside.md"), Bytes::from("note"), None).await.map(|_| ())
+                store.write(&format!("{name}/inside.md"), Bytes::from("note"), None, someone()).await.map(|_| ())
             })
         };
         for result in [file.await.unwrap(), inside.await.unwrap()] {
@@ -1126,8 +1161,8 @@ async fn a_file_and_a_folder_of_one_name_created_at_once_are_answered_with_a_sen
 async fn a_remove_deletes_the_file_and_tells_the_echo_filter_first() {
     let (_dir, plain) = vault();
     let (store, calls) = recorded(plain.root().to_path_buf());
-    let removed = store.remove("Ideas/../Ideas/Seed.md", None).await.unwrap();
-    assert_eq!(removed, RemoveOutcome { path: "Ideas/Seed.md".into() });
+    let removed = store.remove("Ideas/../Ideas/Seed.md", None, someone()).await.unwrap();
+    assert_eq!(removed, RemoveOutcome { path: "Ideas/Seed.md".into(), entry: None });
     assert!(!store.root().join("Ideas/Seed.md").exists());
     assert!(store.root().join("Ideas").is_dir(), "no empty-folder cleanup");
     assert_eq!(*calls.lock().unwrap(), [("Ideas/Seed.md".to_string(), String::new())]);
@@ -1136,10 +1171,19 @@ async fn a_remove_deletes_the_file_and_tells_the_echo_filter_first() {
 #[tokio::test]
 async fn a_remove_of_what_is_not_a_file() {
     let (_dir, store) = vault();
-    assert_eq!(message(store.remove("Nope.md", None).await), (404, "\"Nope.md\" is not in the vault.".into()));
-    assert_eq!(message(store.remove("Nope.md", Some("*")).await), (404, "\"Nope.md\" is not in the vault.".into()));
-    assert_eq!(message(store.remove("Ideas", None).await), (400, "\"Ideas\" is a folder, not a file.".into()));
-    assert_eq!(message(store.remove("Home.md/x.md", None).await).0, 404);
+    assert_eq!(
+        message(store.remove("Nope.md", None, someone()).await),
+        (404, "\"Nope.md\" is not in the vault.".into())
+    );
+    assert_eq!(
+        message(store.remove("Nope.md", Some("*"), someone()).await),
+        (404, "\"Nope.md\" is not in the vault.".into())
+    );
+    assert_eq!(
+        message(store.remove("Ideas", None, someone()).await),
+        (400, "\"Ideas\" is a folder, not a file.".into())
+    );
+    assert_eq!(message(store.remove("Home.md/x.md", None, someone()).await).0, 404);
     assert!(store.root().join("Ideas/Seed.md").exists());
 }
 
@@ -1159,7 +1203,7 @@ async fn the_if_match_matrix_for_a_remove() {
     for (expected, deletes) in cases {
         let (_dir, store) = vault();
         fs::write(store.root().join("Plan.md"), held).unwrap();
-        let result = store.remove("Plan.md", expected.as_deref()).await;
+        let result = store.remove("Plan.md", expected.as_deref(), someone()).await;
         if deletes {
             assert_eq!(result.unwrap().path, "Plan.md", "{expected:?}");
             assert!(!store.root().join("Plan.md").exists());
@@ -1181,7 +1225,7 @@ async fn a_conditional_remove_of_an_unreadable_file_is_refused_and_keeps_it() {
     fs::write(&path, "x").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read(&path).is_err() {
-        let result = store.remove("Locked.md", Some(&hash("x"))).await;
+        let result = store.remove("Locked.md", Some(&hash("x")), someone()).await;
         assert_eq!(message(result), (409, "The file changed since you last read it.".into()));
         assert!(path.exists());
     }
@@ -1195,10 +1239,15 @@ async fn a_conditional_remove_of_an_unreadable_file_is_refused_and_keeps_it() {
 async fn a_rename_moves_the_file_and_names_both_paths_canonically() {
     let (_dir, plain) = vault();
     let (store, calls) = recorded(plain.root().to_path_buf());
-    let renamed = store.rename("./Ideas//Seed.md", "Ideas\\Sprout.md").await.unwrap();
+    let renamed = store.rename("./Ideas//Seed.md", "Ideas\\Sprout.md", someone()).await.unwrap();
     assert_eq!(
         renamed,
-        RenameOutcome { hash: hash("# Seed\n"), from: "Ideas/Seed.md".into(), to: "Ideas/Sprout.md".into() }
+        RenameOutcome {
+            hash: hash("# Seed\n"),
+            from: "Ideas/Seed.md".into(),
+            to: "Ideas/Sprout.md".into(),
+            entry: None
+        }
     );
     assert_eq!(on_disk(&store, "Ideas/Sprout.md"), "# Seed\n");
     assert!(!store.root().join("Ideas/Seed.md").exists());
@@ -1211,7 +1260,7 @@ async fn a_rename_moves_the_file_and_names_both_paths_canonically() {
 #[tokio::test]
 async fn a_rename_makes_the_target_folder() {
     let (_dir, store) = vault();
-    let renamed = store.rename("Home.md", "Archive/2024/Home.md").await.unwrap();
+    let renamed = store.rename("Home.md", "Archive/2024/Home.md", someone()).await.unwrap();
     assert_eq!(renamed.to, "Archive/2024/Home.md");
     assert!(on_disk(&store, "Archive/2024/Home.md").contains("# Home"));
 }
@@ -1219,12 +1268,12 @@ async fn a_rename_makes_the_target_folder() {
 #[tokio::test]
 async fn a_rename_never_overwrites() {
     let (_dir, store) = vault();
-    let onto_file = store.rename("Ideas/Seed.md", "Home.md").await;
+    let onto_file = store.rename("Ideas/Seed.md", "Home.md", someone()).await;
     assert_eq!(onto_file, Err(conflict("\"Home.md\" already exists.", "")));
-    let onto_folder = store.rename("Home.md", "Ideas").await;
+    let onto_folder = store.rename("Home.md", "Ideas", someone()).await;
     assert_eq!(onto_folder, Err(conflict("\"Ideas\" already exists.", "")));
     // The same path, however spelled: the target finds the source.
-    let same = store.rename("Home.md", "./Home.md").await;
+    let same = store.rename("Home.md", "./Home.md", someone()).await;
     assert_eq!(same, Err(conflict("\"Home.md\" already exists.", "")));
     assert!(on_disk(&store, "Home.md").contains("# Home"));
     assert_eq!(on_disk(&store, "Ideas/Seed.md"), "# Seed\n");
@@ -1234,15 +1283,18 @@ async fn a_rename_never_overwrites() {
 async fn a_rename_refuses_in_the_order_node_does() {
     let (_dir, store) = vault();
     // A bad source is reported before a bad target.
-    assert_eq!(message(store.rename("../a.md", "/b.md").await).1, "\"../a.md\" is outside the vault.");
-    assert_eq!(message(store.rename("a.md", "/b.md").await).1, "\"/b.md\" must be relative to the vault.");
-    assert_eq!(message(store.rename("", "b.md").await).1, "A path is required.");
+    assert_eq!(message(store.rename("../a.md", "/b.md", someone()).await).1, "\"../a.md\" is outside the vault.");
+    assert_eq!(message(store.rename("a.md", "/b.md", someone()).await).1, "\"/b.md\" must be relative to the vault.");
+    assert_eq!(message(store.rename("", "b.md", someone()).await).1, "A path is required.");
     assert_eq!(
-        message(store.rename("Missing.md", "Home.md").await),
+        message(store.rename("Missing.md", "Home.md", someone()).await),
         (404, "\"Missing.md\" is not in the vault.".into())
     );
-    assert_eq!(message(store.rename("Ideas", "Other").await), (400, "\"Ideas\" is a folder, not a file.".into()));
-    let through = store.rename("Ideas/Seed.md", "Home.md/Seed.md").await;
+    assert_eq!(
+        message(store.rename("Ideas", "Other", someone()).await),
+        (400, "\"Ideas\" is a folder, not a file.".into())
+    );
+    let through = store.rename("Ideas/Seed.md", "Home.md/Seed.md", someone()).await;
     assert_eq!(
         message(through),
         (400, "\"Home.md/Seed.md\" cannot be created: a file sits where one of its folders would be.".into())
@@ -1253,7 +1305,7 @@ async fn a_rename_refuses_in_the_order_node_does() {
 #[tokio::test]
 async fn a_case_only_rename_works() {
     let (_dir, store) = vault();
-    let renamed = store.rename("Home.md", "HOME.md").await.unwrap();
+    let renamed = store.rename("Home.md", "HOME.md", someone()).await.unwrap();
     assert_eq!((renamed.from.as_str(), renamed.to.as_str()), ("Home.md", "HOME.md"));
     let names: Vec<String> =
         fs::read_dir(store.root()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -1266,12 +1318,12 @@ async fn a_case_only_rename_works() {
 async fn a_hard_link_under_another_name_is_still_a_clash() {
     let (_dir, store) = vault();
     fs::hard_link(store.root().join("Home.md"), store.root().join("Twin.md")).unwrap();
-    assert_eq!(store.rename("Home.md", "Twin.md").await, Err(conflict("\"Twin.md\" already exists.", "")));
+    assert_eq!(store.rename("Home.md", "Twin.md", someone()).await, Err(conflict("\"Twin.md\" already exists.", "")));
     // One file under two names that differ only by case, which only a
     // case-sensitive disk can hold: still a clash, not a case-only rename.
     fs::hard_link(store.root().join("Home.md"), store.root().join("home.md")).unwrap();
     assert!(same_file(&store.root().join("Home.md"), &store.root().join("home.md")));
-    assert_eq!(store.rename("Home.md", "home.md").await, Err(conflict("\"home.md\" already exists.", "")));
+    assert_eq!(store.rename("Home.md", "home.md", someone()).await, Err(conflict("\"home.md\" already exists.", "")));
     assert!(store.root().join("Home.md").exists());
 }
 
@@ -1279,7 +1331,7 @@ async fn a_hard_link_under_another_name_is_still_a_clash() {
 async fn a_rename_of_an_unlisted_attachment_hashes_it_before_the_move() {
     let (_dir, store) = vault();
     fs::write(store.root().join("picture.png"), [9u8, 8, 7]).unwrap();
-    let renamed = store.rename("picture.png", "img/picture.png").await.unwrap();
+    let renamed = store.rename("picture.png", "img/picture.png", someone()).await.unwrap();
     assert_eq!(renamed.hash, sha256_hex(&[9, 8, 7]));
     assert_eq!(remembered(&store, &store.root().join("img/picture.png")).unwrap().hash, renamed.hash);
 }
@@ -1297,7 +1349,7 @@ async fn each_bundle_note_carries_the_hash_of_the_text_beside_it() {
     let first = store.read_bundle_note(&listing[0]).await.unwrap();
     assert_eq!(first.path, "A.md");
     // Another device saves Z while this one is part-way through.
-    store.write("Z.md", Bytes::from("# Z after another device saved it\n"), None).await.unwrap();
+    store.write("Z.md", Bytes::from("# Z after another device saved it\n"), None, someone()).await.unwrap();
     let z = store.read_bundle_note(&listing[1]).await.unwrap();
     assert_eq!(z.text, "# Z after another device saved it\n");
     assert_eq!(z.hash, hash(&z.text));
@@ -1341,9 +1393,9 @@ async fn the_lock_table_empties_once_everything_is_done() {
         let store = Arc::clone(&store);
         tasks.push(tokio::spawn(async move {
             let name = format!("N{}.md", i % 4);
-            let _ = store.write(&name, Bytes::from(format!("{i}")), None).await;
-            let _ = store.rename(&name, &format!("M{}.md", i % 4)).await;
-            let _ = store.remove(&format!("M{}.md", i % 4), None).await;
+            let _ = store.write(&name, Bytes::from(format!("{i}")), None, someone()).await;
+            let _ = store.rename(&name, &format!("M{}.md", i % 4), someone()).await;
+            let _ = store.remove(&format!("M{}.md", i % 4), None, someone()).await;
         }));
     }
     for task in tasks {
@@ -1359,7 +1411,7 @@ async fn an_operation_waits_for_the_one_before_it_on_the_same_file() {
     let (_dir, store) = vault();
     let root = store.real_root().await.unwrap();
     let held = lock_files(&[&root.join("Home.md")]).await;
-    let waiting = store.write("home.md", Bytes::from("x"), None);
+    let waiting = store.write("home.md", Bytes::from("x"), None, someone());
     tokio::pin!(waiting);
     // Lock keys ignore case, so `home.md` waits for `Home.md`.
     assert!(tokio::time::timeout(Duration::from_millis(100), &mut waiting).await.is_err());
@@ -1367,7 +1419,7 @@ async fn an_operation_waits_for_the_one_before_it_on_the_same_file() {
     tokio::time::timeout(Duration::from_secs(5), &mut waiting).await.unwrap().unwrap();
     // A different file does not wait.
     let _other = lock_files(&[&root.join("Ideas/Seed.md")]).await;
-    tokio::time::timeout(Duration::from_secs(5), store.write("Free.md", Bytes::from("y"), None))
+    tokio::time::timeout(Duration::from_secs(5), store.write("Free.md", Bytes::from("y"), None, someone()))
         .await
         .unwrap()
         .unwrap();
@@ -1390,7 +1442,7 @@ async fn one_file_has_one_lock_whichever_vault_it_is_reached_through() {
         ("Ideas/New.md", &linked, "New.md"),
     ] {
         let held = lock_files(&[&real.join(held)]).await;
-        let waiting = store.write(name, Bytes::from("x"), None);
+        let waiting = store.write(name, Bytes::from("x"), None, someone());
         tokio::pin!(waiting);
         assert!(tokio::time::timeout(Duration::from_millis(100), &mut waiting).await.is_err(), "{name} did not wait");
         drop(held);
@@ -1403,8 +1455,8 @@ async fn one_file_has_one_lock_whichever_vault_it_is_reached_through() {
         fs::write(outer.root().join("Ideas/Seed.md"), "# Seed\n").unwrap();
         let first = outer.read("Ideas/Seed.md").await.unwrap().hash;
         let (a, b) = tokio::join!(
-            outer.write("Ideas/Seed.md", Bytes::from(format!("a{round}")), Some(&first)),
-            inner.write("Seed.md", Bytes::from(format!("b{round}")), Some(&first)),
+            outer.write("Ideas/Seed.md", Bytes::from(format!("a{round}")), Some(&first), someone()),
+            inner.write("Seed.md", Bytes::from(format!("b{round}")), Some(&first), someone()),
         );
         assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1, "round {round}: an edit was lost silently");
     }
@@ -1444,4 +1496,229 @@ fn a_name_is_judged_as_the_disk_stores_it() {
     assert!(stored_name_refusal("home.md", "home.md", "Home.md", true).is_none());
     assert!(stored_name_refusal("Reading/library", "library", "Library", false).is_none());
     assert!(stored_name_refusal("Home.md", "Home.md", "Home.md", true).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// The history of what is changed
+
+/// [`vault`], with its history kept. `before` is the store's before-change hook.
+fn kept(before: Option<BeforeChange>) -> (TempDir, VaultStore) {
+    let (dir, store) = vault();
+    let root = store.root().to_path_buf();
+    let history = History::new(root.clone(), HistoryOptions::default(), Some("1a2b3c4d".into()), true);
+    (dir, VaultStore::keeping(root, before, None, Some(Patient::new(history, 90))))
+}
+
+/// What is listed of a file, oldest first: what was done, by which kind of
+/// actor, and the text from before.
+fn listed(store: &VaultStore, path: Option<&str>) -> Vec<(Action, ActorKind, Option<String>)> {
+    let history = store.history().unwrap().history();
+    let page = history.list(&Query { path: path.map(str::to_string), ..Query::default() }, &|_| true).unwrap();
+    let text = |id: &str| history.text(id, Side::Before).unwrap().unwrap().body;
+    let mut listed: Vec<_> = page
+        .entries
+        .into_iter()
+        .map(|Listed { entry, .. }| {
+            let before = entry.before.is_some().then(|| text(&entry.id)).flatten();
+            (entry.action, entry.actor.kind, before.map(|body| String::from_utf8(body.to_vec()).unwrap()))
+        })
+        .collect();
+    listed.reverse();
+    listed
+}
+
+#[tokio::test]
+async fn each_change_is_kept_with_who_made_it_and_the_text_from_before() {
+    let (_dir, store) = kept(None);
+    let ai = by(ActorKind::Ai);
+    let made = store.write("Plan.md", "one".into(), None, someone()).await.unwrap().entry.unwrap();
+    assert_eq!((made.action, made.after), (Action::Create, Some(hash("one"))));
+    let changed = store.write("Plan.md", "two".into(), None, &ai).await.unwrap().entry.unwrap();
+    assert_eq!((changed.action, changed.before), (Action::Edit, Some(hash("one"))));
+    let same = store.write("Plan.md", "two".into(), None, &ai).await.unwrap();
+    assert_eq!((same.changed, same.entry), (false, None));
+    let moved = store.rename("Plan.md", "Old/Plan.md", &ai).await.unwrap().entry.unwrap();
+    assert_eq!((moved.action, moved.from.as_deref()), (Action::Rename, Some("Plan.md")));
+    let gone = store.remove("Old/Plan.md", None, someone()).await.unwrap().entry.unwrap();
+    assert_eq!((gone.action, gone.before), (Action::Remove, Some(hash("two"))));
+    assert_eq!(
+        listed(&store, Some("Old/Plan.md")),
+        [
+            (Action::Create, ActorKind::Person, None),
+            (Action::Edit, ActorKind::Ai, Some("one".into())),
+            (Action::Rename, ActorKind::Ai, None),
+            (Action::Remove, ActorKind::Person, Some("two".into())),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_change_leaves_nothing_in_the_history() {
+    let (_dir, store) = kept(None);
+    let ai = by(ActorKind::Ai);
+    assert_eq!(
+        current_hash(store.write("Home.md", "x".into(), Some("*"), &ai).await),
+        hash(&on_disk(&store, "Home.md"))
+    );
+    current_hash(store.write("Home.md", "x".into(), Some("other"), &ai).await);
+    current_hash(store.remove("Home.md", Some("other"), &ai).await);
+    current_hash(store.rename("Home.md", "Ideas/Seed.md", &ai).await);
+    assert_eq!(listed(&store, None), []);
+}
+
+#[tokio::test]
+async fn a_person_saves_where_no_history_can_be_kept_and_an_ai_does_not() {
+    let (_dir, store) = kept(None);
+    // A file where the folder of the history has to be.
+    fs::write(store.root().join(".spacelink"), "mine").unwrap();
+    let home = on_disk(&store, "Home.md");
+
+    let ai = by(ActorKind::Ai);
+    let refused = "The change was not saved, because its history could not be kept. (";
+    for refusal in [
+        message(store.write("Home.md", "by an AI".into(), None, &ai).await),
+        message(store.write("New/Note.md", "by an AI".into(), None, &ai).await),
+        message(store.remove("Home.md", None, &ai).await),
+        message(store.rename("Home.md", "House.md", &ai).await),
+    ] {
+        assert!(refusal.0 == 503 && refusal.1.starts_with(refused), "{refusal:?}");
+    }
+    assert_eq!(on_disk(&store, "Home.md"), home);
+    assert!(!store.root().join("House.md").exists() && !store.root().join("New/Note.md").exists());
+    assert_eq!(temp_files(store.root()), Vec::<String>::new());
+
+    let saved = store.write("Home.md", "by a person".into(), Some(&hash(&home)), someone()).await.unwrap();
+    assert_eq!((saved.changed, saved.entry), (true, None));
+    assert_eq!(on_disk(&store, "Home.md"), "by a person");
+    store.write("New/Note.md", "by a person".into(), Some("*"), someone()).await.unwrap();
+    store.rename("New/Note.md", "Note.md", someone()).await.unwrap();
+    store.remove("Note.md", None, someone()).await.unwrap();
+    assert!(!store.root().join("Note.md").exists());
+    assert_eq!(on_disk(&store, ".spacelink"), "mine");
+}
+
+#[test]
+fn a_question_the_history_does_not_answer_is_not_waited_for_twice() {
+    let (_dir, store) = kept(None);
+    let history = store.history().unwrap();
+    let most = Duration::from_millis(50);
+    let code = |answer: Result<(), Unanswered<()>>| answer.map_err(|unanswered| unanswered.code());
+    assert_eq!(code(history.ask(most, |_| ())), Ok(()));
+    assert_eq!(code(history.ask(Duration::from_secs(60), |_| panic!("a fault"))), Err("unknown"));
+    assert_eq!(code(history.ask(most, |_| ())), Ok(()));
+
+    let (go_on, waiting) = mpsc::channel::<()>();
+    let late = history.ask(most, move |_| waiting.recv().unwrap());
+    let Err(Unanswered::Late(answer)) = late else { panic!("it was answered") };
+    let since = std::time::Instant::now();
+    assert_eq!(code(history.ask(Duration::from_secs(60), |_| ())), Err("ETIMEDOUT"));
+    assert!(since.elapsed() < Duration::from_secs(5));
+    go_on.send(()).unwrap();
+    answer.recv().unwrap();
+    // Asked again as soon as that one has come.
+    while history.ask(Duration::from_secs(60), |_| ()).is_err() {
+        assert!(since.elapsed() < Duration::from_secs(5), "it is never asked again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What a drive that was mounted anew can do to a call that was under way: the
+/// history then has its lock for good. Here a pipe that nobody writes to.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_history_stuck_on_its_drive_holds_up_no_save() {
+    let (_dir, store) = kept(None);
+    let ai = by(ActorKind::Ai);
+    store.write("Plan.md", "one".into(), None, someone()).await.unwrap();
+    let lock = store.root().join(".spacelink/history/watch.1a2b3c4d.lock");
+    let held = fs::read(&lock).unwrap();
+    fs::remove_file(&lock).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&lock).status().unwrap().success());
+
+    fs::write(store.root().join("Plan.md"), "two").unwrap();
+    let since = std::time::Instant::now();
+    store.changed_outside("Plan.md").await.unwrap();
+    for text in ["three", "four", "five"] {
+        assert!(store.write("Plan.md", text.into(), None, someone()).await.unwrap().changed);
+    }
+    let refused = message(store.write("Plan.md", "six".into(), None, &ai).await);
+    let sentence = "The change was not saved, because its history could not be kept. (ETIMEDOUT)";
+    assert_eq!(refused, (503, sentence.to_string()));
+    assert_eq!(on_disk(&store, "Plan.md"), "five");
+    assert_eq!(temp_files(store.root()), Vec::<String>::new());
+    let working = store.history_working().await.unwrap().unwrap();
+    assert!(!working.working && working.problem.unwrap().contains("(ETIMEDOUT)"));
+    assert_eq!(message(store.forget("Plan.md", someone()).await).0, 503);
+    assert_eq!(message(store.ask_history(|_| Ok(())).await).0, 503);
+    assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+
+    // It answers after all, and goes on. Opened both ways a pipe waits for nobody.
+    let mut pipe = fs::OpenOptions::new().read(true).write(true).open(&lock).unwrap();
+    fs::remove_file(&lock).unwrap();
+    fs::write(&lock, &held).unwrap();
+    pipe.write_all(&held).unwrap();
+    drop(pipe);
+    while store.write("Plan.md", "seven".into(), None, &ai).await.is_err() {
+        assert!(since.elapsed() < Duration::from_secs(20), "it is never asked again");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(listed(&store, Some("Plan.md")).last().unwrap(), &(Action::Edit, ActorKind::Ai, Some("five".into())));
+}
+
+/// The hook is called when the history has the change and the disk has not yet.
+#[tokio::test]
+async fn a_change_the_disk_refuses_is_not_listed() {
+    let folder: Arc<Mutex<Option<PathBuf>>> = Arc::default();
+    let hook: BeforeChange = {
+        let folder = Arc::clone(&folder);
+        Arc::new(move |_: &str, _: &str| {
+            if let Some(folder) = folder.lock().unwrap().take() {
+                fs::remove_dir_all(folder).unwrap();
+            }
+        })
+    };
+    let (_dir, store) = kept(Some(hook));
+    let ai = by(ActorKind::Ai);
+    for by in [someone(), &ai] {
+        for change in ["save", "rename"] {
+            *folder.lock().unwrap() = Some(store.root().join("Gone"));
+            let failed = match change {
+                "save" => store.write("Gone/Note.md", "x".into(), None, by).await.map(drop),
+                _ => store.rename("Home.md", "Gone/Home.md", by).await.map(drop),
+            };
+            assert!(failed.is_err(), "{change}");
+        }
+    }
+    assert_eq!(listed(&store, None), []);
+    assert!(store.root().join("Home.md").exists());
+    // And the next one is.
+    store.write("Gone/Note.md", "x".into(), None, someone()).await.unwrap();
+    assert_eq!(listed(&store, None), [(Action::Create, ActorKind::Person, None)]);
+}
+
+#[tokio::test]
+async fn a_change_made_beside_the_server_is_kept_and_its_own_are_not_told_twice() {
+    let (_dir, store) = kept(None);
+    store.write("Plan.md", "one".into(), None, someone()).await.unwrap();
+    store.changed_outside("Plan.md").await.unwrap();
+    assert_eq!(listed(&store, Some("Plan.md")).len(), 1);
+    fs::write(store.root().join("Plan.md"), "two").unwrap();
+    store.changed_outside("Plan.md").await.unwrap();
+    assert_eq!(listed(&store, Some("Plan.md"))[1], (Action::Edit, ActorKind::Outside, Some("one".into())));
+    // A folder is no change of a file, whatever its name.
+    store.changed_outside("Ideas").await.unwrap();
+    fs::create_dir(store.root().join("Folder.md")).unwrap();
+    store.changed_outside("Folder.md").await.unwrap();
+    assert_eq!(listed(&store, None).len(), 2);
+}
+
+#[tokio::test]
+async fn what_is_forgotten_is_no_longer_listed() {
+    let (_dir, store) = kept(None);
+    store.write("Plan.md", "one".into(), None, someone()).await.unwrap();
+    store.write("Other.md", "one".into(), None, someone()).await.unwrap();
+    assert_eq!(store.forget("Plan.md", someone()).await.unwrap(), ("Plan.md".to_string(), 1));
+    assert_eq!(listed(&store, Some("Plan.md")), []);
+    assert_eq!(listed(&store, None).len(), 1);
+    assert_eq!(on_disk(&store, "Plan.md"), "one");
 }

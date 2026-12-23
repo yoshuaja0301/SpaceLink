@@ -14,7 +14,21 @@
  *    by this copy of the app are dropped — it does not need telling about its
  *    own save.
  */
-import type { Actor, Base, ChangeMarks, FileChange, NotePath, VaultAdapter, VaultChange, VaultFile } from '../../types'
+import type {
+  Actor,
+  Base,
+  ChangeEntry,
+  ChangeMarks,
+  ChangeQuery,
+  FileChange,
+  HistoryNews,
+  HistoryState,
+  NotePath,
+  VaultAdapter,
+  VaultChange,
+  VaultFile,
+  VaultHistory,
+} from '../../types'
 import { fingerprint } from './fingerprint'
 import { canonicalPath, comparePaths, dirName, extensionOf, isMarkdown, stemOf } from './paths'
 import { holdSession } from './tabSessions'
@@ -193,15 +207,31 @@ export interface ServerSays {
   features: string[]
   /** Who it takes this device for. Not said by an older one. */
   you?: Actor
+  /** Whether it kept a history as the vault was opened. Only from one with that feature. */
+  history?: HistoryState
 }
 
 /** `ServerSays` from an answer that may be an older server's, or no sense at all. */
-function readServerSays(info: { features?: unknown; you?: unknown } | null): ServerSays {
+function readServerSays(info: { features?: unknown; you?: unknown; history?: unknown } | null): ServerSays {
   const features = Array.isArray(info?.features) ? info.features.filter((name) => typeof name === 'string') : []
   const you = info?.you as Partial<Actor> | null | undefined
   const known =
     (you?.kind === 'person' || you?.kind === 'ai') && typeof you.id === 'string' && typeof you.name === 'string'
-  return { features, ...(known ? { you: you as Actor } : {}) }
+  return {
+    features,
+    ...(known ? { you: you as Actor } : {}),
+    ...(features.includes('history') ? { history: readHistoryState(info?.history) } : {}),
+  }
+}
+
+/** What `/api/vault` says of the history. Nothing sensible is taken for "not kept": nobody is promised an undo. */
+function readHistoryState(said: unknown): HistoryState {
+  const { working, days, problem } = (said ?? {}) as Record<string, unknown>
+  return {
+    working: working === true,
+    days: typeof days === 'number' ? days : 90,
+    ...(typeof problem === 'string' && problem !== '' ? { problem } : {}),
+  }
 }
 
 /** Check an address and token before committing to them. */
@@ -234,7 +264,7 @@ export async function probeServer(
   const vault = await fetch(`${origin}/api/vault`, { headers: { authorization: `Bearer ${token}` }, ...withinReach() })
   if (vault.status === 401) return { ok: false, error: refused(credential), refused: true }
   const info = (await vault.json().catch(() => null)) as
-    | { name?: string; id?: string; error?: string; features?: unknown; you?: unknown }
+    | { name?: string; id?: string; error?: string; features?: unknown; you?: unknown; history?: unknown }
     | null
   // The server's own words when it has any: "the folder this vault lives in is
   // not there" tells the reader what to do about it, and a bare status code
@@ -513,7 +543,8 @@ export class RemoteRefused extends Error {
 /**
  * Thrown with the server's own words for why it could not open the vault, such
  * as "The folder this vault lives in is not there". It was reached, and what it
- * says tells the reader what to do about it; a status code did not.
+ * says tells the reader what to do about it; a status code did not. The same
+ * for what it is asked of the history.
  */
 export class RemoteSaid extends Error {
   constructor(message: string) {
@@ -942,7 +973,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (probe.refused) throw new RemoteRefused(probe.error)
     throw probe.said ? new RemoteSaid(probe.error) : new Error(probe.error)
   }
-  const { features, you } = probe
+  const { features, you, history: historyAtFirst } = probe
 
   /** A failed answer to one of the requests that open the vault, as an error to throw. */
   const saidNo = (body: string, otherwise: string): Error => {
@@ -1009,6 +1040,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   /* ---- change stream ------------------------------------------------ */
 
   const listeners = new Set<(change: VaultChange) => void>()
+  /** Who wants to hear of new entries in the history; see `VaultHistory.watch`. */
+  const historians = new Set<(news: HistoryNews | null) => void>()
   let stream: EventSource | null = null
   let reconnectDelay = RECONNECT_MIN_MS
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -1437,6 +1470,27 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     for (const listener of listeners) listener(change)
   }
 
+  function tellHistorians(news: HistoryNews | null): void {
+    for (const historian of historians) historian(news)
+  }
+
+  /** What a `history` event says, or null when it makes no sense. */
+  function readNews(data: string): HistoryNews | null {
+    try {
+      const { id, action, path, from, actor } = JSON.parse(data) as HistoryNews
+      if (typeof id !== 'string' || typeof actor?.name !== 'string') return null
+      return {
+        id,
+        action,
+        path: canonicalPath(path),
+        ...(from === undefined ? {} : { from: canonicalPath(from) }),
+        actor,
+      }
+    } catch {
+      return null
+    }
+  }
+
   function connect(): void {
     if (typeof EventSource !== 'function' || listeners.size === 0 || refusedForGood) return
     // Already connected, or already on the way back. Without this, a watcher
@@ -1471,7 +1525,16 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // another device's edit went on showing the old note until somebody
       // reloaded the page.
       if (baseline || dropped) startCatchUp(opened)
+      // The same for the history, which has no listing to compare with.
+      tellHistorians(null)
     }
+    // A named event as well, for the same reason. One comes for this device's
+    // own changes too: their entries are as new to the list as any.
+    opened.addEventListener('history', (event) => {
+      heard(opened)
+      const news = readNews((event as MessageEvent<string>).data)
+      if (news) tellHistorians(news)
+    })
     opened.onmessage = (event: MessageEvent<string>) => {
       heard(opened)
       let change: (VaultChange & { origin?: string; hash?: string }) | null = null
@@ -2034,6 +2097,94 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     throw answer instanceof Response ? new Error(`Could not delete "${target}" (${answer.status}).`) : answer
   }
 
+  /* ---- the history --------------------------------------------------- */
+
+  /** Ask for something of the history, as JSON. A refusal is thrown in the server's words. */
+  async function askHistory<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await request(path, { ...init, carries: 0 })
+    const body = await response.text()
+    if (!response.ok) throw saidNo(body, `The server could not read the history (${response.status}).`)
+    return JSON.parse(body) as T
+  }
+
+  /**
+   * The bytes at `path` and the hash the server gives them, or why there are none.
+   * As long as they keep coming they are waited for: how many there are is not
+   * known, and a picture on a slow line takes its time.
+   */
+  async function bytesAt(path: string): Promise<{ data: Blob; hash: string } | { status: number; error: Error }> {
+    const { response, pieces } = await receive(path)
+    if (!response.ok) {
+      const error = saidNo(await textOf(pieces), `The server could not send that version (${response.status}).`)
+      return { status: response.status, error }
+    }
+    const parts: BlobPart[] = []
+    for await (const piece of pieces) parts.push(piece as Uint8Array<ArrayBuffer>)
+    const type = response.headers.get('content-type') ?? ''
+    return { data: new Blob(parts, { type }), hash: etagOf(response) ?? '' }
+  }
+
+  /** The history of this vault. Only made for a server that says it keeps one. */
+  function historyOf(first: HistoryState): VaultHistory {
+    let state = first
+    return {
+      get state() {
+        return state
+      },
+
+      async check(): Promise<HistoryState> {
+        state = readHistoryState((await askHistory<{ history?: unknown }>('/api/vault')).history)
+        return state
+      },
+
+      async list(query: ChangeQuery = {}): Promise<{ entries: ChangeEntry[]; next: string | null }> {
+        const asked = new URLSearchParams()
+        const path = query.path === undefined ? undefined : canonicalPath(query.path)
+        for (const [name, value] of Object.entries({ ...query, path })) {
+          if (value !== undefined) asked.set(name, String(value))
+        }
+        const page = await askHistory<{ entries: ChangeEntry[]; next?: string | null }>(`/api/history?${asked}`)
+        return { entries: page.entries, next: page.next ?? null }
+      },
+
+      async text(id: string, side: 'before' | 'after'): Promise<Blob> {
+        const found = await bytesAt(`/api/history/text?id=${encodeURIComponent(id)}&side=${side}`)
+        if ('error' in found) throw found.error
+        return found.data
+      },
+
+      async present(path: NotePath): Promise<{ data: Blob; hash: string } | null> {
+        const found = await bytesAt(`/api/file?path=${encodeURIComponent(canonicalPath(path))}`)
+        if (!('error' in found)) return found
+        if (found.status === 404) return null
+        throw found.error
+      },
+
+      forget(path: NotePath): Promise<number> {
+        const target = canonicalPath(path)
+        // After the saves of the note that are under way: what they replaced is to go as well.
+        return inOrder([target], async () => {
+          const { forgotten } = await askHistory<{ forgotten: number }>('/api/history/forget', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ path: target }),
+          })
+          return forgotten
+        })
+      },
+
+      watch(listener: (news: HistoryNews | null) => void): () => void {
+        // A function of its own for each call, so that one listener given twice is two.
+        const historian = (news: HistoryNews | null): void => listener(news)
+        // The entries come on the change feed, which is open for as long as somebody
+        // watches the vault itself. This does not keep it open: whoever signed out
+        // stops watching, and a list that is still shown would go on asking.
+        historians.add(historian)
+        return () => void historians.delete(historian)
+      },
+    }
+  }
+
   /** The notes of the vault, a batch at a time; see `readAll`. */
   async function* everyNote(): AsyncGenerator<ReadonlyMap<NotePath, string>> {
     const sent = ++clock
@@ -2097,6 +2248,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     writable: true,
     // The name its stars and searches are kept under (`core/vaultLists.ts`).
     ...(probe.id !== undefined ? { id: probe.id } : {}),
+    ...(historyAtFirst ? { history: historyOf(historyAtFirst) } : {}),
 
     async sameVault(other: VaultAdapter): Promise<boolean> {
       return probe.id !== undefined && vaultIds.get(other) === probe.id
@@ -2342,7 +2494,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   }
 
   if (probe.id !== undefined) vaultIds.set(adapter, probe.id)
-  servers.set(adapter, { features, ...(you ? { you } : {}) })
+  servers.set(adapter, { features, ...(you ? { you } : {}), ...(historyAtFirst ? { history: historyAtFirst } : {}) })
   // Accepted, so not ended: an access token that was forgotten here, a session
   // whose sign-out never arrived.
   ended.delete(token)

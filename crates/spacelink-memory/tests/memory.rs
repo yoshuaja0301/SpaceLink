@@ -58,10 +58,12 @@ impl Bench {
         fn walk(at: &Path, root: &Path, found: &mut Vec<String>) {
             for entry in fs::read_dir(at).unwrap() {
                 let path = entry.unwrap().path();
-                let name = path.file_name().unwrap().to_str().unwrap();
+                if path.file_name().unwrap().to_str().unwrap().starts_with('.') {
+                    continue;
+                }
                 if path.is_dir() {
                     walk(&path, root, found);
-                } else if !name.starts_with('.') {
+                } else {
                     found.push(path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/"));
                 }
             }
@@ -1105,4 +1107,253 @@ fn a_command_can_do_what_its_errors_advise() {
     assert_eq!(bench.files(), ["A.md"]);
     run(&["remember", "df", "-h", "shows the space"]).unwrap();
     assert!(bench.get("Memory/General.md").contains("df -h shows the space"));
+}
+
+/// What stands in the history of a server at `address`, newest first.
+fn history(address: SocketAddr, query: &str) -> Vec<serde_json::Value> {
+    let asked =
+        ureq::get(format!("http://{address}/api/history?{query}")).header("authorization", format!("Bearer {TOKEN}"));
+    let told = asked.call().unwrap().body_mut().read_to_string().unwrap();
+    let mut told: serde_json::Value = serde_json::from_str(&told).unwrap();
+    serde_json::from_value(told["entries"].take()).unwrap()
+}
+
+fn text_before(address: SocketAddr, entry: &serde_json::Value) -> String {
+    let url = format!("http://{address}/api/history/text?id={}&side=before", entry["id"].as_str().unwrap());
+    let asked = ureq::get(url).header("authorization", format!("Bearer {TOKEN}"));
+    asked.call().unwrap().body_mut().read_to_string().unwrap()
+}
+
+/// With the app closed this process has a server of its own. What it changes is
+/// in the history all the same, with the text before, and the app does not take
+/// it for a change from outside when it starts.
+#[test]
+fn a_change_is_in_the_history_under_the_name_of_the_ai() {
+    for running in [false, true] {
+        let bench = Bench::new(Level::Full);
+        bench.put("Plan.md", "first\n");
+        // It has looked at the notes, so it can tell what changed since.
+        let mut app = Some(bench.app());
+        std::thread::sleep(Duration::from_secs(1));
+        if !running {
+            app.take().unwrap().quit();
+        }
+        let desktop = bench.memory().set_up_as("claude-desktop").in_one_session();
+        let claude = desktop.asked_by("claude-ai", || false);
+        let bot = bench.memory().set_up_as("open-bot").asked_by("Open B\u{f6}t", || false);
+        claude.edit_note("Plan.md", "first", "second", false).unwrap();
+        claude.remember("Likes tea.", None).unwrap();
+        bot.edit_note("Plan.md", "second", "third", false).unwrap();
+        bench.memory().asked_by("", || false).write_note("New.md", "x", None).unwrap();
+        drop((desktop, claude, bot));
+        let app = app.take().unwrap_or_else(|| {
+            let app = bench.app();
+            // It looks at what changed while it was closed, on its own time.
+            std::thread::sleep(Duration::from_secs(1));
+            app
+        });
+        let entries = history(app.server.local_addr(), "");
+        let told = |entry: &serde_json::Value| {
+            let of = |key: &str| entry["actor"][key].as_str().unwrap().to_string();
+            format!("{} {}: {} {} {}", of("id"), of("name"), of("via"), entry["action"], entry["path"])
+        };
+        let told: Vec<String> = entries.iter().map(told).collect();
+        assert_eq!(
+            told,
+            [
+                r#"ai-app An AI app: app "create" "New.md""#,
+                "open-bot Open B\u{f6}t: app \"edit\" \"Plan.md\"",
+                r#"claude-desktop Claude: app "create" "Memory/General.md""#,
+                r#"claude-desktop Claude: app "edit" "Plan.md""#,
+            ],
+            "running: {running}"
+        );
+        assert!(entries.iter().all(|entry| entry["actor"]["kind"] == "ai"), "{entries:?}");
+        assert_eq!(entries[2]["session"], entries[3]["session"]);
+        assert_eq!(entries[3]["session"].as_str().unwrap().len(), 22);
+        assert_eq!(entries[1]["session"], "none", "put together by its time");
+        assert_eq!(text_before(app.server.local_addr(), &entries[3]), "first\n");
+        app.quit();
+    }
+}
+
+/// One file of the history for each PC, not one for each run of each AI app.
+#[test]
+fn every_run_with_the_app_closed_writes_to_this_pcs_history() {
+    let bench = Bench::new(Level::Full);
+    for n in 0..3 {
+        bench.memory().remember(&format!("fact {n}"), None).unwrap();
+    }
+    let device = fs::read_to_string(bench.folder.path().join("config/device")).unwrap();
+    let logs = fs::read_dir(bench.root().join(".spacelink/history")).unwrap().map(|entry| entry.unwrap().file_name());
+    let logs: Vec<String> = logs.map(|name| name.into_string().unwrap()).filter(|n| n.ends_with(".ndjson")).collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].ends_with(&format!(".{}.ndjson", device.trim())), "{logs:?}, {device}");
+}
+
+/// A server that answers each request as `answer` says, and keeps what it was
+/// asked.
+fn playing(answer: impl Fn(&str) -> (&'static str, String) + Send + 'static) -> (Place, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let place = Place::Elsewhere { address: format!("http://{}", listener.local_addr().unwrap()), token: TOKEN.into() };
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let asked = heard.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = Vec::new();
+            let mut part = [0; 4096];
+            let head = loop {
+                if let Some(end) = request.windows(4).position(|end| end == b"\r\n\r\n") {
+                    break String::from_utf8(request[..end].to_vec()).unwrap().to_lowercase();
+                }
+                match stream.read(&mut part) {
+                    Ok(read @ 1..) => request.extend_from_slice(&part[..read]),
+                    _ => break String::new(),
+                }
+            };
+            let length =
+                head.lines().find_map(|line| line.strip_prefix("content-length: ")).map_or(0, |n| n.parse().unwrap());
+            while request.len() < head.len() + 4 + length {
+                let read = stream.read(&mut part).unwrap();
+                request.extend_from_slice(&part[..read]);
+            }
+            let (status, body) = answer(head.lines().next().unwrap_or_default());
+            asked.lock().unwrap().push(head);
+            let length = body.len();
+            let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}");
+        }
+    });
+    (place, heard)
+}
+
+/// A released server, or a new one, with one note; `save` is its answer to a PUT.
+fn server_with(vault: &'static str, save: (&'static str, &'static str)) -> (Place, Arc<Mutex<Vec<String>>>) {
+    playing(move |asked| match asked.split(' ').nth(1).unwrap_or_default() {
+        "/api/health" => ("200 OK", r#"{"service":"spacelink"}"#.into()),
+        "/api/vault" => ("200 OK", vault.into()),
+        "/api/files" => {
+            let note = |n| format!(r#"{{"path":"{n}.md","mtime":1,"hash":"h{n}","isMarkdown":true,"size":1}}"#);
+            ("200 OK", format!(r#"{{"files":[{}]}}"#, (0..50).map(note).collect::<Vec<_>>().join(",")))
+        }
+        "/api/bundle" => {
+            let note =
+                |n| format!("{{\"type\":\"note\",\"path\":\"{n}.md\",\"text\":\"x\",\"hash\":\"h{n}\",\"mtime\":1}}\n");
+            ("200 OK", (0..50).map(note).collect::<String>() + "{\"type\":\"end\"}\n")
+        }
+        _ if asked.starts_with("put") => (save.0, save.1.into()),
+        _ => ("404 Not Found", r#"{"error":"No such file."}"#.into()),
+    })
+}
+
+const NEW: &str = r#"{"name":"N","features":["history"],"history":{"working":true,"days":90}}"#;
+const RELEASED: &str = r#"{"name":"N","writable":true}"#;
+
+#[test]
+fn every_request_with_the_token_says_which_ai_asks() {
+    let bench = Bench::new(Level::Full);
+    let (place, heard) = server_with(NEW, ("200 OK", "{}"));
+    bench.settings.lock().unwrap().place = place;
+    let memory = bench.memory().set_up_as("open-bot").in_one_session().asked_by("Op\u{e9}n", || false);
+    memory.overview(None).unwrap();
+    memory.remember("x", None).unwrap();
+    let heard = heard.lock().unwrap();
+    for kind in ["get /api/vault ", "get /api/files ", "get /api/bundle ", "get /api/file?", "put /api/file?"] {
+        assert!(heard.iter().any(|head| head.starts_with(kind)), "{kind}");
+    }
+    let mut sessions: Vec<&str> = Vec::new();
+    for head in heard.iter() {
+        let line = |name: &str| head.lines().find_map(|line| line.strip_prefix(name));
+        if line("authorization: ").is_none() {
+            // Not known yet to be a SpaceLink server: told nothing.
+            assert!(head.starts_with("get /api/health ") && !head.contains("x-spacelink"), "{head}");
+            continue;
+        }
+        assert_eq!(line("x-spacelink-actor: "), Some("open-bot"), "{head}");
+        assert_eq!(line("x-spacelink-actor-name: "), Some("op%c3%a9n"), "{head}");
+        sessions.push(line("x-spacelink-session: ").unwrap());
+    }
+    sessions.dedup();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+}
+
+#[test]
+fn what_the_server_refuses_is_told_in_its_words_and_not_tried_again() {
+    let bench = Bench::new(Level::Full);
+    for (status, why) in [
+        ("503 Service Unavailable", "The change was not saved, because its history could not be kept. (ENOSPC)"),
+        (
+            "503 Service Unavailable",
+            "The change was not saved, because its history is full. The user can give it more room in the settings of SpaceLink.",
+        ),
+        ("413 Payload Too Large", "'Big.md' is too big to keep a copy of, so an AI cannot change or delete it."),
+        ("403 Forbidden", "You are not allowed to change 'Big.md'."),
+    ] {
+        let body: &'static str = format!(r#"{{"error":"{why}"}}"#).leak();
+        let (place, heard) = server_with(NEW, (status, body));
+        bench.settings.lock().unwrap().place = place;
+        let memory = bench.memory();
+        assert_eq!(memory.write_note("Big.md", "x", None).unwrap_err(), why);
+        assert_eq!(memory.remember("x", None).unwrap_err(), why);
+        assert_eq!(memory.save_conversation("Trip", "x").unwrap_err(), why);
+        let saves = heard.lock().unwrap().iter().filter(|head| head.starts_with("put")).count();
+        assert_eq!(saves, 3, "{status}");
+    }
+    let (place, _) = server_with(NEW, ("403 Forbidden", "no"));
+    bench.settings.lock().unwrap().place = place;
+    assert!(bench.memory().remember("x", None).unwrap_err().contains("did not accept the access token"));
+}
+
+#[test]
+fn a_server_that_keeps_no_history_is_told_of() {
+    let line = "This server keeps no history, so changes made here cannot be undone in SpaceLink.";
+    let bench = Bench::new(Level::Read);
+    assert!(!bench.memory().overview(None).unwrap().contains("history"), "ours keeps one");
+    for (vault, told) in [(NEW, 0), (RELEASED, 1), (r#"{"name":"N","features":["access"]}"#, 1)] {
+        let (place, _) = server_with(vault, ("200 OK", "{}"));
+        bench.settings.lock().unwrap().place = place;
+        // However short the answer may be.
+        for size in [None, Some(200)] {
+            let said = bench.memory().overview(size).unwrap();
+            assert_eq!(said.matches(line).count(), told, "{vault}: {said}");
+        }
+    }
+}
+
+/// The history cannot be kept, and the note is as it was.
+#[test]
+fn nothing_is_changed_that_could_not_be_undone() {
+    for running in [false, true] {
+        let bench = Bench::new(Level::Full);
+        bench.put("Plan.md", "first\n");
+        bench.put(".spacelink/history", "not a folder");
+        let app = running.then(|| bench.app());
+        let why = bench.memory().edit_note("Plan.md", "first", "second", false).unwrap_err();
+        assert_eq!(why, "The change was not saved, because its history could not be kept. (ENOTDIR)");
+        assert_eq!(bench.get("Plan.md"), "first\n");
+        if let Some(app) = app {
+            app.quit();
+        }
+    }
+}
+
+#[test]
+fn the_memory_folder_is_the_one_that_is_there_in_other_letters() {
+    let bench = Bench::hiding(Level::Read, &["\u{39f}\u{394}\u{39f}\u{3a3}"]);
+    bench.put("\u{39d}\u{3cc}\u{3bc}\u{3bf}\u{3c2}/About me.md", "Likes tea.\n");
+    bench.put("\u{3bf}\u{3b4}\u{3bf}\u{3c2}/Secret.md", "tea in secret\n");
+    let hidden = vec!["\u{39f}\u{394}\u{39f}\u{3a3}".to_string()];
+    bench.settings.lock().unwrap().access = Access::new(Level::Read, "\u{39d}\u{38c}\u{39c}\u{39f}\u{3a3}", &hidden);
+    let memory = bench.memory();
+    memory.remember("Works in Athens.", Some("About me")).unwrap();
+    memory.save_conversation("Trip", "Going in May.").unwrap();
+    let files = bench.files();
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert_eq!(
+        files.iter().filter(|path| path.starts_with("\u{39d}\u{3cc}\u{3bc}\u{3bf}\u{3c2}/")).count(),
+        2,
+        "{files:?}"
+    );
+    let told = memory.overview(None).unwrap();
+    assert!(told.find("Works in Athens.") < told.find("# Latest work") && told.contains("Going in May."), "{told}");
+    assert!(!told.contains("Secret") && !memory.recall("tea", None, None).unwrap().contains("secret"));
 }

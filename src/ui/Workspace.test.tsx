@@ -968,7 +968,6 @@ describe('files that are not notes', () => {
   })
 
   it.each([
-    ['changes', 'Changes'],
     ['tasks', 'Tasks'],
     ['review', 'Review'],
   ] as const)('has a name for %s, and says so when nothing here can show it', (kind, title) => {

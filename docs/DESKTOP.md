@@ -259,6 +259,25 @@ that, and it is no harder to set up.
 
 ## What happens when…
 
+### A note was changed, and you want the old text back
+
+Every change is kept for 90 days, with who made it: you, another PC, an AI app,
+or a program that is not SpaceLink. Open the note and click **History** in the
+right sidebar, then **Undo** beside the change. What was written since stays: the
+change is taken out of the note as it is now. If a later change touched the same
+lines, SpaceLink asks which of the two texts to keep.
+
+*Open changes* in the command palette (`Ctrl+Shift+P`, `Cmd+Shift+P` on a Mac)
+lists the changes to all notes, and *Show deleted notes* only what was deleted.
+A deleted note comes back with **Undo**. *Undo everything an AI did…* takes back
+all of it in one go, after showing you what that will change.
+
+The history is kept by the PC that keeps the notes, in the folder
+`.spacelink/history` inside the notes folder, and every connected PC sees the
+same one. It takes 1000 MB at most. These two numbers cannot be changed in the
+settings of the app yet. [SERVER.md](SERVER.md#history-what-was-changed-by-whom-and-how-to-undo-it)
+has the details, and how to erase the old versions of one note.
+
 ### Two PCs edit the same note
 
 Nothing is merged and nothing is thrown away. Every save carries the version the
@@ -373,7 +392,9 @@ The notes are plain Markdown files in the notes folder on the sharing PC.
 **Back up that folder** — with File History on Windows, Time Machine on a Mac,
 Déjà Dup or `rsync` on Linux, `git`, or any sync service you already use.
 Conflict copies and pasted images are files in the same folder, so they are
-backed up with it. The other PCs hold no notes of their own and need no backup.
+backed up with it, and so is the [history](#a-note-was-changed-and-you-want-the-old-text-back).
+The history is no backup by itself: it is on the same disk as the notes. The
+other PCs hold no notes of their own and need no backup.
 
 The app's own settings live in `settings.json` in its config folder:
 
@@ -386,7 +407,8 @@ The app's own settings live in `settings.json` in its config folder:
 It holds the notes folder's path, the role, the ports, whether sharing and
 start-at-sign-in are on, and the access token. Losing it loses no notes: the app
 starts with the welcome window and a new token, and the other PCs need that new
-token once.
+token once. A small file beside it, `device`, holds the eight characters this PC
+goes by in the history.
 
 ---
 
@@ -470,6 +492,32 @@ of the version that is there: when you, or another PC, changed the note
 meanwhile, it has to read it again first. Changing a piece of a note, or adding
 to it, leaves the rest as it is.
 
+### Seeing and undoing what an AI did
+
+Whatever an AI app writes through SpaceLink is in the history under its own
+name, such as *Claude Code* or *Cursor*:
+
+- **History** in the right sidebar shows it for the note that is open, with
+  **Undo** beside each change. What you typed since stays.
+- *Open changes* in the command palette shows what each AI did, one group for
+  each session, with **Undo all of this…**.
+
+SpaceLink keeps the text from before **first**. If it cannot, because the disk is
+full or may not be written to, the AI's change is refused and the AI is told
+why. Your own saves always go through.
+
+The apps you connected before this version go on working, and most say themselves
+who they are. If one is listed as *An AI app*, or under a name you do not know,
+copy its text from settings again: it now ends in `--app` and the name.
+
+**This is a label, not a lock.** AI apps on this PC run as you. The name is what
+SpaceLink's command says of the app that started it, and an app that opens the
+notes folder itself, without SpaceLink, goes round it. Such a change is listed
+as *Outside SpaceLink*, and can be undone too. The switches and hidden folders
+above are kept in the same way: they hold for an AI that uses SpaceLink.
+[SERVER.md](SERVER.md#what-is-a-wall-and-what-is-only-a-label) has the whole
+table.
+
 ### Without MCP
 
 An AI app that can run commands on your PC reaches the same memory with
@@ -477,12 +525,14 @@ An AI app that can run commands on your PC reaches the same memory with
 with the right path (*An app without MCP*):
 
 ```
-spacelink-desktop memory overview
-spacelink-desktop memory recall "shop login"
+spacelink-desktop memory overview --as "OpenBot"
+spacelink-desktop memory recall "shop login" --as "OpenBot"
 spacelink-desktop memory remember "Pays by card" --topic "About me" --as "OpenBot"
 spacelink-desktop memory save "Shop" "Login works. Open: payment." --as "OpenBot"
 spacelink-desktop memory help
 ```
+
+`--as` is the name the app goes by in what it saves and in the history.
 
 The switches and hidden folders of the settings count here too. Answers go to
 standard output; errors go to standard error, with exit code 1. In PowerShell on
@@ -694,6 +744,22 @@ berfungsi di rumah maupun di luar. Untuk alamat HTTPS, jalankan
 `tailscale serve --bg 4899` di PC yang berbagi, lalu `tailscale serve status`
 untuk melihat alamat `https://….ts.net`.
 
+### Mengembalikan catatan yang berubah
+
+Setiap perubahan disimpan selama 90 hari, lengkap dengan siapa yang mengubahnya:
+Anda, PC lain, aplikasi AI, atau program di luar SpaceLink. Buka catatannya, klik
+**History** di panel kanan, lalu **Undo** di samping perubahan itu. Yang ditulis
+sesudahnya tetap ada. Jika baris yang sama sudah diubah lagi, SpaceLink bertanya
+teks mana yang dipakai.
+
+Untuk melihat perubahan di semua catatan, termasuk yang dihapus, buka daftar
+perintah (`Ctrl+Shift+P`, di Mac `Cmd+Shift+P`) dan pilih *Open changes*. Semua yang dilakukan
+satu AI dalam satu sesi bisa dibatalkan sekaligus dengan **Undo all of this…**.
+
+Riwayat disimpan di `.spacelink/history` di dalam folder catatan. Kata sandi yang
+terlanjur ditempel lalu dihapus dari catatan masih ada di sana; hapus lewat
+*Erase this note's history…* di tab **History**.
+
 ### Jangan buka port ke internet
 
 **Jangan pernah meneruskan (*port forward*) port 4899 di router, dan jangan
@@ -746,6 +812,12 @@ baca dan ubah, dan ikut tersinkron. SpaceLink boleh dalam keadaan tertutup.
 Jika SpaceLink dipindah atau AppImage diganti versi baru, salin lagi teksnya dari
 pengaturan. Untuk Claude Code, Copilot, dan OpenClaw, hapus dulu sambungan yang
 lama; perintahnya ada di pengaturan.
+
+Setiap perubahan oleh AI tercatat dengan nama aplikasinya dan bisa dibatalkan (lihat
+*Mengembalikan catatan yang berubah*). Jika teks lamanya tidak bisa disimpan,
+misalnya karena disk penuh, perubahan AI ditolak; simpanan Anda sendiri tetap
+jalan. Nama itu hanya label, bukan kunci: program yang membuka folder catatan
+sendiri, tanpa SpaceLink, tercatat sebagai *Outside SpaceLink*.
 
 Isi catatan yang dibaca AI dikirim ke perusahaan penyedia AI tersebut, jadi
 sembunyikan folder yang bersifat pribadi. AI di browser atau HP (chatgpt.com,

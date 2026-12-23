@@ -202,7 +202,29 @@ async function readWithStats(absolute) {
   }
 }
 
+/**
+ * What a file holds, as the history takes it: read, unless it is too big for
+ * its text to be kept.
+ * @param {string} absolute
+ */
+async function readToKeep(absolute) {
+  const found = await stat(absolute)
+  if (!found.isFile()) throw Object.assign(new Error(`${absolute} is not a file`), { code: 'EISDIR' })
+  if (found.size > MAX_KEPT_BYTES) return versionOf('', null, found.size)
+  const { body } = await readWithStats(absolute)
+  return versionOf(hashOf(body), body, body.length)
+}
+
 /** @typedef {{ path: string, size: number, mtime: number, hash: string, isMarkdown: boolean }} VaultEntry */
+/** @typedef {import('./history.mjs').By} By */
+/** @typedef {import('./history.mjs').Entry} Entry */
+/** @typedef {import('./history.mjs').Change} Change */
+/** @typedef {import('./history.mjs').History} History */
+/**
+ * What `History.prepare` gives, or null when there is none. `late` is still to
+ * come: it was not waited for.
+ * @typedef {{ entry?: Entry | null, late?: Promise<import('./history.mjs').Token> } | null} Prepared
+ */
 
 export class VaultPathError extends Error {
   /** @param {string} message */
@@ -257,6 +279,27 @@ export class VaultConflictError extends Error {
   }
 }
 
+/** The history of a change could not be kept, and it was an AI's: it is not made. */
+class HistoryError extends Error {
+  /** @param {any} error why */
+  constructor(error) {
+    super(`The change was not saved, because its history could not be kept. (${error?.code ?? 'unknown'})`)
+    this.name = 'HistoryError'
+    this.status = 503
+  }
+}
+
+/** The history did not answer in time; `late` is the answer, which may still come. */
+class HistoryLateError extends Error {
+  /** @param {Promise<any> | null} late */
+  constructor(late) {
+    super('it does not answer')
+    this.name = 'HistoryLateError'
+    this.code = 'ETIMEDOUT'
+    this.late = late
+  }
+}
+
 /** @param {string | Buffer} content */
 export function hashOf(content) {
   return createHash('sha256').update(content).digest('hex')
@@ -272,6 +315,29 @@ export function attachmentHash(info) {
 
 /** The biggest file the API takes, and the biggest attachment read to be told apart. */
 export const MAX_FILE_BYTES = 32 * 1024 * 1024
+
+/**
+ * How long somebody's typing waits for its history. The disk has just taken the
+ * text itself, so it is awake, and this is some milliseconds. But a network
+ * drive that was mounted anew can leave a call without an answer for ever, and
+ * the save waited for it, with every save of that file after it.
+ */
+const TYPING_WAITS_MS = 3_000
+/** How long whoever cannot do without an answer waits for it. */
+const OTHERS_WAIT_MS = 10_000
+
+/** The biggest file whose text from before a change is kept. */
+export const MAX_KEPT_BYTES = 8 * 1024 * 1024
+
+/**
+ * A version of a file as the history takes it.
+ * @param {string} hash of its bytes, or '' when nobody read them
+ * @param {Buffer | null} body
+ * @param {number} size
+ */
+function versionOf(hash, body, size) {
+  return { hash, body: size > MAX_KEPT_BYTES ? null : body, size }
+}
 
 /**
  * Whether a file goes by its `attachmentHash` wherever it changes, too. A
@@ -345,6 +411,152 @@ export class VaultStore {
      * @type {((path: string, hash: string) => void) | null}
      */
     this.afterChange = null
+    /**
+     * Where each change is written down before it is made (`prepare`). Null for
+     * a store nobody keeps the history of.
+     * @type {History | null}
+     */
+    this.history = null
+    /**
+     * How many changes the history was told of and has not answered yet, that
+     * nobody waits for any more. While there is one it is not told of others,
+     * which would wait for the same drive.
+     */
+    this.overdue = 0
+    /** Whether it has been said that the history could not be kept. */
+    this.saidUnkept = false
+  }
+
+  /**
+   * Ask the history something, and wait at most this long for the answer.
+   * @template T
+   * @param {number} most in milliseconds
+   * @param {(history: History) => Promise<T>} question
+   * @returns {Promise<T>}
+   */
+  async askHistory(most, question) {
+    const history = this.history
+    if (!history || this.overdue > 0) throw new HistoryLateError(null)
+    const answer = question(history)
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer
+    /** @type {Promise<never>} */
+    const tooLate = new Promise((_, refuse) => {
+      timer = setTimeout(() => refuse(new HistoryLateError(answer)), most)
+    })
+    return Promise.race([answer, tooLate]).finally(() => clearTimeout(timer))
+  }
+
+  /**
+   * What the history says to somebody who asks to read it.
+   * @template T
+   * @param {(history: History) => Promise<T>} question
+   * @returns {Promise<T>}
+   */
+  async readHistory(question) {
+    return this.askHistory(OTHERS_WAIT_MS, question).catch((error) => {
+      throw error instanceof HistoryLateError ? new VaultUnreachableError(ROOT_MISSING) : error
+    })
+  }
+
+  /** Whether the history is kept, as `/api/vault` says it. */
+  historyWorking() {
+    const said = this.history?.working()
+    if (!said || this.overdue === 0) return said
+    return { ...said, working: false, problem: 'History cannot be kept (ETIMEDOUT). Notes are saved as usual; AI changes are refused.' }
+  }
+
+  /**
+   * Write a change down, with the texts from before and after, while the file
+   * is held and before anything is done to it.
+   *
+   * A person's change is made whatever becomes of this: nothing they typed may
+   * be lost because its history could not be kept. An AI's is refused then, so
+   * that every change of one can be undone.
+   * @param {Change} change
+   * @param {By} [by] left out when nobody asked who it was
+   * @returns {Promise<Prepared>}
+   */
+  async prepare(change, by) {
+    if (!this.history || !by) return null
+    const person = by.actor.kind === 'person'
+    try {
+      return await this.askHistory(person ? TYPING_WAITS_MS : OTHERS_WAIT_MS, async (history) => history.prepare(change, by))
+    } catch (error) {
+      const late = error instanceof HistoryLateError ? error.late : null
+      if (late) {
+        this.overdue += 1
+        const answered = () => void (this.overdue -= 1)
+        void late.then(answered, answered)
+      }
+      if (!person) {
+        await this.takeBack(late && { late })
+        throw typeof error?.status === 'number' ? error : new HistoryError(error)
+      }
+      if (!this.saidUnkept) {
+        this.saidUnkept = true
+        process.stderr.write(`SpaceLink: the history of a change could not be kept (${error?.message ?? error}). It was made as usual.\n`)
+      }
+      return late && { entry: null, late }
+    }
+  }
+
+  /**
+   * The change that was prepared was not made. What the caller is told is why
+   * that was, so nothing that goes wrong here may take its place.
+   * @param {Prepared} prepared
+   */
+  async takeBack(prepared) {
+    const history = this.history
+    if (!history || !prepared) return
+    const undone = Promise.resolve(prepared.late ?? prepared).then((token) => history.failed(token))
+    // Whenever the answer comes, and with nobody waiting for it.
+    if (prepared.late) return void undone.catch(() => {})
+    await new Promise((done) => {
+      const timer = setTimeout(done, TYPING_WAITS_MS)
+      void undone.catch(() => {}).then(() => (clearTimeout(timer), done(undefined)))
+    })
+  }
+
+  /**
+   * Write down what a file holds that was changed without this server.
+   *
+   * Read again here, with the file held: a save made since the watcher read it
+   * has already written down what it found, and is not somebody else's change.
+   * @param {string} path
+   */
+  async noteOutside(path) {
+    if (!this.history) return
+    const { absolute, relative: rel, real } = await this.resolveOnDisk(path)
+    await this.serialized([real], async () => {
+      const read = await readToKeep(absolute).catch((error) => {
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+        return undefined // there, but not to be read or no file: nothing is known of it
+      })
+      if (read === undefined) return
+      // One that is not told in time is found by the next look at the folder.
+      await this.askHistory(TYPING_WAITS_MS, (history) => history.outside({ path: rel, after: read })).catch((error) => {
+        if (!(error instanceof HistoryLateError)) throw error
+      })
+    })
+  }
+
+  /**
+   * Erase what is known of a file, which need not be there any more.
+   * @param {string} path
+   * @param {By} by
+   * @returns {Promise<{ path: string, forgotten: number }>}
+   */
+  async forget(path, by) {
+    const { relative: rel, real } = await this.resolveOnDisk(path)
+    return this.serialized([real], async () => {
+      if (!this.history) return { path: rel, forgotten: 0 }
+      const forgotten = await this.askHistory(OTHERS_WAIT_MS, (history) => history.forget(rel, by)).catch((error) => {
+        if (!(error instanceof HistoryLateError)) throw error
+        throw Object.assign(new Error(`The history of this note could not be erased. (${error.code})`), { status: 503 })
+      })
+      return { path: rel, forgotten }
+    })
   }
 
   /**
@@ -696,11 +908,13 @@ export class VaultStore {
    * @param {string} path
    * @param {Buffer} body
    * @param {string} [expectedHash]
-   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean }>}
+   * @param {By} [by] who asked for it, for the history
+   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean, entry?: Entry | null }>}
+   *   `entry` is the one of the history that this change was given
    */
-  async write(path, body, expectedHash) {
+  async write(path, body, expectedHash, by) {
     const { absolute, relative: rel, real } = await this.resolveOnDisk(path)
-    return this.serialized([real], () => this.writeNow(absolute, rel, body, expectedHash))
+    return this.serialized([real], () => this.writeNow(absolute, rel, body, expectedHash, by))
   }
 
   /**
@@ -709,18 +923,19 @@ export class VaultStore {
    * @param {string} rel
    * @param {Buffer} body
    * @param {string} [expectedHash]
-   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean }>}
+   * @param {By} [by]
+   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean, entry?: Entry | null }>}
    */
-  async writeNow(absolute, rel, body, expectedHash) {
+  async writeNow(absolute, rel, body, expectedHash, by) {
     const target = await stat(absolute).catch(() => null)
     if (target && !target.isFile()) throw new VaultPathError(`"${rel}" is a folder, not a file.`)
     // Whether something is there is the stat's answer, not the read's. A note
     // the server cannot read — another program holding it, its permissions — is
     // still there, and taking it for absent let `If-Match: *`, whose whole point
     // is never to replace anything, replace it.
-    let unreadable = false
+    let unreadable = ''
     const existing = await readWithStats(absolute).catch((error) => {
-      unreadable = target !== null && error?.code !== 'ENOENT'
+      if (target !== null && error?.code !== 'ENOENT') unreadable = error?.code ?? 'unknown'
       return null
     })
     const current = existing ? hashOf(existing.body) : ''
@@ -750,12 +965,20 @@ export class VaultStore {
       }
     }
 
+    /** @type {Change} */
+    const change = { action: 'create', path: rel, after: versionOf(incoming, body, body.length) }
+    if (existing || unreadable) change.action = 'edit'
+    if (existing) change.before = versionOf(current, existing.body, existing.body.length)
+    else if (unreadable) change.before = { unreadable }
+
     await this.makeFolderFor(absolute, rel)
     // Write beside the target and move it into place, so a failure part-way
     // through leaves the previous version whole rather than a truncated file.
     // A dot prefix keeps the half-written file out of both the listing and the
     // change feed; otherwise every save announces a phantom `.tmp` note.
     const temporary = join(dirname(absolute), `${TEMP_PREFIX}${randomUUID()}`)
+    /** @type {Prepared} */
+    let prepared = null
     try {
       // Open to nobody the old file is closed to: a note its owner alone could
       // read must not become everyone's with the next save.
@@ -766,10 +989,14 @@ export class VaultStore {
       } finally {
         await handle.close()
       }
+      // Only now that the text has its place on the disk. On a full one the
+      // history took the last of it, and the note was not saved for that.
+      prepared = await this.prepare(change, by)
       this.beforeChange?.(rel, incoming)
       await rename(temporary, absolute).finally(() => this.afterChange?.(rel, incoming))
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => {})
+      await this.takeBack(prepared)
       await this.checkRootAfter(error)
       // Another device turning this path into a folder, or one of its folders
       // into a file, between the check above and here.
@@ -777,7 +1004,7 @@ export class VaultStore {
     }
     const info = await stat(absolute)
     this.rememberHash(absolute, info, incoming)
-    return { path: rel, hash: incoming, mtime: Math.round(info.mtimeMs), changed: true }
+    return { path: rel, hash: incoming, mtime: Math.round(info.mtimeMs), changed: true, entry: prepared?.entry }
   }
 
   /**
@@ -827,36 +1054,56 @@ export class VaultStore {
    *
    * @param {string} path
    * @param {string} [expectedHash]
-   * @returns {Promise<{ path: string }>} the file's vault-relative path
+   * @param {By} [by] who asked for it, for the history
+   * @returns {Promise<{ path: string, entry?: Entry | null }>} the file's vault-relative path
    */
-  async remove(path, expectedHash) {
+  async remove(path, expectedHash, by) {
     const { absolute, relative: rel, real } = await this.resolveOnDisk(path)
     return this.serialized([real], async () => {
       const info = await stat(absolute).catch(() => null)
       if (!info) throw new VaultNotFoundError(`"${rel}" is not in the vault.`)
       if (!info.isFile()) throw new VaultPathError(`"${rel}" is a folder, not a file.`)
-      if (expectedHash !== undefined && expectedHash !== '*') {
+      const conditional = expectedHash !== undefined && expectedHash !== '*'
+      // Read for its history, unless it is too big for that. A version the
+      // device saw is told by the bytes, whatever their number.
+      /** @type {{ hash: string, body: Buffer | null, size: number } | { unreadable: string }} */
+      let before = versionOf('', null, info.size)
+      if (conditional || info.size <= MAX_KEPT_BYTES) {
+        before = await readFile(absolute).then(
+          (body) => versionOf(hashOf(body), body, body.length),
+          (error) => ({ unreadable: error?.code ?? 'unknown' }),
+        )
+      }
+      if (conditional) {
         // There, but unreadable: it cannot be shown to be the version the device
         // saw, so it is kept, and the answer says so rather than "not there".
-        const existing = await readFile(absolute).catch(() => null)
-        if (!existing) throw new VaultConflictError('The file changed since you last read it.', '')
-        const current = hashOf(existing)
-        if (current !== expectedHash) throw new VaultConflictError('The file changed since you last read it.', current)
+        // An empty hash names nothing, and must not match one nobody could read.
+        if (!('hash' in before)) throw new VaultConflictError('The file changed since you last read it.', '')
+        if (before.hash !== expectedHash) throw new VaultConflictError('The file changed since you last read it.', before.hash)
       }
+      const prepared = await this.prepare({ action: 'remove', path: rel, before }, by)
       this.beforeChange?.(rel, '')
-      await rm(absolute, { force: true }).finally(() => this.afterChange?.(rel, ''))
+      try {
+        await rm(absolute, { force: true })
+      } catch (error) {
+        await this.takeBack(prepared)
+        throw error
+      } finally {
+        this.afterChange?.(rel, '')
+      }
       this.hashes.delete(absolute)
-      return { path: rel }
+      return { path: rel, entry: prepared?.entry }
     })
   }
 
   /**
    * @param {string} from
    * @param {string} to
-   * @returns {Promise<{ hash: string, from: string, to: string }>} the moved
-   *   file's hash, and both paths as a listing names them
+   * @param {By} [by] who asked for it, for the history
+   * @returns {Promise<{ hash: string, from: string, to: string, entry?: Entry | null }>}
+   *   the moved file's hash, and both paths as a listing names them
    */
-  async rename(from, to) {
+  async rename(from, to, by) {
     const source = await this.resolveOnDisk(from)
     const target = await this.resolveOnDisk(to)
     return this.serialized([source.real, target.real], async () => {
@@ -871,11 +1118,21 @@ export class VaultStore {
       const hash = tooBigToRead(source.relative, info)
         ? attachmentHash(info) // a rename keeps the mtime
         : ((await this.hashFor(source.absolute, info)) ?? '')
+      const prepared = await this.prepare(
+        {
+          action: 'rename',
+          path: target.relative,
+          from: source.relative,
+          after: versionOf(info.size > MAX_KEPT_BYTES ? '' : hash, null, info.size),
+        },
+        by,
+      )
       this.beforeChange?.(source.relative, '')
       this.beforeChange?.(target.relative, hash)
       try {
         await rename(source.absolute, target.absolute)
       } catch (error) {
+        await this.takeBack(prepared)
         await this.checkRootAfter(error)
         throw pathRefusal(error, target.relative) ?? error
       } finally {
@@ -886,7 +1143,7 @@ export class VaultStore {
       const moved = this.hashes.get(source.absolute)
       this.hashes.delete(source.absolute)
       if (moved) this.hashes.set(target.absolute, moved)
-      return { hash, from: source.relative, to: target.relative }
+      return { hash, from: source.relative, to: target.relative, entry: prepared?.entry }
     })
   }
 

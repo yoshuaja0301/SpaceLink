@@ -36,6 +36,8 @@ watch is taken again when the vault's folder is replaced.
 `{root, store, listeners, broadcast, noteOwnWrite, isOwnEcho, announceChange, startWatching, abandon}`:
 - `store`: a `VaultStore` for `root` (vault.md);
 - `listeners`: the open SSE responses, in insertion order;
+- the vault's history (history.md), which is told of the watch taken (`catch_up`), of every
+  change announced by the watcher, and closed when the context is abandoned;
 - `recentWrites: Map<rel, {hash, at, seq}[]>`, `lastLanded` and `recentRemoves: Map<rel, at>` (§4);
 - `store.beforeChange = noteOwnWrite` (IX:381) **(f67b534)** and `store.afterChange = noteLanded`.
 
@@ -119,6 +121,8 @@ watch is taken again when the vault's folder is replaced.
   primary context's watch, then every other context's. `main` calls it with no signal and the
   platform default mode (IX:1824-1825).
 - Aborting the signal closes each watcher (IX:576).
+- In the port the watch starts once the port is bound (cli.md §6 step 9): with it the history of the
+  folder begins, and a server that cannot start is to leave no files there.
 
 ---
 
@@ -254,6 +258,11 @@ Rules:
   watch.
 - In Node, `onEntry` calls for different events run concurrently. A port may serialise them per
   context; the result is the same or better.
+
+**Found in a new folder, in the port.** A note moved into a folder made for it is found by the walk of
+that folder before the report that it left its old place, and the history took it for a new note and a
+deleted one. So files a walk finds are announced after the reports already on their way: up to five
+rounds, 20 ms apart, while walks keep finding something. Node passes the reports on in the order they came.
 
 ### 3.4 Recursive mode: `watchRecursively` (IX:1233-1238)
 
@@ -446,7 +455,12 @@ HTTP layer. Body, UTF-8, each item flushed at once:
    choking on it. The one at the open tells a client from the start that this server beats.
 3. Each change: `data: <compact JSON>\n\n`. One `data:` line, one space, never `event:`, `id:` or
    `retry:`. The client listens with `onmessage`, which drops named events.
+   After it, when the change is a new entry of the history, `event: history\ndata: <compact JSON>\n\n`
+   (history.md §8.4). An entry for a change from outside can come 2 s after the change itself.
 4. No backlog, no replay, no `Last-Event-ID`.
+
+Each of these goes only to a listener who may read the file. Nobody has rules yet, so that is everybody;
+a rename one of whose names may not be read would arrive as an `upsert` or a `remove`.
 
 No compression and no timeout on this response.
 

@@ -396,8 +396,9 @@ Concurrency: two PUTs with the same `If-Match` and different bodies give exactly
 tmp = dirname(absolute) / (".spacelink-tmp-" + uuid_v4_lowercase_hyphenated)
 write_all(tmp, body)            // mode of the file it replaces, else 0o666 & ~umask; no fsync
 beforeChange(rel, incoming)
+history.prepare(change, by)     // the text before, and who; may refuse an AI (history.md §4)
 rename(tmp, absolute)           // atomic replace; MoveFileExW(REPLACE_EXISTING) on Windows
-on any error in these three steps: remove tmp (ignore errors), then throw pathRefusal(error, rel) ?? error
+on any error in these steps: remove tmp (ignore errors), take the history entry back, then throw pathRefusal(error, rel) ?? error
 ```
 
 - The temp file sits in the target's own folder (same filesystem), and its dot prefix keeps it
@@ -455,8 +456,10 @@ on any error in these three steps: remove tmp (ignore errors), then throw pathRe
       ‹"<rel>" is not in the vault.›; if `sha256 != expected`, 409 ‹The file changed since you
       last read it.› with `currentHash`. An empty `If-Match: ""` therefore refuses every existing
       file. Absent or `*` deletes unconditionally.
-   4. `beforeChange(rel, "")`, then `rm(absolute, {force: true})`, then delete the cache key.
-   5. Return `{path: rel}`.
+   4. The history (history.md §4), for which the file is read now even without `If-Match`, unless it
+      is over 8 MiB. An `rm` that fails takes the entry back.
+   5. `beforeChange(rel, "")`, then `rm(absolute, {force: true})`, then delete the cache key.
+   6. Return `{path: rel}`.
 3. Broadcast `{"type":"remove","path":rel,"origin":client}`, then `200 {"path": rel, "removed": true}`.
 
 The web client sends `If-Match: "<hash>"` for a note it knows and treats a 409 as
@@ -490,7 +493,7 @@ The web client sends `If-Match: "<hash>"` for a note it knows and treats a 409 a
 5. `makeFolderFor(target)`.
 6. `hash = hashFor(source, info) ?? ""` **(f67b534: computed before the move)**; for an attachment
    over 32 MiB the listing pseudo-hash instead, as the watcher has it (feed.md §3.5).
-7. `beforeChange(source rel, "")`, then `beforeChange(target rel, hash)`.
+7. The history (history.md §4), then `beforeChange(source rel, "")`, then `beforeChange(target rel, hash)`.
 8. `rename(source, target)`; an error becomes `pathRefusal(error, target rel) ?? error`. A vault
    spanning mount points gives EXDEV, which is a 500: there is no copy fallback.
 9. Move the cache entry from the source key to the target key.

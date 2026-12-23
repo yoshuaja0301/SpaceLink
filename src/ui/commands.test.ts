@@ -161,7 +161,7 @@ describe('file commands', () => {
   })
 
   it('renames through the store, keeping the note in its folder', async () => {
-    const renameNote = vi.fn(async () => {})
+    const renameNote = vi.fn(async () => true)
     seed({ 'notes/Old.md': '# Old' })
     useAppStore.setState({ renameNote })
     act(() => useAppStore.getState().openPath('notes/Old.md'))
@@ -177,7 +177,7 @@ describe('file commands', () => {
   })
 
   it('does not rename when the prompt is cancelled', async () => {
-    const renameNote = vi.fn(async () => {})
+    const renameNote = vi.fn(async () => true)
     seed({ 'Old.md': '# Old' })
     useAppStore.setState({ renameNote })
     act(() => useAppStore.getState().openPath('Old.md'))

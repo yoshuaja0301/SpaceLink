@@ -79,6 +79,18 @@ turn on **AI memory** in the app's settings, and see
 - `Ctrl+P` quick switcher with fuzzy matching, `Ctrl+Shift+P` command palette,
   `Ctrl+Shift+O` go-to-heading
 
+**Who changed what, and undo**
+- With a sync server or the desktop app, every change to a note is kept with who
+  made it: you, another device, an AI app by its name, or a program outside
+  SpaceLink
+- *History* in the right sidebar shows the changes to the open note, *Changes*
+  those to all notes, deleted ones included
+- **Undo** takes one change back and keeps what was written since, also in the
+  same note; everything an AI did in a session goes back in one go
+- An AI's change whose old text cannot be kept is refused. Your own saves always
+  go through. Old versions stay in the notes folder for 90 days. See
+  [docs/SERVER.md](docs/SERVER.md#history-what-was-changed-by-whom-and-how-to-undo-it)
+
 **Your vault, your files**
 - **Open a folder** — reads and writes real `.md` files on disk through the
   File System Access API (Chrome, Edge, Opera)
@@ -222,9 +234,9 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 159 real
-user flows — 127 of them in desktop Chromium, 16 on two phone-sized screens
-(Pixel 7 in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
+`npm run e2e` starts the preview server, opens a real browser and walks 196 real
+user flows — 153 of them in desktop Chromium, 27 on phone-sized screens (Pixel 7
+and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
 palette, open the graph, rename a note and watch the links follow it, delete,
@@ -266,6 +278,11 @@ email and password, checks it lands on the same notes and stays signed in across
 a reload, that signing out kills the session on the *server* and not merely in
 the browser, and that a wrong password is refused and remembered nowhere.
 
+A third starts the same server and plays an **AI app** beside the reader: it
+changes the note they have open, they type somewhere else in it, and undoing the
+AI's change has to keep what they typed. It deletes and renames notes, which come
+back byte for byte, and it does all of this again on a phone-sized screen.
+
 They exist because a whole class of defect passes every unit test and still
 breaks the app: a keymap CodeMirror swallows before the app sees it, a panel
 that never receives a height, a dialog the browser blocks outright. Each of
@@ -305,8 +322,8 @@ deliberately broken appears to pass.
 Playwright needs its browsers once:
 
 ```bash
-npx playwright install chromium          # suites 1-9
-npx playwright install firefox webkit    # suites 10-11, optional
+npx playwright install chromium          # every suite but 10
+npx playwright install firefox webkit    # suite 10 and the iPhone in 11, optional
 ```
 
 Point `PLAYWRIGHT_CHROMIUM_PATH` at a Chromium you already have to skip the
@@ -348,6 +365,7 @@ src/
     graph/layout.ts     deterministic force-directed simulation
     search/engine.ts    query parsing, ranking, quick switcher
     search/fuzzy.ts     fuzzy matcher + highlighter
+    history/            comparing two texts, and taking a change back out of a third
     vault/              memory / IndexedDB / File System Access / sync-server adapters
   ui/                   editor, preview, graph, explorer, panels, palette, shell
   styles/               design tokens and theme, one dark-first system
@@ -366,7 +384,8 @@ survive.
 
 ```
 server/                 the sync server: one folder per account, an HTTP API,
-                        a change feed, and passwords hashed with scrypt
+                        a change feed, a history of every change, and passwords
+                        hashed with scrypt
 e2e/                    browser-driven suites; see "End-to-end tests" above
 ```
 

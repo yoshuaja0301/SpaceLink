@@ -432,8 +432,9 @@ fn repair(line: &[u8]) -> Cow<'_, [u8]> {
 
 /// Serves one assistant app over standard input and output, until it closes
 /// them. Nothing but the protocol may be written to standard output meanwhile.
-pub fn serve(source: Source, version: &str) -> Result<(), String> {
-    let memory = Memory::new(source);
+/// `app` is the id it was connected with, empty when its command says none.
+pub fn serve(source: Source, version: &str, app: &str) -> Result<(), String> {
+    let memory = Memory::new(source).set_up_as(app).in_one_session();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

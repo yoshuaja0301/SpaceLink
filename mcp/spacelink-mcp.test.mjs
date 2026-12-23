@@ -4,7 +4,7 @@
  * sync server: what it may never do is replace text nobody showed it.
  */
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,7 +18,7 @@ import { startServer } from '../server/testing/serverUnderTest.mjs'
 const PROGRAM = fileURLToPath(new URL('./spacelink-mcp.mjs', import.meta.url))
 const TOKEN = 'a-token-that-is-long-enough-0123456789'
 
-let home, vault, server, program, call
+let home, vault, server, program, call, ask
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'spacelink-mcp-'))
@@ -27,16 +27,25 @@ beforeEach(async () => {
   await mkdir(join(home, '.spacelink'))
   server = await startServer({ vault, token: TOKEN })
   await writeFile(join(home, '.spacelink', 'runtime.json'), JSON.stringify({ url: server.base, token: TOKEN, vault }))
-  program = spawn(process.execPath, [PROGRAM], { env: { ...process.env, HOME: home, USERPROFILE: home } })
+  run()
+})
+
+/** Runs the program with these words, as the app that has just started it. */
+function run(...words) {
+  program?.kill()
+  program = spawn(process.execPath, [PROGRAM, ...words], { env: { ...process.env, HOME: home, USERPROFILE: home } })
   const lines = createInterface({ input: program.stdout })[Symbol.asyncIterator]()
   let id = 0
-  call = async (name, args) => {
-    program.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } })}\n`)
+  ask = async (method, params) => {
+    program.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params })}\n`)
     const { value } = await lines.next()
-    const { result } = JSON.parse(value)
+    return JSON.parse(value).result
+  }
+  call = async (name, args) => {
+    const result = await ask('tools/call', { name, arguments: args })
     return { text: result.content[0].text, failed: Boolean(result.isError) }
   }
-})
+}
 
 afterEach(async () => {
   program.kill()
@@ -89,16 +98,17 @@ it('says what to do when no server is found', async () => {
  * Another program on the port a server used to have. It says yes to everything,
  * and keeps what it was sent.
  */
-async function stranger(answers = {}) {
+async function stranger(answers = {}, refusal = null) {
   const heard = []
   const listener = createServer((request, response) => {
     const { method, url, headers } = request
     let body = ''
     request.on('data', (chunk) => (body += chunk))
     request.on('end', () => {
-      heard.push({ method, path: url.split('?')[0], authorization: headers.authorization, body })
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify(answers[url] ?? { files: [] }))
+      heard.push({ method, path: url.split('?')[0], authorization: headers.authorization, headers, body })
+      const refused = refusal && method === 'PUT'
+      response.writeHead(refused ? refusal.status : 200, { 'content-type': 'application/json' })
+      response.end(refused ? refusal.answer : JSON.stringify(answers[url] ?? { files: [] }))
     })
   })
   await new Promise((listening) => listener.listen(0, '127.0.0.1', listening))
@@ -188,4 +198,67 @@ it('leaves a note alone that is not UTF-8', async () => {
   expect((await call('write_note', { path: 'Old.md', content: 'x' })).failed).toBe(true)
   expect(await readFile(join(vault, 'Old.md'))).toEqual(bytes)
   expect((await call('search_notes', { query: 'zebra' })).text).toContain('Old.md')
+})
+
+/** The entries of the history, as they stand in the vault. */
+async function history() {
+  const folder = join(vault, '.spacelink', 'history')
+  const logs = (await readdir(folder)).filter((name) => name.endsWith('.ndjson'))
+  const texts = await Promise.all(logs.map((name) => readFile(join(folder, name), 'utf8')))
+  return texts.flatMap((text) => text.split('\n').filter(Boolean)).map((line) => JSON.parse(line))
+}
+
+it('changes notes under the name of the app that runs it', async () => {
+  const runs = [
+    [[], 'claude-code', 'claude-code', 'Claude Code'],
+    [['--app', 'claude-desktop'], 'claude-ai', 'claude-desktop', 'Claude'],
+    [['--app=My Bot'], '', 'my-bot', 'My Bot'],
+    [[], 'Op\u{e9}n Bot-mcp-client', 'op-n-bot', 'Op\u{e9}n Bot'],
+    [[], null, 'ai-app', 'An AI app'],
+  ]
+  for (const [index, [words, name]] of runs.entries()) {
+    run(...words)
+    if (name !== null) await ask('initialize', { protocolVersion: '2025-06-18', clientInfo: { name, version: '1' } })
+    expect((await call('write_note', { path: `${index}.md`, content: 'one\n' })).failed).toBe(false)
+    expect((await call('write_note', { path: `${index}.md`, content: 'two\n' })).failed).toBe(false)
+  }
+  const entries = await history()
+  expect(entries).toHaveLength(runs.length * 2)
+  for (const [index, [, , id, name]] of runs.entries()) {
+    const [first, second] = entries.filter((entry) => entry.path === `${index}.md`)
+    expect(first.actor).toMatchObject({ kind: 'ai', id, name })
+    expect(second).toMatchObject({ actor: first.actor, session: first.session })
+  }
+  expect(new Set(entries.map((entry) => entry.session)).size).toBe(runs.length)
+})
+
+it('says who asks with every request but the one without the token', async () => {
+  const other = await stranger({ '/api/health': { ok: true, service: 'spacelink' } })
+  try {
+    await discovery({ url: other.url, token: TOKEN, vault })
+    await call('list_notes', {})
+    await call('read_note', { path: 'Plan.md' })
+    await call('write_note', { path: 'Plan.md', content: 'mine\n' })
+    const [health, asked] = [true, false].map((is) => other.heard.filter(({ path }) => (path === '/api/health') === is))
+    expect(asked).toHaveLength(3)
+    for (const { headers } of asked) expect(headers).toMatchObject({ 'x-spacelink-actor': 'ai-app', 'x-spacelink-actor-name': 'An%20AI%20app' })
+    expect(health.every(({ headers }) => !Object.keys(headers).some((name) => name.startsWith('x-spacelink')))).toBe(true)
+  } finally {
+    await other.stop()
+  }
+})
+
+it.each([
+  [503, 'The change was not saved, because its history could not be kept. (ENOSPC)'],
+  [413, '"film.mp4" is too big to keep a copy of, so an AI cannot change or delete it.'],
+  [403, 'You are not allowed to change "Plan.md".'],
+])('passes the words of a refusal on, and does not try again (%i)', async (status, error) => {
+  const other = await stranger({ '/api/health': { ok: true, service: 'spacelink' } }, { status, answer: JSON.stringify({ error }) })
+  try {
+    await discovery({ url: other.url, token: TOKEN, vault })
+    expect(await call('write_note', { path: 'Plan.md', content: 'mine\n' })).toEqual({ failed: true, text: `Error: ${error}` })
+    expect(other.heard.filter(({ method }) => method === 'PUT')).toHaveLength(1)
+  } finally {
+    await other.stop()
+  }
 })

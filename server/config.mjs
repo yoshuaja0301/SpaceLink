@@ -9,7 +9,7 @@
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -97,6 +97,49 @@ export async function loadOrCreateToken() {
 }
 
 /**
+ * Which PC this is, in the names of the history files it writes: eight hex
+ * digits, kept in a file `device` in `folder`. A vault in a synced folder is
+ * changed by several, and each writes only its own files.
+ *
+ * Null when it cannot be kept, and a name is then made for this process alone:
+ * no reason not to start. Only SpaceLink's own folder is made for it; a folder
+ * somebody named may be on a drive that is away.
+ * @param {string} [folder]
+ * @returns {Promise<string | null>}
+ */
+export async function loadOrCreateDevice(folder = CONFIG_DIRECTORY) {
+  const file = join(folder, 'device')
+  const kept = async () => {
+    const text = (await readFile(file, 'utf8').catch(() => '')).trim()
+    return /^[0-9a-f]{8}$/.test(text) ? text : null
+  }
+  const device = await kept()
+  if (device) return device
+  const made = randomBytes(4).toString('hex')
+  const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    if (folder === CONFIG_DIRECTORY) await mkdir(folder, { recursive: true, mode: 0o700 })
+    await writeFile(temporary, `${made}\n`, { mode: 0o600 })
+    // A link is never made over what is there: of two servers started at once
+    // one gives the PC its name, and the other reads it.
+    const first = await link(temporary, file).then(
+      () => true,
+      () => false,
+    )
+    if (first) return made
+    const other = await kept()
+    if (other) return other
+    // Something else is in it, or this disk knows no links.
+    await rename(temporary, file)
+    return (await kept()) ?? made
+  } catch {
+    return null
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
+  }
+}
+
+/**
  * Make `file` readable by its owner only, when it is not already.
  *
  * Exported because the accounts file needs exactly this and needs it for the
@@ -171,6 +214,9 @@ export function parseArgs(argv) {
      * @type {string | null}
      */
     dist: null,
+    /** How long old versions are kept, and how much room they may take. */
+    historyDays: 90,
+    historySize: 1000,
     /** @type {string | null} */
     tlsCert: null,
     /** @type {string | null} */
@@ -186,6 +232,15 @@ export function parseArgs(argv) {
       if (next === undefined || next.startsWith('--')) throw new Error(`${argument} needs a value.`)
       i += 1
       return next
+    }
+    /** @param {number} least @param {number} most */
+    const wholeNumber = (least, most) => {
+      const typed = value()
+      const number = /^\d{1,9}$/.test(typed) ? Number(typed) : -1
+      if (number < least || number > most) {
+        throw new Error(`${argument} must be a number from ${least} to ${most}, not "${typed}".`)
+      }
+      return number
     }
     switch (argument) {
       case '--vault':
@@ -223,6 +278,12 @@ export function parseArgs(argv) {
         break
       case '--dist':
         options.dist = value()
+        break
+      case '--history-days':
+        options.historyDays = wholeNumber(1, 3650)
+        break
+      case '--history-size':
+        options.historySize = wholeNumber(10, 100_000)
         break
       case '--tls-cert':
         options.tlsCert = value()
@@ -318,6 +379,10 @@ Accounts — sign in from any device instead of pasting a token
   --accounts <file>       Where accounts live (default ~/.spacelink/accounts.json).
                           An empty value (--accounts "") turns accounts off:
                           the server is reached with the access token alone.
+
+History — every change is kept, with who made it and the text before
+  --history-days <n>      How long old versions are kept, 1 to 3650 (default 90).
+  --history-size <MB>     How much space they may take, 10 to 100000 (default 1000).
 
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.

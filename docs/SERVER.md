@@ -561,6 +561,165 @@ else changed it.
 
 ---
 
+## History: what was changed, by whom, and how to undo it
+
+The server writes down every change to a note before it makes it: what was done,
+who did it, and the text from before. Nothing has to be switched on. The app
+shows it in two places, on every device that is connected:
+
+- **History**, a tab in the right sidebar: the changes to the note you have
+  open, newest first, each with who made it and how much was added and taken
+  away, and **Undo** beside it.
+- **Changes**, a tab you open with the clock in the ribbon or the command *Open
+  changes*: the changes to all notes, deleted ones included. What one AI did in
+  one session is one group, which can be undone as a whole, after you have seen
+  what that will do.
+
+Clicking a change shows it line by line, with **Undo this change** and **Put
+this version back**. *Undo the last AI change to this note*, *Undo everything an
+AI did…* and *Show deleted notes* are in the command palette.
+
+A change can be undone long after it was made. **What was changed since is
+kept**: the app takes the change out of the note as it is now, rather than
+putting an old copy back over it. Where a later change touched the very same
+lines, that cannot be worked out, and you are asked which of the two texts stays.
+An undo is a change like any other: it is in the history, and can be undone.
+
+### Who a change is put down to
+
+| In the history | Who that is |
+| --- | --- |
+| **You** | whoever this device is connected as, by any of the next two rows |
+| **Owner** | anybody using the access token: the app on this PC, and every device connected with the token. The name of the device is beside it when the device gives one |
+| an email address | somebody signed in as that account, with the name of the device |
+| **Claude Code**, **Cursor**, … | an AI app connected through SpaceLink's own `mcp` or `memory` command, by the name the app gives of itself |
+| **An AI app** | the same, where nothing says which: the `memory` command without `--as`, or a command from before there was a history |
+| **Outside SpaceLink** | the file was changed by something else: another editor, `git`, a sync service, a script |
+
+A person's saves are joined: typing in one note for half an hour is one entry,
+"Edited, 38 saves", not thirty-eight. A pause of ten minutes, an hour of typing,
+or a change by somebody else starts a new one. An AI's changes are never joined.
+
+Changes made outside SpaceLink are noticed as they happen while the server runs.
+What was changed while it was not running is found when it starts, and is marked
+so, because only the time it was found is known.
+
+### What is a wall and what is only a label
+
+| Situation | Who keeps to it | Strength |
+| --- | --- | --- |
+| A person with an **account** reaches the folder of that account and no other | the server | A wall |
+| The **name of an AI app** in the history | the server writes down what the app's command says of itself | A label. A program that uses the token without saying that it is an AI is put down as the owner |
+| **An AI's change is kept in the history, or it is not made** | the server | A wall, for an AI that comes through SpaceLink's command. It says nothing about a program that opens the folder itself |
+| Any program that **edits the notes folder directly** | nobody | Seen afterwards as "Outside SpaceLink", and can be undone where the text before is known |
+| Anybody holding the **access token** | nobody | The access token is the owner. It may do everything, erasing history included |
+
+An AI app on your PC runs as you. The history tells you what it did and lets you
+take it back; it does not stop it from doing it.
+
+### An AI's change is kept, or refused
+
+Your own saves always go through, whatever becomes of their history: on a full
+disk, a folder that cannot be written to or a drive that does not answer, the
+note is saved as usual and the entry is missing. An AI's change is the other way
+round. If the text from before cannot be kept, the change is not made, and the
+AI is told so:
+
+- `The change was not saved, because its history could not be kept. (ENOSPC)`,
+  with the reason in brackets (`503`);
+- `The change was not saved, because its history is full. …` (`503`), when the
+  old versions of the last seven days alone take all the room there is
+  (below);
+- `"film.mp4" is too big to keep a copy of, so an AI cannot change or delete it.`
+  (`413`), for a file over 8 MiB. It may still be renamed: that loses nothing.
+
+While the history cannot be kept the app shows *History is off* in the status bar, and the server
+says why once on stderr. It starts again by itself when the cause is gone.
+
+### How long, and how much room
+
+| | |
+| --- | --- |
+| `--history-days <n>` | how long old versions are kept, 1 to 3650. The default is 90 |
+| `--history-size <MB>` | how much space they may take, 10 to 100000. The default is 1000. A MB is 1,000,000 bytes, counted compressed |
+
+Once a day, whatever is past either limit is dropped, oldest first. When it is
+the space that ran out, only the texts go: the entries stay, so you still see
+who changed what, without **Undo**. The texts of the last seven days are never
+dropped for space, and the text a note holds now is not counted. History cannot
+be turned off, only shortened to a day.
+
+There is no field for these in the settings of the desktop app yet; it keeps 90
+days and 1000 MB.
+
+### Erasing it
+
+*Erase this note's history…* in the History tab, or `POST /api/history/forget`,
+erases every old version of one note, under its earlier names too, and those
+other PCs wrote. The note itself stays. This cannot be undone, and an AI is not
+allowed to do it. Use it for a password that was pasted into a note by mistake,
+for instance: deleting it from the note leaves it in the history for 90 days.
+
+What it cannot reach is a copy somebody else made: a backup, a snapshot of the
+disk, the old versions a sync service keeps, a `git` commit. A text that another
+note holds as well, or held, stays for that one.
+
+### Where it is
+
+In `.spacelink/history/` inside the folder of notes, so it moves with them:
+
+| | |
+| --- | --- |
+| `2026-12.1a2b3c4d.ndjson` | the changes of a month, one line each: when, who, which file, and the hashes of the texts. Never any text |
+| `texts/ab/ab12….gz` | the texts, compressed, each under the hash of its content, so the same text is there once however often it comes back |
+| `known.1a2b3c4d.json` | what each note held when it was last looked at, to find what was changed while the server was not running |
+| `watch.1a2b3c4d.lock` | which program is writing down the changes from outside |
+| `.gitignore` | keeps the folder out of `git`, which has a history of its own |
+
+`1a2b3c4d` stands for this PC, and is made up once and kept in
+`~/.spacelink/device`. Each PC writes only its own files and reads everybody's,
+so a folder that OneDrive, Syncthing or iCloud carries to another PC brings its
+history along, without conflict copies of it. The folder and its files can be
+read by you alone (`0700` and `0600`). Like everything whose name begins with a
+dot they are never listed or served as files, and nothing is written there
+through a link.
+
+It is ordinary text in ordinary files. If SpaceLink is gone one day,
+`gzip -dc .spacelink/history/texts/ab/ab12….gz` prints the version whose hash
+the log names.
+
+### What to know about it
+
+- **The first time a folder is opened** every note in it (`.md`, `.base` and
+  `.canvas`, up to 1 MiB each) is copied into the history once, in the
+  background, so that the text before a change from outside is known. The
+  desktop app's server took 6 to 8 seconds for 50,000 notes. Until it is done, a
+  change from outside may say that the text before is not known.
+- **Pictures and other attachments** get an entry like notes do. Their old
+  content is kept when SpaceLink changed them; when something else did, it is
+  not known, because they are not copied in advance.
+- **Size.** Texts are compressed, and one that comes back is not kept twice. The
+  room your notes take now, compressed, is about what the first copy takes.
+- **What a crash can lose** is the entry of what was typed in the last minute.
+  The note itself was saved with every save.
+- **Run one server on one folder.** Two at a time, on one PC or through a shared
+  drive, do not know of each other's saves, and never have.
+
+### An older app, or an older server
+
+- **An older app, connected to this server**, works as it did. Its changes are
+  in the history; it has no place to show them. An AI command from before is
+  called "An AI app", and `spacelink-mcp.mjs` from before passes for the owner,
+  because it says nothing of itself. Replacing it with the new one gives it its
+  name.
+- **This app, connected to an older server**, has no History and no Changes, and
+  saves as it did.
+- **An older server on a folder that has a history** leaves it alone. What was
+  changed meanwhile is found by the next start of this one, as changes from
+  outside SpaceLink.
+
+---
+
 ## Security, plainly
 
 - **Two credentials open the API, and nothing else does.** The access token is
@@ -613,6 +772,12 @@ else changed it.
   one field. That includes a device that is only showing notes and never saves:
   when its change stream is closed it asks the server once whether its sign-in
   still holds, and on a no it says so and stops reconnecting.
+- **Old versions of your notes are kept in the folder of notes**, in
+  `.spacelink/history/`, readable by you alone. Something deleted from a note is
+  still there until it is too old or [erased](#erasing-it). Every device that may
+  read the folder may read its history too. The name an AI goes by there is what
+  it says of itself: see
+  [What is a wall and what is only a label](#what-is-a-wall-and-what-is-only-a-label).
 - **Hidden files and folders, `node_modules`, and anything behind a symlink are
   never listed, served, announced or written to.** A `.obsidian` folder in the
   same vault is left alone, and a link inside the vault is not followed — not
@@ -641,8 +806,14 @@ The vault is a folder of Markdown files. Time Machine already covers it. So does
 folder fresh, so a file restored or changed by something else shows up on every
 device within moments.
 
+The history of the notes is in the same folder, so a backup of it has the old
+versions too, and one restored brings them back. It is no backup itself: it is on
+the same disk as the notes. If you erase the history of a note, the backups made
+before still hold it.
+
 The server itself holds no state worth backing up beyond `~/.spacelink` — the
-token, and the accounts file if you made accounts. If you ran this server when
+token, the accounts file if you made accounts, and `device`, eight characters
+that name this PC in the history. A new one is made when it is lost. If you ran this server when
 it was called SpaceFore, `~/.spacefore` is still read when it is the only one
 there, so the token and the accounts survive the rename; back up whichever of
 the two you have. Losing that file loses the
@@ -688,6 +859,24 @@ and write it goes on serving, and a change made on one device still reaches the
 others; edits made outside the app go unannounced meanwhile. The line is written
 once, but the server keeps trying, at least once a minute, and makes every device
 catch up when it succeeds. No restart is needed after putting the cause right.
+
+**The app says *History is off*.** The history could not be written, and the
+server's stderr says why once: `history cannot be kept for … (EROFS)`. In the
+brackets is what the system answered: `ENOSPC` a full disk, `EACCES` or `EROFS` a
+folder that may not be written to, `ENOTDIR` something else in the place of
+`.spacelink/history` (a link, too: nothing is written through one), `ETIMEDOUT` a
+drive that does not answer. Notes are saved as usual meanwhile, and an AI's
+changes are refused. No restart is needed after putting it right.
+
+**An AI says that a change was not saved because the history is full.** The old
+versions of the last seven days take more than `--history-size` allows, and those
+are not dropped. Give it more room and start the server again. What usually fills
+it is a program that keeps writing the same big files.
+
+**A change says that the text before is not known.** It was made outside
+SpaceLink before the file had been looked at once: in the first moments after a
+folder was opened, or to an attachment, or to a file over 1 MiB. It cannot be
+undone; the next one can.
 
 **A device says it cannot reach the server.** Check the server is running, that
 it was started with `--host 0.0.0.0` if the device is not the same machine, and
@@ -797,8 +986,8 @@ a program, which is what any other build has to match. A JSON array of strings
 is taken in place of a command line, for a path a shell would need quoting for.
 The few tests that can only work in the test process — they call the store or
 the argument parser directly, or reach into the server's own objects — are
-skipped, each with the reason in its name. `e2e/08-sync-server.mjs` takes the
-same variable.
+skipped, each with the reason in its name. `e2e/08-sync-server.mjs`,
+`e2e/14-switch-account.mjs` and `e2e/15-history.mjs` take the same variable.
 
 Every server the harness starts gets a home folder of its own, so a test run
 never writes `~/.spacelink/runtime.json` or creates `~/.spacelink` on the
@@ -824,14 +1013,28 @@ which vault the request reaches.
 | `POST /api/auth/login` | `{ email, password }` → `{ token, email, vault }`. The token is this device's session. `401` for a wrong password *and* for an address with no account — identical byte for byte, and deliberately identical in how long it takes, so neither the message nor the delay says which addresses exist. `429` after a run of wrong guesses, with `Retry-After`. `404` on a server that has no accounts |
 | `POST /api/auth/logout` | end the session in the `Authorization` header — that device only, not the account's others. Always `200`, whether or not there was one |
 | `GET /api/auth/me` | `{ signedIn, email, vault }` for whatever credential was presented |
-| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing |
+| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history"]`), `you` (who the credential is: `{ kind, id, name, via }`) and `history` (`{ working, days, problem? }`); a server without a history has none of the three |
 | `GET /api/files` | every file with size, mtime and a SHA-256 of its contents |
 | `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash. A session that ends meanwhile breaks the response off |
 | `GET /api/file?path=…` | the file; `ETag` is its hash |
 | `PUT /api/file?path=…` | write it. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices. The credential is checked again once the body has arrived: `401`, and nothing written, when the session has ended meanwhile. A rename does the same |
 | `DELETE /api/file?path=…` | remove it. `If-Match: "<hash>"` makes it conditional exactly as for `PUT`: a file that no longer has that hash is left alone and the answer is `409` with the current hash. Without the header (or with `If-Match: *`) it removes whatever is there |
 | `POST /api/rename` | `{ from, to }` |
-| `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request. The stream opens with the comment `: connected`, then carries one `data: <json>` message per change and a heartbeat, `event: ping` / `data: {}`, as it opens and every 25 seconds — a named event, so a client listening with `onmessage` never sees it, while one listening for `ping` can tell a quiet stream from a dead one (see "Changes are not appearing on the other device" above) |
+| `GET /api/history` | `{ entries, next }`, the changes to the vault, newest first. All of these may be left out: `path` (one file, under its earlier names too), `actor` (an `id`), `kind` (`person`, `ai` or `outside`), `session`, `since` and `until` (milliseconds), `limit` (1 to 500, default 100) and `before` (the `next` of the page before). An entry has `id`, `time`, `action` (`create`, `edit`, `remove` or `rename`), `path`, `from` for a rename, `actor`, the hashes `before` and `after`, `textKept` (whether the text before is still there) and `undone`. A question it cannot read is a `400`, a history that cannot be read a `503` |
+| `GET /api/history/text?id=…&side=before` | the text before that change, or `after` it, byte for byte. `404` when there is no such change, `410` when the text is no longer kept |
+| `POST /api/history/forget` | `{ path }` → `{ path, forgotten }`, the number of entries erased. `403` for an AI |
+| `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request. The stream opens with the comment `: connected`, then carries one `data: <json>` message per change and a heartbeat, `event: ping` / `data: {}`, as it opens and every 25 seconds — a named event, so a client listening with `onmessage` never sees it, while one listening for `ping` can tell a quiet stream from a dead one (see "Changes are not appearing on the other device" above). After the message of a change comes a second named event, `event: history`, with the `id`, `action`, `path` and `actor` of its entry in the history |
+
+What a script changes is put down in the history to whoever's credential it
+uses. These headers, sent with a change, say more:
+
+| | |
+| --- | --- |
+| `X-SpaceLink-Actor` | the id of an AI app, such as `claude-code` (small letters, digits and `-`, up to 40). It makes the change an AI's, with what that costs: an AI may not erase history, and its change is refused when it cannot be kept. It can only take rights away, never give any |
+| `X-SpaceLink-Actor-Name` | the name to show for it, percent-encoded |
+| `X-SpaceLink-Session` | anything an AI groups its changes by (letters, digits, `_` and `-`, up to 64), so that they can be undone together |
+| `X-SpaceLink-Device` | the name of the device, for a person's change made with the access token |
+| `X-SpaceLink-Undo`, `X-SpaceLink-Restore` | the `id` of the change this one takes back (up to 100, with commas between), or of the one whose text it puts back. The server does not undo anything itself: the app works out the new text and saves it with an ordinary `PUT`. Only a person's are heeded |
 
 Writes are atomic: the file is written beside the target and moved into place, so
 an interrupted save leaves the previous version whole rather than a truncated

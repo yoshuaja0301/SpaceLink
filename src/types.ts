@@ -370,7 +370,7 @@ export interface ChangeEntry {
   late?: boolean
   /** A later change that still stands took this one back. */
   undone: boolean
-  /** Whether both texts can still be asked for. */
+  /** Whether the text an undo needs can still be asked for: the one before. Always for a new or renamed file. */
   textKept: boolean
 }
 
@@ -416,17 +416,46 @@ export interface ProposalQuery {
   limit?: number
 }
 
+/** Whether changes are being kept. */
+export interface HistoryState {
+  working: boolean
+  /** How long old versions are kept. */
+  days: number
+  /** Why it is not working, in the server's words. */
+  problem?: string
+}
+
+/** What is told of an entry as it is written. All of it is in `list`. */
+export type HistoryNews = Pick<ChangeEntry, 'id' | 'action' | 'path' | 'from' | 'actor'>
+
 /** All of it newest first, and only what this reader may see. */
 export interface VaultHistory {
+  /** What the server last said of it: as the vault was opened, or at the last `check`. */
+  readonly state: HistoryState
+  /** Asks the server again. */
+  check(): Promise<HistoryState>
   list(query?: ChangeQuery): Promise<{ entries: ChangeEntry[]; next: string | null }>
-  /** Rejects when that version is no longer kept. */
+  /** The bytes as they were. Rejects when that version is no longer kept. */
   text(id: string, side: 'before' | 'after'): Promise<Blob>
+  /**
+   * A file as the vault holds it now, byte for byte, with the hash the entries
+   * would give it: what an undo starts from. `null` when there is none. Its
+   * hash is a `Base` for `change`.
+   */
+  present(path: NotePath): Promise<{ data: Blob; hash: string } | null>
   /** Erases the history of one file; answers how many entries went. */
   forget(path: NotePath): Promise<number>
-  proposals(query?: ProposalQuery): Promise<{ proposals: Proposal[]; next: string | null; waiting: number }>
-  proposalText(id: string, side: 'base' | 'after'): Promise<Blob>
+  /**
+   * Calls `listener` for each new entry, whoever made the change, and with
+   * `null` when some may have been missed (the connection was away): then the
+   * list is to be asked for again. Returns the way to stop.
+   */
+  watch(listener: (news: HistoryNews | null) => void): () => void
+  /** Suggestions. Missing where the server keeps a history but no suggestions. */
+  proposals?(query?: ProposalQuery): Promise<{ proposals: Proposal[]; next: string | null; waiting: number }>
+  proposalText?(id: string, side: 'base' | 'after'): Promise<Blob>
   /** Accepting is the change itself, with `ChangeMarks.proposal`. */
-  settle(id: string, result: 'rejected' | 'withdrawn', reason?: string): Promise<void>
+  settle?(id: string, result: 'rejected' | 'withdrawn', reason?: string): Promise<void>
 }
 
 /* ------------------------------------------------------------------ *

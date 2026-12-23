@@ -110,6 +110,13 @@ export function RightSidebar(): JSX.Element {
     }
   }, [])
 
+  // The strip is narrower than its tabs: one chosen by a command may be out of sight.
+  const shown = tabs.length
+  useEffect(() => {
+    const active = tablistRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [tab, shown, width])
+
   // The listeners live on the window so the pointer may leave the thin handle
   // (it always does) without the drag stopping.
   useEffect(() => {

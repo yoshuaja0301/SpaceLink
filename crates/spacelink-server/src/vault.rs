@@ -28,7 +28,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
+use std::time::Duration;
 
 use bytes::Bytes;
 use icu_collator::options::CollatorOptions;
@@ -36,10 +37,17 @@ use icu_collator::{Collator, CollatorBorrowed};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use crate::common::VaultError;
+use crate::accounts::errno_name;
 use crate::common::js::{js_trim, math_round};
 use crate::common::rules::{TEMP_PREFIX, is_hidden, is_skipped};
 use crate::common::util::{path_text, sha256_hex, uuid_v4};
+use crate::common::{ActorKind, VaultError};
+use crate::history::{Action, Before, By, Change, Entry, History, MAX_KEPT_BYTES, Token, Version, Working};
+
+mod patient;
+
+pub(crate) use patient::Patient;
+use patient::Unanswered;
 
 /// Called with `(relative path, new hash)` just before a change lands on disk:
 /// after a write's temp file is written and before its rename, before a
@@ -90,12 +98,17 @@ pub struct WriteOutcome {
     pub hash: String,
     pub mtime: i64,
     pub changed: bool,
+    /// The line this added to the history, to tell those who listen. `None` when
+    /// it joined an earlier one, or could not be written down.
+    pub entry: Option<Entry>,
 }
 
 /// What `remove` did (vault.md §8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveOutcome {
     pub path: String,
+    /// As for [`WriteOutcome::entry`].
+    pub entry: Option<Entry>,
 }
 
 /// What `rename` did (vault.md §9.2). `hash` is the moved file's hash (or `""`);
@@ -105,6 +118,8 @@ pub struct RenameOutcome {
     pub hash: String,
     pub from: String,
     pub to: String,
+    /// As for [`WriteOutcome::entry`].
+    pub entry: Option<Entry>,
 }
 
 /// One note of the bundle, read fresh (vault.md §4.2). `mtime` and `hash`
@@ -281,23 +296,33 @@ fn open_regular(absolute: &Path) -> io::Result<(File, Metadata)> {
     Ok((file, info))
 }
 
-/// `readWithStats` for a caller that only needs the hash: the same one handle,
-/// hashed as it is read, so a large attachment is never held in memory just to
-/// compare it.
-fn hash_with_stats(absolute: &Path) -> io::Result<(String, Metadata)> {
+/// `readWithStats` for a caller that needs the hash, and the bytes only for the
+/// history (`keep`): the same one handle, hashed as it is read, so a large
+/// attachment is never held in memory just to compare it.
+fn version_with_stats(absolute: &Path, keep: bool) -> io::Result<(Version, Metadata)> {
     use sha2::{Digest, Sha256};
     let (mut file, info) = open_regular(absolute)?;
     let mut hasher = Sha256::new();
+    let mut kept = (keep && info.len() <= MAX_KEPT_BYTES).then(|| Vec::with_capacity(info.len() as usize));
     let mut chunk = vec![0u8; 64 * 1024];
+    let mut size = 0;
     loop {
         match file.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => hasher.update(&chunk[..n]),
+            Ok(n) => {
+                hasher.update(&chunk[..n]);
+                size += n as u64;
+                // It may have grown since it was looked at.
+                kept = kept.filter(|_| size <= MAX_KEPT_BYTES);
+                if let Some(kept) = &mut kept {
+                    kept.extend_from_slice(&chunk[..n]);
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }
-    Ok((hex::encode(hasher.finalize()), info))
+    Ok((Version { hash: hex::encode(hasher.finalize()), body: kept.map(Bytes::from), size }, info))
 }
 
 /// The hash a listing gives an attachment: its size and mtime, never its bytes.
@@ -552,9 +577,43 @@ fn windows_file_identity(path: &Path) -> io::Result<(u32, u64)> {
 /// same moment were both let through.
 static LOCKS: LazyLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// What a file holds, as the history takes it: read, unless it is too big for
+/// its text to be kept.
+fn read_to_keep(absolute: &Path) -> io::Result<Version> {
+    let info = fs::metadata(absolute)?;
+    if info.is_file() && info.len() > MAX_KEPT_BYTES {
+        return Ok(Version { hash: String::new(), body: None, size: info.len() });
+    }
+    version_with_stats(absolute, true).map(|(version, _)| version)
+}
+
+/// A change the history was told of before it is made.
+enum Prepared {
+    Kept(Box<Token>),
+    /// It did not answer in time, and may still.
+    Late(mpsc::Receiver<Result<Token, VaultError>>),
+}
+
+impl Prepared {
+    fn entry(self) -> Option<Entry> {
+        match self {
+            Prepared::Kept(token) => token.entry,
+            Prepared::Late(_) => None,
+        }
+    }
+}
+
+/// The refusal of a change whose history could not be kept, as the history says it.
+fn unkept(code: &str) -> VaultError {
+    let message = format!("The change was not saved, because its history could not be kept. ({code})");
+    VaultError::Refused { status: 503, message }
+}
+
 /// What a store keeps, shared with the blocking threads that do its file work.
 struct Disk {
     root: PathBuf,
+    /// `None`: nothing is remembered of what changes.
+    history: Option<Patient>,
     before_change: Option<BeforeChange>,
     after_change: Option<BeforeChange>,
     /// `hashes` (VS:210): absolute lexical path to the last hash seen there.
@@ -610,13 +669,59 @@ impl Disk {
         unpoisoned(&self.hashes).remove(absolute);
     }
 
-    /// [`hash_with_stats`], through the tests' list of unreadable files.
-    fn hash_file(&self, absolute: &Path) -> io::Result<(String, Metadata)> {
+    /// [`version_with_stats`], through the tests' list of unreadable files.
+    fn read_version(&self, absolute: &Path, keep: bool) -> io::Result<(Version, Metadata)> {
         #[cfg(test)]
         if unpoisoned(&self.unreadable).contains(absolute) {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
-        hash_with_stats(absolute)
+        version_with_stats(absolute, keep)
+    }
+
+    fn hash_file(&self, absolute: &Path) -> io::Result<(String, Metadata)> {
+        self.read_version(absolute, false).map(|(version, info)| (version.hash, info))
+    }
+
+    /// Has the history keep what `change` is about to do, with the file's lock
+    /// held. The refusal of an AI's change comes back from here. A person's goes
+    /// on whatever the history does, stumbles over or waits for: what they typed
+    /// is worth more than the line about it.
+    fn prepare(&self, change: Change, by: &By) -> Result<Option<Prepared>, VaultError> {
+        let Some(history) = &self.history else { return Ok(None) };
+        let person = by.actor.kind == ActorKind::Person;
+        let by = by.clone();
+        let most = if person { patient::TYPING_WAITS } else { patient::OTHERS_WAIT };
+        match history.ask(most, move |history| history.prepare(change, &by)) {
+            Ok(Ok(token)) => Ok(Some(Prepared::Kept(Box::new(token)))),
+            Err(Unanswered::Late(answer)) if person => Ok(Some(Prepared::Late(answer))),
+            Ok(Err(_)) | Err(_) if person => Ok(None),
+            Ok(Err(refusal)) => Err(refusal),
+            Err(unanswered) => {
+                let refusal = unkept(unanswered.code());
+                if let Unanswered::Late(answer) = unanswered {
+                    self.failed(Some(Prepared::Late(answer)));
+                }
+                Err(refusal)
+            }
+        }
+    }
+
+    /// The change that was prepared did not happen.
+    fn failed(&self, prepared: Option<Prepared>) {
+        let (Some(history), Some(prepared)) = (&self.history, prepared) else { return };
+        let (most, answer) = match prepared {
+            Prepared::Kept(token) => {
+                drop(history.ask_all_the_same(patient::TYPING_WAITS, |history| history.failed(*token)));
+                return;
+            }
+            Prepared::Late(answer) => (Duration::ZERO, answer),
+        };
+        // Whenever it comes, and with nobody waiting for it.
+        let _ = history.ask_all_the_same(most, move |history| {
+            if let Ok(Ok(token)) = answer.recv() {
+                history.failed(token);
+            }
+        });
     }
 
     /// `hashFor` (VS:237-253): the remembered hash when size and mtime say the
@@ -944,7 +1049,13 @@ impl Disk {
     }
 
     /// `writeNow` (VS:579-628), blocking, holding the lock on `entry.absolute`.
-    fn write_now(&self, entry: &ResolvedPath, body: &[u8], expected: Option<&str>) -> Result<WriteOutcome, VaultError> {
+    fn write_now(
+        &self,
+        entry: &ResolvedPath,
+        body: Bytes,
+        expected: Option<&str>,
+        by: &By,
+    ) -> Result<WriteOutcome, VaultError> {
         let (absolute, rel) = (&entry.absolute, entry.relative.as_str());
         let target = self.stat_or_absent(absolute)?;
         if let Some(target) = &target
@@ -957,12 +1068,15 @@ impl Disk {
         // large) is still there: Node took it for absent (vault.md §12 quirk 3),
         // so `If-Match: *`, whose whole point is never to replace anything,
         // replaced it, and so did `If-Match: ""` (§13 item 7).
-        let (existing, unreadable) = match self.hash_file(absolute) {
-            Ok(found) => (Some(found), false),
-            Err(error) => (None, target.is_some() && error.kind() != io::ErrorKind::NotFound),
+        let (existing, unreadable) = match self.read_version(absolute, self.history.is_some()) {
+            Ok(found) => (Some(found), None),
+            Err(error) => {
+                let there = target.is_some() && error.kind() != io::ErrorKind::NotFound;
+                (None, there.then(|| errno_name(&error)))
+            }
         };
-        let current = existing.as_ref().map(|(hash, _)| hash.clone()).unwrap_or_default();
-        let incoming = sha256_hex(body);
+        let current = existing.as_ref().map(|(found, _)| found.hash.clone()).unwrap_or_default();
+        let incoming = sha256_hex(&body);
 
         // Same content: answered before the precondition. A save whose 200 was lost
         // is retried with the same body, and by then the file holds exactly that
@@ -977,15 +1091,16 @@ impl Disk {
                 hash: current,
                 mtime: Mtime::of(info).millis(),
                 changed: false,
+                entry: None,
             });
         }
 
         match expected {
-            Some("*") if existing.is_some() || unreadable => return Err(conflict(ALREADY_EXISTS, &current)),
+            Some("*") if existing.is_some() || unreadable.is_some() => return Err(conflict(ALREADY_EXISTS, &current)),
             Some("*") | None => {}
             // A precondition about bytes that cannot be read cannot be shown to
             // hold, so it does not.
-            Some(_) if unreadable => return Err(conflict(CHANGED, &current)),
+            Some(_) if unreadable.is_some() => return Err(conflict(CHANGED, &current)),
             Some(expected) if current != expected => return Err(conflict(CHANGED, &current)),
             Some(_) => {}
         }
@@ -993,20 +1108,39 @@ impl Disk {
         self.make_folder_for(absolute, rel)?;
         let folder = absolute.parent().unwrap_or(&self.root);
         let temporary = folder.join(format!("{TEMP_PREFIX}{}", uuid_v4()));
-        let replaced = (|| {
+        let written = (|| {
             let mut file = create_as(&temporary, target.as_ref())?;
-            file.write_all(body)?;
+            file.write_all(&body)?;
             // Node does not sync, and a power cut can then leave an empty note under
             // the real name (vault.md §13 item 1). The bytes reach the disk first.
-            file.sync_all()?;
-            drop(file);
+            file.sync_all()
+        })();
+        let kept = match &written {
+            Err(_) => Ok(None),
+            // Only now, so that on a disk with little room left the note has its
+            // place before the history takes any.
+            Ok(()) => {
+                let (action, before) = match (existing, unreadable) {
+                    (Some((found, _)), _) => (Action::Edit, Before::Version(found)),
+                    (None, Some(code)) => (Action::Edit, Before::Unreadable(code)),
+                    (None, None) => (Action::Create, Before::Nothing),
+                };
+                let size = body.len() as u64;
+                let body = (size <= MAX_KEPT_BYTES).then_some(body);
+                let after = Some(Version { hash: incoming.clone(), body, size });
+                self.prepare(Change { action, path: rel.to_string(), from: None, before, after }, by)
+            }
+        };
+        let token = kept.inspect_err(|_| drop(fs::remove_file(&temporary)))?;
+        let replaced = written.and_then(|()| {
             self.note(rel, &incoming);
             let moved = rename_retrying(&temporary, absolute);
             self.landed(rel, &incoming);
             moved
-        })();
+        });
         if let Err(error) = replaced {
             let _ = fs::remove_file(&temporary);
+            self.failed(token);
             // Another device turning this path into a folder, or one of its folders
             // into a file, between the checks above and here.
             self.check_root_after(&error)?;
@@ -1016,43 +1150,61 @@ impl Disk {
 
         let info = fs::metadata(absolute).map_err(|error| internal("look at the saved file", absolute, error))?;
         self.remember(absolute, &info, &incoming);
-        Ok(WriteOutcome { path: rel.to_string(), hash: incoming, mtime: Mtime::of(&info).millis(), changed: true })
+        Ok(WriteOutcome {
+            path: rel.to_string(),
+            hash: incoming,
+            mtime: Mtime::of(&info).millis(),
+            changed: true,
+            entry: token.and_then(Prepared::entry),
+        })
     }
 
     /// `remove` once it holds the file (VS:664-678), blocking.
-    fn remove_now(&self, entry: &ResolvedPath, expected: Option<&str>) -> Result<RemoveOutcome, VaultError> {
+    fn remove_now(&self, entry: &ResolvedPath, expected: Option<&str>, by: &By) -> Result<RemoveOutcome, VaultError> {
         let (absolute, rel) = (&entry.absolute, entry.relative.as_str());
         let Some(info) = self.stat_or_absent(absolute)? else { return Err(not_in_vault(rel)) };
         if !info.is_file() {
             return Err(is_a_folder(rel));
         }
-        // A delete leaves nothing behind, no conflict copy and no trash, so a device
-        // that has not seen another device's save is refused rather than destroy it.
-        if let Some(expected) = expected
-            && expected != "*"
-        {
+        let expected = expected.filter(|expected| *expected != "*");
+        let keep = self.history.is_some() && info.len() <= MAX_KEPT_BYTES;
+        // A film is not read for nothing but its hash.
+        let found = (keep || expected.is_some()).then(|| self.read_version(absolute, keep));
+        // A delete leaves no conflict copy and no trash, so a device that has not
+        // seen another device's save is refused rather than destroy it.
+        if let Some(expected) = expected {
             // A note that is there but cannot be read cannot be shown to be the
             // one the device saw, so it is kept. Node answered 404 for it, as if
             // it were not there at all (§13 item 7).
-            let Ok((current, _)) = self.hash_file(absolute) else { return Err(conflict(CHANGED, "")) };
-            if current != expected {
-                return Err(conflict(CHANGED, &current));
+            let Some(Ok((current, _))) = &found else { return Err(conflict(CHANGED, "")) };
+            if current.hash != expected {
+                return Err(conflict(CHANGED, &current.hash));
             }
         }
+        let before = match found {
+            Some(Ok((found, _))) => Before::Version(found),
+            Some(Err(error)) => Before::Unreadable(errno_name(&error)),
+            None => Before::Version(Version { hash: String::new(), body: None, size: info.len() }),
+        };
+        let change = Change { action: Action::Remove, path: rel.to_string(), from: None, before, after: None };
+        let token = self.prepare(change, by)?;
         self.note(rel, "");
         let removed = fs::remove_file(absolute);
         self.landed(rel, "");
         match removed {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(internal("delete", absolute, error)),
+            Err(error) => {
+                self.failed(token);
+                return Err(internal("delete", absolute, error));
+            }
         }
         self.forget(absolute);
-        Ok(RemoveOutcome { path: rel.to_string() })
+        Ok(RemoveOutcome { path: rel.to_string(), entry: token.and_then(Prepared::entry) })
     }
 
     /// `rename` once it holds both files (VS:690-712), blocking.
-    fn rename_now(&self, source: &ResolvedPath, target: &ResolvedPath) -> Result<RenameOutcome, VaultError> {
+    fn rename_now(&self, source: &ResolvedPath, target: &ResolvedPath, by: &By) -> Result<RenameOutcome, VaultError> {
         let Some(info) = self.stat_or_absent(&source.absolute)? else {
             return Err(not_in_vault(&source.relative));
         };
@@ -1080,12 +1232,18 @@ impl Disk {
         } else {
             self.hash_for(&source.absolute, &info).unwrap_or_default()
         };
+        // Its text is not kept again, and one too big to keep goes without its hash.
+        let known = if info.len() <= MAX_KEPT_BYTES { hash.clone() } else { String::new() };
+        let after = Some(Version { hash: known, body: None, size: info.len() });
+        let (path, from) = (target.relative.clone(), Some(source.relative.clone()));
+        let token = self.prepare(Change { action: Action::Rename, path, from, before: Before::Nothing, after }, by)?;
         self.note(&source.relative, "");
         self.note(&target.relative, &hash);
         let moved = rename_retrying(&source.absolute, &target.absolute);
         self.landed(&source.relative, "");
         self.landed(&target.relative, &hash);
         if let Err(error) = moved {
+            self.failed(token);
             self.check_root_after(&error)?;
             return Err(refuse("rename", &source.absolute, error, &target.relative));
         }
@@ -1099,7 +1257,12 @@ impl Disk {
                 hashes.insert(target.absolute.clone(), moved);
             }
         }
-        Ok(RenameOutcome { hash, from: source.relative.clone(), to: target.relative.clone() })
+        Ok(RenameOutcome {
+            hash,
+            from: source.relative.clone(),
+            to: target.relative.clone(),
+            entry: token.and_then(Prepared::entry),
+        })
     }
 }
 
@@ -1140,9 +1303,20 @@ impl VaultStore {
     /// change has landed, or has failed to: from then on, what the disk holds
     /// instead is newer than it.
     pub fn with_hooks(root: PathBuf, before_change: Option<BeforeChange>, after_change: Option<BeforeChange>) -> Self {
+        VaultStore::keeping(root, before_change, after_change, None)
+    }
+
+    /// [`Self::with_hooks`], for a folder whose old versions are kept.
+    pub(crate) fn keeping(
+        root: PathBuf,
+        before_change: Option<BeforeChange>,
+        after_change: Option<BeforeChange>,
+        history: Option<Patient>,
+    ) -> Self {
         VaultStore {
             disk: Arc::new(Disk {
                 root,
+                history,
                 before_change,
                 after_change,
                 hashes: Mutex::new(HashMap::new()),
@@ -1290,45 +1464,121 @@ impl VaultStore {
     /// `write`: `PUT /api/file` (vault.md §6). `expected` is the `If-Match` value
     /// after `ifMatchOf` (one quote stripped from each end), or `None` when the
     /// header was absent.
-    pub async fn write(&self, input: &str, body: Bytes, expected: Option<&str>) -> Result<WriteOutcome, VaultError> {
+    pub async fn write(
+        &self,
+        input: &str,
+        body: Bytes,
+        expected: Option<&str>,
+        by: &By,
+    ) -> Result<WriteOutcome, VaultError> {
         let (entry, real) = self.resolve_to_change(input).await?;
         let locks = lock_files(&[&real]).await;
         let disk = Arc::clone(&self.disk);
-        let expected = expected.map(str::to_string);
+        let (expected, by) = (expected.map(str::to_string), by.clone());
         // The locks travel with the work, so they are held until the disk is done
         // even if the request that asked for it goes away first.
         blocking(move || {
             let _locks = locks;
-            disk.write_now(&entry, &body, expected.as_deref())
+            disk.write_now(&entry, body, expected.as_deref(), &by)
         })
         .await
     }
 
     /// `remove`: `DELETE /api/file` (vault.md §8), with the same `expected` as
     /// [`Self::write`].
-    pub async fn remove(&self, input: &str, expected: Option<&str>) -> Result<RemoveOutcome, VaultError> {
+    pub async fn remove(&self, input: &str, expected: Option<&str>, by: &By) -> Result<RemoveOutcome, VaultError> {
         let (entry, real) = self.resolve_to_change(input).await?;
         let locks = lock_files(&[&real]).await;
         let disk = Arc::clone(&self.disk);
-        let expected = expected.map(str::to_string);
+        let (expected, by) = (expected.map(str::to_string), by.clone());
         blocking(move || {
             let _locks = locks;
-            disk.remove_now(&entry, expected.as_deref())
+            disk.remove_now(&entry, expected.as_deref(), &by)
         })
         .await
     }
 
     /// `rename`: `POST /api/rename` (vault.md §9). `from` and `to` are already
     /// coerced to strings by the route.
-    pub async fn rename(&self, from: &str, to: &str) -> Result<RenameOutcome, VaultError> {
+    pub async fn rename(&self, from: &str, to: &str, by: &By) -> Result<RenameOutcome, VaultError> {
         // In that order, so a bad source is reported first.
         let (source, source_real) = self.resolve_to_change(from).await?;
         let (target, target_real) = self.resolve_to_change(to).await?;
         let locks = lock_files(&[&source_real, &target_real]).await;
-        let disk = Arc::clone(&self.disk);
+        let (disk, by) = (Arc::clone(&self.disk), by.clone());
         blocking(move || {
             let _locks = locks;
-            disk.rename_now(&source, &target)
+            disk.rename_now(&source, &target, &by)
+        })
+        .await
+    }
+
+    /// The history of this folder, if one is kept.
+    pub(crate) fn history(&self) -> Option<&Patient> {
+        self.disk.history.as_ref()
+    }
+
+    /// Asks something of the history. `None` when none is kept, and the 503 of a
+    /// folder that is not there when it does not answer.
+    pub(crate) async fn ask_history<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&History) -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<Option<T>, VaultError> {
+        let Some(history) = self.disk.history.clone() else { return Ok(None) };
+        blocking(move || match history.ask(patient::OTHERS_WAIT, ask) {
+            Ok(answer) => answer.map(Some),
+            Err(_) => Err(VaultError::Unreachable(ROOT_MISSING.to_string())),
+        })
+        .await
+    }
+
+    /// Whether a history is kept, as `GET /api/vault` says it.
+    pub(crate) async fn history_working(&self) -> Result<Option<Working>, VaultError> {
+        let history = self.disk.history.clone();
+        blocking(move || Ok(history.map(|history| history.working()))).await
+    }
+
+    /// Tells the history what a file holds that was changed without this server.
+    ///
+    /// Read again, with the file's lock held: a save made since the watcher read
+    /// it has already written down what it found, and is not somebody else's.
+    pub(crate) async fn changed_outside(&self, path: &str) -> Result<(), VaultError> {
+        let Some(history) = self.disk.history.clone() else { return Ok(()) };
+        let (entry, real) = self.resolve_to_change(path).await?;
+        let locks = lock_files(&[&real]).await;
+        blocking(move || {
+            let _locks = locks;
+            let after = match read_to_keep(&entry.absolute) {
+                Ok(version) => Some(version),
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => None,
+                // There, but not to be read, or no file: nothing is known of it.
+                Err(_) => return Ok(()),
+            };
+            // One that is not told in time is found by the next comparison.
+            let _ = history.ask(patient::TYPING_WAITS, move |history| history.outside(&entry.relative, after));
+            Ok(())
+        })
+        .await
+    }
+
+    /// Erases what is known of a file, which need not be there any more. Gives
+    /// its path as a listing has it, and how many changes that were.
+    pub async fn forget(&self, input: &str, by: &By) -> Result<(String, usize), VaultError> {
+        let (entry, real) = self.resolve_to_change(input).await?;
+        let locks = lock_files(&[&real]).await;
+        let (disk, by) = (Arc::clone(&self.disk), by.clone());
+        blocking(move || {
+            let _locks = locks;
+            let Some(history) = &disk.history else { return Ok((entry.relative, 0)) };
+            let path = entry.relative.clone();
+            let forgotten = history.ask(patient::OTHERS_WAIT, move |history| history.forget(&path, &by));
+            match forgotten {
+                Ok(forgotten) => Ok((entry.relative, forgotten?)),
+                Err(unanswered) => {
+                    let message = format!("The history was not erased. ({})", unanswered.code());
+                    Err(VaultError::Refused { status: 503, message })
+                }
+            }
         })
         .await
     }

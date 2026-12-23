@@ -17,7 +17,7 @@ use super::{BoxError, LOGIN_BODY_BYTES, ResponseBody};
 use crate::accounts::{self, Record};
 use crate::common::js::{self, js_string_or_empty, js_trim};
 use crate::common::util::{now_ms, path_text};
-use crate::common::{AccountsError, ServerState, VaultError};
+use crate::common::{AccountsError, Actor, ActorKind, ServerState, VaultError, Via};
 use crate::config::tokens_match;
 use crate::feed::{Reached, VaultContext, Vaults};
 use crate::vault::ROOT_MISSING;
@@ -29,13 +29,35 @@ pub enum Identity {
     Token { context: Arc<VaultContext> },
     /// A signed-in account: its own folder (shared with anyone naming the same one).
     /// `remembered`: [`crate::feed::Reached::remembered`].
-    Account { account: Record, context: Arc<VaultContext>, remembered: bool },
+    /// `device` is what this session's device was called when it signed in.
+    Account { account: Record, device: Option<String>, context: Arc<VaultContext>, remembered: bool },
 }
 
 impl Identity {
     pub fn context(&self) -> &Arc<VaultContext> {
         match self {
             Identity::Token { context } | Identity::Account { context, .. } => context,
+        }
+    }
+
+    /// Who the credential belongs to. A request may say that it is made by an AI
+    /// app all the same ([`super::caller`]).
+    pub fn actor(&self) -> Actor {
+        match self {
+            Identity::Token { .. } => Actor {
+                kind: ActorKind::Person,
+                id: "owner".to_string(),
+                name: "Owner".to_string(),
+                via: Some(Via::Token),
+                device: None,
+            },
+            Identity::Account { account, device, .. } => Actor {
+                kind: ActorKind::Person,
+                id: js_string_or_empty(account.get("id")),
+                name: js_string_or_empty(account.get("email")),
+                via: Some(Via::Account),
+                device: device.clone(),
+            },
         }
     }
 
@@ -102,13 +124,14 @@ pub(super) async fn identify(state: &Arc<ServerState>, credential: &str) -> Resu
         return Ok(None);
     }
     let store = state.accounts.store().await.map_err(internal)?;
-    let Some(account) = accounts::account_for_session(&store, credential, now_ms()) else { return Ok(None) };
+    let Some((account, session)) = accounts::signed_in_with(&store, credential, now_ms()) else { return Ok(None) };
     let folder = match account.get("vault") {
         Some(Value::String(folder)) => folder.clone(),
         // `resolve(account.vault)` throws on anything but a string.
         other => return Err(ApiError::Internal(not_a_string("paths[0]", other))),
     };
-    let account = account.clone();
+    let device = accounts::short_text(&js_string_or_empty(session.get("device")), accounts::DEVICE_CHARS);
+    let (account, device) = (account.clone(), (!device.is_empty()).then_some(device));
     let reached = match state.vaults.at_hand(&folder) {
         Some(reached) => reached,
         None => {
@@ -117,7 +140,7 @@ pub(super) async fn identify(state: &Arc<ServerState>, credential: &str) -> Resu
         }
     };
     let Reached { context, remembered } = reached;
-    Ok(Some(Identity::Account { account, context, remembered }))
+    Ok(Some(Identity::Account { account, device, context, remembered }))
 }
 
 /// The 503 of a vault folder that is not there, for one whose drive has not

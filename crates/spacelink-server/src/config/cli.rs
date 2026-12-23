@@ -11,9 +11,13 @@ use super::prompt::PasswordPrompt;
 use super::runtime::{
     BannerInfo, ReadyInfo, banner, local_ipv4_addresses, ready_line, remove_runtime_file, write_runtime_file,
 };
-use super::{ConfigPaths, HELP, Options, blocking, default_dist_dir, load_or_create_token, parse_args, tighten_mode};
-use crate::common::util::path_text;
-use crate::common::{HistoryOptions, ServerConfig, TlsFiles, WatchMode};
+use super::token::make_private_dir;
+use super::{
+    ConfigPaths, HELP, Options, blocking, default_dist_dir, load_or_create_device, load_or_create_token, parse_args,
+    tighten_mode,
+};
+use crate::common::util::{path_text, resolve_from_cwd};
+use crate::common::{ServerConfig, TlsFiles, WatchMode};
 
 /// What the banner names as the token's file when `--token` was given (IX:1814).
 const TOKEN_FROM_COMMAND_LINE: &str = "(passed on the command line)";
@@ -31,7 +35,8 @@ const RUNTIME_WRITE_WAIT: Duration = Duration::from_millis(500);
 ///    `tighten_mode` on it, errors ignored;
 /// 3. an account command, if one was asked for;
 /// 4. `accounts::load_accounts` as a check (error: `\n  ${message}\n\n`, exit 1);
-/// 5. the token: `--token`, or `load_or_create_token`;
+/// 5. the token: `--token`, or `load_or_create_token`; then the name of this PC,
+///    `load_or_create_device`;
 /// 6. `crate::start(ServerConfig { .. })` (error: one line on stderr, exit 1);
 /// 7. with `--print-ready`: the ready line, then `runtime.json` in the background;
 /// 8. the banner;
@@ -114,6 +119,21 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
         ));
     }
 
+    // Beside the accounts. Only SpaceLink's own folder is made for it.
+    let device = if accounts_file.is_empty() {
+        None
+    } else {
+        let (folder, own) = (resolve_from_cwd(&accounts_file), paths.directory.clone());
+        blocking(move || {
+            let folder = folder.parent()?;
+            if folder == own {
+                let _ = make_private_dir(folder);
+            }
+            load_or_create_device(folder)
+        })
+        .await
+    };
+
     // The signals and the leash are in place before the server starts, so a
     // stop that arrives while it starts is not lost: it is acted on as soon as
     // the server is up, which is what Node's handlers, installed as `listen`
@@ -124,7 +144,7 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
         hold_the_leash(stop_tx.clone());
     }
 
-    let server = match crate::start(server_config(&options, &accounts_file, &token)).await {
+    let server = match crate::start(server_config(&options, &accounts_file, &token, device)).await {
         Ok(server) => server,
         Err(error) => return unhandled(&error.message),
     };
@@ -202,7 +222,7 @@ async fn asked_twice(first: Option<Stop>, stop_rx: &mut mpsc::UnboundedReceiver<
 }
 
 /// The configuration `crate::start` gets from the flags.
-fn server_config(options: &Options, accounts_file: &str, token: &str) -> ServerConfig {
+fn server_config(options: &Options, accounts_file: &str, token: &str, device: Option<String>) -> ServerConfig {
     ServerConfig {
         vault: options.vault.clone(),
         token: token.to_string(),
@@ -213,8 +233,8 @@ fn server_config(options: &Options, accounts_file: &str, token: &str) -> ServerC
         tls: tls_files(options),
         watch_mode: WatchMode::platform_default(),
         keys_file: None,
-        device: None,
-        history: HistoryOptions::default(),
+        device,
+        history: options.history,
         record_outside: true,
         meaning_dir: None,
     }
@@ -374,19 +394,28 @@ mod tests {
     #[test]
     fn the_server_config_follows_the_flags() {
         let config = server_config(
-            &options(&["--vault", "Notes", "--port", "0", "--host", "::", "--dist", "web/"]),
+            &options(
+                &[
+                    &["--vault", "Notes", "--port", "0", "--host", "::", "--dist", "web/"][..],
+                    &["--history-days", "7", "--history-size", "50"],
+                ]
+                .concat(),
+            ),
             "/home/me/.spacelink/accounts.json",
             "tok",
+            Some("1a2b3c4d".to_string()),
         );
         assert_eq!(config.vault, PathBuf::from("/work/Notes"));
         assert_eq!(config.dist_dir, PathBuf::from("/work/web"));
         assert_eq!(config.accounts_file, Some(PathBuf::from("/home/me/.spacelink/accounts.json")));
         assert_eq!((config.host.as_str(), config.port, config.token.as_str()), ("::", 0, "tok"));
         assert_eq!(config.watch_mode, WatchMode::platform_default());
+        assert_eq!(config.device.as_deref(), Some("1a2b3c4d"));
+        assert_eq!((config.history.days, config.history.megabytes, config.record_outside), (7, 50, true));
         // `--accounts ""` turns accounts off.
-        assert_eq!(server_config(&options(&[]), "", "tok").accounts_file, None);
+        assert_eq!(server_config(&options(&[]), "", "tok", None).accounts_file, None);
         // Without --dist the binary picks a folder of its own, absolute.
-        assert!(server_config(&options(&[]), "", "tok").dist_dir.is_absolute());
+        assert!(server_config(&options(&[]), "", "tok", None).dist_dir.is_absolute());
     }
 
     #[tokio::test]

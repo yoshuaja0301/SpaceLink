@@ -10,6 +10,7 @@ import { create } from 'zustand'
 import type {
   AppDialog,
   BacklinkGroup,
+  ChangeEntry,
   ChangeMarks,
   FileChange,
   Note,
@@ -63,6 +64,7 @@ import {
   saveAllDocuments,
   unsavedDocuments,
 } from './documents'
+import type { MergeTexts } from './documents'
 
 export const AUTOSAVE_MS_MIN = 200
 
@@ -353,6 +355,19 @@ export type ViewKind = Exclude<TabKind, 'note' | 'table'>
  */
 export type TextEdit = (text: string) => string | null | { refused: string }
 
+/** What the Changes tab is asked to show (`openChanges`). */
+export interface ChangesFocus {
+  /** One change, opened. */
+  entry?: ChangeEntry
+  /** Take that change back, as its button would: what has to be asked first is asked there. */
+  undo?: boolean
+  /** Only what happened to this file. */
+  path?: NotePath
+  filter?: 'deleted'
+  /** Which time this is, so that the same can be asked for again. */
+  seq: number
+}
+
 export interface AppState {
   /* vault ------------------------------------------------------------ */
   adapter: VaultAdapter | null
@@ -413,6 +428,8 @@ export interface AppState {
    * document, caret and undo history included, rather than starting afresh.
    */
   retargeted: { from: NotePath; to: NotePath; seq: number } | null
+  /** What the Changes tab was last asked to show. */
+  changesFocus: ChangesFocus | null
 
   /* actions: vault --------------------------------------------------- */
   /**
@@ -451,6 +468,14 @@ export interface AppState {
    */
   changeNote: (path: NotePath, edit: TextEdit) => Promise<'saved' | 'unchanged' | 'refused' | 'missing' | 'failed'>
   /**
+   * Write or delete one file for the history, on the version it was worked out
+   * from and on no other: `'changed'`, and nothing is done, when the vault holds
+   * another by now or something is typed in it that is not saved. What is typed
+   * while it is on its way is made anew in the new text by `retype`; where that
+   * cannot tell, it becomes a conflict copy. Throws why it could not be made.
+   */
+  putBack: (change: Exclude<FileChange, { kind: 'rename' }>, marks: ChangeMarks, retype: MergeTexts) => Promise<'saved' | 'changed'>
+  /**
    * Make a note; returns the name it got. Null when another vault was opened
    * before it could be made: it is then made in neither, and the caller, which
    * may not open it, says so.
@@ -463,10 +488,10 @@ export interface AppState {
   restoreAttachments: (entries: readonly [NotePath, Blob][]) => Promise<number>
   /** Put a pasted or dropped file in the vault; returns what to type in the note. */
   attachFile: (file: File) => Promise<{ path: NotePath; embed: string } | null>
-  /** `marks` tells a vault with a history what the rename was for. */
-  renameNote: (from: NotePath, to: NotePath, marks?: ChangeMarks) => Promise<void>
+  /** `marks` tells a vault with a history what the rename was for. Whether it was renamed. */
+  renameNote: (from: NotePath, to: NotePath, marks?: ChangeMarks) => Promise<boolean>
   /** Rename or move a file that is not a note, and the links to it. Whether it was. */
-  renameFile: (from: NotePath, to: NotePath) => Promise<boolean>
+  renameFile: (from: NotePath, to: NotePath, marks?: ChangeMarks) => Promise<boolean>
   /**
    * Delete a file that is not a note, with what is unsaved in it. `base` is the
    * text the reader was throwing away; an open document's is known. Whether it
@@ -488,6 +513,8 @@ export interface AppState {
   openLink: (target: string, fromPath: NotePath, options?: OpenFileOptions) => Promise<void>
   /** Show a view of the whole vault. The kinds that need a file (`base`, `canvas`, `file`) do nothing here. */
   openView: (kind: ViewKind, options?: OpenOptions) => void
+  /** Open the Changes tab, at one change or with only some of them. */
+  openChanges: (focus?: Omit<ChangesFocus, 'seq'>) => void
   /** Open `folder` as a table of its notes. One tab per folder, reused. */
   openTable: (folder: string, options?: OpenOptions) => void
   closeTab: (paneId: string, tabId: string) => void
@@ -1229,8 +1256,19 @@ function sayNotMade(name: string): void {
     .pushToast(`Another vault was opened, so "${name}" was not made. Make it again if you still want it.`, 'error')
 }
 
-/** Notes being changed by `changeNote`: the end of the queue for each. */
+/** Files being changed by `changeNote` or `putBack`: the end of the queue for each. */
 const changing = new Map<NotePath, Promise<unknown>>()
+
+/** Do `work` once every earlier change in that queue is done, however it went. */
+function inTurn<T>(path: NotePath, work: () => Promise<T>): Promise<T> {
+  const turn = (changing.get(path) ?? Promise.resolve()).then(work, work)
+  changing.set(path, turn)
+  const done = (): void => {
+    if (changing.get(path) === turn) changing.delete(path)
+  }
+  void turn.then(done, done)
+  return turn
+}
 
 /**
  * Such a change from when it is sent until it is in the note. A rename or a
@@ -1371,6 +1409,72 @@ async function makeChange(path: NotePath, edit: TextEdit): Promise<'saved' | 'un
     }
   }
   return failed('. It keeps changing. Try again in a moment.')
+}
+
+/** The work of `putBack`, once every small change to the file is done. */
+async function makePutBack(
+  change: Exclude<FileChange, { kind: 'rename' }>,
+  marks: ChangeMarks,
+  retype: MergeTexts,
+): Promise<'saved' | 'changed'> {
+  const { getState: get, setState: set } = useAppStore
+  const { vaultEpoch } = get()
+  const { path } = change
+  for (let settled = nameSettled(path); settled; settled = nameSettled(path)) await settled
+  for (let sent = changeSent.get(path); sent; sent = changeSent.get(path)) await sent
+  const { adapter } = get()
+  if (!adapter || get().vaultEpoch !== vaultEpoch) throw new Error('Another vault was opened.')
+  if (!adapter.writable || !adapter.change) throw new Error('This vault is read-only.')
+  if (get().dirty.has(path) || unsavedDocuments().some((document) => document.path === path)) return 'changed'
+
+  const had = get().notes.has(path)
+  let done = (): void => {}
+  changeSent.set(path, new Promise<void>((resolve) => (done = resolve)))
+  try {
+    if ((await adapter.change(change, marks)) === 'changed') return 'changed'
+    if (get().adapter !== adapter) return 'saved'
+    // Any read still on its way says what was there before.
+    outdateReads(path)
+    // The vault does not tell this device of its own changes, so it is told here.
+    if (change.kind === 'remove' || !isNotePath(path)) {
+      await get().applyVaultChange({ type: change.kind === 'remove' ? 'remove' : 'upsert', path })
+      return 'saved'
+    }
+    const note = makeNote(path, typeof change.data === 'string' ? change.data : await change.data.text(), Date.now())
+    if (get().adapter !== adapter) return 'saved'
+    // Renamed here meanwhile: only the vault can say what has the name now.
+    if (had && !get().notes.has(path)) {
+      void get().applyVaultChange({ type: 'upsert', path })
+      return 'saved'
+    }
+    if (!get().dirty.has(path)) {
+      replacedHere.set(path, (replacedHere.get(path) ?? 0) + 1)
+      // Settled first: clearPendingIndex forgets which notes still owe a parse.
+      const notes = new Map(settleParses(get().notes)).set(path, note)
+      const index = buildIndex(notes)
+      clearPendingIndex()
+      set((s) => ({ notes, index, revision: s.revision + 1 }))
+      return 'saved'
+    }
+    // Typed in while it was on its way. The save of that waits for this.
+    const typedOn = editBase.get(path)
+    const typed = typedOn === undefined ? null : retype(typedOn, get().notes.get(path)!.content, note.content)
+    if (typed === null) await get().applyVaultChange({ type: 'upsert', path })
+    else {
+      // The line endings are those of the file as it is now, and not of the one that was typed in.
+      const { notes } = get()
+      const ended = new Map(notes).set(path, { ...notes.get(path)!, lineEnding: note.lineEnding })
+      // An index that is still owed is owed for these: no text changed.
+      if (pendingNotes === notes) pendingNotes = ended
+      set({ notes: ended })
+      get().setNoteContent(path, typed)
+      editBase.set(path, note.content)
+    }
+    return 'saved'
+  } finally {
+    changeSent.delete(path)
+    done()
+  }
 }
 
 /** The work of `createTextFile`, which counts all of it as one change under way. */
@@ -1616,6 +1720,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   revision: 0,
   renamed: null,
   retargeted: null,
+  changesFocus: null,
 
   /* ------------------------------------------------------------------ */
 
@@ -1851,6 +1956,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Everything the page keeps by a note's path alone ends with the vault
         // it was about; what was searched for is nobody else's to read.
         vaultEpoch: reloading || same ? s.vaultEpoch : s.vaultEpoch + 1,
+        changesFocus: reloading || same ? s.changesFocus : null,
         searchQuery: reloading || (same && sameLists) ? s.searchQuery : '',
         listsOf: lists,
         starred: sameLists ? s.starred : loadVaultList('starred', lists),
@@ -2483,16 +2589,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   changeNote(path, edit) {
-    const turn = (changing.get(path) ?? Promise.resolve()).then(
-      () => makeChange(path, edit),
-      () => makeChange(path, edit),
-    )
-    changing.set(path, turn)
-    const done = (): void => {
-      if (changing.get(path) === turn) changing.delete(path)
-    }
-    void turn.then(done, done)
-    return asOneChange(get().adapter, turn)
+    return asOneChange(get().adapter, inTurn(path, () => makeChange(path, edit)))
+  },
+
+  putBack(change, marks, retype) {
+    return asOneChange(get().adapter, inTurn(change.path, () => makePutBack(change, marks, retype)))
   },
 
   createNote(path, content = '') {
@@ -2679,7 +2780,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const state = get()
     const { adapter, notes } = state
     const note = notes.get(from)
-    if (!note) return
+    if (!note) return false
     const target = to.toLowerCase().endsWith('.md') ? to : `${to}.md`
     // Case-insensitively, as the explorer checks and as the disks of most
     // Macs and every Windows machine compare: `Foo.md` beside `foo.md` would
@@ -2689,7 +2790,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     for (const existing of notes.keys()) {
       if (existing !== from && existing.toLowerCase() === wanted) {
         get().pushToast(`A note named ${existing} already exists`, 'error')
-        return
+        return false
       }
     }
 
@@ -2784,7 +2885,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (sent) await sent.catch(() => {})
         await moveFile(adapter, from, target, marks)
         settle()
-        if (get().adapter !== adapter) return
+        if (get().adapter !== adapter) return true
         // The file moved with whatever another device had put in it that this
         // one has not heard of, or could not find under the old name any more.
         passedOver.add(target)
@@ -2793,7 +2894,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // on screen now is that vault's.
         if (get().adapter !== adapter) {
           settle()
-          return
+          return false
         }
         // The vault kept the old name — most often because the new one was
         // taken on another device this one has not heard from yet. Left as
@@ -2809,16 +2910,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         // old name may not be there any more, or hold something newer.
         for (const path of [target, from]) void get().applyVaultChange({ type: 'upsert', path })
         get().pushToast(`Could not rename: ${reasonOf(error, adapter, 'rename')}`, 'error')
-        return
+        return false
       }
       await Promise.all([target, ...rewritten].map((p) => get().saveNote(p)))
     }
     if (rewritten.length > 0) {
       get().pushToast(`Updated ${rewritten.length} link${rewritten.length === 1 ? '' : 's'} to ${newName}`, 'success')
     }
+    return true
   },
 
-  async renameFile(from, to) {
+  async renameFile(from, to, marks) {
     const { adapter, attachments, notes, vaultEpoch } = get()
     if (from === to) return true
     if (isNotePath(to) || !adapter?.writable) {
@@ -2840,7 +2942,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       // A save on its way to the old name would put the file back there.
       await documentAtRest(from)
-      await adapter.rename(from, to)
+      await moveFile(adapter, from, to, marks)
     } catch (error) {
       settle()
       if (get().vaultEpoch !== vaultEpoch) return false
@@ -3088,6 +3190,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       })
       return { panes, activePaneId: paneId }
     })
+  },
+
+  openChanges(focus) {
+    set((s) => ({ changesFocus: focus ? { ...focus, seq: (s.changesFocus?.seq ?? 0) + 1 } : null }))
+    get().openView('changes')
   },
 
   closeTab(paneId, tabId) {

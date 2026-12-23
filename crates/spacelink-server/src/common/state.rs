@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::accounts::{AccountsCache, SignInLimiter};
-use crate::feed::Vaults;
+use crate::feed::{Keeping, Vaults};
 
 /// Everything [`crate::start`] needs. The command line builds it from its flags
 /// (cli.md §2); the Tauri app builds it from its own settings.
@@ -124,7 +124,7 @@ impl ServerState {
             accounts_file: config.accounts_file.clone(),
             accounts: AccountsCache::new(config.accounts_file.clone()),
             sign_in: SignInLimiter::new(),
-            vaults: Vaults::new(config.vault.clone()),
+            vaults: Vaults::keeping(config.vault.clone(), Keeping::from(config)),
             dist_dir: config.dist_dir.clone(),
             shutdown: CancellationToken::new(),
         })

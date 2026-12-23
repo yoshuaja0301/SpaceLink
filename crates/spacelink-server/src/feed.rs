@@ -43,9 +43,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::common::util::resolve_from_cwd;
-use crate::common::{ChangeEvent, VaultError, WatchMode};
-use crate::vault::{ResolvedPath, VaultStore};
+use crate::common::util::{random_hex, resolve_from_cwd};
+use crate::common::{Actor, ChangeEvent, HistoryOptions, ServerConfig, VaultError, WatchMode};
+use crate::history::{Action, Entry, History};
+use crate::vault::{Patient, ResolvedPath, VaultStore};
 
 mod tree;
 mod watch;
@@ -255,13 +256,79 @@ impl EchoFilter {
     }
 }
 
+/// One thing the open change streams of a folder are told. Whether a listener
+/// may hear it is for `http::events` to say, which knows the rules; it is written
+/// out once for all of them.
+#[derive(Debug)]
+pub struct FeedItem {
+    pub news: News,
+    /// What stands after `data: `.
+    pub json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum News {
+    Change(ChangeEvent),
+    /// An entry of the history was written.
+    Entry {
+        path: String,
+        from: Option<String>,
+    },
+}
+
+impl FeedItem {
+    fn change(event: ChangeEvent) -> FeedItem {
+        FeedItem { json: event.to_json(), news: News::Change(event) }
+    }
+
+    fn entry(entry: &Entry) -> FeedItem {
+        #[derive(serde::Serialize)]
+        struct Said<'a> {
+            id: &'a str,
+            action: Action,
+            path: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            from: Option<&'a str>,
+            actor: &'a Actor,
+        }
+        let Entry { id, action, path, from, actor, .. } = entry;
+        let said = Said { id, action: *action, path, from: from.as_deref(), actor };
+        FeedItem {
+            json: serde_json::to_string(&said).expect("an entry always serialises"),
+            news: News::Entry { path: path.clone(), from: from.clone() },
+        }
+    }
+}
+
+/// How the history of every folder is kept.
+#[derive(Debug, Clone)]
+pub struct Keeping {
+    options: HistoryOptions,
+    /// One name for the whole process, whether or not this PC has one.
+    device: String,
+    record_outside: bool,
+}
+
+impl From<&ServerConfig> for Keeping {
+    fn from(config: &ServerConfig) -> Self {
+        Keeping {
+            options: config.history,
+            device: config.device.clone().unwrap_or_else(|| random_hex(4)),
+            record_outside: config.record_outside,
+        }
+    }
+}
+
 /// One vault folder: its store, its echo filter, its watcher and its open
 /// change streams (`createVault(root)`, feed.md §2.1).
 pub struct VaultContext {
     root: PathBuf,
     store: VaultStore,
     echo: Arc<EchoFilter>,
-    listeners: Mutex<Vec<(u64, mpsc::Sender<Arc<str>>)>>,
+    listeners: Mutex<Vec<(u64, mpsc::Sender<Arc<FeedItem>>)>>,
+    /// Where the paths changed without this server go for its history, while
+    /// the folder is watched.
+    outside: Mutex<Option<mpsc::UnboundedSender<String>>>,
     next_listener: AtomicU64,
     /// `bigFiles`: when each big attachment was last announced, for [`BIG_FILE_EVERY`].
     big_files: Mutex<HashMap<String, Instant>>,
@@ -311,6 +378,12 @@ impl VaultContext {
     /// are the echo filter's `note_own_write` (IX:381) and `note_landed`.
     /// Nothing is watched until [`Self::start_watching`].
     pub fn new(root: PathBuf) -> Arc<Self> {
+        VaultContext::keeping(root, None)
+    }
+
+    /// [`Self::new`], with what changes in the folder remembered, if `keeping`
+    /// says how. That touches the disk no sooner than the rest.
+    fn keeping(root: PathBuf, keeping: Option<&Keeping>) -> Arc<Self> {
         let echo = Arc::new(EchoFilter::new());
         let hook = {
             let echo = Arc::clone(&echo);
@@ -320,8 +393,11 @@ impl VaultContext {
             let echo = Arc::clone(&echo);
             Arc::new(move |path: &str, hash: &str| echo.note_landed(path, hash))
         };
-        Arc::new(VaultContext {
-            store: VaultStore::with_hooks(root.clone(), Some(hook), Some(landed)),
+        let history = keeping.map(|Keeping { options, device, record_outside }| {
+            Patient::new(History::new(root.clone(), *options, Some(device.clone()), *record_outside), options.days)
+        });
+        let context = Arc::new(VaultContext {
+            store: VaultStore::keeping(root.clone(), Some(hook), Some(landed), history),
             root,
             echo,
             listeners: Mutex::new(Vec::new()),
@@ -330,9 +406,19 @@ impl VaultContext {
             watch: Mutex::new(None),
             seen: Mutex::new(Seen::default()),
             abandoned: AtomicBool::new(false),
+            outside: Mutex::new(None),
             #[cfg(test)]
             said: Mutex::new(Vec::new()),
-        })
+        });
+        if let Some(history) = context.store.history().map(Patient::history) {
+            let listening = Arc::downgrade(&context);
+            history.on_entry(Box::new(move |entry| {
+                if let Some(context) = listening.upgrade() {
+                    context.tell_entry(Some(entry));
+                }
+            }));
+        }
+        context
     }
 
     pub fn root(&self) -> &Path {
@@ -351,10 +437,31 @@ impl VaultContext {
     /// open stream, in subscription order. A stream whose queue is full or whose
     /// reader is gone is dropped from the list; its [`Subscription`] then ends
     /// after what is already queued. Never fails.
-    pub fn broadcast(&self, event: &ChangeEvent) {
-        let json: Arc<str> = Arc::from(event.to_json());
+    pub fn broadcast(&self, event: ChangeEvent) {
+        self.tell(FeedItem::change(event));
+    }
+
+    /// Tells of a new entry in the history. A named event, as the heartbeat is:
+    /// an app from before it, which listens with `onmessage` only, never sees it.
+    pub fn tell_entry(&self, entry: Option<&Entry>) {
+        if let Some(entry) = entry {
+            self.tell(FeedItem::entry(entry));
+        }
+    }
+
+    fn tell(&self, item: FeedItem) {
+        let item = Arc::new(item);
         let mut listeners = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
-        listeners.retain(|(_, sender)| sender.try_send(Arc::clone(&json)).is_ok());
+        listeners.retain(|(_, sender)| sender.try_send(Arc::clone(&item)).is_ok());
+    }
+
+    /// Has the history look for what changed while nobody watched the folder. For
+    /// when a watch has been taken, or has missed something. `replaced`: another
+    /// folder is there than the one watched before.
+    fn catch_up(&self, replaced: bool) {
+        if let Some(history) = self.store.history().map(Patient::history) {
+            if replaced { history.catch_up_replaced() } else { history.catch_up() }
+        }
     }
 
     /// Joins the listener list (feed.md §5.4). Dropping the subscription leaves it.
@@ -402,7 +509,8 @@ impl VaultContext {
     }
 
     /// Lets go of a context another one has taken the place of: its watch ends,
-    /// for good, and its devices reconnect and are given the other.
+    /// for good, and its devices reconnect and are given the other. So does its
+    /// history, which blocks: the other one is to record this folder from now on.
     fn abandon(&self) {
         {
             let watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
@@ -412,6 +520,9 @@ impl VaultContext {
             }
         }
         self.end_streams();
+        if let Some(history) = self.store.history() {
+            history.close();
+        }
     }
 
     fn unsubscribe(&self, id: u64) {
@@ -480,9 +591,10 @@ impl VaultContext {
         .await
         .map_err(|error| error.to_string())?;
         let path = entry.relative;
+        let changed = path.clone();
         match found {
             // A folder appearing is not a note going away.
-            Found::NotAFile => {}
+            Found::NotAFile => return Ok(None),
             Found::Absent => {
                 if self.echo.is_own_echo(&path, "", mark) || self.echo.already_announced_gone(&path) {
                     return Ok(None);
@@ -490,7 +602,7 @@ impl VaultContext {
                 // The file is gone, and with it what was last written there: a
                 // file that comes back with the same bytes is news, not an echo.
                 self.echo.note_seen(&path, "", mark);
-                self.broadcast(&ChangeEvent::Remove { path, origin: None });
+                self.broadcast(ChangeEvent::Remove { path, origin: None });
             }
             Found::Big(hash) => {
                 if let Some(wait) = self.too_soon(&path) {
@@ -501,15 +613,18 @@ impl VaultContext {
                 }
                 self.big_files.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), Instant::now());
                 self.echo.note_seen(&path, &hash, mark);
-                self.broadcast(&ChangeEvent::Upsert { path, hash, origin: None });
+                self.broadcast(ChangeEvent::Upsert { path, hash, origin: None });
             }
             Found::File(hash) => {
                 if self.echo.is_own_echo(&path, &hash, mark) {
                     return Ok(None);
                 }
                 self.echo.note_seen(&path, &hash, mark);
-                self.broadcast(&ChangeEvent::Upsert { path, hash, origin: None });
+                self.broadcast(ChangeEvent::Upsert { path, hash, origin: None });
             }
+        }
+        if let Some(outside) = &*self.outside.lock().unwrap_or_else(|e| e.into_inner()) {
+            let _ = outside.send(changed);
         }
         Ok(None)
     }
@@ -533,6 +648,11 @@ impl VaultContext {
             look: Duration::from_millis(WATCH_RETRY_MS),
         };
         let Some(changes) = self.spawn_watch(cancel.clone(), mode, timing) else { return };
+        if self.store.history().is_some() {
+            let (sender, outside) = mpsc::unbounded_channel();
+            *self.outside.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
+            tokio::spawn(record_in_order(Arc::clone(self), outside, cancel.clone()));
+        }
         tokio::spawn(announce_in_order(Arc::clone(self), changes, cancel));
     }
 
@@ -649,7 +769,45 @@ async fn announce_in_order(
     }
 }
 
-/// The paths waiting their turn with the announcer, in arrival order, each once.
+/// Hands the history of one context what the announcer told the devices of,
+/// behind it and not in its way: a `git checkout` is thousands. What is still
+/// waiting when the watch ends is found by the comparison of the next start.
+async fn record_in_order(
+    context: Arc<VaultContext>,
+    mut changes: mpsc::UnboundedReceiver<String>,
+    cancel: CancellationToken,
+) {
+    let mut waiting = Waiting::default();
+    loop {
+        while let Ok(path) = changes.try_recv() {
+            waiting.push(path);
+        }
+        let path = match waiting.pop() {
+            Some(path) => path,
+            None => {
+                let next = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => None,
+                    next = changes.recv() => next,
+                };
+                let Some(path) = next else { return };
+                path
+            }
+        };
+        if cancel.is_cancelled() {
+            return;
+        }
+        // One raised on purpose: the vault's folder, or the path to this file,
+        // is not what it was when the change was seen.
+        if let Err(error) = context.store.changed_outside(&path).await
+            && !error.is_deliberate()
+        {
+            context.say(format!("SpaceLink: could not write a change down ({}).", error.message()));
+        }
+    }
+}
+
+/// The paths waiting their turn with the announcer, or the history, in arrival order, each once.
 #[derive(Default)]
 struct Waiting {
     order: std::collections::VecDeque<String>,
@@ -670,18 +828,17 @@ impl Waiting {
     }
 }
 
-/// An open change stream's queue. Yields each event's compact JSON (without the
-/// `data: ` framing) and `None` once the stream must end: [`Vaults::end_streams`],
+/// An open change stream's queue. Yields each event and `None` once the stream must end: [`Vaults::end_streams`],
 /// a full queue, or the context going away.
 pub struct Subscription {
     id: u64,
-    receiver: mpsc::Receiver<Arc<str>>,
+    receiver: mpsc::Receiver<Arc<FeedItem>>,
     context: Weak<VaultContext>,
 }
 
 impl Subscription {
-    /// The next event's JSON, or `None` when the stream is over.
-    pub async fn next(&mut self) -> Option<Arc<str>> {
+    /// The next event, or `None` when the stream is over.
+    pub async fn next(&mut self) -> Option<Arc<FeedItem>> {
         self.receiver.recv().await
     }
 }
@@ -811,6 +968,8 @@ impl Looks {
 /// but the context it is known by can change ([`Vaults::vault_for`]).
 pub struct Vaults {
     primary: Arc<VaultContext>,
+    /// `None`: no history is kept, of any folder.
+    keeping: Option<Keeping>,
     by_folder: Mutex<HashMap<PathBuf, Arc<VaultContext>>>,
     watching: Mutex<Option<(CancellationToken, WatchMode)>>,
     looks: Looks,
@@ -852,7 +1011,16 @@ enum Beside {
 impl Vaults {
     /// The registry, holding only the primary folder (already absolute and resolved).
     pub fn new(primary_root: PathBuf) -> Self {
-        let primary = VaultContext::new(primary_root.clone());
+        Vaults::with(primary_root, None)
+    }
+
+    /// [`Self::new`], with what changes in each folder remembered.
+    pub fn keeping(primary_root: PathBuf, keeping: Keeping) -> Self {
+        Vaults::with(primary_root, Some(keeping))
+    }
+
+    fn with(primary_root: PathBuf, keeping: Option<Keeping>) -> Self {
+        let primary = VaultContext::keeping(primary_root.clone(), keeping.as_ref());
         let folder = folder_identity(&primary_root);
         primary.saw(folder);
         if let Some(folder) = folder {
@@ -860,7 +1028,8 @@ impl Vaults {
         }
         let mut by_folder = HashMap::new();
         by_folder.insert(primary_root, Arc::clone(&primary));
-        Vaults { primary, by_folder: Mutex::new(by_folder), watching: Mutex::new(None), looks: Looks::default() }
+        let (by_folder, watching) = (Mutex::new(by_folder), Mutex::new(None));
+        Vaults { primary, keeping, by_folder, watching, looks: Looks::default() }
     }
 
     /// The command line's folder: what the static token serves.
@@ -952,7 +1121,7 @@ impl Vaults {
                 Some(context) if !Arc::ptr_eq(&context, &in_use(&by_folder, &context)) => return None,
                 Some(context) => (context, false),
                 None => {
-                    let context = VaultContext::new(root.to_path_buf());
+                    let context = VaultContext::keeping(root.to_path_buf(), self.keeping.as_ref());
                     // Not compared yet: another request may have opened the same
                     // folder by another spelling since the look above, which
                     // `settled` asks about now that both can be found.
@@ -986,7 +1155,7 @@ impl Vaults {
             match by_folder.get(&root) {
                 Some(own) if own.root() == root => Arc::clone(own),
                 _ => {
-                    let context = VaultContext::new(root.clone());
+                    let context = VaultContext::keeping(root.clone(), self.keeping.as_ref());
                     by_folder.insert(root, Arc::clone(&context));
                     context
                 }
@@ -1161,23 +1330,42 @@ impl Vaults {
             context.end_streams();
         }
     }
+
+    /// Closes the history of every folder: what it still holds in memory is
+    /// written down. Blocks. All at once, since one may be on a dead drive.
+    pub fn close_histories(&self) {
+        let contexts: Vec<_> = self.folders().values().cloned().collect();
+        std::thread::scope(|scope| {
+            for history in contexts.iter().filter_map(|context| context.store.history()) {
+                scope.spawn(|| history.close());
+            }
+        });
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::common::util::sha256_hex;
+    #[cfg(target_os = "linux")]
+    use crate::common::{Actor, ActorKind};
+    #[cfg(target_os = "linux")]
+    use crate::history::{By, Side};
+
+    async fn next_json(events: &mut Subscription) -> Option<String> {
+        events.next().await.map(|item| item.json.clone())
+    }
 
     #[tokio::test]
     async fn a_broadcast_reaches_every_subscriber_and_end_streams_ends_them() {
         let context = VaultContext::new(PathBuf::from("/nowhere/vault"));
         let mut first = context.subscribe();
         let mut second = context.subscribe();
-        context.broadcast(&ChangeEvent::Remove { path: "a.md".into(), origin: None });
-        assert_eq!(first.next().await.as_deref(), Some(r#"{"type":"remove","path":"a.md"}"#));
-        assert_eq!(second.next().await.as_deref(), Some(r#"{"type":"remove","path":"a.md"}"#));
+        context.broadcast(ChangeEvent::Remove { path: "a.md".into(), origin: None });
+        assert_eq!(next_json(&mut first).await.as_deref(), Some(r#"{"type":"remove","path":"a.md"}"#));
+        assert_eq!(next_json(&mut second).await.as_deref(), Some(r#"{"type":"remove","path":"a.md"}"#));
         context.end_streams();
-        assert_eq!(first.next().await, None);
+        assert!(first.next().await.is_none());
         drop(second);
         assert_eq!(context.listener_count(), 0);
     }
@@ -1312,7 +1500,7 @@ pub(crate) mod tests {
             let (left, open) = if Arc::ptr_eq(&kept, &first) { (&second, 0) } else { (&first, 1) };
             assert!(left.watch.lock().unwrap().as_ref().unwrap().is_cancelled());
             assert!(!kept.watch.lock().unwrap().as_ref().unwrap().is_cancelled());
-            assert_eq!(streams[1 - open].next().await, None);
+            assert!(streams[1 - open].next().await.is_none());
             assert_eq!(kept.listener_count(), 1);
             left.start_watching(cancel.child_token(), WatchMode::Folders);
             assert!(left.watch.lock().unwrap().as_ref().unwrap().is_cancelled(), "watched again");
@@ -1798,8 +1986,8 @@ pub(crate) mod tests {
         /// Every event broadcast so far.
         fn drain(&mut self) -> Vec<String> {
             let mut out = Vec::new();
-            while let Ok(json) = self.events.receiver.try_recv() {
-                out.push(json.to_string());
+            while let Ok(item) = self.events.receiver.try_recv() {
+                out.push(item.json.clone());
             }
             out
         }
@@ -1834,12 +2022,12 @@ pub(crate) mod tests {
         at.write("a.png", "png");
         let info = std::fs::metadata(at.root.join("a.png")).unwrap();
         for gone in [ErrorKind::NotFound, ErrorKind::NotADirectory] {
-            assert_eq!(unreadable(&Error::from(gone), &info, false), Found::Absent, "{gone:?}");
+            assert!(matches!(unreadable(&Error::from(gone), &info, false), Found::Absent), "{gone:?}");
         }
         let locked = Error::from(ErrorKind::PermissionDenied);
         let listed = crate::vault::attachment_listing_hash(&info);
-        assert_eq!(unreadable(&locked, &info, false), Found::File(listed));
-        assert_eq!(unreadable(&locked, &info, true), Found::Absent, "a note is not listed either");
+        assert!(matches!(unreadable(&locked, &info, false), Found::File(hash) if hash == listed));
+        assert!(matches!(unreadable(&locked, &info, true), Found::Absent), "a note is not listed either");
     }
 
     #[tokio::test]
@@ -2061,6 +2249,16 @@ pub(crate) mod tests {
 
         async fn start_at(home: tempfile::TempDir, root: PathBuf, mode: WatchMode, settle: Duration) -> Self {
             let context = VaultContext::new(root.clone());
+            Self::start_with(home, context, mode, settle).await
+        }
+
+        async fn start_with(
+            home: tempfile::TempDir,
+            context: Arc<VaultContext>,
+            mode: WatchMode,
+            settle: Duration,
+        ) -> Self {
+            let root = context.root().to_path_buf();
             let events = Arc::new(Mutex::new(Vec::new()));
             let ended = Arc::new(AtomicU64::new(0));
             {
@@ -2069,8 +2267,8 @@ pub(crate) mod tests {
                 let context = Arc::downgrade(&context);
                 tokio::spawn(async move {
                     loop {
-                        while let Some(json) = subscription.next().await {
-                            events.lock().unwrap().push(json.to_string());
+                        while let Some(item) = subscription.next().await {
+                            events.lock().unwrap().push(item.json.clone());
                         }
                         // Ended by the server: opened again, as a device does.
                         let Some(context) = context.upgrade() else { return };
@@ -2250,6 +2448,83 @@ pub(crate) mod tests {
         assert!(at.caught_up(1).await, "{:?} {}", at.ended, at.said());
         write(at.root.join("Back.md"), "# Back\n");
         assert!(at.until(&upsert("Back.md", "# Back\n")).await, "{:?}", at.events());
+    }
+
+    /// A folder `Notes` with one note, whose history is kept.
+    #[cfg(target_os = "linux")]
+    fn kept() -> (tempfile::TempDir, Arc<VaultContext>) {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("Notes");
+        write(root.join("Plan.md"), "one");
+        let keeping = Keeping { options: HistoryOptions::default(), device: "1a2b3c4d".into(), record_outside: true };
+        (home, VaultContext::keeping(root, Some(&keeping)))
+    }
+
+    /// Waits until the folder was looked through and what is in it written down.
+    #[cfg(target_os = "linux")]
+    async fn known(root: &Path) {
+        let started = std::time::Instant::now();
+        while !root.join(".spacelink/history/known.1a2b3c4d.json").exists() {
+            assert!(started.elapsed() < Duration::from_secs(8), "the folder was never looked through");
+            sleep(25).await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_beside_the_server_is_announced_and_then_told_of_as_an_entry() {
+        let (_home, context) = kept();
+        let cancel = CancellationToken::new();
+        let _stop = cancel.clone().drop_guard();
+        let mut events = context.subscribe();
+        context.start_watching(cancel, WatchMode::Folders);
+        known(context.root()).await;
+        // In one go, or the watch may see the file while it is still empty.
+        let put = |name: &str, text: &str| {
+            let whole = context.root().join(".spacelink-tmp-0000");
+            write(whole.clone(), text);
+            std::fs::rename(whole, context.root().join(name)).unwrap();
+        };
+        put("Plan.md", "two");
+        assert_eq!(next_json(&mut events).await.unwrap(), upsert("Plan.md", "two"));
+        let entry: serde_json::Value = serde_json::from_str(&next_json(&mut events).await.unwrap()).unwrap();
+        assert_eq!((&entry["action"], &entry["path"]), (&"edit".into(), &"Plan.md".into()), "{entry}");
+        assert_eq!(entry["actor"]["kind"], "outside");
+        let history = context.store().history().unwrap().history();
+        let text = history.text(entry["id"].as_str().unwrap(), Side::Before).unwrap().unwrap();
+        assert_eq!(text.body.as_deref(), Some(b"one".as_slice()));
+
+        // One made here is announced once, and has one entry.
+        let by = By {
+            actor: Actor { kind: ActorKind::Ai, id: "h".into(), name: "H".into(), via: None, device: None },
+            client: None,
+            session: None,
+            undoes: Vec::new(),
+            restores: None,
+            accepts: None,
+        };
+        context.store().write("Plan.md", "three".into(), None, &by).await.unwrap();
+        put("Last.md", "last");
+        assert_eq!(next_json(&mut events).await.unwrap(), upsert("Last.md", "last"));
+        assert!(next_json(&mut events).await.unwrap().contains("Last.md"));
+        let page = history.list(&Default::default(), &|_| true).unwrap();
+        assert_eq!(page.entries.len(), 3, "{page:?}");
+    }
+
+    /// Another drive on the same path, or a copy put back: no note was deleted.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_folder_in_the_vaults_place_is_not_one_whose_notes_were_deleted() {
+        let (home, context) = kept();
+        let at = Watching::start_with(home, context, WatchMode::Folders, Duration::ZERO).await;
+        known(&at.root).await;
+        write(at.home.path().join("Other/Theirs.md"), "theirs");
+        std::fs::rename(&at.root, at.home.path().join("Away")).unwrap();
+        std::fs::rename(at.home.path().join("Other"), &at.root).unwrap();
+        assert!(at.caught_up(1).await, "{:?} {}", at.ended, at.said());
+        known(&at.root).await;
+        let page = at.context.store().history().unwrap().history().list(&Default::default(), &|_| true).unwrap();
+        assert_eq!(page.entries, []);
     }
 
     #[cfg(target_os = "linux")]

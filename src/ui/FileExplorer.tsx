@@ -45,6 +45,7 @@ import { Icon } from './Icon'
 import type { IconName } from './Icon'
 import { fromPacks } from './packs'
 import { isFileTab } from './TabBar'
+import { sizeOf, undoSentence } from './useHistory'
 
 /* ------------------------------------------------------------------ *
  * Tree model
@@ -1151,7 +1152,11 @@ export function FileExplorer(): JSX.Element {
 
   const confirmBar = (node: ExplorerNode, depth: number): JSX.Element => {
     const what = `${node.kind === 'folder' ? 'folder ' : ''}${node.name}`
-    const inside = node.kind === 'folder' ? entries.filter((entry) => isInside(entry.path, node.path)).length : 0
+    const files = node.kind === 'folder' ? entries.filter((entry) => isInside(entry.path, node.path)).map((entry) => entry.path) : [node.path]
+    const inside = node.kind === 'folder' ? files.length : 0
+    // The biggest decides: what is promised has to hold for every one of them.
+    // An empty folder is in no history.
+    const size = files.map(sizeOf).reduce((most, size) => (most === undefined || size === undefined ? undefined : Math.max(most, size)), files.length === 0 ? undefined : 0)
     const andFiles = inside === 0 ? '' : ` and the ${inside === 1 ? 'file' : `${inside} files`} in it`
     const cancel = (): void => {
       setConfirming(null)
@@ -1163,6 +1168,7 @@ export function FileExplorer(): JSX.Element {
         className="nav-confirm"
         role="alertdialog"
         aria-label={`Delete ${node.name}${andFiles}?`}
+        aria-describedby="nav-confirm-after"
         // Focused when it opens, so it is announced and can be answered from
         // the keyboard; it is never in the tab order itself.
         tabIndex={-1}
@@ -1182,6 +1188,9 @@ export function FileExplorer(): JSX.Element {
         <span className="nav-confirm-text">
           Delete {what}
           {andFiles}?
+        </span>
+        <span className="nav-confirm-after" id="nav-confirm-after">
+          {undoSentence(size, files.length > 1)}
         </span>
         <button
           type="button"

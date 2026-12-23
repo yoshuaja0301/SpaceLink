@@ -15,7 +15,9 @@ use super::{BoxError, ResponseBody};
 use crate::common::VaultError;
 
 /// The CORS headers' fixed values (http.md §3).
-pub(super) const ALLOW_HEADERS: &str = "authorization, content-type, if-match, x-spacelink-client, x-spacelink-device";
+pub(super) const ALLOW_HEADERS: &str = "authorization, content-type, if-match, x-spacelink-client, \
+     x-spacelink-device, x-spacelink-actor, x-spacelink-actor-name, x-spacelink-session, x-spacelink-undo, \
+     x-spacelink-restore, x-spacelink-proposal";
 pub(super) const ALLOW_METHODS: &str = "GET, PUT, POST, DELETE, OPTIONS";
 pub(super) const EXPOSE_HEADERS: &str = "etag, x-spacelink-mtime, retry-after";
 pub(super) const MAX_AGE: &str = "600";

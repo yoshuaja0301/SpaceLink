@@ -124,12 +124,19 @@ where
     }
 
     let context = identity.context();
-    let request = ApiRequest { method, target: &target, headers: &parts.headers, state, credential: &credential };
+    let request = ApiRequest {
+        method,
+        target: &target,
+        headers: &parts.headers,
+        state,
+        credential: &credential,
+        identity: &identity,
+    };
     match handle_api(request, body, context, &abandon).await {
         Ok(ApiOutcome::Response(response)) => Ok(response),
-        Ok(ApiOutcome::Events) => {
+        Ok(ApiOutcome::Events(caller)) => {
             let stop = hints.as_ref().map_or_else(|| state.shutdown.clone(), |hints| hints.stop.clone());
-            Ok(events::open(Arc::clone(state), context, credential, stop))
+            Ok(events::open(Arc::clone(state), context, credential, caller, stop))
         }
         // handleApi's catch (layer 1): a deliberate error answers itself; an
         // accident is a 500, and only stderr hears what it was.
