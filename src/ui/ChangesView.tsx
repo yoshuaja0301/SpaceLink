@@ -187,6 +187,9 @@ function Changes({ history }: { history: VaultHistory }): JSX.Element {
     setOpened(null)
     // Once the list is there again: on a phone it was not.
     requestAnimationFrame(() => {
+      // What the reader opened meanwhile, the palette above all, keeps the keyboard.
+      const at = document.activeElement
+      if (at && at !== document.body && !root.current?.contains(at)) return
       const rows = rowsHere()
       const row = rows.find((element) => element.dataset.change === id) ?? rows[0]
       row?.focus()

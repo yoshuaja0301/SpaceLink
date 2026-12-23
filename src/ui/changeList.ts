@@ -208,10 +208,11 @@ export function useCounts(history: VaultHistory, entry: ChangeEntry, visible: bo
     let wanted = true
     waiting.push({
       key,
-      wanted: () => wanted && !counted.has(key),
+      wanted: () => wanted,
       async work() {
+        // Fetched meanwhile for another row of the same change: this one has yet to say it.
         // Not there, or not reachable: the row says the rest without it.
-        counted.set(key, await countsOf(history, entry).catch(() => null))
+        if (!counted.has(key)) counted.set(key, await countsOf(history, entry).catch(() => null))
         if (wanted) redraw((times) => times + 1)
       },
     })

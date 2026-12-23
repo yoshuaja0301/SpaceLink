@@ -121,6 +121,23 @@ describe('ChangesView', () => {
     await waitFor(() => expect(document.activeElement).toBe(rows[0]))
   })
 
+  it('leaves the keyboard to what was opened right after Back', async () => {
+    await server.ai.write('Plan.md', '1\n')
+    render(
+      <>
+        <ChangesView />
+        <input aria-label="The palette" />
+      </>,
+    )
+    await row('Plan')
+    fireEvent.click(document.querySelector('[data-change]')!)
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
+    const palette = screen.getByRole('textbox', { name: 'The palette' })
+    palette.focus()
+    await act(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+    expect(document.activeElement).toBe(palette)
+  })
+
   it('shows only whose changes are asked for, and the deleted notes', async () => {
     await server.ai.write('Plan.md', '1\n')
     await server.ai.remove('Work/Budget.md', 'Codex')
