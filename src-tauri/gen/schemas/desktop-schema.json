@@ -375,6 +375,12 @@
           "markdownDescription": "Enables the open_main command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_assistant command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-assistant",
+          "markdownDescription": "Enables the set_assistant command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_folder command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-folder",
@@ -427,6 +433,12 @@
           "type": "string",
           "const": "deny-open-main",
           "markdownDescription": "Denies the open_main command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_assistant command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-assistant",
+          "markdownDescription": "Denies the set_assistant command without any pre-configured scope."
         },
         {
           "description": "Denies the set_folder command without any pre-configured scope.",

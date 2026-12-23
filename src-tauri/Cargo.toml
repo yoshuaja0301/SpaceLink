@@ -33,6 +33,7 @@ tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-opener = "=2.7.3"
 
 spacelink-server = { path = "../crates/spacelink-server" }
+spacelink-memory = { path = "../crates/spacelink-memory" }
 
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "signal"] }
 tokio-util = "0.7.20"
@@ -40,6 +41,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 percent-encoding = "2.3.2"
 url = "2.5.9"
+# The config folder without Tauri, found as Tauri finds it.
+dirs = "7.0.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"

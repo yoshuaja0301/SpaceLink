@@ -11,6 +11,7 @@
     "allow-set-role",
     "allow-set-share",
     "allow-set-start-at-login",
+    "allow-set-assistant",
     "allow-new-token",
     "allow-open-main"
   ]

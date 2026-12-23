@@ -1,0 +1,78 @@
+/**
+ * Runs a built SpaceLink with `mcp`, as an AI app does, on the machine that
+ * built it: `node build/mcp-smoke.mjs <program>…`. Checks what only the real
+ * thing shows, above all on Windows, where a program without a console still
+ * has to talk over pipes: that it starts, remembers into a real folder, and
+ * recalls it again.
+ *
+ * It writes SpaceLink's settings file for the test, so it is for CI and stops
+ * when there is one already.
+ */
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+
+const PATIENCE = 60_000
+
+const configFolder = {
+  win32: () => process.env.APPDATA,
+  darwin: () => join(homedir(), 'Library', 'Application Support'),
+}[process.platform]?.() ?? process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config')
+
+const settings = join(configFolder, 'md.spacelink.desktop', 'settings.json')
+if (existsSync(settings)) throw new Error(`${settings} exists: this PC uses SpaceLink, so the test stays away from it.`)
+
+/** Sends each request in turn and gives back the answers. */
+async function talk(program, requests) {
+  const child = spawn(program, ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
+  const ended = new Promise((done, failed) => {
+    child.once('exit', done)
+    child.once('error', failed)
+  })
+  const timer = setTimeout(() => child.kill('SIGKILL'), PATIENCE)
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const answers = []
+  for (const [method, params] of requests) {
+    const isRequest = !method.startsWith('notifications/')
+    const id = isRequest ? { id: answers.length + 1 } : {}
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...id, method, params })}\n`)
+    if (!isRequest) continue
+    const { value, done } = await lines.next()
+    if (done) throw new Error(`${program} stopped before it answered ${method} (exit code ${await ended})`)
+    answers.push(JSON.parse(value))
+  }
+  child.stdin.end()
+  const code = await ended
+  clearTimeout(timer)
+  if (code !== 0) throw new Error(`${program} ended with ${code}`)
+  return answers
+}
+
+for (const program of process.argv.slice(2)) {
+  const notes = mkdtempSync(join(tmpdir(), 'spacelink-smoke-'))
+  mkdirSync(join(settings, '..'), { recursive: true })
+  const assistant = { enabled: true, access: 'read', folder: 'Memory' }
+  const token = 'a-token-that-is-long-enough-0123456789'
+  // Port 9 (discard) has no SpaceLink on it: the app is closed.
+  writeFileSync(settings, JSON.stringify({ version: 1, vault: notes, port: 9, token, role: 'host', assistant }))
+  try {
+    const hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } }
+    const [opened, tools, saved, found] = await talk(program, [
+      ['initialize', hello],
+      ['notifications/initialized', undefined],
+      ['tools/list', {}],
+      ['tools/call', { name: 'remember', arguments: { text: 'Likes green tea.', topic: 'About me' } }],
+      ['tools/call', { name: 'recall', arguments: { query: 'tea' } }],
+    ])
+    const names = tools.result.tools.map((tool) => tool.name)
+    if (opened.result.serverInfo.name !== 'spacelink' || !names.includes('recall')) throw new Error(JSON.stringify(tools))
+    if (!found.result.content[0].text.includes('Likes green tea.')) throw new Error(JSON.stringify([saved, found]))
+    if (!readFileSync(join(notes, 'Memory', 'About me.md'), 'utf8').includes('Likes green tea.')) throw new Error('not on disk')
+    console.log(`${program}: ${names.length} tools; remembered and recalled.`)
+  } finally {
+    rmSync(join(settings, '..'), { recursive: true, force: true })
+    rmSync(notes, { recursive: true, force: true })
+  }
+}

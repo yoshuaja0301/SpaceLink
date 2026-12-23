@@ -10,7 +10,8 @@
  *
  * It speaks the Model Context Protocol over stdio (newline-delimited JSON-RPC
  * 2.0) and has no dependencies, so it runs with a bare `node` and nothing to
- * install. It finds the running server through the discovery file the server
+ * install. The desktop app has a fuller one built in, `spacelink-desktop mcp`
+ * (docs/DESKTOP.md, "AI memory"); this one is for a server run by hand. It finds the running server through the discovery file the server
  * writes on start — `~/.spacelink/runtime.json` — so nobody has to hand it a
  * port or a token.
  */
@@ -72,6 +73,17 @@ async function discoverServer() {
  * @param {{ method?: string, body?: Buffer | string, headers?: Record<string,string>, raw?: boolean }} [options]
  */
 async function api(path, options = {}) {
+  const response = await request(path, options)
+  if (options.raw) return Buffer.from(await response.arrayBuffer())
+  const text = await response.text()
+  return text ? JSON.parse(text) : null
+}
+
+/** An answer of 409: the note is not the version the write was meant for. */
+class ConflictError extends Error {}
+
+/** @param {string} path @param {{ method?: string, body?: Buffer | string, headers?: Record<string,string> }} options */
+async function request(path, options) {
   const { url, token } = await discoverServer()
   const response = await fetch(`${url}${path}`, {
     method: options.method ?? 'GET',
@@ -80,11 +92,10 @@ async function api(path, options = {}) {
   })
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
-    throw new Error(`SpaceLink API ${response.status} on ${options.method ?? 'GET'} ${path}${detail ? `: ${detail}` : ''}`)
+    const message = `SpaceLink API ${response.status} on ${options.method ?? 'GET'} ${path}${detail ? `: ${detail}` : ''}`
+    throw response.status === 409 ? new ConflictError(message) : new Error(message)
   }
-  if (options.raw) return Buffer.from(await response.arrayBuffer())
-  const text = await response.text()
-  return text ? JSON.parse(text) : null
+  return response
 }
 
 /* ------------------------------------------------------------------ vault ops */
@@ -95,21 +106,32 @@ async function listFiles() {
   return Array.isArray(data?.files) ? data.files : []
 }
 
-/** @param {string} path */
-async function readNote(path) {
-  const body = await api(`/api/file?path=${encodeURIComponent(path)}`, { raw: true })
-  return body.toString('utf8')
+/**
+ * The version (ETag) of each note the assistant was shown, or wrote. A note is
+ * replaced only over this version, so nothing it has not seen is ever lost.
+ * @type {Map<string, string>}
+ */
+const seen = new Map()
+
+/** @param {string} path @param {boolean} [shown] whether the assistant gets the whole text */
+async function readNote(path, shown = false) {
+  const response = await request(`/api/file?path=${encodeURIComponent(path)}`, {})
+  const text = Buffer.from(await response.arrayBuffer()).toString('utf8')
+  const etag = response.headers.get('etag')
+  if (shown && etag) seen.set(path, etag)
+  return text
 }
 
 /**
+ * Creates a note, or replaces one over the version `over` names.
  * @param {string} path
  * @param {string} content
- * @param {boolean} [createOnly]
+ * @param {string} [over]
  */
-async function writeNote(path, content, createOnly = false) {
+async function writeNote(path, content, over = '*') {
   return api(`/api/file?path=${encodeURIComponent(path)}`, {
     method: 'PUT',
-    headers: { 'content-type': 'text/markdown; charset=utf-8', ...(createOnly ? { 'if-match': '*' } : {}) },
+    headers: { 'content-type': 'text/markdown; charset=utf-8', 'if-match': over },
     body: Buffer.from(content, 'utf8'),
   })
 }
@@ -156,7 +178,13 @@ async function importPath(source, into) {
     const ext = extname(filePath).toLowerCase()
     const isMarkdown = ext === '.md' || ext === '.markdown' || ext === '.mdx'
     const dest = isMarkdown ? destRelative : `${destRelative}.md`
-    await writeNote(dest, raw.toString('utf8'))
+    try {
+      await writeNote(dest, raw.toString('utf8'))
+    } catch (error) {
+      if (!(error instanceof ConflictError)) throw error
+      skipped.push({ path: dest, reason: 'the vault has another note there' })
+      return
+    }
     copied.push(dest)
   }
 
@@ -215,7 +243,7 @@ const TOOLS = [
       properties: { path: { type: 'string', description: 'Vault-relative path, e.g. "Ideas/Plan.md".' } },
       required: ['path'],
     },
-    run: async (args) => readNote(vaultPath(args.path)),
+    run: async (args) => readNote(vaultPath(args.path), true),
   },
   {
     name: 'search_notes',
@@ -248,7 +276,8 @@ const TOOLS = [
   },
   {
     name: 'write_note',
-    description: 'Create or overwrite a note in the vault. Writes only inside the vault; never touches files outside it.',
+    description: 
+      'Create a note in the vault, or replace one you read with read_note. Refused when the note has changed since you read it. Never touches files outside the vault.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -259,14 +288,24 @@ const TOOLS = [
       required: ['path', 'content'],
     },
     run: async (args) => {
-      const result = await writeNote(vaultPath(args.path), String(args.content ?? ''), Boolean(args.create_only))
+      const path = vaultPath(args.path)
+      const over = args.create_only ? undefined : seen.get(path)
+      const result = await writeNote(path, String(args.content ?? ''), over).catch((error) => {
+        if (!(error instanceof ConflictError)) throw error
+        throw new Error(
+          over
+            ? `${path} has changed since you read it. Nothing was written. Read it again and keep what changed.`
+            : `${path} already exists. Nothing was written. Read it first to replace it.`,
+        )
+      })
+      if (result?.hash) seen.set(path, `"${result.hash}"`)
       return `Wrote ${result?.path ?? args.path} (hash ${String(result?.hash ?? '').slice(0, 12)}).`
     },
   },
   {
     name: 'import_path',
     description:
-      'Copy an outside file or folder INTO the vault, so it can be read as Markdown. The original on disk is only read, never changed. Text files that are not Markdown are copied with a .md extension. Binary files are skipped.',
+      'Copy an outside file or folder INTO the vault, so it can be read as Markdown. The original on disk is only read, never changed. Text files that are not Markdown are copied with a .md extension. Binary files are skipped, and so is a file whose place in the vault holds another note.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -277,7 +316,9 @@ const TOOLS = [
     },
     run: async (args) => {
       const result = await importPath(String(args.source), args.into ? String(args.into) : '')
-      const skippedNote = result.skipped.length ? `\nSkipped ${result.skipped.length} (binary or non-text).` : ''
+      const skippedNote = result.skipped.length
+        ? `\nSkipped ${result.skipped.length}:\n${result.skipped.map((s) => `${s.path} (${s.reason})`).join('\n')}`
+        : ''
       return `Imported ${result.copied.length} file(s) into "${result.into}" from ${result.source}. Originals unchanged.${skippedNote}\n\n${result.copied.join('\n')}`
     },
   },

@@ -94,6 +94,55 @@
         </p>
       </section>
 
+      <section id="assistant" aria-labelledby="assistant-heading" hidden>
+        <h2 id="assistant-heading">AI memory</h2>
+        <label class="switch">
+          <input type="checkbox" id="assistant-enabled" role="switch" />
+          <span>Let AI apps on this PC use the notes as their memory</span>
+        </label>
+        <p class="muted">
+          Claude Desktop, Claude Code, Cursor and other apps with MCP can then look things up in your notes, and write
+          down what to remember for the next conversation. It works while SpaceLink is closed too.
+          What such an app reads goes to the company that runs its AI.
+        </p>
+        <div id="assistant-remote" class="fields" hidden>
+          <label for="assistant-address">Address of the PC that keeps the notes</label>
+          <input type="text" id="assistant-address" placeholder="http://192.168.1.20:4899" spellcheck="false" autocomplete="off" />
+          <label for="assistant-token">Its access token</label>
+          <input type="password" id="assistant-token" spellcheck="false" autocomplete="off" />
+        </div>
+        <div id="assistant-details" hidden>
+          <div class="fields">
+            <label for="assistant-access">What AI apps may do</label>
+            <select id="assistant-access">
+              <option value="memory">See and change only the memory folder</option>
+              <option value="read">Read all notes, change only the memory folder</option>
+              <option value="full">Read and change all notes</option>
+            </select>
+            <label for="assistant-folder">Memory folder</label>
+            <input type="text" id="assistant-folder" spellcheck="false" autocomplete="off" />
+            <label for="assistant-hidden">Folders AI apps never see, one on each line</label>
+            <textarea id="assistant-hidden" rows="2" spellcheck="false" placeholder="Private"></textarea>
+          </div>
+          <h3>Connect an AI app</h3>
+          <p id="assistant-warning" class="banner warning" hidden></p>
+          <p class="muted">Claude Code: run this once in a terminal.</p>
+          <div class="row">
+            <code id="assistant-command" class="path"></code>
+            <button type="button" id="copy-command">Copy</button>
+          </div>
+          <p class="muted">
+            Claude Desktop: open Settings, Developer, <em>Edit Config</em>, add this to the file, then quit Claude and
+            open it again. Cursor: the same, in the file <code>.cursor/mcp.json</code> in your home folder. If the file
+            has <code>mcpServers</code> already, add only the <code>spacelink</code> part to it.
+          </p>
+          <div class="row">
+            <code id="assistant-json" class="path block"></code>
+            <button type="button" id="copy-json">Copy</button>
+          </div>
+        </div>
+      </section>
+
       <section id="startup" aria-labelledby="startup-heading" hidden>
         <h2 id="startup-heading">Starting</h2>
         <label class="check">

@@ -1,0 +1,257 @@
+//! The vault, over the sync server's HTTP API (docs/SERVER.md). The same calls
+//! reach the app on this PC, another PC that shares its notes, and the server
+//! this process runs itself while the app is closed, so a save is refused over
+//! a newer version in each of them alike.
+
+use std::fmt;
+use std::io::{BufRead, BufReader};
+use std::sync::Arc;
+use std::time::Duration;
+
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Deserialize;
+use ureq::Agent;
+use ureq::tls::{RootCerts, TlsConfig};
+
+/// Sent with every change, so that the app takes it for another device's.
+const CLIENT: &str = "assistant";
+
+/// One file of the vault.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Entry {
+    pub path: String,
+    pub mtime: i64,
+    pub hash: String,
+    #[serde(rename = "isMarkdown")]
+    pub is_markdown: bool,
+}
+
+/// A note as it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text {
+    pub text: String,
+    pub hash: String,
+    pub mtime: i64,
+}
+
+/// What a write is conditional on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over<'a> {
+    /// Nothing: the note must not exist.
+    Nothing,
+    /// The version with this hash.
+    Version(&'a str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultError {
+    /// The note changed since, or was made or removed meanwhile.
+    Conflict,
+    NotFound,
+    /// The token is not this server's.
+    Denied,
+    /// The server said no, in a sentence.
+    Refused(String),
+    /// No answer.
+    Unreachable(String),
+}
+
+impl fmt::Display for VaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            VaultError::Conflict => write!(f, "the note was changed by someone else at the same moment"),
+            VaultError::NotFound => write!(f, "there is no such note"),
+            VaultError::Denied => write!(f, "SpaceLink did not accept the access token"),
+            VaultError::Refused(why) => write!(f, "{why}"),
+            VaultError::Unreachable(why) => write!(f, "SpaceLink could not be reached ({why})"),
+        }
+    }
+}
+
+/// Where the vault is and what opens it.
+#[derive(Clone)]
+pub struct Vault {
+    agent: Agent,
+    base: String,
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    files: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct BundleLine {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    hash: String,
+    #[serde(default)]
+    mtime: i64,
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    error: String,
+}
+
+impl Vault {
+    /// `base` is the server's address, `http://…` or `https://…`.
+    pub fn new(base: &str, token: &str) -> Vault {
+        // Deprecated for lacking post-quantum key exchange; still the provider
+        // that builds on Windows without cmake or nasm, as in the server crate.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls = TlsConfig::builder()
+            .root_certs(RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        let agent = Agent::config_builder()
+            .http_status_as_error(false)
+            // Never through a proxy, and never on to another address: the
+            // token is for this one.
+            .proxy(None)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(60)))
+            .tls_config(tls)
+            .user_agent("SpaceLink")
+            .build()
+            .new_agent();
+        Vault { agent, base: base.trim().trim_end_matches('/').to_string(), token: token.trim().to_string() }
+    }
+
+    /// Whether a SpaceLink server answers there, within a moment. Asked without
+    /// the token, which is not for whatever else may be listening.
+    pub fn is_there(&self) -> bool {
+        let asked = self
+            .agent
+            .get(format!("{}/api/health", self.base))
+            .config()
+            .timeout_connect(Some(Duration::from_millis(500)))
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .call();
+        let Ok(mut answer) = asked else { return false };
+        #[derive(Deserialize)]
+        struct Health {
+            service: String,
+        }
+        let text = answer.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
+        answer.status() == 200
+            && serde_json::from_str::<Health>(&text).is_ok_and(|health| health.service == "spacelink")
+    }
+
+    /// The vault's name; also whether the token opens it.
+    pub fn name(&self) -> Result<String, VaultError> {
+        #[derive(Deserialize)]
+        struct About {
+            name: String,
+        }
+        Ok(self.json::<About>("/api/vault")?.name)
+    }
+
+    pub fn list(&self) -> Result<Vec<Entry>, VaultError> {
+        Ok(self.json::<Listing>("/api/files")?.files)
+    }
+
+    /// Every note's text, in one answer, as `each(path, text)`.
+    pub fn every_note(&self, mut each: impl FnMut(String, Text)) -> Result<(), VaultError> {
+        let answer = self.get("/api/bundle")?;
+        let mut ended = false;
+        for line in BufReader::new(answer.into_body().into_reader()).lines() {
+            let line = line.map_err(unreachable)?;
+            let Ok(line) = serde_json::from_str::<BundleLine>(&line) else { continue };
+            match line.kind.as_str() {
+                "note" => each(line.path, Text { text: line.text, hash: line.hash, mtime: line.mtime }),
+                "end" => ended = true,
+                _ => {}
+            }
+        }
+        if ended { Ok(()) } else { Err(VaultError::Unreachable("the answer stopped half-way".into())) }
+    }
+
+    pub fn read(&self, path: &str) -> Result<Text, VaultError> {
+        let mut answer = self.get(&file(path))?;
+        let header = |name: &str| {
+            answer.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string()
+        };
+        let hash = header("etag").trim_matches('"').to_string();
+        let mtime = header("x-spacelink-mtime").parse().unwrap_or_default();
+        let bytes = answer.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(unreachable)?;
+        // Never lossy: text put back with its odd bytes replaced would be damage.
+        let text = String::from_utf8(bytes)
+            .map_err(|_| VaultError::Refused(format!("\"{path}\" is not text in UTF-8, so it cannot be read here")))?;
+        Ok(Text { text, hash, mtime })
+    }
+
+    /// Returns the hash of what was written.
+    pub fn write(&self, path: &str, text: &str, over: Over<'_>) -> Result<String, VaultError> {
+        let condition = match over {
+            Over::Nothing => "*".to_string(),
+            Over::Version(hash) => format!("\"{hash}\""),
+        };
+        let answer = self
+            .agent
+            .put(format!("{}{}", self.base, file(path)))
+            .header("authorization", format!("Bearer {}", self.token))
+            .header("content-type", "text/markdown; charset=utf-8")
+            .header("x-spacelink-client", CLIENT)
+            .header("if-match", condition)
+            .send(text.as_bytes())
+            .map_err(unreachable)?;
+        let answer = accept(answer)?;
+        Ok(answer
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .trim_matches('"')
+            .to_string())
+    }
+
+    fn get(&self, target: &str) -> Result<ureq::http::Response<ureq::Body>, VaultError> {
+        let answer = self
+            .agent
+            .get(format!("{}{target}", self.base))
+            .header("authorization", format!("Bearer {}", self.token))
+            .call()
+            .map_err(unreachable)?;
+        accept(answer)
+    }
+
+    fn json<T: serde::de::DeserializeOwned>(&self, target: &str) -> Result<T, VaultError> {
+        let mut answer = self.get(target)?;
+        let text = answer.body_mut().with_config().limit(256 << 20).read_to_string().map_err(unreachable)?;
+        serde_json::from_str(&text)
+            .map_err(|error| VaultError::Unreachable(format!("an answer it cannot read: {error}")))
+    }
+}
+
+fn file(path: &str) -> String {
+    format!("/api/file?path={}", utf8_percent_encode(path, NON_ALPHANUMERIC))
+}
+
+fn unreachable(error: impl fmt::Display) -> VaultError {
+    VaultError::Unreachable(error.to_string())
+}
+
+fn accept(mut answer: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Response<ureq::Body>, VaultError> {
+    match answer.status().as_u16() {
+        200..=299 => Ok(answer),
+        401 | 403 => Err(VaultError::Denied),
+        404 => Err(VaultError::NotFound),
+        409 => Err(VaultError::Conflict),
+        status => {
+            let text = answer.body_mut().with_config().limit(64 << 10).read_to_string().unwrap_or_default();
+            let why = serde_json::from_str::<Refusal>(&text).map(|refusal| refusal.error);
+            Err(VaultError::Refused(why.unwrap_or_else(|_| format!("the server answered {status}"))))
+        }
+    }
+}

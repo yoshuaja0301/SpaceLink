@@ -96,7 +96,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      # The oldest compilers the two crates say they build with (rust-version in
+      # The oldest compilers the crates say they build with (rust-version in
       # Cargo.toml and src-tauri/Cargo.toml). Without a check, a newer language
       # feature slips in and the claim quietly stops being true. `cargo +<ver>`
       # picks them per command, so stable stays the default for everything else.
@@ -111,7 +111,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo +1.92 check -p spacelink-server --all-targets --locked
+      - run: cargo +1.92 check -p spacelink-server -p spacelink-memory --all-targets --locked
       - run: cargo +1.94 check -p spacelink-desktop --all-targets --locked
       # The Rust server has to pass the same HTTP suite as the Node server it
       # replaces, run against the built program from outside.

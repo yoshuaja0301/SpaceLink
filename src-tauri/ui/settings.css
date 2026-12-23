@@ -190,6 +190,33 @@ li + li {
   font: inherit;
 }
 
+.path.block {
+  white-space: pre-wrap;
+}
+
+.fields {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.fields label:not(:first-child) {
+  margin-top: 6px;
+}
+
+.fields input,
+.fields select,
+.fields textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
 .addresses {
   list-style: none;
   margin: 0;

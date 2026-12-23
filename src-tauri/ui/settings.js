@@ -91,6 +91,21 @@ function render(next) {
   show('no-addresses', share.active && share.addresses.length === 0)
   $('token').textContent = share.token || ''
 
+  const assistant = state.assistant
+  show('assistant', !first)
+  $('assistant-enabled').checked = assistant.enabled
+  show('assistant-remote', role === 'client')
+  show('assistant-details', assistant.enabled)
+  fill('assistant-address', assistant.address)
+  fill('assistant-token', '')
+  $('assistant-token').placeholder = assistant.hasToken ? 'Saved' : ''
+  fill('assistant-access', assistant.access)
+  fill('assistant-folder', assistant.folder)
+  fill('assistant-hidden', assistant.hidden.join('\n'))
+  say('assistant-warning', assistant.warning)
+  $('assistant-command').textContent = assistant.command
+  $('assistant-json').textContent = assistant.json
+
   show('startup', !first)
   $('start-at-login').checked = state.startAtLogin
   $('tray-help').textContent =
@@ -105,15 +120,22 @@ function render(next) {
   setBusy(false)
 }
 
+/** Shows a saved value, unless the reader is typing another one there. */
+function fill(id, value) {
+  if (document.activeElement !== $(id)) $(id).value = value
+}
+
 function setBusy(value) {
   busy = value
-  for (const control of document.querySelectorAll('button, input')) control.disabled = value
+  for (const control of document.querySelectorAll('button, input, select, textarea')) control.disabled = value
 }
 
 /** Runs a command that returns the new state, showing any refusal. */
 async function act(command, args) {
   if (busy) return
   say('error', '')
+  // A field that is switched off while the command runs loses the focus.
+  const field = document.activeElement
   setBusy(true)
   try {
     render(await invoke(command, args))
@@ -122,6 +144,7 @@ async function act(command, args) {
     setBusy(false)
     await refresh()
   }
+  if (document.activeElement === document.body) field.focus()
 }
 
 async function refresh() {
@@ -221,6 +244,28 @@ $('new-token').addEventListener('click', () => {
   button.textContent = 'Make a new token'
   act('new_token')
 })
+
+function changeAssistant() {
+  act('set_assistant', {
+    assistant: {
+      enabled: $('assistant-enabled').checked,
+      access: $('assistant-access').value,
+      folder: $('assistant-folder').value,
+      hidden: $('assistant-hidden').value.split('\n'),
+      address: $('assistant-address').value,
+      // Blank keeps the saved one.
+      token: $('assistant-token').value,
+    },
+  })
+}
+
+for (const id of ['enabled', 'access', 'folder', 'hidden', 'address', 'token']) {
+  // Once the focus is in the next field, so that it comes back there.
+  $(`assistant-${id}`).addEventListener('change', () => setTimeout(changeAssistant))
+}
+
+$('copy-command').addEventListener('click', () => copyText($('assistant-command').textContent, $('copy-command')))
+$('copy-json').addEventListener('click', () => copyText($('assistant-json').textContent, $('copy-json')))
 
 $('start-at-login').addEventListener('change', () => act('set_start_at_login', { enabled: $('start-at-login').checked }))
 

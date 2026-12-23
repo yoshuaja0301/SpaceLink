@@ -3,7 +3,9 @@
 //! ```json
 //! { "version": 1, "vault": "/home/you/Documents/SpaceLink", "port": 4898,
 //!   "token": "…", "role": "host", "share": { "enabled": false, "port": 4899 },
-//!   "startAtLogin": false }
+//!   "startAtLogin": false,
+//!   "assistant": { "enabled": false, "access": "read", "folder": "Memory",
+//!     "hidden": [], "address": "", "token": "" } }
 //! ```
 //!
 //! - The token is generated once (32 CSPRNG bytes, 43 characters) and kept:
@@ -25,6 +27,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::assistant::Assistant;
 
 /// The settings format written by this version.
 pub const CONFIG_VERSION: u32 = 1;
@@ -75,6 +79,8 @@ pub struct Config {
     pub role: Role,
     pub share: Share,
     pub start_at_login: bool,
+    /// What an AI assistant may do with the notes. Files from before it have none.
+    pub assistant: Assistant,
     /// Keys this version does not know, kept so that saving does not drop
     /// what a newer version (or the reader) put there.
     #[serde(flatten)]
@@ -93,6 +99,7 @@ impl Config {
             role: Role::Host,
             share: Share { enabled: false, port: DEFAULT_SHARE_PORT },
             start_at_login: false,
+            assistant: Assistant::default(),
             extra: Map::new(),
         }
     }
@@ -147,6 +154,13 @@ impl Config {
         match take("startAtLogin") {
             Some(Value::Bool(start)) => config.start_at_login = start,
             _ => resets.push(Reset::Other("the start-at-login switch is missing or not valid".into())),
+        }
+        match take("assistant").map(serde_json::from_value::<Assistant>) {
+            None => {}
+            Some(Ok(assistant)) => config.assistant = assistant,
+            Some(Err(error)) => {
+                resets.push(Reset::Other(format!("the AI memory settings are not valid ({error}), so it is off")))
+            }
         }
         config.extra = fields;
         (config, resets)
@@ -249,6 +263,25 @@ pub fn load(path: &Path) -> Loaded {
         notice.push_str(&format!(" The repaired settings could not be saved ({error})."));
     }
     Loaded { config, notice: Some(notice), fresh: saved.is_err() }
+}
+
+/// Reads the settings at `path` and leaves the file as it is, whatever is wrong
+/// with it: mending it is for the app, which tells the reader. For the `mcp`
+/// command, which runs beside the app.
+pub fn peek(path: &Path) -> Result<Config, String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(
+                "SpaceLink has not been set up on this PC yet. The user can open the SpaceLink app to do so.".into()
+            );
+        }
+        Err(error) => return Err(format!("SpaceLink's settings could not be read ({error}).")),
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(fields)) => Ok(Config::from_fields(fields).0),
+        _ => Err("SpaceLink's settings file is broken. Opening the SpaceLink app mends it.".into()),
+    }
 }
 
 /// A settings file that cannot be read at all: kept aside, fresh settings.
@@ -363,7 +396,10 @@ mod tests {
             json,
             serde_json::json!({
                 "version": 1, "vault": "/notes", "port": 4898, "token": "t".repeat(43), "role": "host",
-                "share": { "enabled": false, "port": 4899 }, "startAtLogin": false
+                "share": { "enabled": false, "port": 4899 }, "startAtLogin": false,
+                "assistant": {
+                    "enabled": false, "access": "read", "folder": "Memory", "hidden": [], "address": "", "token": ""
+                }
             })
         );
     }
@@ -386,6 +422,8 @@ mod tests {
         config.share = Share { enabled: true, port: 48123 };
         config.port = 48124;
         config.start_at_login = true;
+        config.assistant.enabled = true;
+        config.assistant.hidden = vec!["Private".into()];
         save(&path, &config).unwrap();
         let loaded = load(&path);
         assert!(!loaded.fresh);

@@ -1,0 +1,18 @@
+//! SpaceLink as an AI assistant's memory. The desktop app's `mcp` command runs
+//! [`serve`]: a Model Context Protocol server over standard input and output,
+//! which Claude Desktop, Claude Code, Cursor and others start by themselves.
+//!
+//! The notes stay plain Markdown in the reader's vault. An assistant finds
+//! passages in them within a size it chooses, adds to a folder of its own, and
+//! never saves over a version it has not read.
+
+pub mod access;
+mod client;
+mod index;
+mod local;
+mod memory;
+mod server;
+mod text;
+
+pub use memory::{Memory, Place, Settings, Source};
+pub use server::serve;

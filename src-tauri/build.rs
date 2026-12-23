@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "set_role",
     "set_share",
     "set_start_at_login",
+    "set_assistant",
     "new_token",
     "open_main",
 ];

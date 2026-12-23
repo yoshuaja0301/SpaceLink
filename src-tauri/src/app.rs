@@ -20,6 +20,7 @@ use tauri_plugin_dialog::DialogExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 use url::Url;
 
+use crate::assistant::{self, Assistant, AssistantView};
 use crate::config::{self, Config, Role};
 use crate::host::{Host, HostOptions, ShareError};
 use crate::links;
@@ -111,6 +112,7 @@ pub fn run() {
             set_role,
             set_share,
             set_start_at_login,
+            set_assistant,
             new_token,
             open_main,
         ])
@@ -546,6 +548,7 @@ struct SettingsView {
     suggested_vault: String,
     role: Role,
     share: ShareView,
+    assistant: AssistantView,
     start_at_login: bool,
     notice: Option<String>,
     server_error: Option<String>,
@@ -585,6 +588,7 @@ fn view(app: &AppHandle) -> SettingsView {
             addresses: if active { net::this_pc_addresses(config.share.port) } else { Vec::new() },
             token: if config.role == Role::Host && config.share.enabled { Some(config.token.clone()) } else { None },
         },
+        assistant: assistant::view(&config),
         start_at_login,
         notice: state.notice.lock().unwrap().clone(),
         server_error: state.server_error.lock().unwrap().clone(),
@@ -721,6 +725,20 @@ async fn set_role(app: AppHandle, role: Role) -> Result<SettingsView, String> {
         state.set_share_error(None);
     }
     reload_main(&app);
+    Ok(view(&app))
+}
+
+/// The "AI memory" settings. A blank token keeps the one that is saved, which
+/// the settings window is never given.
+#[tauri::command]
+async fn set_assistant(app: AppHandle, mut assistant: Assistant) -> Result<SettingsView, String> {
+    let state = app.state::<AppState>();
+    let config = state.config();
+    if assistant.token.trim().is_empty() {
+        assistant.token = config.assistant.token;
+    }
+    let assistant = assistant.checked(config.role)?;
+    state.update(|c| c.assistant = assistant)?;
     Ok(view(&app))
 }
 

@@ -147,6 +147,18 @@ jobs:
       - uses: tauri-apps/tauri-action@v1
         with:
           args: ${{ matrix.args }}
+      # The program an AI app starts for the "AI memory", as it was built here.
+      # On Linux the AppImage too, which runs it from another folder.
+      - name: Try the AI memory
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          case "${{ matrix.name }}" in
+            linux) node build/mcp-smoke.mjs target/release/spacelink-desktop target/release/bundle/appimage/*.AppImage ;;
+            windows) node build/mcp-smoke.mjs target/release/spacelink-desktop.exe ;;
+            macos) node build/mcp-smoke.mjs target/universal-apple-darwin/release/spacelink-desktop ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: spacelink-${{ needs.version.outputs.version }}-${{ matrix.name }}

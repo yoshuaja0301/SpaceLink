@@ -21,6 +21,10 @@ Bahasa Indonesia. The installers are built by the desktop workflow in GitHub
 Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
 [src-tauri](src-tauri/README.md).
 
+AI apps such as Claude Desktop, Claude Code and Cursor can use the notes as
+their memory: turn on **AI memory** in the app's settings, and see
+[docs/DESKTOP.md](docs/DESKTOP.md#ai-memory).
+
 ## Features
 
 **Writing**
@@ -179,7 +183,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 2284 unit and component tests
+npm test         # vitest — 2286 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -192,7 +196,7 @@ request, all on Linux:
 - `e2e`: the end-to-end suites in Chromium;
 - `rust`: `cargo fmt --check`, `cargo clippy -- -D warnings` and
   `cargo test --workspace` over the Rust server and the desktop app, a check of
-  each crate on the oldest Rust it claims (`rust-version`: 1.92 for the server,
+  each crate on the oldest Rust it claims (`rust-version`: 1.92 for the server and the AI memory,
   1.94 for the desktop app), then a release build of `spacelink-server` and the
   black-box server suite run against it.
 

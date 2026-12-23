@@ -390,6 +390,73 @@ token once.
 
 ---
 
+## AI memory
+
+An AI app on your PC can use your notes as its memory: Claude Desktop, Claude
+Code, Cursor, and any other app that can start a local
+[MCP](https://modelcontextprotocol.io) server. It looks things up in your notes,
+and writes down what the next conversation should know. What it remembers is
+ordinary Markdown in a `Memory` folder in your vault, so you can read it, correct
+it or delete it, and it syncs to your other PCs like every other note.
+
+SpaceLink does not make the AI's context window larger. It keeps the memory
+outside it, and hands over only the passages that fit the question.
+
+### Turning it on
+
+1. Open SpaceLink settings and turn on **AI memory**. It is off until you do.
+2. Choose what AI apps may do:
+   - *See and change only the memory folder*;
+   - *Read all notes, change only the memory folder* (what you start with);
+   - *Read and change all notes*.
+3. List any folders they must never see, one on each line. A hidden folder does
+   not show up in searches, lists or links.
+4. Connect the app. The settings window has the text to copy:
+   - **Claude Code:** run the `claude mcp add …` line once in a terminal.
+   - **Claude Desktop:** Settings → Developer → *Edit Config*, add the JSON, quit
+     Claude completely and open it again.
+   - **Cursor:** the same JSON in `.cursor/mcp.json` in your home folder.
+
+Then ask it: "What do you remember about me?" or "Remember that I prefer short
+answers".
+
+On a PC that uses another PC's notes, also enter that PC's address and access
+token in the same section. The connection you made in the SpaceLink window is
+separate.
+
+Changes to these settings count at the next thing the AI app asks for. SpaceLink
+itself may be closed: the AI app then opens the notes folder on its own, for as
+long as the AI app runs.
+
+### What it can do
+
+| Tool | What it does |
+|---|---|
+| `memory_overview` | What is remembered, for the start of a conversation |
+| `recall` | Searches the notes and returns the best passages within a size limit, and the notes linked to them |
+| `remember` | Adds one dated line to a topic, such as *About me* |
+| `save_conversation` | Saves a summary in `Memory/Conversations/` |
+| `read_note`, `list_notes`, `links` | Read a note, list notes, follow `[[links]]` both ways |
+| `edit_note`, `write_note` | Change a piece of a note; create a note, or replace one |
+
+It has no tool for deleting a note. It never saves over a version it has not
+read: when you, or another PC, changed the note meanwhile, its change is refused
+and it has to read the note again.
+
+### What to know first
+
+- **What an AI app reads goes to the company that runs its AI.** Hide the folders
+  that should not, or choose *only the memory folder*.
+- AI in a browser tab (claude.ai, ChatGPT on the web) cannot start a program on
+  your PC, so this does not reach it.
+- An AI app decides by itself when to remember and when to look something up. If
+  it does not, ask it to; adding "use SpaceLink as your memory" to its own
+  instructions helps.
+- Moving the AppImage or the app to another folder breaks the connection: copy
+  the text from settings again.
+
+---
+
 ## Building it yourself
 
 You need:
@@ -585,3 +652,25 @@ dari mana saja tanpa risiko itu.
 
 Catatan ada di folder catatan di PC yang berbagi. Cadangkan folder itu (File
 History, Time Machine, `rsync`, `git`, atau layanan sinkronisasi apa pun).
+
+### Memori AI
+
+Aplikasi AI di PC (Claude Desktop, Claude Code, Cursor, dan lainnya yang
+mendukung MCP) bisa memakai catatan Anda sebagai ingatannya.
+
+1. Di pengaturan, nyalakan **AI memory**.
+2. Pilih seberapa jauh aksesnya. Awalnya AI boleh membaca semua catatan, tetapi
+   hanya menulis di folder `Memory`.
+3. Tulis folder yang tidak boleh dilihat AI, satu per baris.
+4. Sambungkan aplikasinya dengan teks yang tersedia di situ:
+   - **Claude Code:** jalankan perintah `claude mcp add …` sekali di terminal.
+   - **Claude Desktop:** Settings → Developer → *Edit Config*, tempel JSON-nya,
+     tutup Claude sepenuhnya, lalu buka lagi.
+   - **Cursor:** JSON yang sama di `.cursor/mcp.json` di folder home.
+
+Di PC yang memakai catatan PC lain, isi juga alamat dan token PC itu di bagian
+yang sama. Ingatannya berupa file Markdown biasa di folder `Memory`, bisa Anda
+baca dan ubah, dan ikut tersinkron. SpaceLink boleh dalam keadaan tertutup.
+
+Isi catatan yang dibaca AI dikirim ke perusahaan penyedia AI tersebut, jadi
+sembunyikan folder yang bersifat pribadi. AI di browser belum bisa memakainya.

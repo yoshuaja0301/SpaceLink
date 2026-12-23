@@ -51,6 +51,14 @@ Tailscale. Never forward the share port on a router.
 - **Quitting** (menu, tray, Ctrl+Q, SIGTERM or SIGINT) stops sharing and the
   server, each within 2 s.
 
+- **AI memory.** `spacelink-desktop mcp` is the same program without a window: a
+  Model Context Protocol server over standard input and output, which AI apps
+  start by themselves (`src/assistant.rs`, and `crates/spacelink-memory` for what
+  it does). It reads `settings.json` for every call and never writes it. While
+  the app runs it goes through the app's loopback server; while the app is closed
+  it runs one of its own, and `assistant.lock` beside the settings keeps the
+  changes of several AI apps in turn.
+
 ## Settings file
 
 `settings.json` in the app config folder (`~/.config/md.spacelink.desktop/` on
@@ -60,7 +68,9 @@ Linux, `~/Library/Application Support/md.spacelink.desktop/` on macOS,
 ```json
 { "version": 1, "vault": "/home/you/Documents/SpaceLink", "port": 4898,
   "token": "…", "role": "host", "share": { "enabled": false, "port": 4899 },
-  "startAtLogin": false }
+  "startAtLogin": false,
+  "assistant": { "enabled": false, "access": "read", "folder": "Memory",
+    "hidden": [], "address": "", "token": "" } }
 ```
 
 A file that cannot be read as valid settings is renamed to

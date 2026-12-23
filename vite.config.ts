@@ -20,6 +20,7 @@ export default defineConfig({
       'server/**/*.test.mjs',
       'macos/**/*.test.mjs',
       'build/**/*.test.mjs',
+      'mcp/**/*.test.mjs',
     ],
   },
 })
