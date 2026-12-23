@@ -3,8 +3,9 @@
 Flags, the help text, the account commands, the start-up order, the `--print-ready` line,
 `runtime.json`, the banner, exit codes, signals, the stdin leash and shutdown. The source of truth
 is `server/config.mjs` (CF) and `main` with its helpers in `server/index.mjs` (IX), both at
-83798f1. That commit added the `--dist` option and the `--accounts ""` lines of HELP; both are part
-of the contract, because the black-box harness passes them on every run.
+83798f1, where line references are given (README). That commit added the `--dist` option and the
+`--accounts ""` lines of HELP; both are part of the contract, because the black-box harness passes
+them on every run. `--set-vault` and `--remove-account` came later, to both servers at once.
 
 The port's binary must accept exactly these flags and produce exactly these streams. The macOS app
 (`macos/Sources/SyncServer.swift`) and the black-box harness (`server/testing/serverUnderTest.mjs`)
@@ -40,6 +41,8 @@ both drive the server this way.
 | `--accounts <file>` | `accounts` | `null` = `ACCOUNTS_FILE` | not resolved. **`""` turns accounts off** (§3). |
 | `--add-account <email>` | `addAccount` | `null` | §5 |
 | `--set-password <email>` | `setPassword` | `null` | §5 |
+| `--set-vault <email>` | `setVault` | `null` | §5; needs `--vault` |
+| `--remove-account <email>` | `removeAccount` | `null` | §5 |
 | `--list-accounts` | `listAccounts` | `false` | §5 |
 | `--password <value>` | `password` | `null` | answers both prompts |
 | `--dist <dir>` | `dist` | `null` = the `dist` folder beside `server/` | resolved lexically when given (`--dist ""` is the working directory); served instead of the built app (http.md §7) |
@@ -76,14 +79,15 @@ JS `Number()` rules to copy:
   reached with an access token.› without reading the body, and only the static token
   authenticates (http.md §6.2);
 - the harness passes `--accounts ""` for every server that should have none;
-- with an account command, see quirk 6 and §11.
+- with an account command, see §5.
 
 ## 4. HELP, verbatim
 
 `HELP` (CF:264-306) starts at `SpaceLink` (the leading newline is trimmed) and ends with one `\n`.
 `…` is U+2026 and `—` is U+2014. The four lines marked `+` are the ones 83798f1 added; the rest
-is as f67b534 had it. Tests require `--add-account`, `--set-password`, `--list-accounts`, `--accounts` and
-`no sign-up page`. The usage line names `node server/index.mjs`; the Rust binary may name itself
+is as f67b534 had it, but for the entries of `--set-vault` and `--remove-account`, which are newer.
+Tests require `--add-account`, `--set-password`, `--set-vault`, `--remove-account`,
+`--list-accounts`, `--accounts` and `no sign-up page`. The usage line names `node server/index.mjs`; the Rust binary may name itself
 there instead.
 
 ```
@@ -117,6 +121,11 @@ Accounts — sign in from any device instead of pasting a token
                           only here: the server has no sign-up page.
   --set-password <email>  Change a password. Every device signed in on that
                           account is signed out.
+  --set-vault <email>     Point an account at another folder: the one named with
+                          --vault. The password and the signed-in devices stay.
+  --remove-account <email>
+                          Remove an account and sign its devices out. The notes
+                          stay where they are.
   --list-accounts         Show the accounts, where their notes live, and which
                           devices are signed in.
   --password <value>      Supply the password instead of being asked, for a
@@ -138,9 +147,13 @@ shown after them.)
 ## 5. Account commands (`runAccountCommand`, IX:1691-1765)
 
 They run **instead of** the server. One runs, chosen in this order, each only if its field is
-**truthy**: `--list-accounts`, `--add-account`, `--set-password`. The others are ignored. After a
-command the process exits 0 without listening. A thrown error: stderr `\n  ${message}\n\n`, exit 1
+**truthy**: `--list-accounts`, `--add-account`, `--set-password`, `--set-vault`,
+`--remove-account`. The others are ignored. After a command the process exits 0 without listening. A thrown error: stderr `\n  ${message}\n\n`, exit 1
 (IX:1791-1797). `tightenMode(accountsFile)` runs first, errors ignored (IX:1789).
+
+With `--accounts ""`, `--list-accounts` prints the empty listing, and every other command throws
+‹--accounts "" turns accounts off, so there is nowhere to keep an account.› before anything else:
+before `--vault` is looked at and before a password is asked for.
 
 ### 5.1 `--list-accounts` (IX:1692-1735)
 
@@ -171,7 +184,8 @@ for each account (file order, index i):
   "\n"
 ```
 
-- `plainText` strips U+0000-U+001F and U+007F-U+009F (accounts.md §5.3).
+- `plainText` strips control characters and those that turn the direction of the text
+  (accounts.md §5.3).
 - `signedInAt(s)` (IX:1673-1675) = `s.createdAt` if it is a finite JSON **number**, else 0.
 - `signedInOn(s)` (IX:1678-1680) = the UTC date `YYYY-MM-DD` of a finite numeric `createdAt`,
   else `a date this file does not say`.
@@ -183,14 +197,23 @@ for each account (file order, index i):
 1. No folder named (`vaultChosen` false): throw ‹--add-account needs --vault, so the account has
    a folder of notes.›.
 2. `stat(vault)`: exists and is not a folder: throw ‹${vault} is not a folder, so it cannot hold
-   an account's notes.›. A missing folder is fine and is not created here. Nothing is written in
+   an account's notes.›. A missing folder is fine, and is made in step 5. Nothing is written in
    either error case.
 3. `password = --password ?? ask("  Password for ${email}: ")`, then
    `again = --password ?? ask("  Again: ")`.
 4. Different: throw ‹Those did not match.›.
-5. `addAccount(...)` (accounts.md §3.11) with the resolved `vault`.
+5. `addAccount(...)` (accounts.md §3.11) with the resolved `vault`. A folder that was not there is
+   made (recursively) after the email, the password and the duplicate check have passed and before
+   the account is written, so a refused command leaves no new folder. When it cannot be made: throw
+   ‹${vault} could not be made (${code}).›, `code` being the errno name, and no account is made.
+   For a path that is, or goes through, a link that is broken or leads to itself, `code` is what
+   `stat` says about the path (`ENOENT`, `ELOOP`), never the `EEXIST` that making the folder gives:
+   the name being taken says nothing about a drive that is not mounted.
 6. stdout:
-   `\n  Made an account for ${account.email}\n    notes  ${account.vault}\n\n  Sign in from any device with that email and password.\n\n`
+   `\n  Made an account for ${account.email}\n    notes  ${account.vault}\n\n  Sign in from any device with that email and password.\n\n`.
+   When the folder was made by this command the line reads `    notes  ${account.vault} (new folder)`:
+   the path may be a mistyped one, or on a drive that is not mounted, and from then on the listing
+   finds a folder there.
 
 ### 5.3 `--set-password <email>` (IX:1755-1762)
 
@@ -204,13 +227,38 @@ for each account (file order, index i):
 No `--vault` needed. A running server sees the change through the file's mtime and ends the
 revoked devices' streams within 5 s.
 
-### 5.4 Password prompts (`askPassword`, IX:1614-1659; `takeKeys`, IX:1579-1597)
+### 5.4 `--set-vault <email>`
+
+In this order, each a thrown error:
+1. No folder named: ‹--set-vault needs --vault, so the account has a folder to move to.›.
+2. `stat(vault)` fails: ‹${vault} is not there. Move the notes there first, or make the folder, then
+   run this again.›. The folder is not made here, unlike in §5.2: this account has notes, and a
+   mistyped path would open an empty folder in their place.
+3. It is not a folder: ‹${vault} is not a folder, so it cannot hold an account's notes.›.
+4. `setVault(...)` (accounts.md §3.13): ‹There is no account for ${email}.›, or that more than one
+   reads so (accounts.md §3.6).
+
+stdout:
+`\n  ${account.email} now uses\n    notes  ${account.vault}\n\n  The password is unchanged. Devices that are signed in stay signed in and open the new folder.\n\n`
+(both as stored). A running server serves the new folder from the next request on, and ends the
+open change streams of that account within 5 s, so the devices reconnect to it.
+
+### 5.5 `--remove-account <email>`
+
+`removeAccount(...)` (accounts.md §3.14); nothing is asked. stdout, from the first removed record:
+`\n  Removed the account for ${account.email}.\n  Every device that was signed in has been signed out. The notes in ${account.vault} were not touched.\n\n`
+
+### 5.6 Password prompts (`askPassword`, IX:1614-1659; `takeKeys`, IX:1579-1597)
 
 The prompt goes to **stdout** first.
 
 **stdin is not a terminal** (pipe, file, `/dev/null`, closed):
-- The first prompt reads **all of stdin to its end** as UTF-8 and splits it on `/\r?\n/`; the
-  list is kept for the process (`pipedLines`, IX:1611).
+- The first prompt reads **all of stdin to its end** and splits it on `/\r?\n/`; the list is kept
+  for the process (`pipedLines`, IX:1611).
+- It must be valid UTF-8, or the prompt throws ‹The password that was piped in is not UTF-8 text.
+  Send it as UTF-8, or type it when asked.› before anything is written. Decoded with replacement
+  marks, both lines were wrong alike, and the account got a password nobody can type. A BOM is
+  kept as part of the first line, so input with one ends in ‹Those did not match.›.
 - Each prompt writes `"\n"` to stdout and takes the next line. If there is none, or the line is
   `""` and it was the last one (the empty tail after a final newline), throw
   ‹The input ended before the password was confirmed. Pipe it in twice, once per prompt, or pass
@@ -249,8 +297,12 @@ signal); use `crossterm` raw mode.
    Bearer guesses are not counted or delayed by either server: the stored token is 256 random
    bits, and the warning is for the one way to pick a weaker one.
 8. `createSyncServer({vault, token, accountsFile, distDir?})` (IX:1816-1821; `distDir` only with
-   `--dist`), then `ensureRoot()`: `mkdir -p` the vault folder (IX:1822). A failure (a file at the
-   vault path, no permission) rejects `main`: stack trace, exit 1.
+   `--dist`), then `ensureRoot()`: make the vault folder and those above it that are missing. A failure (a file at the
+   vault path, no permission, a place where no folder can be made, such as `/proc/nope`) writes
+   `SpaceLink: could not make the vault folder ${path} (${reason}).\n` to stderr and exits 1. The
+   reason is each build's own: the errno in Node (`EEXIST`), the system's text in the port
+   (`File exists (os error 17)`). Not Node's recursive `mkdir`, which goes round for ever in such a
+   place (vault.md §7).
 9. `startWatching(abortSignal)` with the platform's mode (IX:1824-1825; feed.md §3).
 10. The listener (IX:1827-1833): HTTPS when both TLS files are given (each read whole as PEM; a
     read failure rejects `main`: stack trace, exit 1; bad PEM throws from `createServer`, the
@@ -294,9 +346,10 @@ Exactly one line on **stdout**, compact JSON, keys in this order, then `\n`:
 
 ## 8. `runtime.json` (IX:1856-1876, 1904-1910)
 
-Only with `--print-ready`, in the background after the ready line; every error is ignored:
+Only with `--print-ready`, right after the ready line; every error is ignored:
 1. `mkdir -p dirname(RUNTIME_FILE)`, mode 0700 (it may not exist when `--token` was given);
-2. `rm -f RUNTIME_FILE`, then write it fresh with mode 0600;
+2. write a temp file beside it with mode 0600 and `rename` it over `RUNTIME_FILE`, so a reader
+   always finds a whole file. The temp file is removed when that fails;
 3. content `JSON.stringify({url, port, token, vault, pid}, null, 2) + "\n"`:
 
 ```json
@@ -309,8 +362,10 @@ Only with `--print-ready`, in the background after the ready line; every error i
 }
 ```
 
-On shutdown, with `--print-ready`, it is removed synchronously (errors ignored). The harness gives
-each server a scratch `HOME`, so this never touches the real one during tests.
+On shutdown, with `--print-ready`, it is removed synchronously (errors ignored), and only if the
+`pid` in it is the server's own: two launched servers share the file, the last to start owns it, and
+the first to stop must not take it away. It is never written once shutdown has begun. The harness
+gives each server a scratch `HOME`, so this never touches the real one during tests.
 
 ## 9. The banner (IX:1879-1897)
 
@@ -352,10 +407,12 @@ bound to `0.0.0.0`.
 
 ### 10.1 `shutdown()` (IX:1900-1916)
 
-Triggered by SIGINT, SIGTERM or the stdin leash:
+Triggered by SIGINT, SIGTERM or the stdin leash, and with `--print-ready` by SIGHUP too: the terminal
+a launched server belongs to has closed. Without `--print-ready` SIGHUP keeps its usual meaning, so
+that `nohup` still keeps a server running.
 1. abort the watchers, and refuse every change to the vault from now on (`503`, http.md §6.9
    step 3), including a save already under way whose body is still arriving;
-2. with `--print-ready`, remove `runtime.json` synchronously, ignoring errors;
+2. with `--print-ready`, remove `runtime.json` if it is our own (§8);
 3. `listener.close(cb)`: stop accepting; `cb` calls `process.exit(0)` once every connection is
    gone;
 4. `endStreams()` (feed.md §5.6), then `closeIdleConnections()`: the change streams are ended and
@@ -364,8 +421,21 @@ Triggered by SIGINT, SIGTERM or the stdin leash:
 5. a fallback `process.exit(0)` after **2000 ms**, on an unref'd timer (it does not by itself keep
    the process alive).
 
+`process.exit` in Node waits for every file operation under way, so a drive that does not answer
+kept the server from stopping at all. Before each of the exits above Node therefore gives those
+under way, the closing of a file included (on a network drive that is where what was written is
+sent), 300 ms, and ends itself with SIGKILL when one is still out: gone within about 3 s of the
+first signal, at once on a second, `runtime.json` removed first. The port's exit waits for no
+thread, so it always ends with status 0.
+
+All of this happens once: what stops the server a second time changes nothing, except a second
+SIGINT or SIGTERM, which exits at once (quirk 7).
+
 A request still running (a large upload, a slow bundle) can hold the process until the fallback.
-The exit code is 0 in every case. On Windows there is no SIGTERM: handle Ctrl-C and Ctrl-Break
+In Node a change whose device has gone is finished all the same, since the handler does not depend
+on the connection. The port runs each request in a task of its own for that reason (http.md §11),
+and shutdown waits for those tasks too, within the same 2 s.
+The exit code is 0 in every case but that kill in Node. On Windows there is no SIGTERM: handle Ctrl-C and Ctrl-Break
 (and `CTRL_CLOSE_EVENT` / `CTRL_SHUTDOWN_EVENT` in a console app).
 
 ### 10.2 The stdin leash (IX:1924-1928)
@@ -385,7 +455,7 @@ data is discarded.
 | code | when |
 |---|---|
 | 0 | `--help`; an account command that succeeded; any shutdown (signal, leash, fallback) |
-| 1 | a parse error (§2.2); an account command that threw (§5); the start-up accounts check (§6 step 6); any unhandled error in `main` (stack trace on stderr): token file write failure, `ensureRoot` failure, TLS file read, listen error |
+| 1 | a parse error (§2.2); an account command that threw (§5); the start-up accounts check (§6 step 6); a vault folder that cannot be made (§6 step 8); any unhandled error in `main` (stack trace on stderr): token file write failure, TLS file read, listen error |
 | 130 | Ctrl-C at a terminal password prompt |
 
 For the "unhandled" row the port prints one line, `SpaceLink: ${message}.` or the plain message,
@@ -414,32 +484,22 @@ line, the leash, piped prompts) is tested through the binary.
 5. **The banner says "this Mac" on every system**, lists only IPv4 addresses for `::`, and says
    "bound to loopback" for a specific LAN address. No test matches these lines except
    `Reaching it from outside`; the Tauri build may say "this computer".
-6. **`--add-account ""` and `--set-password ""` are not commands** (the field is falsy), so the
-   server starts instead.
-7. **A second signal** runs `shutdown()` again: `close` reports "not running" to its callback, which
-   still exits 0. Make the port's shutdown idempotent with the same exit code.
-8. **`runtime.json` is not written atomically** (rm, then write), and a reader right after the
-   ready line may not find it yet.
+6. **`--add-account ""`, `--set-password ""`, `--set-vault ""` and `--remove-account ""` are not
+   commands** (the field is falsy), so the server starts instead.
+7. **A second SIGINT or SIGTERM** exits at once, with 0, whatever is still under way: somebody has
+   lost patience. SIGHUP and the end of stdin never do that, and are ignored once a stop has begun.
+   A terminal that closes sends both, one right after the other, and that is one stop: counted as
+   two, it cut off the saves still arriving. A signal after one of those two counts as the first.
+8. **`runtime.json` comes after the ready line**, so a reader that has just seen the line may not
+   find the file yet.
 
 ## 12. Node bugs the port fixes (and the Node fix that should follow)
 
-1. **`--accounts ""` with an account command** (AC:207-240, 164-174). `dirname("")` is `.`, so the
-   lock becomes `./.lock` and the temp file `./.<hex>.tmp` in the working directory, and the final
-   `rename(tmp, "")` fails with ENOENT, which can leave a temp file holding a password hash.
-   - Port: with an empty `--accounts`, `--list-accounts` prints the empty listing as Node does,
-     and `--add-account` / `--set-password` fail before prompting: stderr
-     `\n  --accounts "" turns accounts off, so there is nowhere to keep an account.\n\n`, exit 1.
-   - Node fix: the same check at the top of `runAccountCommand`.
-2. **Two `--print-ready` servers share `runtime.json`**: the last to start wins, and the first to
-   stop deletes the other's file.
-   - Port: write it through a temp file and a rename, and on shutdown delete it only if its `pid`
-     is our own.
-   - Node fix: the same two changes at IX:1862-1876 and IX:1904-1910.
-3. **An out-of-range `createdAt` in `--list-accounts`** (above about 8.64e15) makes
+1. **An out-of-range `createdAt` in `--list-accounts`** (above about 8.64e15) makes
    `toISOString()` throw, and the whole listing fails with exit 1.
    - Port: print `a date this file does not say` for it.
    - Node fix: check `Math.abs(createdAt) <= 8.64e15` in `signedInOn` and `signedInAt`.
-4. **A file whose every account entry is `null`** prints "No accounts yet" without the
+2. **A file whose every account entry is `null`** prints "No accounts yet" without the
    left-out warning (IX:1694-1697).
    - Port: print the warning block (§5.1) before "No accounts yet" when `unreadable > 0`.
    - Node fix: move the warning above the early return.

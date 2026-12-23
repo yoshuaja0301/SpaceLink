@@ -57,14 +57,13 @@ fn runtime_text(info: &ReadyInfo, pid: u32) -> String {
     format!("{}\n", js::stringify_pretty(&Value::Object(object)))
 }
 
-/// Writes `runtime.json` (cli.md §8, with §12 fix 2): `{url, port, token, vault,
+/// Writes `runtime.json` (cli.md §8): `{url, port, token, vault,
 /// pid}` pretty-printed plus `\n`, mode 0600, its folder made 0700, through a temp
 /// file and a rename. Errors are the caller's to ignore.
 ///
 /// It is a discovery file for local tools (the MCP server), which cannot see
-/// the ready line. Node removes the old file and then writes a new one, so a
-/// reader in between finds nothing; the rename means a reader always finds a
-/// whole file, either the old one or this one.
+/// the ready line. The rename means a reader always finds a whole file, either
+/// the old one or this one.
 pub fn write_runtime_file(file: &Path, info: &ReadyInfo, pid: u32) -> io::Result<()> {
     // The folder may not exist yet: with `--token`, as the macOS app passes it,
     // nothing else has made it.
@@ -75,7 +74,7 @@ pub fn write_runtime_file(file: &Path, info: &ReadyInfo, pid: u32) -> io::Result
 }
 
 /// Removes `runtime.json` on shutdown, synchronously, but only if its `pid` is
-/// `pid` (§12 fix 2). Errors are ignored.
+/// `pid` (cli.md §8). Errors are ignored.
 ///
 /// Two servers started with `--print-ready` share the file: the last to start
 /// owns it, and the first to stop must not take away the other's.

@@ -1157,7 +1157,7 @@ mod tests {
         setup.tree.handle(Report::Path { tag, path: setup.root.join("node_modules/x.md"), renamed: false });
         assert_eq!(setup.tree.take_output(), Output::default());
         // A folder that goes has its files announced, which a recursive watch
-        // alone would not do (feed.md quirk 5).
+        // alone would not do (feed.md quirk 4).
         fs::remove_dir_all(setup.root.join("Trip")).unwrap();
         setup.tree.handle(Report::Path { tag, path: setup.root.join("Trip"), renamed: false });
         assert_eq!(sorted(setup.tree.take_output().changes), vec!["Trip/New.md", "Trip/Plan.md"]);

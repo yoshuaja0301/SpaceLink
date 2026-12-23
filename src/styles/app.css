@@ -1574,6 +1574,8 @@ kbd {
   pointer-events: auto;
   animation: toast-in 0.16s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
+/* An address can be one word longer than the toast is wide. */
+.toast-message { min-width: 0; overflow-wrap: anywhere; }
 .toast.is-error { border-left-color: var(--text-error); color: var(--text-error); }
 .toast.is-success { border-left-color: var(--text-success); }
 .toast button { flex: none; color: var(--text-faint); }
@@ -1623,7 +1625,10 @@ kbd {
 .vault-picker-layer {
   position: fixed;
   inset: 0;
-  z-index: 140;
+  /* Above the app and below the command palette (100), the modals (110) and the
+   * toasts (120): signing out here can end in a question, and what went wrong
+   * is said in a toast. Both used to lie behind the picker. */
+  z-index: 95;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1645,6 +1650,7 @@ kbd {
   box-shadow: var(--shadow-lg);
   animation: pop-in 0.16s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
+.vault-picker-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .vault-picker h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.015em; }
 .vault-picker p { color: var(--text-muted); font-size: 14px; line-height: 1.6; }
 .vault-picker-options { display: flex; flex-direction: column; gap: var(--space-2); }
@@ -1669,7 +1675,7 @@ kbd {
  * inline spans they rendered as "Try the demo vaultRecommended — 22 notes…". */
 .vault-picker-option > span:last-child { display: flex; flex-direction: column; min-width: 0; }
 .vault-picker-option-title { display: block; font-size: 14px; font-weight: 650; }
-.vault-picker-option-description { display: block; margin-top: 2px; color: var(--text-muted); font-size: 12px; line-height: 1.55; }
+.vault-picker-option-description { display: block; margin-top: 2px; color: var(--text-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 
 /* ======================================================================= *
  * 18. Icons
@@ -1755,6 +1761,11 @@ kbd {
   border-radius: var(--radius-md);
   background: var(--bg-secondary);
 }
+
+/* "Sign out" names the account, and an address can be longer than the form is
+ * wide: it then has a line of its own, and is cut short on that. */
+.vault-connect .dialog-actions { flex-wrap: wrap; }
+.vault-connect-leave { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The two ways in to a sync server: an account, or the server's access token. */
 .segmented {

@@ -1,0 +1,176 @@
+//! The program itself, run as a person or a launcher runs it: what only shows
+//! in a process of its own. Each run has a home folder of its own.
+
+use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+
+/// The program, with `home` as the whole of what it knows.
+fn program(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacelink-server"));
+    command.args(args).env("HOME", home).env("USERPROFILE", home).current_dir(home);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+}
+
+/// Runs a command to its end with `input` piped in.
+fn run(home: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut child = program(home, args).spawn().unwrap();
+    // One that never asks may be gone before the input is written.
+    let _ = child.stdin.take().unwrap().write_all(input);
+    child.wait_with_output().unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[test]
+fn a_piped_password_that_is_not_utf8_makes_no_account() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("Notes");
+    let folder = vault.to_str().unwrap();
+    let add = ["--vault", folder, "--add-account", "me@example.com"];
+    // "crème brûlée" as a Latin-1 terminal sends it, twice the same.
+    let refused = run(home.path(), &add, b"cr\xe8me br\xfbl\xe9e\ncr\xe8me br\xfbl\xe9e\n");
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        text(&refused.stderr),
+        "\n  The password that was piped in is not UTF-8 text. Send it as UTF-8, or type it when asked.\n\n"
+    );
+    assert!(!home.path().join(".spacelink").join("accounts.json").exists());
+    assert!(!vault.exists());
+
+    let made = run(home.path(), &add, "crème brûlée\ncrème brûlée\n".as_bytes());
+    assert_eq!(made.status.code(), Some(0), "{}", text(&made.stderr));
+    assert!(text(&made.stdout).contains(&format!("notes  {folder} (new folder)")));
+    assert!(vault.is_dir());
+}
+
+#[test]
+fn a_damaged_accounts_file_keeps_the_server_from_starting() {
+    let home = tempfile::tempdir().unwrap();
+    let accounts = home.path().join("accounts.json");
+    fs::write(&accounts, r#"{"accounts":{"id":"a","email":"me@example.com"}}"#).unwrap();
+    let refused =
+        run(home.path(), &["--vault", "Notes", "--port", "0", "--print-ready", "--accounts", "accounts.json"], b"");
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        text(&refused.stderr),
+        "\n  accounts.json is not valid JSON. Move it aside to start over, or repair it \u{2014} it holds every account.\n\n"
+    );
+    assert_eq!(text(&refused.stdout), "");
+}
+
+/// Starts the server and waits for the first line that says it is up.
+#[cfg(unix)]
+fn started(home: &Path, args: &[&str], line: &str) -> (Child, BufReader<std::process::ChildStdout>) {
+    let mut child = program(home, args).spawn().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut said = String::new();
+    while !said.contains(line) {
+        said.clear();
+        if out.read_line(&mut said).unwrap() == 0 {
+            panic!("it ended before it was up: {:?}", child.wait());
+        }
+    }
+    (child, out)
+}
+
+#[cfg(unix)]
+fn signal(child: &Child, name: &str) {
+    assert!(Command::new("kill").args([name, &child.id().to_string()]).status().unwrap().success());
+}
+
+#[cfg(unix)]
+fn hang_up(child: &Child) {
+    signal(child, "-HUP");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launched_server_stops_in_order_when_its_terminal_closes() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let args = ["--vault", "Notes", "--port", "0", "--token", "a-token-for-the-tests-0123456789"];
+    let runtime = home.path().join(".spacelink").join("runtime.json");
+
+    let launched: Vec<&str> = args.iter().copied().chain(["--print-ready"]).collect();
+    let (mut child, _out) = started(home.path(), &launched, "\"spacelink\":\"ready\"");
+    let since = std::time::Instant::now();
+    while !runtime.exists() {
+        assert!(since.elapsed().as_secs() < 10, "runtime.json was never written");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    hang_up(&child);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(!runtime.exists(), "it still names a server that is gone");
+
+    // Without a launcher the signal keeps its usual meaning, or `nohup` would
+    // have nothing to override.
+    let (mut child, _out) = started(home.path(), &args, "http://");
+    hang_up(&child);
+    assert_eq!(child.wait().unwrap().signal(), Some(1));
+}
+
+/// Stops a launched server with `stops`, one after the other, while a save is
+/// half-way there, then sends the rest. Returns what the device was answered.
+#[cfg(unix)]
+fn save_while_stopping(stops: &[&str]) -> String {
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let token = "a-token-for-the-tests-0123456789";
+    let args = ["--vault", "Notes", "--port", "0", "--host", "127.0.0.1", "--token", token, "--print-ready"];
+    let mut child = program(home.path(), &args).spawn().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    out.read_line(&mut ready).unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&ready).unwrap();
+    let port = ready["port"].as_u64().unwrap() as u16;
+    let mut save = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    save.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let head = "PUT /api/file?path=Late.md HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close";
+    write!(save, "{head}\r\nAuthorization: Bearer {token}\r\nContent-Length: 4\r\n\r\n").unwrap();
+    // The server waits for the body from here on.
+    let mut said = [0u8; 25];
+    save.read_exact(&mut said).unwrap();
+    assert_eq!(&said, b"HTTP/1.1 100 Continue\r\n\r\n");
+    for stop in stops {
+        match *stop {
+            "end of stdin" => drop(child.stdin.take()),
+            name => signal(&child, name),
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let _ = save.write_all(b"late");
+    let mut answer = Vec::new();
+    let _ = save.read_to_end(&mut answer);
+    // However it was stopped, it is gone within the two seconds it allows.
+    let since = Instant::now();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(since.elapsed() < Duration::from_secs(4), "it stayed for {:?}", since.elapsed());
+    assert!(!home.path().join("Notes").join("Late.md").exists());
+    text(&answer)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_that_closes_does_not_cut_off_what_is_under_way() {
+    // SIGHUP and the end of stdin come together, in either order; a launcher
+    // that sends SIGTERM ends stdin as well when it goes itself.
+    for stops in [&["-HUP", "end of stdin"], &["end of stdin", "-HUP"], &["-TERM", "end of stdin"], &["-HUP", "-HUP"]] {
+        let answer = save_while_stopping(stops);
+        assert!(answer.starts_with("HTTP/1.1 503 "), "{stops:?}: {answer:?}");
+        assert!(answer.contains("The server is stopping."), "{stops:?}: {answer:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_person_who_asks_twice_does_not_wait() {
+    for stops in [&["-INT", "-INT"], &["-TERM", "-INT"]] {
+        assert_eq!(save_while_stopping(stops), "", "{stops:?}");
+    }
+}

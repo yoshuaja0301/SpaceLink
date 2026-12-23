@@ -42,10 +42,11 @@ build it. `macos/Tests/run.sh` does exactly that, then launches the real
   ok    Volta's shim is found, and outranks a version directory as PATH would
   ok    fnm's nested layout is found
   ok    a fresh token is 32 random bytes, URL-safe, and different every time
+  ok    a fresh token never starts with --, which the server takes for an option
   ok    starts the server and reads back where it is listening
   ok    reports the vault it was actually given
   ok    the server is genuinely answering at that address
-  ok    the token is the one this launch made up, and it never touched the disk
+  ok    the token is the one this launch made up, and server.json was never written
   ok    the token it reported is the one the server actually wants
   ok    stopping it releases the port
   ok    asked for the port it had last time, it gets the same port again
@@ -188,7 +189,7 @@ reproduced, or confirmed from the documentation it cites.
 | the server never started from a path with a space (`My Apps/`): its "am I the program?" guard compared a percent-encoded URL against the raw path | compares paths; `server.test.mjs` launches it from such a path |
 | **Import notes from JSON** did nothing: on macOS file uploads are off unless the UI delegate implements `runOpenPanelWith` | implemented; an `NSOpenPanel` |
 | every launch got a new port, so a new web origin, so the page's settings and vault choice were gone each time | the port is remembered and asked for again; only a taken port falls back |
-| the token was the one in `~/.spacelink/server.json`, not per-launch as promised | generated in Swift per launch, passed as `--token`, never written |
+| the token was the one in `~/.spacelink/server.json`, not per-launch as promised | generated in Swift per launch, passed as `--token`, never written to that file |
 | ⌘R while loading, or any superseded load, showed the fatal "could not reach its own server" alert | `URLError.cancelled` is not a failure |
 | the window was released twice under ARC (masked today, a crash the day anything closes it) | `isReleasedWhenClosed = false` |
 | the window's position was never restored: `center()` ran after the autosave name | `setFrameUsingName` first, centre only the first time |
@@ -320,10 +321,12 @@ Handing the `.app` to someone else needs a Developer ID and notarisation;
 without those, macOS will refuse it on their machine.
 
 **The token is per-launch.** It is generated in the app when it starts, handed
-to the server as `--token`, lives only in memory and in the page it opened, and
-is gone when you quit. It never touches `~/.spacelink/server.json`, which is
-for the sync server you run yourself — and a test starts the server with an
-empty home directory and checks that no such file appears.
+to the server as `--token` and to the page it opened, and is no use once you
+quit. It is never written to `~/.spacelink/server.json`, which is for the sync
+server you run yourself — and a test starts the server with an empty home
+directory and checks that no such file appears. While the app runs, the token is
+in `~/.spacelink/runtime.json`, which only you can read: that is how the MCP
+server in `mcp/` finds the notes. The file is removed when you quit.
 
 **Other devices are a separate thing.** This app serves loopback only, so
 nothing else can reach it. To read the same notes from a phone, run the sync

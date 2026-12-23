@@ -1,0 +1,392 @@
+//! Requests as a device sends them, over a socket of their own: what happens
+//! when something changes while one is open, or when the device goes away.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use spacelink_server::common::util::now_ms;
+use spacelink_server::{RunningServer, ServerConfig, WatchMode, accounts, start};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const TOKEN: &str = "a-static-token-that-is-long-enough-to-pass";
+const EMAIL: &str = "me@example.com";
+const PASSWORD: &str = "correct horse battery";
+const LONG: Duration = Duration::from_secs(10);
+
+/// A server with one account on a folder of its own, signed in on one device.
+struct World {
+    home: tempfile::TempDir,
+    server: RunningServer,
+    session: String,
+}
+
+impl World {
+    async fn new() -> World {
+        let home = tempfile::tempdir().unwrap();
+        let vault = home.path().join("Notes");
+        fs::create_dir(&vault).unwrap();
+        fs::write(vault.join("Home.md"), "# Home\n").unwrap();
+        let file = home.path().join("accounts.json");
+        let account = accounts::add_account(&file, EMAIL, PASSWORD, &vault).await.unwrap();
+        let session = accounts::create_session(&file, &account, "a device", now_ms()).await.unwrap().unwrap().token;
+        let server = start(ServerConfig {
+            vault: home.path().join("Primary"),
+            token: TOKEN.into(),
+            accounts_file: Some(file),
+            dist_dir: home.path().join("no-dist"),
+            host: "127.0.0.1".into(),
+            port: 0,
+            tls: None,
+            watch_mode: WatchMode::platform_default(),
+        })
+        .await
+        .unwrap();
+        World { home, server, session }
+    }
+
+    fn accounts(&self) -> PathBuf {
+        self.home.path().join("accounts.json")
+    }
+
+    fn vault(&self) -> PathBuf {
+        self.home.path().join("Notes")
+    }
+
+    /// Points the account at a new folder with a note of its own in it.
+    async fn move_account(&self) -> PathBuf {
+        let folder = self.home.path().join("Moved");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Home.md"), "# Moved\n").unwrap();
+        accounts::set_vault(&self.accounts(), EMAIL, &folder).await.unwrap();
+        folder
+    }
+
+    /// A connection on which `head` (the request line and any headers of its
+    /// own) has been sent for the signed-in device.
+    async fn send(&self, head: &str) -> TcpStream {
+        self.send_as(&self.session, head).await
+    }
+
+    async fn send_as(&self, session: &str, head: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(self.server.local_addr()).await.unwrap();
+        let (line, own) = head.split_once('\n').unwrap_or((head, ""));
+        let mut text = format!("{line} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {session}\r\n");
+        for header in own.lines() {
+            text.push_str(&format!("{header}\r\n"));
+        }
+        text.push_str("\r\n");
+        stream.write_all(text.as_bytes()).await.unwrap();
+        stream
+    }
+
+    /// The answer to a request without a body.
+    async fn ask(&self, line: &str) -> String {
+        rest(self.send(&format!("{line}\nConnection: close")).await).await
+    }
+
+    async fn sign_out_everywhere(&self) {
+        accounts::set_password(&self.accounts(), EMAIL, "another password now").await.unwrap();
+    }
+}
+
+/// Everything the server still sends, up to the end of the connection.
+async fn rest(mut stream: TcpStream) -> String {
+    let mut all = Vec::new();
+    // A connection broken off may end in a reset, which says the same.
+    let _ = tokio::time::timeout(LONG, stream.read_to_end(&mut all)).await.expect("the connection stayed open");
+    String::from_utf8_lossy(&all).into_owned()
+}
+
+/// Reads until `text` has come.
+async fn until(stream: &mut TcpStream, text: &str) -> String {
+    let mut all = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while !String::from_utf8_lossy(&all).contains(text) {
+        let read = tokio::time::timeout(LONG, stream.read(&mut chunk)).await.expect("nothing more came").unwrap();
+        assert_ne!(read, 0, "closed before {text:?}: {}", String::from_utf8_lossy(&all));
+        all.extend_from_slice(&chunk[..read]);
+    }
+    String::from_utf8_lossy(&all).into_owned()
+}
+
+/// A change whose body the server is waiting for: past the look at the
+/// credential, which is what the 100 says.
+async fn waiting_for_body(world: &World, line: &str, length: usize) -> TcpStream {
+    waiting_for_body_of(world, &world.session, line, length).await
+}
+
+async fn waiting_for_body_of(world: &World, session: &str, line: &str, length: usize) -> TcpStream {
+    let head = format!("{line}\nConnection: close\nExpect: 100-continue\nContent-Length: {length}");
+    let mut stream = world.send_as(session, &head).await;
+    until(&mut stream, "100 Continue\r\n\r\n").await;
+    stream
+}
+
+/// The answer to a change whose account leads to another folder by now.
+fn assert_folder_changed(answer: &str) {
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    let sentence = r#"{"error":"This account's folder has just changed. Try again in a moment."}"#;
+    assert!(answer.ends_with(sentence), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_device_was_signed_out_while_its_body_arrived_is_refused() {
+    let world = World::new().await;
+    let body = r#"{"from":"Home.md","to":"Gone.md"}"#;
+    let mut save = waiting_for_body(&world, "PUT /api/file?path=Home.md", 8).await;
+    let mut rename = waiting_for_body(&world, "POST /api/rename", body.len()).await;
+    save.write_all(b"# Ho").await.unwrap();
+    world.sign_out_everywhere().await;
+    save.write_all(b"me 2").await.unwrap();
+    rename.write_all(body.as_bytes()).await.unwrap();
+    for stream in [save, rename] {
+        let answer = rest(stream).await;
+        assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+        assert!(answer.ends_with(r#"{"error":"A valid access token is required."}"#), "{answer}");
+    }
+    assert_eq!(fs::read_to_string(world.vault().join("Home.md")).unwrap(), "# Home\n");
+    assert!(!world.vault().join("Gone.md").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_account_was_given_another_folder_while_its_body_arrived_is_refused() {
+    let world = World::new().await;
+    let body = r#"{"from":"Home.md","to":"Gone.md"}"#;
+    let mut save = waiting_for_body(&world, "PUT /api/file?path=Home.md", 8).await;
+    let mut rename = waiting_for_body(&world, "POST /api/rename", body.len()).await;
+    save.write_all(b"# Ho").await.unwrap();
+    let moved = world.move_account().await;
+    save.write_all(b"me 2").await.unwrap();
+    rename.write_all(body.as_bytes()).await.unwrap();
+    for stream in [save, rename] {
+        assert_folder_changed(&rest(stream).await);
+    }
+    for (folder, text) in [(world.vault(), "# Home\n"), (moved.clone(), "# Moved\n")] {
+        assert_eq!(fs::read_to_string(folder.join("Home.md")).unwrap(), text);
+        assert!(!folder.join("Gone.md").exists());
+    }
+    // The next try, on the same sign-in, reaches the folder it has now.
+    let mut again = waiting_for_body(&world, "PUT /api/file?path=Home.md", 8).await;
+    again.write_all(b"# Home 2").await.unwrap();
+    let answer = rest(again).await;
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    assert_eq!(fs::read_to_string(moved.join("Home.md")).unwrap(), "# Home 2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_does_not_follow_somebody_elses_link_into_their_new_folder() {
+    let world = World::new().await;
+    // Another account whose path is a link to this one's folder. It comes
+    // first, so the two share a context known by the link.
+    let (link, other) = (world.home.path().join("Link"), world.home.path().join("Other"));
+    std::os::unix::fs::symlink(world.vault(), &link).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("Home.md"), "# Private\n").unwrap();
+    let theirs = accounts::add_account(&world.accounts(), "you@example.com", PASSWORD, &link).await.unwrap();
+    let session = accounts::create_session(&world.accounts(), &theirs, "a device", now_ms()).await.unwrap().unwrap();
+    let listing = rest(world.send_as(&session.token, "GET /api/files\nConnection: close").await).await;
+    assert!(listing.starts_with("HTTP/1.1 200 "), "{listing}");
+
+    let mut save = waiting_for_body(&world, "PUT /api/file?path=Home.md", 8).await;
+    let mut new = waiting_for_body(&world, "PUT /api/file?path=New.md", 8).await;
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    for stream in [&mut save, &mut new] {
+        stream.write_all(b"# Mine 2").await.unwrap();
+    }
+    for stream in [save, new] {
+        assert_folder_changed(&rest(stream).await);
+    }
+    assert_eq!(fs::read_to_string(other.join("Home.md")).unwrap(), "# Private\n");
+    assert_eq!(fs::read_to_string(world.vault().join("Home.md")).unwrap(), "# Home\n");
+    assert!(!other.join("New.md").exists() && !world.vault().join("New.md").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_a_500_when_nobody_can_tell_whether_its_device_is_still_signed_in() {
+    let world = World::new().await;
+    let mut save = waiting_for_body(&world, "PUT /api/file?path=Home.md", 5).await;
+    fs::write(world.accounts(), "{").unwrap();
+    save.write_all(b"after").await.unwrap();
+    let answer = rest(save).await;
+    assert!(answer.starts_with("HTTP/1.1 500 "), "{answer}");
+    assert!(answer.ends_with(r#"{"error":"Something went wrong."}"#), "{answer}");
+    assert_eq!(fs::read_to_string(world.vault().join("Home.md")).unwrap(), "# Home\n");
+}
+
+/// More than the server and the system buffer for a client that does not read.
+fn fill(vault: &Path) {
+    let text = "x".repeat(1024 * 1024);
+    for note in 0..48 {
+        fs::write(vault.join(format!("Big {note:02}.md")), &text).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_is_broken_off_once_its_device_is_signed_out() {
+    let world = World::new().await;
+    let stalled = stalled_bundle(&world).await;
+    world.sign_out_everywhere().await;
+    assert_broken_off(stalled).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_is_broken_off_once_its_account_has_another_folder() {
+    let world = World::new().await;
+    let stalled = stalled_bundle(&world).await;
+    world.move_account().await;
+    // From here on the caller is asked about at the next line, even if the
+    // server never had to wait for the device.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_broken_off(stalled).await;
+}
+
+/// A device that stops reading, so that the server has to wait for it.
+async fn stalled_bundle(world: &World) -> TcpStream {
+    fill(&world.vault());
+    let mut stalled = world.send("GET /api/bundle").await;
+    until(&mut stalled, "\"type\":\"head\"").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stalled
+}
+
+async fn assert_broken_off(stalled: TcpStream) {
+    let answer = rest(stalled).await;
+    assert!(answer.contains("\"type\":\"note\""));
+    assert!(!answer.contains("\"type\":\"end\""), "the whole vault was handed over");
+    // Not ended either, or a device could take it for the whole vault.
+    assert!(!answer.ends_with("0\r\n\r\n"), "the answer ended as if complete");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_goes_on_while_its_device_is_signed_in_or_nobody_can_tell() {
+    for unreadable in [false, true] {
+        let world = World::new().await;
+        fill(&world.vault());
+        let mut stalled = world.send("GET /api/bundle\nConnection: close").await;
+        until(&mut stalled, "\"type\":\"head\"").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if unreadable {
+            fs::write(world.accounts(), "{").unwrap();
+        }
+        let answer = rest(stalled).await;
+        assert!(answer.contains("{\"type\":\"end\"}\n"), "broken off, unreadable: {unreadable}");
+        assert!(answer.ends_with("0\r\n\r\n"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_is_announced_although_its_device_has_gone() {
+    let world = World::new().await;
+    let mut stream = world.send("GET /api/events").await;
+    until(&mut stream, "event: ping").await;
+    let names: Vec<String> = (0..40).map(|n| format!("Note{n:02}.md")).collect();
+    for name in &names {
+        let head = format!("PUT /api/file?path={name}\nX-SpaceLink-Client: phone\nContent-Length: 5");
+        let mut save = world.send(&head).await;
+        save.write_all(b"saved").await.unwrap();
+        // The tab is closed, or the phone locked, before the answer.
+        drop(save);
+    }
+    let mut heard = String::new();
+    let mut chunk = [0u8; 4096];
+    let said = |name: &String, heard: &str| {
+        heard.lines().any(|line| line.contains(&format!("\"{name}\"")) && line.contains("\"origin\":\"phone\""))
+    };
+    while !names.iter().all(|name| said(name, &heard)) {
+        match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
+            Ok(Ok(read)) if read > 0 => heard.push_str(&String::from_utf8_lossy(&chunk[..read])),
+            _ => break,
+        }
+    }
+    let quiet: Vec<_> = names.iter().filter(|name| !said(name, &heard)).collect();
+    assert!(quiet.is_empty(), "nobody was told about {quiet:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn half_a_save_writes_nothing_when_its_device_goes() {
+    let world = World::new().await;
+    let mut save = waiting_for_body(&world, "PUT /api/file?path=Home.md", 4000).await;
+    save.write_all(b"half of ").await.unwrap();
+    drop(save);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fs::read_to_string(world.vault().join("Home.md")).unwrap(), "# Home\n");
+    assert!(world.ask("GET /api/file?path=Home.md").await.ends_with("# Home\n"));
+}
+
+/// The lock on the accounts file, held by "another program" until it is dropped.
+struct Held(PathBuf);
+
+impl Held {
+    fn on(file: &Path) -> Held {
+        let lock = file.with_file_name("accounts.json.lock");
+        fs::File::create_new(&lock).unwrap();
+        Held(lock)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// A sign-in whose password has been found right, and which waits for the lock.
+async fn signing_in(world: &World) -> TcpStream {
+    let body = format!(r#"{{"email":"{EMAIL}","password":"{PASSWORD}","device":"a late one"}}"#);
+    let head = format!("POST /api/auth/login\nConnection: close\nContent-Length: {}", body.len());
+    let mut stream = world.send(&head).await;
+    stream.write_all(body.as_bytes()).await.unwrap();
+    // Far longer than the check takes, and less than the wait for a lock.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    stream
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_overlaps_a_password_change_is_refused() {
+    let world = World::new().await;
+    let held = Held::on(&world.accounts());
+    let login = signing_in(&world).await;
+    // What `--set-password` writes, by a program that has the lock.
+    let text = fs::read_to_string(world.accounts()).unwrap();
+    let mut store: serde_json::Value = serde_json::from_str(&text).unwrap();
+    store["accounts"][0]["hash"] = "AAAA".into();
+    store["sessions"] = serde_json::json!([]);
+    fs::write(world.accounts(), store.to_string()).unwrap();
+    drop(held);
+    let answer = rest(login).await;
+    assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+    assert!(answer.ends_with(r#"{"error":"That email and password do not match an account."}"#), "{answer}");
+    assert!(!fs::read_to_string(world.accounts()).unwrap().contains("a late one"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_waits_for_work_whose_device_has_gone() {
+    let world = World::new().await;
+    let held = Held::on(&world.accounts());
+    drop(signing_in(&world).await);
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(held);
+    });
+    world.server.shutdown().await;
+    assert!(fs::read_to_string(world.accounts()).unwrap().contains("a late one"), "cut off half-way");
+    release.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_vault_is_said_to_be_there_only_while_it_is() {
+    let world = World::new().await;
+    assert!(world.ask("GET /api/vault").await.starts_with("HTTP/1.1 200 "));
+    fs::rename(world.vault(), world.home.path().join("Away")).unwrap();
+    let answer = world.ask("GET /api/vault").await;
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    let listing = world.ask("GET /api/files").await;
+    assert_eq!(answer.rsplit("\r\n").next(), listing.rsplit("\r\n").next());
+    fs::rename(world.home.path().join("Away"), world.vault()).unwrap();
+    assert!(world.ask("GET /api/vault").await.starts_with("HTTP/1.1 200 "));
+}

@@ -21,9 +21,11 @@
  *    in.
  */
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { open, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
+
+import { makeFolder } from './vaultStore.mjs'
 
 /**
  * The promisified `scrypt`.
@@ -118,6 +120,27 @@ function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** @param {string} file */
+const notValid = (file) =>
+  new Error(`${file} is not valid JSON. Move it aside to start over, or repair it — it holds every account.`)
+
+/**
+ * One of the two lists in the file, empty when it is left out or null.
+ *
+ * Anything else that is not a list — one account written without the brackets
+ * around it, say — is a file that needs repair. Read as an empty list, it was
+ * listed as "No accounts yet. Make one", and making one wrote the file back
+ * without the account that was in it.
+ * @param {string} file
+ * @param {unknown} value
+ * @returns {any[]}
+ */
+function listIn(file, value) {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw notValid(file)
+  return value
+}
+
 /**
  * Read the accounts file. A file that is missing is an empty store; a file that
  * is corrupt is an error, because silently treating it as empty would let a
@@ -149,14 +172,70 @@ export async function loadAccounts(file) {
   try {
     parsed = JSON.parse(raw)
   } catch {
-    throw new Error(`${file} is not valid JSON. Move it aside to start over, or repair it — it holds every account.`)
+    throw notValid(file)
   }
-  const accounts = Array.isArray(parsed?.accounts) ? parsed.accounts : []
-  const sessions = Array.isArray(parsed?.sessions) ? parsed.sessions : []
+  const accounts = listIn(file, parsed?.accounts)
+  const sessions = listIn(file, parsed?.sessions)
   const usable = { accounts: accounts.filter(isRecord), sessions: sessions.filter(isRecord) }
   return {
     ...usable,
     unreadable: accounts.length - usable.accounts.length + (sessions.length - usable.sessions.length),
+  }
+}
+
+/** How many links are followed to a file that is not there yet. */
+const MAX_LINKS = 40
+
+/**
+ * The file an accounts path leads to, through any links.
+ *
+ * A rename puts the new file in the link's place, not where the link leads.
+ * The two then went their own ways: a password changed through the link was
+ * reported as changed, while the server on the file itself went on taking the
+ * old one. So the lock, the scratch file and the new file all belong beside
+ * the real file. Asked again for every write, so a link pointed elsewhere
+ * while the server runs is followed.
+ *
+ * `realpath` cannot answer for a link to a file that is not there yet, so
+ * such a link is followed here a step at a time.
+ * @param {string} file
+ * @returns {Promise<string>}
+ */
+async function realFile(file) {
+  try {
+    return await realpath(file)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return file
+  }
+  let at = file
+  for (let step = 0; step < MAX_LINKS; step += 1) {
+    const target = await readlink(at).catch(() => null)
+    if (target === null) return at
+    // Read from the folder the link is really in, as the system reads it.
+    const folder = await realpath(dirname(at)).catch(() => dirname(at))
+    at = resolve(folder, target)
+  }
+  return file
+}
+
+/**
+ * Make the folder a file is to go in, if it is not there.
+ *
+ * 0700 on a folder this server creates for its own secrets: the file inside
+ * is 0600, but a folder anyone can walk into is what turns a moment of a
+ * loose file into a read of it. Only what is created here — an existing
+ * folder keeps the mode its owner chose.
+ * @param {string} real
+ */
+async function makeFolderOf(real) {
+  const folder = dirname(real)
+  try {
+    await makeFolder(folder, { mode: 0o700 })
+  } catch (error) {
+    // Named for the folder that was wanted, not for the one above it that
+    // could not be made or the look that found out why.
+    if (error instanceof Error) error.message = error.message.replace(/, \w+ '.*'$/s, () => `, mkdir '${folder}'`)
+    throw error
   }
 }
 
@@ -170,15 +249,18 @@ export async function loadAccounts(file) {
  * @param {AccountsFile} store
  */
 export async function saveAccounts(file, store) {
-  // 0700 on a folder this server creates for its own secrets: the file inside
-  // is 0600, but a folder anyone can walk into is what turns a moment of a
-  // loose file into a read of it. Only what is created here — an existing
-  // folder keeps the mode its owner chose.
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`
+  const real = await realFile(file)
+  await makeFolderOf(real)
+  const temporary = `${real}.${randomBytes(6).toString('hex')}.tmp`
   const body = `${JSON.stringify({ accounts: store.accounts, sessions: store.sessions }, null, 2)}\n`
-  await writeFile(temporary, body, { mode: 0o600 })
-  await rename(temporary, file)
+  try {
+    await writeFile(temporary, body, { mode: 0o600 })
+    await rename(temporary, real)
+  } catch (error) {
+    // It holds every password hash, and nobody would know to look for it.
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -207,15 +289,26 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  * one small file, so ten seconds is far longer than holding it can honestly
  * take.
  *
+ * A lock dated in the future never gets that old: one left behind before the
+ * clock was set back stopped every sign-in until the clock had caught up with
+ * it. It is not taken away at sight, since on a network drive whose clock runs
+ * ahead a lock that is really held has such a date. It is waited for like any
+ * other, and taken away only when it is still the very same one at the end.
+ *
  * @template T
  * @param {string} file
  * @param {() => Promise<T>} work
  * @returns {Promise<T>}
  */
 async function withFileLock(file, work) {
-  const lock = `${file}.lock`
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const deadline = Date.now() + LOCK_WAIT_MS
+  const real = await realFile(file)
+  const lock = `${real}.lock`
+  await makeFolderOf(real)
+  // By a clock that only goes forward: this wait is what a changed clock
+  // must not stretch.
+  const deadline = performance.now() + LOCK_WAIT_MS
+  /** @type {import('node:fs').Stats | null} The lock this wait began behind. */
+  let first = null
 
   for (;;) {
     /** @type {import('node:fs/promises').FileHandle | null} */
@@ -231,8 +324,17 @@ async function withFileLock(file, work) {
         await rm(lock, { force: true })
         continue
       }
-      if (Date.now() > deadline) {
-        throw new Error(`Could not get exclusive access to ${file}: ${lock} has been held for too long.`)
+      first ??= held
+      if (performance.now() > deadline) {
+        const unchanged = held && first && held.mtimeMs === first.mtimeMs && held.ino === first.ino
+        if (unchanged && held.mtimeMs - Date.now() > LOCK_STALE_MS) {
+          await rm(lock, { force: true })
+          continue
+        }
+        throw new Error(
+          `Could not get exclusive access to ${file}: ${lock} has been held for too long.` +
+            ' If no SpaceLink server or command is running, delete that file.',
+        )
       }
       await wait(15 + Math.floor(Math.random() * 20))
       continue
@@ -299,12 +401,23 @@ export async function updateAccounts(file, change) {
 }
 
 /**
+ * An address as it is compared: without the case, and with each accented
+ * letter as one character. Some systems type é as e and an accent after it.
+ * That looks the same and was another address, so a second account could be
+ * made beside the first and neither the listing nor a reader could tell.
+ * @param {unknown} email
+ */
+export function foldEmail(email) {
+  return String(email ?? '').trim().normalize('NFC').toLowerCase()
+}
+
+/**
  * Emails differ only by case as often as by accident; compare them folded.
  * @param {unknown} a
  * @param {unknown} b
  */
 export function sameEmail(a, b) {
-  return String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase()
+  return foldEmail(a) === foldEmail(b)
 }
 
 /**
@@ -319,12 +432,15 @@ export function findAccount(accounts, email) {
 /**
  * Hash a password for storage. The salt is fresh per account, so two people
  * with the same password do not share a hash.
+ *
+ * Accents are composed first, so the hash does not depend on how the system it
+ * was typed on spells them (`verifyLogin` does the other half).
  * @param {string} password
  * @returns {Promise<{ salt: string, hash: string, kdf: { N: number, r: number, p: number, keylen: number } }>}
  */
 export async function hashPassword(password) {
   const salt = randomBytes(16)
-  const derived = await scrypt(password, salt, SCRYPT.keylen, SCRYPT)
+  const derived = await scrypt(password.normalize('NFC'), salt, SCRYPT.keylen, SCRYPT)
   return {
     salt: salt.toString('base64'),
     hash: derived.toString('base64'),
@@ -382,6 +498,11 @@ const DECOY = {
  * 90 ms against 1 — which is an oracle for which addresses have accounts, with
  * extra steps. Answering slowly is the price of answering the same.
  *
+ * The password is tried as it was sent, which is how earlier versions stored
+ * it, and then with its accents composed, which is how it is stored now. The
+ * second try is made for an address with no account as well, for the reason
+ * above.
+ *
  * @param {Account[]} accounts
  * @param {string} email
  * @param {string} password
@@ -389,11 +510,11 @@ const DECOY = {
  */
 export async function verifyLogin(accounts, email, password) {
   const account = findAccount(accounts, email)
-  if (!account) {
-    await verifyPassword(password, /** @type {any} */ (DECOY))
-    return null
-  }
-  return (await verifyPassword(password, account)) ? account : null
+  const record = account ?? /** @type {any} */ (DECOY)
+  const composed = password.normalize('NFC')
+  const right =
+    (await verifyPassword(password, record)) || (composed !== password && (await verifyPassword(composed, record)))
+  return right ? account : null
 }
 
 /**
@@ -405,11 +526,15 @@ export async function verifyLogin(accounts, email, password) {
  * was printed on. Control characters are dropped rather than escaped: nothing
  * of value is ever lost, because nothing of value was ever in them.
  *
+ * The characters that turn the direction of writing round go too: with one of
+ * them a line reads as something it does not say. The other invisible ones
+ * stay, because an emoji made of several is held together by one.
+ *
  * @param {unknown} text
  */
 export function plainText(text) {
   // eslint-disable-next-line no-control-regex
-  return String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+  return String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
 }
 
 /**
@@ -437,6 +562,11 @@ function assertUsableEmail(address) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(address)) {
     throw new Error('An email address cannot contain control characters.')
   }
+  // An address copied from a web page can bring one along. It then looks like
+  // the address it is not, and nobody can sign in by typing what they see.
+  if (/\p{Cf}/u.test(address)) {
+    throw new Error('That email address contains an invisible character. Type it instead of pasting it.')
+  }
   if (/\s/.test(address)) throw new Error('An email address cannot contain spaces.')
   const at = address.indexOf('@')
   if (at <= 0 || at !== address.lastIndexOf('@') || at === address.length - 1) {
@@ -445,23 +575,37 @@ function assertUsableEmail(address) {
 }
 
 /**
- * Create an account. The caller has already decided this is allowed — there is
- * no sign-up endpoint, only the command line.
- * @param {{ file: string, email: string, password: string, vault: string }} details
- * @returns {Promise<Account>}
+ * Refuse a password shorter than `MIN_PASSWORD_LENGTH`, counted in the form it
+ * is hashed in, so an accent typed apart from its letter does not count twice.
+ * @param {string} password
  */
-export async function addAccount({ file, email, password, vault }) {
-  const address = String(email ?? '').trim()
-  assertUsableEmail(address)
-  if (String(password ?? '').length < MIN_PASSWORD_LENGTH) {
+function assertLongEnough(password) {
+  if (String(password ?? '').normalize('NFC').length < MIN_PASSWORD_LENGTH) {
     throw new Error(`The password must be at least ${MIN_PASSWORD_LENGTH} characters.`)
   }
+}
+
+/**
+ * Create an account. The caller has already decided this is allowed — there is
+ * no sign-up endpoint, only the command line.
+ *
+ * `beforeAdding` runs once nothing is left to refuse the account for, and one
+ * that throws stops it from being made. The command line makes the folder of
+ * notes there: any earlier, and a refused command left an empty folder behind.
+ * @param {{ file: string, email: string, password: string, vault: string, beforeAdding?: () => Promise<void> }} details
+ * @returns {Promise<Account>}
+ */
+export async function addAccount({ file, email, password, vault, beforeAdding }) {
+  const address = String(email ?? '').trim()
+  assertUsableEmail(address)
+  assertLongEnough(password)
   // Hashed before the lock is taken: it is 90ms of work that needs nothing from
   // the file, and holding a lock across it would stall every other write.
   const { salt, hash, kdf } = await hashPassword(password)
-  return updateAccounts(file, (store) => {
+  return updateAccounts(file, async (store) => {
     // Checked inside the lock, so two of these at once cannot both pass.
     if (findAccount(store.accounts, address)) throw new Error(`There is already an account for ${address}.`)
+    await beforeAdding?.()
     /** @type {Account} */
     const account = {
       id: randomBytes(9).toString('base64url'),
@@ -486,18 +630,76 @@ export async function addAccount({ file, email, password, vault }) {
  * @returns {Promise<Account>}
  */
 export async function setPassword({ file, email, password }) {
-  if (String(password ?? '').length < MIN_PASSWORD_LENGTH) {
-    throw new Error(`The password must be at least ${MIN_PASSWORD_LENGTH} characters.`)
-  }
+  assertLongEnough(password)
   const { salt, hash, kdf } = await hashPassword(password)
   return updateAccounts(file, (store) => {
-    const account = findAccount(store.accounts, email)
-    if (!account) throw new Error(`There is no account for ${email}.`)
+    const [account] = accountsMeant(store.accounts, email, file)
     account.salt = salt
     account.hash = hash
     account.kdf = kdf
     store.sessions = store.sessions.filter((session) => session.accountId !== account.id)
     return account
+  })
+}
+
+/**
+ * The accounts a command at the terminal means by `email`: every record of
+ * that address, or, when there is none, the one account the listing shows as
+ * it. Never empty: without either this throws.
+ *
+ * Earlier versions took an address with an invisible mark in it, which the
+ * listing leaves out. Its owner saw the account there and was told there was
+ * none. Only for these commands: signing in takes an address as it is stored.
+ * @param {Account[]} accounts
+ * @param {string} email
+ * @param {string} file named when only a change in it can tell two apart
+ * @returns {Account[]}
+ */
+function accountsMeant(accounts, email, file) {
+  const exactly = accounts.filter((account) => sameEmail(account.email, email))
+  if (exactly.length > 0) return exactly
+  const shownAs = accounts.filter((account) => sameEmail(plainText(account.email), email))
+  if (shownAs.length === 0) throw new Error(`There is no account for ${email}.`)
+  if (shownAs.length > 1) {
+    throw new Error(
+      `More than one account reads as ${email}. Change the address of one of them in ${file}, then run this again.`,
+    )
+  }
+  return shownAs
+}
+
+/**
+ * Point an account at another folder of notes.
+ *
+ * The devices stay signed in: who may read has not changed, only where the
+ * notes are, and that is asked for on every request.
+ * @param {{ file: string, email: string, vault: string }} details
+ * @returns {Promise<Account>}
+ */
+export async function setVault({ file, email, vault }) {
+  return updateAccounts(file, (store) => {
+    const [account] = accountsMeant(store.accounts, email, file)
+    account.vault = resolve(vault)
+    return account
+  })
+}
+
+/**
+ * Remove an account, and sign out every device it was signed in on.
+ *
+ * Every record of the address goes. A file merged from two backups can hold
+ * two, of which only the first can be signed in to: taking that one alone
+ * would let the second one in.
+ * @param {{ file: string, email: string }} details
+ * @returns {Promise<Account>} the first of the records removed
+ */
+export async function removeAccount({ file, email }) {
+  return updateAccounts(file, (store) => {
+    const removed = accountsMeant(store.accounts, email, file)
+    const ids = new Set(removed.map((account) => account.id))
+    store.accounts = store.accounts.filter((account) => !removed.includes(account))
+    store.sessions = store.sessions.filter((session) => !ids.has(session.accountId))
+    return removed[0]
   })
 }
 
@@ -525,8 +727,13 @@ export function liveSessions(store, now) {
 /**
  * Sign a device in. Returns the token the device keeps — the only time it
  * exists outside that device.
+ *
+ * `account` is the record the password was found right for, and that was a
+ * moment ago: hashing takes a while, and so can waiting for the file. The
+ * password may have been changed since, which promises to sign every device
+ * out, or the account removed. Then nothing is written and the answer is null.
  * @param {{ file: string, account: Account, device?: string, now?: number }} details
- * @returns {Promise<{ token: string, session: Session }>}
+ * @returns {Promise<{ token: string, session: Session } | null>}
  */
 export async function createSession({ file, account, device = 'a device', now = Date.now() }) {
   const token = randomBytes(32).toString('base64url')
@@ -543,15 +750,18 @@ export async function createSession({ file, account, device = 'a device', now = 
     createdAt: now,
     expiresAt: now + SESSION_DAYS * 24 * 60 * 60 * 1000,
   }
-  await updateAccounts(file, (store) => {
+  const outcome = await updateAccounts(file, (store) => {
+    const current = store.accounts.find((candidate) => candidate.id === account.id)
+    if (!current || current.salt !== account.salt || current.hash !== account.hash) return UNCHANGED
     // Expired sessions are swept here rather than on a timer: this is the only
     // moment the file is being rewritten anyway.
     const live = liveSessions(store, now)
     const own = live.filter((existing) => existing.accountId === account.id)
     const dropped = new Set(own.slice(0, Math.max(0, own.length - (MAX_SESSIONS_PER_ACCOUNT - 1))))
     store.sessions = [...live.filter((existing) => !dropped.has(existing)), session]
+    return true
   })
-  return { token, session }
+  return outcome === UNCHANGED ? null : { token, session }
 }
 
 /**
@@ -600,7 +810,7 @@ export function accountProblems(accounts) {
   const ids = new Map()
 
   accounts.forEach((account, index) => {
-    const folded = String(account?.email ?? '').trim().toLowerCase()
+    const folded = foldEmail(account?.email)
     if (addresses.has(folded)) {
       problems.set(index, 'another account already has this address, so this one can never be signed in to')
     } else {
@@ -683,6 +893,7 @@ export function createAttemptLimiter({
   /** @param {number} now @param {string} except the key just counted, which is never evicted */
   const prune = (now, except) => {
     for (const [key, record] of seen) {
+      notAhead(record, now)
       if (now - record.last > forgetAfterMs) seen.delete(key)
     }
     // Map iterates in insertion order and `fail` re-inserts, so the front is
@@ -717,6 +928,17 @@ export function createAttemptLimiter({
   }
 
   /**
+   * A record from after `now` was made before the clock was set back. It is
+   * taken as made now: its wait is then the ordinary one from here on, where
+   * it used to be as long as the clock had moved.
+   * @param {{ last: number }} record
+   * @param {number} now
+   */
+  const notAhead = (record, now) => {
+    if (record.last > now) record.last = now
+  }
+
+  /**
    * When `record`'s current wait, if any, is over.
    * @param {{ failures: number, last: number }} record
    */
@@ -733,6 +955,7 @@ export function createAttemptLimiter({
   const retryAfterMs = (key, now) => {
     const record = seen.get(key)
     if (!record) return 0
+    notAhead(record, now)
     if (now - record.last > forgetAfterMs) {
       seen.delete(key)
       return 0

@@ -11,7 +11,8 @@ import { useCallback, useId, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, JSX, ReactNode } from 'react'
 
 import type { NotePath, ThemeName } from '../types'
-import { dirname, formatDate, joinPath, sanitizeFileName, useAppStore } from '../state/store'
+import { dirname, formatDate, hasArrived, joinPath, sanitizeFileName, useAppStore } from '../state/store'
+import { signedOutHere } from '../core/vault/remoteVault'
 import { buildExport, parseImport } from '../core/vault/transfer'
 import { downloadFile } from '../core/download'
 import { Icon } from './Icon'
@@ -19,7 +20,7 @@ import { Modal } from './Modal'
 import { formatShortcut } from './useHotkeys'
 
 /** Kept in step with `package.json` by hand — importing JSON would bloat the bundle. */
-const APP_VERSION = '0.3.0'
+const APP_VERSION = '0.3.1'
 
 /**
  * Where "View the source" goes. It has to name the repository this app is
@@ -207,15 +208,41 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     async (file: File) => {
       setImporting(true)
       try {
+        // One vault for all of it. Opening another takes the settings away but
+        // not the import, and the rest of somebody's notes then went into the
+        // next person's vault, with a message that they had all been imported.
+        const { adapter, vaultName } = useAppStore.getState()
+        // Signed out of it, the server refuses the rest: one message for all of it.
+        const over = (): string | null => {
+          if (useAppStore.getState().adapter !== adapter) return 'Another vault was opened'
+          return signedOutHere(adapter) ? 'This device was signed out' : null
+        }
+        const stopped = (what: string): void =>
+          pushToast(`${over()}, so the import into "${vaultName}" stopped: ${what}.`, 'error')
         const { notes, attachments, unreadable } = parseImport(JSON.parse(await readFileText(file)) as unknown)
         if (notes.length === 0 && attachments.length === 0) throw new Error('No notes found in that file.')
         // Sequential: `createNote` de-duplicates against the notes already in
         // the store, and that check has to see the previous write.
-        for (const [path, content] of notes) await createNote(path, content)
+        let saved = 0
+        for (const [path, content] of notes) {
+          if (over()) break
+          const made = await createNote(path, content)
+          // A note the vault did not take is in the app all the same, unsaved.
+          if (made !== null && (!adapter?.writable || hasArrived(adapter, made))) saved += 1
+        }
+        const unsaved = notes.length - saved
+        if (over() && (unsaved > 0 || attachments.length > 0)) {
+          return stopped(`${saved} of ${plural(notes.length, 'note')} imported${attachments.length > 0 ? ', and none of the attachments' : ''}`)
+        }
         const restored = await restoreAttachments(attachments)
-        const parts = [plural(notes.length, 'note')]
+        if (restored < attachments.length && over()) {
+          const some = unsaved > 0 ? `${saved} of ${plural(notes.length, 'note')}` : plural(saved, 'note')
+          return stopped(`${some} and ${restored} of ${plural(attachments.length, 'attachment')} imported`)
+        }
+        const parts = [plural(saved, 'note')]
         if (restored > 0) parts.push(plural(restored, 'attachment'))
-        pushToast(`Imported ${parts.join(' and ')}`, 'success')
+        if (saved + restored > 0) pushToast(`Imported ${parts.join(' and ')}`, 'success')
+        if (unsaved > 0) pushToast(`${plural(unsaved, 'note')} could not be saved`, 'error')
         const lost = unreadable.length + (attachments.length - restored)
         if (lost > 0) pushToast(`${plural(lost, 'attachment')} could not be restored`, 'error')
       } catch (error) {

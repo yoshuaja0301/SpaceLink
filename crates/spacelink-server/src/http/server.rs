@@ -40,6 +40,7 @@ use tokio_util::task::TaskTracker;
 
 use super::body::Timed;
 use super::guard::{BAD_REQUEST, Guarded, Report, Verdict};
+use super::response::{SOMETHING_WENT_WRONG, send_error};
 use super::{DRAIN_MS, HEADER_TIMEOUT_MS, KEEP_ALIVE_TIMEOUT_MS, MAX_HEADER_BYTES, REQUEST_TIMEOUT_MS, ResponseBody};
 use crate::common::{ServerState, StartError, TlsFiles};
 
@@ -179,9 +180,10 @@ pub fn serve(
             let state = Arc::clone(&state);
             let cancel = cancel.clone();
             let tls = tls.clone();
+            let work = connections.clone();
             connections.spawn(async move {
                 match tls {
-                    None => serve_connection(stream, peer, state, cancel).await,
+                    None => serve_connection(stream, peer, state, cancel, work).await,
                     Some(acceptor) => {
                         let handshake = tokio::select! {
                             _ = cancel.cancelled() => return,
@@ -191,7 +193,7 @@ pub fn serve(
                             ) => handshake,
                         };
                         if let Ok(Ok(stream)) = handshake {
-                            serve_connection(stream, peer, state, cancel).await;
+                            serve_connection(stream, peer, state, cancel, work).await;
                         }
                     }
                 }
@@ -215,8 +217,21 @@ fn is_per_connection(error: &io::Error) -> bool {
 type ServiceFuture = Pin<Box<dyn Future<Output = Result<Response<ResponseBody>, Infallible>> + Send>>;
 
 /// One connection, from its first request to its close.
-async fn serve_connection<S>(stream: S, peer: SocketAddr, state: Arc<ServerState>, cancel: CancellationToken)
-where
+///
+/// Each request is answered on a task of its own on `work`, which shutdown
+/// waits for as it does for the connections. hyper drops the future it was
+/// given as soon as the client is gone, and a save is often followed by just
+/// that, a tab being closed or a phone locked: the note was written and no
+/// other device was told, or a session made or ended and the cached accounts
+/// not re-read. On its own task the work runs to its end, as in Node, and the
+/// answer nobody waits for is dropped, which ends a change stream or a bundle.
+async fn serve_connection<S>(
+    stream: S,
+    peer: SocketAddr,
+    state: Arc<ServerState>,
+    cancel: CancellationToken,
+    work: TaskTracker,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let hints = ConnectionHints { abandoned: Arc::new(AtomicBool::new(false)), stop: cancel.clone() };
@@ -241,10 +256,18 @@ where
             let request = request.map(|body| Timed::new(body, deadline, Arc::clone(&expired)));
             let cancel = cancel.clone();
             let hints = hints.clone();
+            // Started here, not in the future below: a request that arrives
+            // whole with the end of its connection behind it is dropped by
+            // hyper before that future is asked for anything.
+            let answer = match early {
+                Some(response) => Err(response),
+                None => Ok(work.spawn(async move { super::handle(&state, request, Some(peer)).await })),
+            };
             Box::pin(async move {
-                let mut response = match early {
-                    Some(response) => response,
-                    None => super::handle(&state, request, Some(peer)).await,
+                let mut response = match answer {
+                    Err(response) => response,
+                    // One that panicked has said so on stderr.
+                    Ok(task) => task.await.unwrap_or_else(|_| send_error(500, SOMETHING_WENT_WRONG)),
                 };
                 if expired.load(Ordering::Relaxed) {
                     hints.body_abandoned();

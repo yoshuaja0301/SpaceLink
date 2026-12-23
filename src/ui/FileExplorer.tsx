@@ -34,6 +34,7 @@ import { useShallow } from 'zustand/react/shallow'
 
 import type { Note, NotePath } from '../types'
 import type { AppState } from '../state/store'
+import { loadVaultList, saveVaultList } from '../core/vaultLists'
 import { basename, dirname, joinPath, useAppStore } from '../state/store'
 import { ContextMenu } from './ContextMenu'
 import type { ContextMenuItem } from './useContextMenu'
@@ -72,7 +73,6 @@ export interface ExplorerFolderNode {
 
 export type ExplorerNode = ExplorerFileNode | ExplorerFolderNode
 
-const OPEN_STORAGE_KEY = 'spacelink.explorer.open'
 const SORT_STORAGE_KEY = 'spacelink.explorer.sort'
 
 /**
@@ -217,27 +217,6 @@ function remapFolders(folders: ReadonlySet<string>, from: string, to: string): S
   return next
 }
 
-function loadOpenFolders(): Set<string> {
-  try {
-    const raw = localStorage.getItem(OPEN_STORAGE_KEY)
-    if (!raw) return new Set()
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return new Set()
-    return new Set(parsed.filter((value): value is string => typeof value === 'string'))
-  } catch {
-    // Private mode, disabled storage or corrupt JSON — start collapsed.
-    return new Set()
-  }
-}
-
-function saveOpenFolders(folders: ReadonlySet<string>): void {
-  try {
-    localStorage.setItem(OPEN_STORAGE_KEY, JSON.stringify([...folders]))
-  } catch {
-    /* storage unavailable — the tree simply does not remember its state */
-  }
-}
-
 function loadSort(): ExplorerSort {
   try {
     const raw = localStorage.getItem(SORT_STORAGE_KEY)
@@ -355,9 +334,20 @@ export function FileExplorer(): JSX.Element {
   const splitPane = useAppStore((s) => s.splitPane)
 
   const [sort, setSort] = useState<ExplorerSort>(loadSort)
-  const [openFolders, setOpenFolders] = useState<Set<string>>(loadOpenFolders)
+  const listsOf = useAppStore((s) => s.listsOf)
+  const [openFolders, setOpenFolders] = useState<Set<string>>(() => new Set(loadVaultList('explorer.open', listsOf)))
   /** Folders created from the UI that hold no file yet. */
   const [pendingFolders, setPendingFolders] = useState<string[]>([])
+  // Another vault was opened: the folders left open in that one, and none of
+  // the empty ones made here, which are only in this window.
+  const [foldersOf, setFoldersOf] = useState(listsOf)
+  if (foldersOf !== listsOf) {
+    setFoldersOf(listsOf)
+    if (foldersOf[0] !== listsOf[0]) {
+      setOpenFolders(new Set(loadVaultList('explorer.open', listsOf)))
+      setPendingFolders([])
+    }
+  }
   const [focused, setFocused] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<RenameState | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
@@ -451,8 +441,8 @@ export function FileExplorer(): JSX.Element {
   /* -- persistence + reveal ----------------------------------------- */
 
   useEffect(() => {
-    saveOpenFolders(openFolders)
-  }, [openFolders])
+    saveVaultList('explorer.open', listsOf, [...openFolders])
+  }, [listsOf, openFolders])
 
   useEffect(() => {
     saveSort(sort)
@@ -468,7 +458,8 @@ export function FileExplorer(): JSX.Element {
       for (const folder of missing) next.add(folder)
       return next
     })
-  }, [activePath])
+    // Again for another vault, whose note of that name is in a folder too.
+  }, [activePath, listsOf[0]])
 
   /** Scroll the windowed viewport until row `index` is inside the scrollport. */
   const scrollRowIntoView = useCallback(
@@ -716,6 +707,7 @@ export function FileExplorer(): JSX.Element {
   const newNoteIn = useCallback(
     async (folder?: string): Promise<void> => {
       const path = folder === undefined ? await createNoteFromTitle('Untitled') : await createNoteFromTitle('Untitled', folder)
+      if (path === null) return
       setOpenFolders((prev) => {
         const next = new Set(prev)
         for (const ancestor of ancestorsOf(path)) next.add(ancestor)

@@ -129,7 +129,7 @@ fn reports_of(result: notify::Result<notify::Event>, into: &mut Vec<Report>) {
 /// whether the folder is missing, and what to say otherwise. `refused` are the
 /// folders already reported as impossible to watch.
 fn attach_blocking(
-    root: PathBuf,
+    context: &VaultContext,
     mode: WatchMode,
     cancel: CancellationToken,
     refused: HashSet<PathBuf>,
@@ -137,8 +137,11 @@ fn attach_blocking(
 ) -> Result<(Tree<NotifyNative>, Identity, Output), (bool, String)> {
     // Which folder this is, taken before the watch: one swapped in between is
     // then told apart at the next look, and the watch taken again.
-    let meta = fs::metadata(&root)
-        .map_err(|error| (WatchFailure::from_io(&error) == WatchFailure::Missing, error.to_string()))?;
+    let root = context.root().to_path_buf();
+    let meta = fs::metadata(&root);
+    // The other contexts are compared with what this finds.
+    context.saw(meta.as_ref().ok().and_then(|meta| super::identity_in(&root, meta)));
+    let meta = meta.map_err(|error| (WatchFailure::from_io(&error) == WatchFailure::Missing, error.to_string()))?;
     if !meta.is_dir() {
         return Err((false, format!("{} is not a folder", path_text(&root))));
     }
@@ -280,9 +283,10 @@ impl Supervisor {
         self.retry_at = None;
         self.behind = true;
         let (sink, reports) = mpsc::unbounded_channel();
-        let (root, mode, cancel) = (self.root.clone(), self.mode, self.cancel.clone());
+        let (context, mode, cancel) = (Arc::clone(&self.context), self.mode, self.cancel.clone());
         let refused = self.refused.clone();
-        let attached = tokio::task::spawn_blocking(move || attach_blocking(root, mode, cancel, refused, sink)).await;
+        let attached =
+            tokio::task::spawn_blocking(move || attach_blocking(&context, mode, cancel, refused, sink)).await;
         if self.cancel.is_cancelled() || attached.as_ref().is_err_and(|join| join.is_cancelled()) {
             // The server is stopping, or never got as far as listening (the
             // runtime is going away under the walk): nothing to tell anyone.
@@ -383,12 +387,16 @@ impl Supervisor {
     /// folder being watched.
     async fn check_folder(&mut self) {
         let Some(taken) = self.watching else { return };
-        let root = self.root.clone();
-        let now =
-            tokio::task::spawn_blocking(move || fs::metadata(&root).ok().map(|meta| Identity::of(&root, &meta, true)))
-                .await
-                .ok()
-                .flatten();
+        let context = Arc::clone(&self.context);
+        let now = tokio::task::spawn_blocking(move || {
+            let root = context.root();
+            let meta = fs::metadata(root).ok();
+            context.saw(meta.as_ref().and_then(|meta| super::identity_in(root, meta)));
+            meta.map(|meta| Identity::of(root, &meta, true))
+        })
+        .await
+        .ok()
+        .flatten();
         if now == Some(taken) {
             return;
         }

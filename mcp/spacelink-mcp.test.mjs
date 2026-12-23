@@ -5,6 +5,7 @@
  */
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -82,6 +83,87 @@ it('writes a note again that is gone, once that is known', async () => {
 it('says what to do when no server is found', async () => {
   await rm(join(home, '.spacelink'), { recursive: true })
   expect(await call('vault_info', {})).toMatchObject({ failed: true, text: expect.stringContaining('--print-ready') })
+})
+
+/**
+ * Another program on the port a server used to have. It says yes to everything,
+ * and keeps what it was sent.
+ */
+async function stranger(answers = {}) {
+  const heard = []
+  const listener = createServer((request, response) => {
+    const { method, url, headers } = request
+    let body = ''
+    request.on('data', (chunk) => (body += chunk))
+    request.on('end', () => {
+      heard.push({ method, path: url.split('?')[0], authorization: headers.authorization, body })
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(answers[url] ?? { files: [] }))
+    })
+  })
+  await new Promise((listening) => listener.listen(0, '127.0.0.1', listening))
+  return {
+    url: `http://127.0.0.1:${listener.address().port}/`,
+    heard,
+    stop: () => {
+      listener.closeAllConnections()
+      return new Promise((closed) => listener.close(closed))
+    },
+  }
+}
+
+const discovery = (content) => writeFile(join(home, '.spacelink', 'runtime.json'), JSON.stringify(content))
+
+/** The id of a process that has just ended. */
+async function endedPid() {
+  const child = spawn(process.execPath, ['-e', ''])
+  await new Promise((ended) => child.once('exit', ended))
+  return child.pid
+}
+
+it('sends neither the token nor a note to another program that took the port', async () => {
+  const other = await stranger()
+  try {
+    await discovery({ url: other.url, token: TOKEN, vault })
+    for (const [name, args] of [
+      ['list_notes', {}],
+      ['write_note', { path: 'Secret.md', content: 'a secret\n' }],
+    ]) {
+      expect(await call(name, args)).toMatchObject({ failed: true, text: expect.stringContaining('No SpaceLink server was found') })
+    }
+    expect(other.heard.map((request) => request.path)).toEqual(['/api/health', '/api/health'])
+    expect(JSON.stringify(other.heard)).not.toContain(TOKEN)
+    expect(JSON.stringify(other.heard)).not.toContain('a secret')
+  } finally {
+    await other.stop()
+  }
+})
+
+it('skips the file of a server that is gone, even when a SpaceLink server answers there', async () => {
+  // Another one, started on the same port and over another folder: the vault
+  // the file names is not the one a note would land in.
+  await discovery({ url: server.base, token: TOKEN, vault, pid: await endedPid() })
+  for (const [name, args] of [
+    ['vault_info', {}],
+    ['write_note', { path: 'Diary.md', content: 'x\n' }],
+  ]) {
+    expect(await call(name, args)).toMatchObject({ failed: true, text: expect.stringContaining('No SpaceLink server was found') })
+  }
+  await expect(note('Diary.md')).rejects.toThrow('ENOENT')
+
+  await discovery({ url: server.base, token: TOKEN, vault, pid: process.pid })
+  expect((await call('vault_info', {})).text).toContain(`Vault: ${vault}`)
+})
+
+it('does not call a note written when the answer names no hash', async () => {
+  const other = await stranger({ '/api/health': { ok: true, service: 'spacelink' } })
+  try {
+    await discovery({ url: other.url, token: TOKEN, vault })
+    const written = await call('write_note', { path: 'Plan.md', content: 'mine\n' })
+    expect(written).toMatchObject({ failed: true, text: expect.stringContaining('did not confirm that it wrote Plan.md') })
+  } finally {
+    await other.stop()
+  }
 })
 
 it('imports beside the notes that are there, never over them', async () => {

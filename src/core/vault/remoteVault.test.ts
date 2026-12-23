@@ -18,13 +18,14 @@
  * as a program, rather than the Node one built in this process.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
 import { connect as connectSocket, createServer as createSocketServer, type Socket } from 'node:net'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { Blob as NodeBlob } from 'node:buffer'
 import { join } from 'node:path'
 
+import type { VaultAdapter } from '../../types'
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { startServer } from '../../../server/testing/serverUnderTest.mjs'
 import { comparePaths } from './paths'
@@ -32,6 +33,7 @@ import { comparePaths } from './paths'
 import { addAccount, setPassword } from '../../../server/accounts.mjs'
 import {
   clientId,
+  connectionOf,
   createRemoteVault,
   describeDevice,
   HEARTBEAT_MS,
@@ -42,6 +44,8 @@ import {
   RemoteDeleteConflict,
   RemoteFileExists,
   RemoteRefused,
+  RemoteSaid,
+  signedOutHere,
   signIn,
   signOut,
   STALE_AFTER_MS,
@@ -1242,6 +1246,171 @@ describe('a server that never answers', () => {
   }, 20_000)
 })
 
+describe('a vault whose notes do not arrive', () => {
+  const SILENCE = { first: 400, next: 200 }
+  const NOTE = `${JSON.stringify({ type: 'note', path: 'Home.md', text: '# Home\n', hash: 'a', mtime: 1 })}\n`
+
+  /** A server that says hello as the real one does, and answers `path` as it is told to. */
+  async function standIn(path: string, answer: (response: ServerResponse) => void): Promise<RunningServer> {
+    const server = createServer((request, response) => {
+      const asked = request.url ?? ''
+      if (asked.startsWith(path)) return answer(response)
+      response.setHeader('content-type', 'application/json')
+      if (asked.startsWith('/api/health')) return response.end('{"service":"spacelink"}')
+      return response.end('{"name":"Notes","writable":true}')
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    const { port } = server.address() as { port: number }
+    return {
+      base: `http://127.0.0.1:${port}`,
+      stop: () => {
+        server.closeAllConnections()
+        return new Promise((done) => server.close(() => done()))
+      },
+    }
+  }
+
+  /** What became of reading the vault, or that nothing did. */
+  async function outcome(base: string, how: 'list' | 'readAll'): Promise<string> {
+    const adapter = await createRemoteVault({ url: base, token: TOKEN, silenceMs: SILENCE })
+    const read = async (): Promise<string> => {
+      if (how === 'list') return `${(await adapter.list()).length} files`
+      let notes = 0
+      for await (const batch of adapter.readAll!()) notes += batch.size
+      return `${notes} notes`
+    }
+    return Promise.race([
+      read().catch((error: Error) => error.message),
+      new Promise<string>((done) => setTimeout(() => done('still pending'), 2500)),
+    ])
+  }
+
+  it('repeats what the server says is wrong, for the list and for the notes', async () => {
+    const said = 'The folder this vault lives in is not there. Its drive may not be mounted.'
+    for (const [path, how] of [['/api/files', 'list'], ['/api/bundle', 'readAll']] as const) {
+      const server = await standIn(path, (response) => {
+        response.statusCode = 503
+        response.end(JSON.stringify({ error: said }))
+      })
+      try {
+        expect(await outcome(server.base, how), how).toBe(said)
+      } finally {
+        await server.stop()
+      }
+    }
+  })
+
+  it('falls back on the status for an answer that is not the server’s own', async () => {
+    const server = await standIn('/api/files', (response) => {
+      response.statusCode = 502
+      response.end('<html>Bad gateway</html>')
+    })
+    try {
+      expect(await outcome(server.base, 'list')).toBe('The server could not list the vault (502).')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('says it lost the server when the connection breaks half-way', async () => {
+    for (const [path, how] of [['/api/files', 'list'], ['/api/bundle', 'readAll']] as const) {
+      const server = await standIn(path, (response) => {
+        response.write(NOTE)
+        setTimeout(() => response.destroy(), 50)
+      })
+      try {
+        expect(await outcome(server.base, how), how).toContain(`Could not reach ${server.base}`)
+      } finally {
+        await server.stop()
+      }
+    }
+  })
+
+  it('gives up on a server that goes silent, before the first byte or after it', async () => {
+    for (const [path, how] of [['/api/files', 'list'], ['/api/bundle', 'readAll']] as const) {
+      for (const started of [false, true]) {
+        const server = await standIn(path, (response) => {
+          if (started) response.write(NOTE)
+        })
+        try {
+          expect(await outcome(server.base, how), `${how}, ${started ? 'started' : 'never started'}`).toContain(
+            `Could not reach ${server.base}`,
+          )
+        } finally {
+          await server.stop()
+        }
+      }
+    }
+  }, 20_000)
+
+  it('waits for a slow one for as long as something keeps arriving', async () => {
+    // Nine pieces, 100 ms apart: more in all than either limit.
+    const server = await standIn('/api/bundle', (response) => {
+      let left = 9
+      const timer = setInterval(() => {
+        left -= 1
+        response.write(NOTE.replace('Home.md', `${left}.md`))
+        if (left > 0) return
+        clearInterval(timer)
+        response.end()
+      }, 100)
+    })
+    try {
+      expect(await outcome(server.base, 'readAll')).toBe('9 notes')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('does not count the time this device takes over what has arrived', async () => {
+    const server = await standIn('/api/bundle', (response) => {
+      // More than one batch, so that the reader below is slow in the middle.
+      const notes = Array.from({ length: 600 }, (_, i) => NOTE.replace('Home.md', `${i}.md`))
+      response.write(notes.slice(0, 599).join(''))
+      setTimeout(() => response.end(notes[599]), 100)
+    })
+    try {
+      const adapter = await createRemoteVault({ url: server.base, token: TOKEN, silenceMs: SILENCE })
+      let notes = 0
+      for await (const batch of adapter.readAll!()) {
+        notes += batch.size
+        await new Promise((done) => setTimeout(done, 3 * SILENCE.next))
+      }
+      expect(notes).toBe(600)
+    } finally {
+      await server.stop()
+    }
+  }, 20_000)
+
+  it('repeats what the server says when it cannot open the vault at all', async () => {
+    const server = await standIn('/api/vault', (response) => {
+      response.statusCode = 503
+      response.end('{"error":"The folder this vault lives in is not there."}')
+    })
+    try {
+      const failure = await createRemoteVault({ url: server.base, token: TOKEN }).catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(RemoteSaid)
+      expect((failure as Error).message).toBe('The folder this vault lives in is not there.')
+    } finally {
+      await server.stop()
+    }
+  })
+})
+
+describe('what a vault was opened with', () => {
+  it('is told of the adapter, and whether this window signed it out', async () => {
+    const adapter = await connect()
+    expect(connectionOf(adapter)).toEqual({ url: origin, token: TOKEN })
+    expect(connectionOf(null)).toBeNull()
+    expect(signedOutHere(adapter)).toBe(false)
+    await signOut(origin, TOKEN)
+    expect(signedOutHere(adapter)).toBe(true)
+    // Accepted again: the server's own token is not ended by signing out.
+    await connect()
+    expect(signedOutHere(adapter)).toBe(false)
+  })
+})
+
 describe('several devices saving against the same note', () => {
   /** Another device's save, as the server sees it. */
   const saveElsewhere = (path: string, body: string, client = 'another-device'): Promise<Response> =>
@@ -1647,6 +1816,70 @@ describe('several devices saving against the same note', () => {
     }
     expect(await onDisk('Home.md')).toBe('# Home\n\nA1\nA2\n')
     expect(await conflictCopies()).toEqual([])
+  })
+
+  describe('a save asked for while one of the same note is on its way', () => {
+    const BASE = '# Home\n\nSee [[Ideas/Seed]].\n'
+    const A1 = `${BASE}A1\n`
+
+    /** Asks for A1 and, while that is on its way, for `then`. Resolves to the texts that were sent. */
+    async function sentFor(then: (remote: VaultAdapter) => Promise<unknown>[]): Promise<string[]> {
+      const remote = await connect()
+      await remote.list()
+      await remote.read('Home.md')
+      const realFetch = globalThis.fetch
+      const sent: string[] = []
+      let answer: () => void = () => {}
+      const held = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      globalThis.fetch = async (input, init) => {
+        if (init?.method !== undefined) sent.push(init.method === 'PUT' ? String(init.body) : init.method)
+        const response = await realFetch(input, init)
+        if (sent.length === 1) await held
+        return response
+      }
+      try {
+        const first = remote.write('Home.md', A1, BASE)
+        await vi.waitFor(() => expect(sent).toHaveLength(1))
+        const others = then(remote)
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        answer()
+        await Promise.all([first, ...others])
+      } finally {
+        answer()
+        globalThis.fetch = realFetch
+      }
+      expect(await conflictCopies()).toEqual([])
+      return sent
+    }
+
+    it('is not sent when it is the very same one', async () => {
+      expect(await sentFor((remote) => [remote.write('Home.md', A1, BASE), remote.write('Home.md', A1, BASE)])).toEqual([A1])
+      expect(await onDisk('Home.md')).toBe(A1)
+    })
+
+    it('is sent when its text is another, or the text it was typed on', async () => {
+      const A2 = `${A1}A2\n`
+      expect(await sentFor((remote) => [remote.write('Home.md', A2, BASE)])).toEqual([A1, A2])
+      await writeFile(join(vault, 'Home.md'), BASE)
+      expect(await sentFor((remote) => [remote.write('Home.md', A1, A1)])).toEqual([A1, A1])
+    })
+
+    it('is sent when something else waits behind that one', async () => {
+      // The delete goes first, and the note is then there again.
+      expect(await sentFor((remote) => [remote.remove('Home.md', A1), remote.write('Home.md', A1, BASE)])).toEqual([
+        A1,
+        'DELETE',
+        A1,
+      ])
+      expect(await onDisk('Home.md')).toBe(A1)
+      // Typed on, and taken back again before that was sent: the first text is the last.
+      await writeFile(join(vault, 'Home.md'), BASE)
+      const sent = await sentFor((remote) => [remote.write('Home.md', `${A1}A2\n`, BASE), remote.write('Home.md', A1, BASE)])
+      expect(sent).toEqual([A1, A1])
+      expect(await onDisk('Home.md')).toBe(A1)
+    })
   })
 })
 

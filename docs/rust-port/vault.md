@@ -150,6 +150,9 @@ re-rooted at the real root. So a symlink anywhere at or below the root is refuse
 a linked folder, even one pointing back inside the vault. A symlinked **root** is allowed. The
 400 body never names the link target.
 
+`resolveOnDisk` also returns where the file really is, or would be: `join(realRoot, relative)`. The
+per-file lock is taken on that (§10).
+
 The check runs outside the per-file lock (§10): a link swapped in between can be followed, as in
 Node. Closing that window (`openat2(RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH)`, or an `O_NOFOLLOW`
 walk) is optional.
@@ -173,14 +176,14 @@ everywhere)**. Use a single `is_skipped(name, top_level)` in Rust.
 
 ### 2.4 `realRootPath()` (VS:313-331)
 
-- `realpath(root)`, computed once and shared by concurrent callers (a cached promise).
-- Failure clears the cache, so the next call tries again. A failure is never cached: a drive
-  mounted again must work at once.
+- `realpath(root)`, asked every time and never remembered. Both servers used to keep the first
+  answer: a folder that had gone was still said to be there by `GET /api/vault`, and one moved away
+  with a link left in its place refused every note as "through a link" until a restart.
+- A failure:
   - ENOTDIR: 503 ‹The path this vault points at is not a folder.›
   - ENOENT: 503 ‹The folder this vault lives in is not there. It may have been moved or renamed,
     or its drive may not be mounted.›
   - anything else: rethrown, so a 500.
-- Success is cached for the life of the process (see quirk 4).
 - `root = path.resolve(vault)`: lexical, relative to the working directory, links not followed.
 
 `GET /api/vault` calls it, then answers `{"name": <last segment of root, or "vault">, "writable": true, "id": …}`
@@ -296,7 +299,9 @@ content-hash attachments in the listing: that is the whole-disk read the design 
 
 - A `close` on the response sets `gone`; before each note, and before the attachments, stop if
   `gone` (IX:876-879, 884, 894).
-- When a note write reports a full buffer, wait for `drain` or `close` (IX:887-891). In Rust,
+- When a note write reports a full buffer, wait for `drain` or `close` (IX:887-891), then ask again
+  whether the credential still holds; so too when 5 s have passed since it was last asked. When it
+  does not, the connection is broken off (http.md §6.7 step 5). In Rust,
   write through a bounded body channel and stop when the receiver is dropped.
 - Attachment records and `end` are written without waiting.
 - An error after the head ends the body without `end` (http.md §6.7, and §14 item 3 there for the
@@ -329,6 +334,8 @@ content-hash attachments in the listing: that is the whole-disk read the design 
 1. `body = readBody(request)` first, before path validation. Over 32 MiB: 413 with
    `connection: close` (http.md §2.4). An empty body is a valid zero-byte file; the request
    `content-type` is ignored.
+   Then the credential and its folder are asked about again, the drive is waited for and the stop is
+   looked at (http.md §6.9 step 3): 401 or 503.
 2. `expected = ifMatchOf(request)` (IX:262-265): absent header gives `undefined`; otherwise the
    value with one leading and one trailing `"` removed. Node joins repeated `If-Match` headers
    with `", "`.
@@ -410,13 +417,26 @@ on any error in these three steps: remove tmp (ignore errors), then throw pathRe
 
 ## 7. Folder creation (VS:637-646)
 
-- `makeFolderFor(absolute, rel)`: `mkdir -p dirname(absolute)`. EEXIST or ENOTDIR (a file where a
-  folder must go): 400 ‹"<rel>" cannot be created: a file sits where one of its folders would
-  be.›. Otherwise `pathRefusal` (ENAMETOOLONG gives 400 **(f67b534)**), else a 500.
+- `makeFolder(path)`, for the vault itself (`ensureRoot`), a note's folder and `--add-account`: make
+  the folder; on ENOENT make the one above it first and try once more. Not Node's recursive `mkdir`,
+  which goes round for ever where a folder is there and none can be made in it (`/proc`, a place
+  where drives are mounted on demand and this one is away). A name that is taken is fine when `stat`
+  finds a folder there; otherwise what `stat` says is the error, or EEXIST for a file. The port uses
+  `create_dir_all`, which comes to an end everywhere, but for a note's folder, where it goes up the
+  same way itself.
+- `makeFolderFor(absolute, rel)`: `makeFolder(dirname(absolute))`, which **never makes the vault's own
+  folder**, only those below it. Moved away, or its drive gone, just after §6.2 had found it there, it
+  was made anew, empty but for the one note, and every device was told that the others were gone.
+  `ensureRoot` and `--add-account` still make it.
+- `checkRootAfter(error)`: when making the folder, the replace of §6.3 or the move of §9.2 fails with
+  ENOENT, the root is looked at again, and one that is missing is the 503 of §2.4, not a 500.
+- What else making the folder fails with: EEXIST or ENOTDIR (a file where a folder must go) is a 400
+  ‹"<rel>" cannot be created: a file sits where one of its folders would be.›. Otherwise
+  `pathRefusal` (ENAMETOOLONG gives 400 **(f67b534)**), else a 500.
   - Example: `PUT Home.md/inside.md` where `Home.md` is a file. `resolveOnDisk` passes (the leaf's
     realpath fails with ENOTDIR; `Home.md` is canonical), the stat and read count as absent, and
     `mkdir` fails: 400, with no disk path in the body.
-  - In Rust, `create_dir_all` reports this as `AlreadyExists` or `NotADirectory`; map both.
+  - In Rust this is `AlreadyExists` or `NotADirectory`; map both.
 - Called by `write` (after the same-content and precondition checks) and by `rename` (for the target).
 - There is no folder API, and folders never appear in listings.
 - There is **no** empty-folder cleanup after remove or rename. Do not add it: a folder made by
@@ -426,7 +446,8 @@ on any error in these three steps: remove tmp (ignore errors), then throw pathRe
 
 ## 8. `DELETE /api/file?path=` (IX:933-940, VS:662-679)
 
-1. Route: `expected = ifMatchOf(request)` **(f67b534)**. No body is read.
+1. Route: `expected = ifMatchOf(request)` **(f67b534)**. No body is read. Too late is asked as for a
+   PUT (§6.1 step 1).
 2. `resolveOnDisk(path)` outside the lock, then under the lock on `absolute`:
    1. `stat`, any error meaning absent: 404 ‹"<rel>" is not in the vault.›.
    2. Not a regular file: 400 ‹"<rel>" is a folder, not a file.›.
@@ -495,7 +516,11 @@ strings, not the raw JSON values)**. The event carries no hash.
 ## 10. Per-file serialisation (VS:378-391)
 
 `serialized(keys, operation)`:
-- `keys` are absolute lexical paths, NFC-normalised and lower-cased, then de-duplicated and
+- **One table for the whole process**, not one per store. Two accounts can have folders inside one
+  another, or a folder and a link to it: two stores and one file, and with a table each, two devices
+  saving it with the same `If-Match` were both let through.
+- `keys` are the files' **real** paths (`join(realRoot, relative)`, the root's real path asked anew
+  for each operation, §2.4), NFC-normalised and lower-cased, then de-duplicated and
   **sorted**. One file reached by two spellings (letter case on APFS and NTFS, composed or
   decomposed accents on APFS) is one key; two files that differ only so on a disk that tells
   them apart share a lock, which costs a moment's wait and nothing else. (Node keyed the raw
@@ -505,14 +530,12 @@ strings, not the raw JSON values)**. The event carries no hash.
   removed when it settles if it is still the latest.
 - Used by `write` (target), `remove` (target) and `rename` (source and target). Not used by
   `read`, `list`, the bundle, or the `resolveOnDisk` call before each locked operation.
-- Rust: a `Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>`. Take the guards in sorted key
+- Rust: a static `Mutex<HashMap<…, Arc<tokio::sync::Mutex<()>>>>`, taken through `lock_files`. Take the guards in sorted key
   order (this avoids deadlock exactly as the JS sort does), drop the map entry when no one else
   holds the `Arc`, and run the filesystem work inside the guards (`spawn_blocking` or `tokio::fs`).
 - Only this process is serialised. An outside editor can still change a file between the hash
   check and the rename, as in Node.
-- One store per vault folder, keyed by `path.resolve(folder)` (IX:657-668). Two spellings of one
-  real folder (through a link) get two stores and two lock tables. The port may key by the
-  canonical root instead; nothing observable depends on it.
+- One store per context, and so per folder that is open (feed.md §2.2).
 
 ---
 
@@ -540,9 +563,8 @@ strings, not the raw JSON values)**. The event carries no hash.
    PUT and refuses any existing file for a DELETE; `W/"…"` and lists never match.
 3. *(Fixed, both servers: §13 item 7.)* An unreadable existing file used to count as absent
    for a PUT.
-4. **The real root is cached for the life of the process** (VS:314). If the root is a link that
-   is later repointed, every request is judged against the old target and refused as "goes
-   through a link". Restarting the server is the cure, in Node and in the port.
+4. *(Fixed, both servers: §2.4.)* The real root used to be remembered for the life of the process,
+   so a root that was a link pointed elsewhere refused every path until a restart.
 5. **The root's readdir error is always a 503** with the not-there sentence unless it is ENOTDIR,
    EACCES included (VS:425-434).
 6. **Listing order is `localeCompare`** (VS:476). Use an ICU4X `Collator` (root locale, default
@@ -577,7 +599,8 @@ strings, not the raw JSON values)**. The event carries no hash.
      the note. On Linux the answers are Node's, with two exceptions: a symlink loop is refused
      as a link (400) where Node answers 500 (§12 quirk 9), and a save or rename into a folder
      that is a link to nothing (`DanglingDir/x.md`) answers 400 ‹… cannot be created: a file
-     sits where one of its folders would be.› where Node's `mkdir` fails with a 500.
+     sits where one of its folders would be.› where Node's `makeFolder` fails with a 500 (with a further
+     folder below the link, `DanglingDir/Sub/x.md`, both answer that 400).
    - Node fix: the same `lstat` walk in `resolveOnDisk`.
 3. **Windows names Node does not check.** An alternate data stream (`Home.md:x`), a reserved
    device name (`CON`, `nul.md`, `COM1`), and trailing dots or spaces (`Home.md.` is `Home.md`)

@@ -7,7 +7,7 @@
  * tests. This file is here for the boot path, which nothing else reaches.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 vi.mock('./core/vault/remoteVault', async () => {
   const actual = await vi.importActual<typeof import('./core/vault/remoteVault')>('./core/vault/remoteVault')
@@ -17,8 +17,9 @@ vi.mock('./core/vault/remoteVault', async () => {
 import { createMemoryVault } from './core/vault/memoryVault'
 import { App } from './App'
 import { LAST_VAULT_KEY, useAppStore } from './state/store'
-import { HANDOFF_KEY, REMOTE_KEY } from './core/vault/remoteConnection'
-import { createRemoteVault, RemoteRefused } from './core/vault/remoteVault'
+import { HANDOFF_KEY, HANDOFF_LEFT_KEY, REMOTE_KEY } from './core/vault/remoteConnection'
+import { createRemoteVault, RemoteRefused, RemoteSaid } from './core/vault/remoteVault'
+import type { VaultAdapter } from './types'
 
 /** The state a device is in after it has been paired with a server. */
 function pairedWithAServer(): void {
@@ -100,6 +101,25 @@ describe('reopening the server this device was paired with', () => {
     expect(toasts().join(' '), 'a server that is away was blamed on the reader').not.toMatch(/sign in again/i)
   })
 
+  it('calls the vault what the server calls it now, and remembers that', async () => {
+    // The account was pointed at another folder (`--set-vault`) since.
+    pairedWithAServer()
+    vi.mocked(createRemoteVault).mockImplementation(async ({ name }) => ({
+      ...createMemoryVault({ 'Home.md': '# Home\n' }, { name: name ?? 'Work' }),
+      kind: 'remote',
+    }))
+
+    await boot()
+
+    expect(useAppStore.getState().vaultName).toBe('Work')
+    expect(JSON.parse(localStorage.getItem(REMOTE_KEY)!)).toEqual({
+      url: 'http://mac.local:4899',
+      token: 'a session',
+      name: 'Work',
+      email: 'me@example.com',
+    })
+  })
+
   it('says nothing at all when the server opens', async () => {
     pairedWithAServer()
     vi.mocked(createRemoteVault).mockResolvedValue({
@@ -113,6 +133,64 @@ describe('reopening the server this device was paired with', () => {
     // that never got that far, which is the failure this is meant to catch.
     expect(useAppStore.getState().vaultName, 'the vault never opened').toBe('Notebook')
     expect(toasts(), 'a vault that opened fine still complained').toEqual([])
+  })
+})
+
+describe('a vault that is found again and then cannot be read', () => {
+  /** A vault that says hello, and then breaks while its notes are read. */
+  function broken(failure: Error, kind: VaultAdapter['kind'] = 'remote'): VaultAdapter {
+    return {
+      ...createMemoryVault({}, { name: 'Broken' }),
+      kind,
+      list: () => Promise.reject(failure),
+    }
+  }
+
+  it('says that the server went away, and opens something', async () => {
+    // It used to end on the first-run screen, with no word about the server.
+    pairedWithAServer()
+    vi.mocked(createRemoteVault).mockResolvedValue(broken(new Error('Could not reach http://mac.local:4899.')))
+
+    await boot()
+
+    expect(toasts().join(' ')).toMatch(/could not reach your sync server/i)
+    expect(useAppStore.getState().adapter?.kind).toBe('demo')
+    expect(JSON.parse(localStorage.getItem(LAST_VAULT_KEY) ?? 'null')).toMatchObject({ kind: 'remote' })
+  })
+
+  it('gives the server’s own reason when it has one', async () => {
+    pairedWithAServer()
+    vi.mocked(createRemoteVault).mockResolvedValue(broken(new RemoteSaid('The folder this vault lives in is not there.')))
+
+    await boot()
+
+    expect(toasts().join(' ')).toContain('The folder this vault lives in is not there.')
+  })
+
+  it('keeps its advice for a sign-in that is refused only then', async () => {
+    pairedWithAServer()
+    vi.mocked(createRemoteVault).mockResolvedValue(
+      broken(new RemoteRefused('That sign-in is no longer valid. Sign in again.')),
+    )
+
+    await boot()
+
+    expect(toasts().join(' ')).toMatch(/sign in again\..*status bar/i)
+  })
+
+  it('says so of this PC’s own notes as well, and goes on to the last choice', async () => {
+    pairedWithAServer()
+    window.history.replaceState(null, '', '/#token=this-pc-token')
+    vi.mocked(createRemoteVault).mockImplementation(async ({ url }) =>
+      url === window.location.origin
+        ? broken(new RemoteSaid('The disk is not mounted.'))
+        : { ...createMemoryVault({ 'Home.md': '# Home\n' }, { name: 'Notebook' }), kind: 'remote' },
+    )
+
+    await boot()
+
+    expect(useAppStore.getState().vaultName).toBe('Notebook')
+    expect(toasts()).toEqual(['Could not open the notes of this PC. The disk is not mounted.'])
   })
 })
 
@@ -194,6 +272,132 @@ describe('a connection handed over by the desktop app on this PC', () => {
     expect(vi.mocked(createRemoteVault).mock.calls.map(([connection]) => connection)).toEqual([
       { url: thisPc(), token: 'this-pc-token' },
     ])
+  })
+})
+
+describe('a window with this PC\'s notes, once the reader opened others in it', () => {
+  const thisPc = (): string => window.location.origin
+  let away: Set<string>
+
+  beforeEach(() => {
+    away = new Set()
+    vi.mocked(createRemoteVault).mockImplementation(async ({ url }) => {
+      if (away.has(url)) throw new Error(`Could not reach ${url}.`)
+      const name = url === thisPc() ? 'This PC' : 'Other PC'
+      return { ...createMemoryVault({ 'Home.md': '# Home\n' }, { name }), kind: 'remote' }
+    })
+  })
+
+  /** Launched on this PC's notes, the reader then connects to the other PC. */
+  async function choosesTheOther(): Promise<void> {
+    window.history.replaceState(null, '', '/#token=this-pc-token')
+    await boot()
+    expect(useAppStore.getState().vaultName).toBe('This PC')
+    await act(async () => {
+      window.dispatchEvent(new Event('spacelink:open-vault-picker'))
+    })
+    fireEvent.click(document.querySelector('.vault-picker-option[data-choice="remote"]')!)
+    fireEvent.click(screen.getByRole('radio', { name: 'Access token' }))
+    fireEvent.change(screen.getByLabelText('Server address'), { target: { value: 'http://other.local:4899' } })
+    fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'the-token' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    })
+    await waitFor(() => expect(useAppStore.getState().vaultName).toBe('Other PC'))
+  }
+
+  async function reload(): Promise<void> {
+    cleanup()
+    useAppStore.setState({ toasts: [], adapter: null, vaultName: '' })
+    await boot()
+  }
+
+  it('comes back to the others on a reload', async () => {
+    await choosesTheOther()
+    await reload()
+    expect(useAppStore.getState().vaultName, 'a reload changed vault').toBe('Other PC')
+    expect(toasts()).toEqual([])
+  })
+
+  it('falls back on this PC\'s before the demo, says why, and remembers the choice', async () => {
+    await choosesTheOther()
+    away.add('http://other.local:4899')
+    await reload()
+    expect(useAppStore.getState().vaultName).toBe('This PC')
+    expect(toasts().join(' ')).toMatch(/could not reach your sync server/i)
+
+    away.clear()
+    await reload()
+    expect(useAppStore.getState().vaultName, 'the fallback was taken for a choice').toBe('Other PC')
+  })
+
+  it('opens this PC\'s again when it is launched anew', async () => {
+    await choosesTheOther()
+    window.history.replaceState(null, '', '/#token=a-new-token')
+    await reload()
+    expect(useAppStore.getState().vaultName).toBe('This PC')
+    expect(sessionStorage.getItem(HANDOFF_LEFT_KEY)).toBeNull()
+  })
+})
+
+describe('the picker over an open vault', () => {
+  it('goes away again on Escape, and stays when there is no vault', async () => {
+    localStorage.setItem(LAST_VAULT_KEY, JSON.stringify({ kind: 'demo' }))
+    await boot()
+    await act(async () => {
+      window.dispatchEvent(new Event('spacelink:open-vault-picker'))
+    })
+    expect(screen.getByRole('dialog', { name: 'Open a vault' })).toBeTruthy()
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+    })
+    expect(screen.queryByRole('dialog', { name: 'Open a vault' })).toBeNull()
+
+    await act(async () => {
+      useAppStore.setState({ adapter: null })
+    })
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+    })
+    expect(screen.getByRole('dialog', { name: 'Open a vault' })).toBeTruthy()
+  })
+})
+
+describe('text on its way to a vault that was just left', () => {
+  it('is asked about when the page is closed, and by a question on top of the settings', async () => {
+    await boot()
+    const store = useAppStore.getState
+    /** Whether the browser would ask before it closes the page. */
+    const asks = (): boolean => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    vi.useFakeTimers()
+    try {
+      const anna = createMemoryVault({ 'Home.md': '# Anna\n' }, { name: 'Anna' })
+      anna.write = () => new Promise(() => {}) // never answered
+      await act(() => store().openVault(anna))
+      expect(asks()).toBe(false)
+      act(() => store().setNoteContent('Home.md', '# Anna\n\nmine\n'))
+      const opening = store().openVault(createMemoryVault({ 'Home.md': '# Ben\n' }, { name: 'Ben' }))
+      await act(() => vi.advanceTimersByTimeAsync(6_000))
+      await act(() => opening)
+      expect(store().vaultName).toBe('Ben')
+      expect(store().dirty.size, 'nothing of the new vault is unsaved').toBe(0)
+      expect(store().dialog).toBeNull()
+      expect(asks(), 'the page closed without a word').toBe(true)
+
+      act(() => void window.dispatchEvent(new Event('spacelink:open-settings')))
+      await act(() => vi.advanceTimersByTimeAsync(5_000))
+      const titles = (): (string | null | undefined)[] =>
+        [...document.querySelectorAll('.modal h2')].map((title) => title.textContent)
+      // The last on the page is the one on top.
+      expect(titles()).toEqual(['Settings', 'Unsaved changes'])
+      expect(asks(), 'told already').toBe(false)
+      act(() => void fireEvent.keyDown(document.activeElement!, { key: 'Escape' }))
+      expect(titles(), 'one Escape closed both').toEqual(['Settings'])
+      act(() => void fireEvent.keyDown(document.activeElement!, { key: 'Escape' }))
+      expect(titles()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

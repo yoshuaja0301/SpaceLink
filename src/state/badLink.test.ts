@@ -1596,7 +1596,15 @@ describe('a save that lands after the note was taken off the screen', () => {
     for (const stream of streams) stream.onmessage = null
     troubles = [{ match: saveOf('A.md'), before: 200 }, { match: saveOf('A.md'), after: 600 }]
     type('A.md', 'base\nmine\n')
-    const saves = [S().saveNote('A.md'), later(50).then(() => S().saveNote('A.md'))]
+    // Typed on and taken back while the first is on its way: another save waits
+    // behind it, with the same text. (The very same save is not sent twice.)
+    const again = (): Promise<void> => {
+      type('A.md', 'base\nmine\nand more\n')
+      void S().saveNote('A.md')
+      type('A.md', 'base\nmine\n')
+      return S().saveNote('A.md')
+    }
+    const saves = [S().saveNote('A.md'), later(50).then(again)]
     await saves[0]
     await later(100)
     await S().applyVaultChange({ type: 'remove', path: 'A.md' })

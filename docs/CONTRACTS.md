@@ -380,13 +380,29 @@ export function probeServer(
   url: string,
   token: string,
   credential?: Credential,
-): Promise<{ ok: true; name: string } | { ok: false; error: string }>
+): Promise<{ ok: true; name: string; id?: string } | { ok: false; error: string; refused?: true; said?: true }>
 export function signIn(
   url: string,
   email: string,
   password: string,
 ): Promise<{ ok: true; token: string; email: string; name: string } | { ok: false; error: string }>
 export function signOut(url: string, token: string): Promise<void>
+/** What `adapter` was opened with, or null for a vault that is on no server. */
+export function connectionOf(adapter: VaultAdapter | null): OpenedWith | null
+/** Whether this window has itself ended the session `adapter` works with. */
+export function signedOutHere(adapter: VaultAdapter | null): boolean
+/** An account's email as the server compares it. */
+export const accountKey: (email: string) => string
+/** Whether a change sent with `token` still waits for its answer. */
+export function changesUnderway(token: string): boolean
+/** Resolves once every change sent with `token` has been answered, or given up on. */
+export function changesAnswered(token: string): Promise<void>
+/** Resolves when the next of those changes has its answer; with none under way, never. */
+export function nextAnswer(token: string): Promise<void>
+/** Count `work`, more than one request to the vault, as one change under way until it is done. */
+export function asOneChange<T>(adapter: VaultAdapter | null, work: Promise<T>): Promise<T>
+/** This tab is done with `adapter`: it was replaced, or never opened. */
+export function letGo(adapter: VaultAdapter): void
 export class RemoteRefused extends Error {}
 export class RemoteConflict extends Error {
   readonly conflictPath: NotePath
@@ -439,7 +455,8 @@ on; a refusal becomes a conflict copy rather than an overwrite.
   the adapter knows.
 - Changes to one path go out one at a time, in the order they were asked for;
   saves waiting behind another one of the same note become one save of the newest
-  text.
+  text. A save with the text and the `base` of the one that is on its way for the
+  note, and nothing waiting behind that, is not sent: it has the answer of that one.
 - A save, a delete or a rename waits 20 seconds for its answer, plus one for
   every 32 KB it carries, and is then taken for unanswered. At most four are sent
   at once, and the time runs from when one is sent: a browser has six connections
@@ -600,8 +617,10 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   made on or has no such note (one made while it was out of reach); as a conflict
   copy when it holds another version. Any other vault gets none of it: the notes
   are named in an error toast, and their text is offered as a download, an offer
-  made again when another dialog takes its place. A save the outgoing vault
-  answers later changes nothing in the store. An opening that another one, asked
+  made again when another dialog takes its place. One whose save is only on its
+  way there has five seconds more to arrive, and is not named when it does. A save
+  the outgoing vault answers later changes nothing in the store; the reader is told
+  when it was refused and kept as a conflict copy. An opening that another one, asked
   for later, has overtaken is not published.
 - `reloadVault` (`openVault` with the adapter already open) keeps the change feed
   subscribed, and publishes what changed in the store while the vault was read —
@@ -617,7 +636,14 @@ opens only that account's folder. `signIn` exchanges a password for a session
 and is the only place a password is ever sent — it is never stored, and only the
 session it returns is. `signOut` ends that one session on the server, which is
 what a borrowed device needs: forgetting the token locally would leave it valid
-for its full 30 days. `probeServer` and the adapter's own 401 handling take the
+for its full 30 days. A session is ended only after `changesAnswered`: saves,
+uploads, deletes and renames that are on their way or wait for their turn would
+be refused otherwise. The whole of `createNote` counts as one of them, from its
+question whether the name is free (`asOneChange`), so that a sign-out does not
+fall between two notes of an import. A sign-out waits at most 5 s for the next answer
+(`nextAnswer`), and a minute altogether. `createRemoteVault` writes the session down as used
+(`tabSessions.ts`) before it asks the server anything, and `letGo` takes that
+back once the last change is answered. `probeServer` and the adapter's own 401 handling take the
 `Credential` so the message names the right fix: a rotated token is copied
 again, an expired sign-in needs the password.
 
@@ -636,6 +662,8 @@ export const REMOTE_KEY = 'spacelink.remote'
 export function loadRemoteConnection(): RemoteConnection | null
 export function saveRemoteConnection(connection: RemoteConnection): void
 export function forgetRemoteConnection(): void
+/** Keep the name the server gives the vault now, if `connection` is still the pairing. */
+export function renameRemoteConnection(connection: RemoteConnection, name: string): void
 export function isLoopbackOrigin(origin: string): boolean
 /** A `#token=…` handed to this page by whatever launched it, consumed on read. */
 export function takeHandoffConnection(location: Location, history: History): RemoteConnection | null
@@ -644,6 +672,24 @@ Kept in `localStorage` so a device reconnects by itself. Only a session token or
 an access token is ever written there — never a password. A handoff is accepted
 only from a loopback origin, and the fragment is cleared whether or not it is
 used.
+
+`name` is what the vault was called when it was last opened. It is not passed on
+to `createRemoteVault`, whose `name` goes before the server's: the server may
+call the vault something else by now.
+
+## `src/core/vault/tabSessions.ts`
+
+```ts
+/** This tab uses the session `token` from now on. Returns how to say that it no longer does. */
+export function holdSession(token: string): () => void
+/** Whether a tab of this browser, this one included, uses it. True when that cannot be known. */
+export function sessionInUse(token: string): boolean
+```
+Each page writes the sessions it uses to `localStorage`, under
+`spacelink.tab.<id>`, as fingerprints and never as they are, with the time. The
+id is made anew for every page and kept in memory only, so a duplicated tab has
+its own. The entry goes when the page does (`pagehide`) and comes back with it;
+one left behind is dropped after 30 days, which is as long as a session lasts.
 
 ## UI components
 
@@ -715,9 +761,11 @@ export function Toasts(): JSX.Element
 
 // src/ui/SettingsModal.tsx
 export function SettingsModal(props: { open: boolean; onClose: () => void }): JSX.Element | null
+// An import counts the notes the vault has taken. It stops when another vault is
+// opened or this one is signed out, and says once how many of how many it was.
 
-// src/ui/VaultPicker.tsx — first-run screen: demo vault / browser vault / open a folder
-export function VaultPicker(props: { onReady?: () => void }): JSX.Element
+// src/ui/VaultPicker.tsx — demo vault / browser vault / open a folder / connect to a server
+export function VaultPicker(props: { onReady?: () => void; onClose?: () => void; connect?: boolean }): JSX.Element
 
 // src/ui/Icon.tsx — shared inline SVG icon set
 export type IconName =

@@ -108,16 +108,17 @@ Signatures are in the code with their doc comments. In brief:
 - **`lib.rs`**: `start(ServerConfig) -> Result<RunningServer, StartError>`;
   `RunningServer::{local_addr, state, shutdown}`.
 - **`vault`**: `VaultStore::new(root, Option<BeforeChange>)`, `root`, `ensure_root`,
-  `resolve_path`, `resolve_on_disk`, `real_root`, `list`, `read`, `read_bundle_note`,
+  `resolve_path`, `resolve_on_disk`, `real_root`, `check_root`, `list`, `read`, `read_bundle_note`,
   `write(input, Bytes, expected)`, `remove(input, expected)`, `rename(from, to)`.
   Types: `ResolvedPath`, `VaultEntry` (serialises in Node's key order), `FileContents`,
   `WriteOutcome { changed }`, `RemoveOutcome`, `RenameOutcome`, `BundleNote`. Also
   `vault_name(root)`. Every error is a `VaultError`.
 - **`accounts`**: `Record` (= `serde_json::Map`), `AccountsFile { accounts, sessions,
-  unreadable, malformed }`. Blocking: `load_accounts`, `save_accounts`, `with_file_lock`.
+  unreadable }`. Blocking: `load_accounts`, `save_accounts`, `with_file_lock`.
   Async: `update_accounts(file, FnOnce(&mut AccountsFile) -> Result<Change<T>, _>)`,
-  `hash_password`, `verify_password`, `verify_login`, `add_account`, `set_password`,
-  `create_session`, `revoke_session`. Pure: `same_email`, `find_account` (an index),
+  `hash_password`, `verify_password`, `verify_login`, `add_account`,
+  `add_account_and_folder`, `set_password`, `set_vault`, `remove_account`, `create_session` (`None`
+  when the account has changed since it was verified), `revoke_session`. Pure: `same_email`, `find_account` (an index),
   `verify_password_blocking`, `decode_base64_lenient`, `plain_text`, `session_id`,
   `account_for_session`, `live_sessions`, `account_problems`, `limiter_key`. Types:
   `AttemptLimiter`, `SignInLimiter::{admit, succeed}`, `AccountsCache::{new, file,
@@ -173,6 +174,10 @@ Calls only go downward:
     `forget`.
   - Identify uses `tokens_match`. If that fails, it uses `AccountsCache::store`,
     `account_for_session` and `Vaults::vault_for(account.vault)`.
+  - A change with a body identifies again once the body has arrived, and a bundle while it
+    is being sent (http.md §5.2).
+  - Each request runs in a task of its own on a `TaskTracker`, so that a change is finished
+    and announced although its connection has closed (http.md §11).
   - The vault routes call `identity.context().store().<op>()` and then
     `context.broadcast(&ChangeEvent::…)`, before the response is sent.
 - **A watcher report**: notify's thread sends to the context's task over an mpsc
@@ -181,15 +186,15 @@ Calls only go downward:
 - **A change stream**: `http::events` calls `context.subscribe()` and writes
   `: connected` and the heartbeat `event: ping` / `data: {}`. Then it writes
   `data: <json>` for each `Subscription::next()`, and the heartbeat every 25 s. Every 5 s it calls `identify(credential)` again. The stream ends
-  cleanly when the subscription ends, when the check fails, or when `state.shutdown`
-  fires.
+  cleanly when the subscription ends, when the check fails or leads to another context,
+  or when `state.shutdown` fires.
 - **Shutdown**:
   - The CLI removes `runtime.json`, then calls `RunningServer::shutdown()`.
   - `shutdown()` cancels `state.shutdown`. That stops the watchers and the accept loop,
     and it closes idle connections.
   - Then it calls `vaults.end_streams()`. Every subscription ends, so every stream
     writes its last chunk.
-  - Then it waits up to 2 s for the connections to finish.
+  - Then it waits up to 2 s for the connections and the requests under way to finish.
   - The CLI exits 0.
   - The Tauri app calls the same `shutdown()` from `RunEvent::Exit`.
 
@@ -206,8 +211,12 @@ Calls only go downward:
     `readWithStats`, which reads and `fstat`s through the same `File`, and the atomic
     replace.
   - Never call `std::fs` directly in an async function.
+  - There are 512 such threads, and a drive that has stopped answering never gives one back.
+    So a request first awaits `Vaults::answers`, one look for each folder however many
+    requests wait, before it enters a store operation or a lookup (feed.md §2.2).
 - **Per-file locks** (vault.md §10).
-  - `VaultStore` keeps a table from absolute path to `Arc<tokio::sync::Mutex<()>>`.
+  - One static table for the process, from the file's real path to
+    `Arc<tokio::sync::Mutex<()>>`, so two stores that reach one file take turns.
   - The guards are taken in sorted key order, and held across the blocking work of a
     write, remove or rename.
   - An entry is dropped from the table when nobody else holds it.
@@ -275,7 +284,7 @@ Left out on purpose:
 - `rand`, `uuid`, `regex`, `dirs` and `rpassword`.
 
 `dirs` ignores `USERPROFILE` (accounts.md §1.1). `rpassword` does not fold keys the way
-Node does (cli.md §5.4).
+Node does (cli.md §5.6).
 
 ## 7. Decisions, with the reasons
 

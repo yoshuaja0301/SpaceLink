@@ -263,7 +263,25 @@ access-control-max-age: 600
      (command-line) folder is registered first, so an account whose folder is the primary
      folder shares its listeners and its watcher.
    - Side effect: the first use of a new folder creates its context and starts watching it.
+   - Which context that is can change from one request to the next: the account may be pointed at
+     another folder, or the folder itself be replaced (feed.md §2.2).
    - A non-string `vault` makes `resolve()` throw, which is a 500 through §2.3(3).
+
+**Asked again while a request is open.** The answer holds for the moment it was given, and a request
+can stay open for minutes. So the same credential is identified again, and the context it leads to
+now is compared with the one the request began on:
+- for a change (PUT, DELETE, rename), once a body has arrived and before anything is done
+  (§6.9 step 3): `401` ‹A valid access token is required.› when it no longer holds, `503` when it
+  leads to another context, or when only memory says that it still leads to this one (feed.md §2.2).
+  A check that throws is the ordinary 500, and nothing is changed;
+- for a bundle, while it is being sent (§6.7 step 5);
+- for a change stream, every 5 s (feed.md §5.4).
+
+The static token always passes.
+
+**A drive that does not answer.** When a folder has to be looked at to tell which context is the
+caller's, and its drive has not answered after 15 s, `identify` fails with the `503` of a folder that
+is not there (feed.md §2.2, §6.5), whatever the route.
 
 The static token is either `--token` (JS-trimmed; empty is refused, CF:242-257) or the stored
 one (accounts.md §2). Session tokens are 32 random bytes as base64url (AC:524), valid 30 days.
@@ -276,6 +294,11 @@ Unless stated otherwise, success bodies go through `sendJson` (§2.1) and errors
 `path` below means `searchParams.get('path') ?? ''` (IX:832): decoded per §4 step 1, **not**
 normalised. `client` means `String(request.headers['x-spacelink-client'] ?? '')` (IX:833),
 which is `""` when the header is absent. Node joins a repeated unknown header with `", "`.
+
+Every route that touches the vault's files (§6.5 to §6.11) first waits until the drive the folder is
+on answers, for 15 s at most (feed.md §2.2). If it does not: `503` ‹The folder this vault lives in is
+not there. It may have been moved or renamed, or its drive may not be mounted.›, and nothing has been
+done. A bundle has not begun by then. `/api/auth/me` and the change stream do not wait for it.
 
 ### 6.1 `/api/health` (IX:754-757). Any method, no auth.
 
@@ -304,9 +327,12 @@ Steps, in order:
    with an email and a password.› (IX:1082-1085).
 5. **Fields** (IX:1086-1087), with JS coercion (README): `email = js_trim(String(body.email ?? ''))`
    and `password = String(body.password ?? '')`. The password is **not** trimmed.
-6. **Rate-limit check** (IX:1101-1115). Two in-memory limiters (IX:610-611; accounts.md §7):
-   - email key: `limiterKey(email)` = `email.toLowerCase().slice(0, 254)` (IX:209-211; the
-     slice counts UTF-16 units), `freeAttempts = 5`;
+   An object with a `toString` of its own that is not a function (`{"toString":1}`) is
+   `"[object Object]"` like any other object. In Node `String()` throws for it; the sign-in then
+   was a 500 that was never counted. The same holds for the device label and for a rename.
+6. **Rate-limit check** (IX:1101-1115). Two in-memory limiters (IX:610-611; accounts.md §6):
+   - email key: `limiterKey(email)`: folded as addresses are compared (trimmed, NFC, lower case;
+     accounts.md §3.6), then cut to 254 UTF-16 units (IX:209-211), `freeAttempts = 5`;
    - address key: the socket's remote address (`socket.remoteAddress`, never
      `X-Forwarded-For`; `"unknown"` if absent; `::ffff:1.2.3.4` form on a dual-stack listener)
      (IX:224-226), `freeAttempts = 25`.
@@ -321,14 +347,17 @@ Steps, in order:
 8. **Load the accounts store** (IX:1122). A throw gives 500 through §2.3(2), and the attempt
    stays counted.
 9. **Verify** (`verifyLogin`, AC:382-389). An unknown email still runs scrypt against a decoy,
-   so the timing is the same. Failure: `401` ‹That email and password do not match an
+   so the timing is the same; a password that has another NFC form is tried in both, for an unknown
+   email too (accounts.md §3.10). Failure: `401` ‹That email and password do not match an
    account.› (IX:1127-1130). The message is the same for an unknown address, a wrong password
    and a malformed address.
 10. **Success.** `succeed()` on both keys, which deletes their records (IX:1131).
 11. **Device label** (IX:1132): `String(header x-spacelink-device ?? body.device ?? 'a device')`.
-    The header wins even when it is `""`. `createSession` cleans the label (accounts.md §6.3).
+    The header wins even when it is `""`. `createSession` cleans the label (accounts.md §5.3).
 12. **Create the session** (IX:1133). This writes the accounts file; a failure is a 500. Then
-    reset the accounts cache (IX:1134).
+    reset the accounts cache (IX:1134). When the password was changed or the account removed since
+    step 8, `createSession` writes nothing and answers null (accounts.md §5.3), and the answer is
+    the `401` of step 9. The counts stay cleared: the password was right when it was checked.
 13. `200 {"token": "<43-char base64url>", "email": account.email, "vault": <the last segment of
     the raw account.vault string, split on / or \, or "vault" if empty>}` (IX:1135-1139). Never
     the full path.
@@ -359,10 +388,10 @@ a revoked sign-in. A 401 makes it stop reconnecting (remoteVault.ts:635-637).
 
 ### 6.5 `GET /api/vault` (IX:835-844). Auth.
 
-1. `realRootPath()` (VS:313-331; vault.md §2.4). ENOENT: `503` ‹The folder this vault lives in
+1. `realRootPath()` (VS:313-331; vault.md §2.4), asked of the disk each time, so a folder that has
+   gone since the server started is said to be gone here as it is by `/api/files`. ENOENT: `503` ‹The folder this vault lives in
    is not there. It may have been moved or renamed, or its drive may not be mounted.›. ENOTDIR:
-   `503` ‹The path this vault points at is not a folder.›. Any other error: 500. A failure is
-   not cached.
+   `503` ‹The path this vault points at is not a folder.›. Any other error: 500.
 2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true, "id": <id>}`.
    `writable` is always `true`.
 3. `id` is the lowercase hex SHA-256 of the text `<inode>:<birth time>`, both in decimal, of the
@@ -402,10 +431,17 @@ order. Hashing, skip rules and ordering are in vault.md §3. A root that cannot 
    4. `{"type":"end"}`, written with `end()` (IX:899).
 4. Back-pressure: when a note write reports a full buffer, wait for `drain` or `close` before
    the next note (IX:886-891). Attachment records and `end` are written without waiting.
-5. Client disconnect: once the response's `close` fires, stop reading files and return
+5. **The credential is asked again** (§5.2) after every wait for the client to drain, and otherwise
+   before a note once `REVOCATION_CHECK_MS` have passed since it was last asked. When it no longer
+   holds, or leads to another context than the one the bundle is made from, the connection is
+   **broken off** with no terminating chunk, never ended: an end would let
+   the client take a cut bundle for the whole vault. A check that throws keeps the bundle going. A
+   device that stopped reading used to be handed notes written long after it was signed out. The
+   port asks before the attachment lines too, and before the line that had to wait is sent.
+6. Client disconnect: once the response's `close` fires, stop reading files and return
    without writing more (IX:877-879, 884, 893). Never block forever on a drain that will
    not come.
-6. A failure after the head goes to §2.3(1) with headers sent: the chunked body ends cleanly
+7. A failure after the head goes to §2.3(1) with headers sent: the chunked body ends cleanly
    with **no** `end` record. Since f67b534 there is one listing and unreadable notes are
    skipped, so this is now rare.
 
@@ -444,10 +480,23 @@ Record details (text decoding, escaping) are in vault.md §4.
    - `"abc"` gives `abc`; `*` and `"*"` give `*`; `""` gives the empty string; `W/"abc"` gives
      `W/"abc` (never matches).
    - An absent header means an unconditional write.
-3. **Stopping:** once the server has begun to stop (cli.md §10.1, `RunningServer::shutdown`),
-   `503` ‹The server is stopping. The change was not made; try again in a moment.›, nothing written. A save whose body was still arriving when the stop began
-   used to land and be answered 200; when the stop is the desktop app's restart onto another
-   folder, it landed in the folder just left, and the device then dropped the note.
+3. **Too late?** Four checks, in this order, once the body has arrived:
+   - the credential no longer holds (§5.2): `401` ‹A valid access token is required.›, nothing
+     written. A body can take minutes, and a device signed out meanwhile still replaced the note;
+   - the credential leads to another context than the one the request began on (`--set-vault`, or a
+     link pointed elsewhere): `503` ‹This account's folder has just changed. Try again in a
+     moment.›, nothing written. Never a 401, which would sign the device out: it keeps the text,
+     and its next try reaches the right folder. Carried on with, the save landed in the folder just
+     left; and since a context is known by the spelling that opened it, it could land in the new
+     folder of another account whose link used to lead to this one's. The same `503` when that
+     spelling's drive does not answer in time, so that only memory says where it leads
+     (feed.md §2.2);
+   - the drive the folder is on does not answer: the `503` above (§6), nothing written;
+   - the server has begun to stop (cli.md §10.1, `RunningServer::shutdown`): `503` ‹The server is
+     stopping. The change was not made; try again in a moment.›, nothing written. A save whose
+     body was still arriving when the stop began used to land and be answered 200; when the stop
+     is the desktop app's restart onto another folder, it landed in the folder just left, and the
+     device then dropped the note.
    **`store.write(path, body, expected)`** (VS:566-628; full matrix in vault.md §6), serialised
    per file:
    - a folder at the target: `400` ‹"${rel}" is a folder, not a file.›;
@@ -471,7 +520,7 @@ Record details (text decoding, escaping) are in vault.md §4.
 ### 6.10 `DELETE /api/file?path=…` (IX:933-940). Auth.
 
 1. `If-Match` is read exactly as for PUT (§6.9 step 2) **(f67b534)**. No body is read.
-2. Stopping: `503`, as for PUT (§6.9 step 3), nothing removed.
+2. Too late: `401` or `503`, as for PUT (§6.9 step 3), nothing removed.
    `store.remove(path, expected)` (VS:662-679; vault.md §8):
    - missing: `404` ‹"${rel}" is not in the vault.›;
    - not a regular file: `400` ‹"${rel}" is a folder, not a file.›;
@@ -494,7 +543,7 @@ header for attachments.
    object with a from and a to.› (IX:952-954).
 3. `from = String(body.from ?? '')`, `to = String(body.to ?? '')` (JS coercion, README).
    Missing fields give `""`, and the store then answers 400 ‹A path is required.›.
-4. Stopping: `503`, as for PUT (§6.9 step 3), nothing moved.
+4. Too late: `401` or `503`, as for PUT (§6.9 step 3), nothing moved.
    `store.rename(from, to)` (VS:687-713; vault.md §9): both resolved on disk; source missing:
    404 ‹"${source rel}" is not in the vault.›; source not a file: 400 ‹"${source rel}" is a
    folder, not a file.›; anything at the target (including `from === to`): `409`
@@ -507,7 +556,7 @@ header for attachments.
 
 Head, then `: connected\n\n` and the heartbeat `event: ping\ndata: {}\n\n` at once, then
 `data: <json>\n\n` per event and the heartbeat again every 25 s; the credential is re-checked
-every 5 s. The full wire format and lifecycle are in feed.md §5.
+every 5 s, and so is the folder it leads to. The full wire format and lifecycle are in feed.md §5.
 Head:
 
 ```
@@ -652,6 +701,7 @@ Query parameters read: `path` (file routes) and `token` (`/api/events` only).
 | `SSE_PING_MS` (heartbeat) | 25 000 ms | IX:102 |
 | `WATCH_RETRY_MS` (the folder look, and the longest wait for a missing folder) | 5 000 | IX:96 |
 | `WATCH_FIRST_RETRY_MS` / `WATCH_FAILING_RETRY_MS` (feed.md §3.2) | 100 / 60 000 | IX |
+| `OTHERS_LOOK_MS` / `OWN_LOOK_MS` / `LOST_LOOK_MS` (feed.md §2.2) | 2 000 / 15 000 / 30 000 | IX |
 | CORS max-age | 600 s | IX:739 |
 | static immutable max-age | 31 536 000 s | IX:1541 |
 | limiter free attempts | email 5, address 25 | IX:610-611 |
@@ -673,6 +723,13 @@ Query parameters read: `path` (file routes) and `token` (`/api/events` only).
   `If-Match` and different bodies, exactly one gets 200 and the other 409. Two concurrent PUTs
   with the same `If-Match` and the **same** body both get 200 **(f67b534)**. Rename locks both
   paths.
+- **A change is finished although its device has gone.** Once the body of a PUT or a rename is
+  whole, or a DELETE, sign-in or sign-out has begun, a connection that closes does not stop it, and
+  the other devices hear of it. In Node that is how a handler works; hyper drops the handler with
+  its connection, so the port runs each request in a task of its own, which shutdown waits for
+  (cli.md §10.1). Without that, a note could be written and never announced. Half an upload still
+  writes nothing, and event streams and bundles still end when the client goes. A task that panics
+  is the ordinary 500.
 - Accounts are re-read when the file's mtime changes, so an account added from the terminal
   works on the next request. The server's own session writes reset the cache at once.
 

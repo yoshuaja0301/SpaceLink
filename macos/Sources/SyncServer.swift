@@ -137,17 +137,26 @@ final class SyncServer {
 
     /// A token for this launch: 32 random bytes, URL-safe.
     ///
-    /// Generated here and handed to the server, so it lives in memory and in
-    /// the page the app opened, and nowhere on disk. Without one the server
-    /// would create and reuse `~/.spacelink/server.json` — the token of the
-    /// sync server a person runs by hand, which this app is not.
+    /// Generated here and handed to the server, and never written to
+    /// `~/.spacelink/server.json`. Without one the server would create and
+    /// reuse that file — the token of the sync server a person runs by hand,
+    /// which this app is not. While the app runs, the server keeps this token
+    /// in `~/.spacelink/runtime.json`, readable by this user alone, and removes
+    /// that file on quit: `--print-ready` writes it, for the MCP server.
+    ///
+    /// Drawn again while it starts with `--`, once in 4096 draws: the server
+    /// takes that for an option and says that `--token` needs a value.
     static func freshToken() -> String {
         var generator = SystemRandomNumberGenerator()
-        let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
-        return Data(bytes).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        var token: String
+        repeat {
+            let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+            token = Data(bytes).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+        } while token.hasPrefix("--")
+        return token
     }
 
     /// Start the server and wait for it to say where it is listening.

@@ -14,16 +14,19 @@ import {
   REMOTE_KEY,
   forgetHandoffConnection,
   forgetRemoteConnection,
+  handoffLeft,
+  leaveHandoff,
   loadHandoffConnection,
   isLoopbackOrigin,
   loadRemoteConnection,
   reconnectFailure,
+  renameRemoteConnection,
   saveHandoffConnection,
   saveRemoteConnection,
   takeClientMarker,
   takeHandoffConnection,
 } from './remoteConnection'
-import { RemoteRefused } from './remoteVault'
+import { RemoteRefused, RemoteSaid } from './remoteVault'
 
 beforeEach(() => {
   localStorage.clear()
@@ -213,6 +216,42 @@ describe('a handed-over connection', () => {
   })
 })
 
+describe('a handed-over connection the reader has left for another vault', () => {
+  it('is kept, and stays left until a new one is handed over', () => {
+    saveHandoffConnection({ url: 'http://127.0.0.1:4898', token: 'handed' })
+    expect(handoffLeft()).toBe(false)
+    leaveHandoff()
+    expect(handoffLeft()).toBe(true)
+    expect(loadHandoffConnection('http://127.0.0.1:4898')).not.toBeNull()
+
+    const plain = pageAt('http://127.0.0.1:4898/')
+    takeHandoffConnection(plain.location, plain.history)
+    expect(handoffLeft()).toBe(true)
+    // One from elsewhere is refused, and changes nothing either.
+    const elsewhere = pageAt('https://notes.example.com/#token=planted')
+    takeHandoffConnection(elsewhere.location, elsewhere.history)
+    expect(handoffLeft()).toBe(true)
+
+    const launched = pageAt('http://127.0.0.1:4898/#token=new')
+    takeHandoffConnection(launched.location, launched.history)
+    expect(handoffLeft()).toBe(false)
+  })
+})
+
+describe('the name the server gives the vault now', () => {
+  it('replaces the one in the pairing, and only in that pairing', () => {
+    const anna = { url: 'http://mac.local:4899', token: 'annas', name: 'anna', email: 'anna@example.com' }
+    saveRemoteConnection(anna)
+    renameRemoteConnection(anna, 'anna-work')
+    expect(loadRemoteConnection()).toEqual({ ...anna, name: 'anna-work' })
+
+    // Another tab has signed in as somebody else meanwhile.
+    saveRemoteConnection({ ...anna, token: 'bens', name: 'ben' })
+    renameRemoteConnection(anna, 'anna-work')
+    expect(loadRemoteConnection()).toMatchObject({ token: 'bens', name: 'ben' })
+  })
+})
+
 describe('takeClientMarker', () => {
   it('reads the desktop app\'s marker and takes it out of the address', () => {
     const page = pageAt('http://127.0.0.1:4898/#client')
@@ -253,6 +292,12 @@ describe('what to say when a remembered server will not reopen', () => {
       expect(message).toMatch(/reload once it is back/i)
       expect(message, 'a server that is away was blamed on the reader').not.toMatch(/sign in again/i)
     }
+  })
+
+  it('passes on what a server says that was reached and cannot open the vault', () => {
+    const message = reconnectFailure(new RemoteSaid('The folder this vault lives in is not there.'))
+    expect(message).toContain('The folder this vault lives in is not there.')
+    expect(message).not.toMatch(/could not reach/i)
   })
 
   it('keeps the pairing either way, which is what makes signing in again one field', () => {

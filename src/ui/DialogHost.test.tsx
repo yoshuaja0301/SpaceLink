@@ -85,6 +85,23 @@ describe('DialogHost', () => {
     expect(no).toBe(false)
   })
 
+  it('gives the focus back to where it was before the question', async () => {
+    render(
+      <>
+        <button type="button">Before</button>
+        <DialogHost />
+      </>,
+    )
+    const { askConfirm, askText, resolveDialog } = useAppStore.getState()
+    for (const ask of [() => askConfirm('Delete?', {}), () => askText('Rename note', 'Old name')]) {
+      screen.getByRole('button', { name: 'Before' }).focus()
+      await act(async () => void ask())
+      expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
+      await act(async () => resolveDialog(null))
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Before' }))
+    }
+  })
+
   it('settles a pending question when a second one opens', async () => {
     render(<DialogHost />)
     let first: string | null | undefined = 'untouched'

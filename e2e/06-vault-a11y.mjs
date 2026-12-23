@@ -2,6 +2,48 @@ import { boot, step, report, open, mode, must } from './lib.mjs'
 const { browser, page, problems } = await boot()
 console.log('== 6. vault picker, persistence, keyboard ==')
 
+await step('the picker over an open vault closes again, and keeps the focus while it is there', async () => {
+  const picker = page.locator('.vault-picker')
+  const openPicker = async () => {
+    await page.locator('.statusbar button[aria-label*="Open the vault picker"]').click()
+    await picker.waitFor()
+  }
+  const focused = () => page.evaluate(() => ({
+    inside: !!document.activeElement?.closest('.vault-picker'),
+    label: document.activeElement?.getAttribute('aria-label') ?? '',
+  }))
+  const ways = {
+    'its button': () => picker.getByRole('button', { name: 'Close' }).click(),
+    Escape: () => page.keyboard.press('Escape'),
+    'a click beside it': () => page.mouse.click(5, 5),
+  }
+  for (const [way, close] of Object.entries(ways)) {
+    await openPicker()
+    must((await focused()).inside, 'the focus did not move into the picker')
+    for (let i = 0; i < 12; i++) await page.keyboard.press(i % 3 === 2 ? 'Shift+Tab' : 'Tab')
+    must((await focused()).inside, 'Tab left the picker')
+    await close()
+    await picker.waitFor({ state: 'detached', timeout: 3000 }).catch(() => { throw new Error(`${way} did not close it`) })
+    must(/Open the vault picker/.test((await focused()).label), `after ${way} the focus is on "${(await focused()).label}"`)
+  }
+  return Object.keys(ways).join(', ')
+})
+
+await step('Escape takes the command palette away from over the picker, and not the picker with it', async () => {
+  const picker = page.locator('.vault-picker')
+  const palette = page.locator('.palette')
+  await page.locator('.statusbar button[aria-label*="Open the vault picker"]').click()
+  await picker.waitFor()
+  await page.keyboard.press('Control+p')
+  await palette.waitFor()
+  await page.keyboard.press('Escape')
+  await palette.waitFor({ state: 'detached', timeout: 3000 })
+  await page.waitForTimeout(200)
+  must((await picker.count()) === 1, 'the picker went as well')
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'detached', timeout: 3000 })
+})
+
 await step('the vault picker offers the three vault kinds', async () => {
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('spacelink:open-vault-picker')))
   await page.waitForTimeout(900)

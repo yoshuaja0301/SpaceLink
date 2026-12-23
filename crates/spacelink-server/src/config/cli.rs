@@ -36,9 +36,9 @@ const RUNTIME_WRITE_WAIT: Duration = Duration::from_millis(500);
 /// 7. with `--print-ready`: the ready line, then `runtime.json` in the background;
 /// 8. the banner;
 /// 9. wait for SIGINT, SIGTERM (Ctrl-C and Ctrl-Break on Windows) or, with
-///    `--print-ready`, the stdin leash (a std thread reading stdin to EOF or
-///    error); then remove `runtime.json`, `RunningServer::shutdown()`, exit 0.
-///    A second signal also exits 0 (quirk 7).
+///    `--print-ready`, SIGHUP and the stdin leash (a std thread reading stdin
+///    to EOF or error); then remove `runtime.json`, `RunningServer::shutdown()`, exit 0.
+///    A second SIGINT or SIGTERM exits 0 at once ([`asked_twice`], quirk 7).
 pub(super) async fn run(args: Vec<String>) -> i32 {
     let options = match parse_args(&args) {
         Ok(options) => options,
@@ -118,8 +118,8 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
     // stop that arrives while it starts is not lost: it is acted on as soon as
     // the server is up, which is what Node's handlers, installed as `listen`
     // is called, amount to.
-    let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<()>();
-    watch_signals(&stop_tx);
+    let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<Stop>();
+    watch_signals(&stop_tx, options.print_ready);
     if options.print_ready {
         hold_the_leash(stop_tx.clone());
     }
@@ -160,7 +160,7 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
 
     // `stop_tx` is still held here, so the channel never closes on its own:
     // this waits for a real stop, and so does the second wait below.
-    let _ = stop_rx.recv().await;
+    let first = stop_rx.recv().await;
 
     if options.print_ready {
         if let Some(write) = runtime_write {
@@ -168,14 +168,37 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
         }
         remove_runtime_file(&paths.runtime_file, std::process::id());
     }
-    // A second signal while the server winds down exits at once, still with 0,
-    // as Node's second `close` does (quirk 7).
     tokio::select! {
         _ = server.shutdown() => {}
-        _ = stop_rx.recv() => {}
+        _ = asked_twice(first, &mut stop_rx) => {}
     }
     drop(stop_tx);
     0
+}
+
+/// What tells the server to stop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stop {
+    /// Somebody asked: SIGINT or SIGTERM.
+    Asked,
+    /// The launcher or its terminal went: SIGHUP, or the end of stdin.
+    LeftAlone,
+}
+
+/// Resolves when somebody has asked for the second time, `first` counted, and
+/// does not want to wait for work still under way (quirk 7).
+///
+/// Only then. A terminal that closes sends SIGHUP and ends stdin, and both are
+/// one event: counted as two, they cut off the saves still arriving.
+async fn asked_twice(first: Option<Stop>, stop_rx: &mut mpsc::UnboundedReceiver<Stop>) {
+    let mut asked = usize::from(first == Some(Stop::Asked));
+    while asked < 2 {
+        match stop_rx.recv().await {
+            Some(Stop::Asked) => asked += 1,
+            Some(Stop::LeftAlone) => {}
+            None => std::future::pending().await,
+        }
+    }
 }
 
 /// The configuration `crate::start` gets from the flags.
@@ -229,16 +252,25 @@ fn unhandled(message: &str) -> i32 {
 /// SIGINT and SIGTERM on Unix; Ctrl-C, Ctrl-Break, closing the console window
 /// and the system shutting down on Windows, which has no SIGTERM. Each one
 /// sends a stop. A signal that cannot be watched is left at its default.
-fn watch_signals(stop: &mpsc::UnboundedSender<()>) {
+///
+/// `launched` (`--print-ready`) adds SIGHUP on Unix, which comes when the
+/// terminal the launcher runs in is closed: left at its default it ends the
+/// server with `runtime.json` still naming it. Without a launcher there is no
+/// such file, and `nohup` must keep working.
+fn watch_signals(stop: &mpsc::UnboundedSender<Stop>, launched: bool) {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        for kind in [SignalKind::interrupt(), SignalKind::terminate()] {
+        let mut kinds = vec![(SignalKind::interrupt(), Stop::Asked), (SignalKind::terminate(), Stop::Asked)];
+        if launched {
+            kinds.push((SignalKind::hangup(), Stop::LeftAlone));
+        }
+        for (kind, why) in kinds {
             if let Ok(mut stream) = signal(kind) {
                 let stop = stop.clone();
                 tokio::spawn(async move {
                     while stream.recv().await.is_some() {
-                        if stop.send(()).is_err() {
+                        if stop.send(why).is_err() {
                             break;
                         }
                     }
@@ -248,14 +280,15 @@ fn watch_signals(stop: &mpsc::UnboundedSender<()>) {
     }
     #[cfg(windows)]
     {
+        let _ = launched;
         use tokio::signal::windows;
         macro_rules! forward {
-            ($make:path) => {
+            ($make:path, $why:expr) => {
                 if let Ok(mut stream) = $make() {
                     let stop = stop.clone();
                     tokio::spawn(async move {
                         while stream.recv().await.is_some() {
-                            if stop.send(()).is_err() {
+                            if stop.send($why).is_err() {
                                 break;
                             }
                         }
@@ -263,10 +296,10 @@ fn watch_signals(stop: &mpsc::UnboundedSender<()>) {
                 }
             };
         }
-        forward!(windows::ctrl_c);
-        forward!(windows::ctrl_break);
-        forward!(windows::ctrl_close);
-        forward!(windows::ctrl_shutdown);
+        forward!(windows::ctrl_c, Stop::Asked);
+        forward!(windows::ctrl_break, Stop::Asked);
+        forward!(windows::ctrl_close, Stop::LeftAlone);
+        forward!(windows::ctrl_shutdown, Stop::LeftAlone);
     }
 }
 
@@ -276,7 +309,7 @@ fn watch_signals(stop: &mpsc::UnboundedSender<()>) {
 /// not the runtime's blocking pool, so a read that never returns cannot hold
 /// the runtime open at exit. What is read is thrown away. A stdin that is
 /// already closed stops the server almost at once (quirk 4).
-fn hold_the_leash(stop: mpsc::UnboundedSender<()>) {
+fn hold_the_leash(stop: mpsc::UnboundedSender<Stop>) {
     let spawned = std::thread::Builder::new().name("stdin-leash".to_string()).spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buffer = [0u8; 8192];
@@ -288,7 +321,7 @@ fn hold_the_leash(stop: mpsc::UnboundedSender<()>) {
                 Err(_) => break,
             }
         }
-        let _ = stop.send(());
+        let _ = stop.send(Stop::LeftAlone);
     });
     // Without a thread there is no leash to hold; the signals still stop it.
     drop(spawned);

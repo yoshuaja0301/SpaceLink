@@ -21,7 +21,7 @@ import { homedir } from 'node:os'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 
 const NAME = 'spacelink'
-const VERSION = '0.3.0'
+const VERSION = '0.3.1'
 
 /** Files that can be read as Markdown when imported. */
 const TEXT_EXTENSIONS = new Set([
@@ -47,8 +47,35 @@ const log = (message) => process.stderr.write(`spacelink-mcp: ${message}\n`)
 /* ------------------------------------------------------------------ discovery */
 
 /**
+ * Whether the process that wrote the discovery file still runs. A server that
+ * was killed leaves the file behind, and its port may belong to any program by
+ * now. A process this user may not signal is somebody else's, so not that one.
+ * @param {unknown} pid
+ */
+function isRunning(pid) {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a SpaceLink server answers there. Asked without the token, which is
+ * not for whatever else may be listening.
+ * @param {string} url
+ */
+async function isSpaceLink(url) {
+  const response = await fetch(`${url}/api/health`, { redirect: 'manual', signal: AbortSignal.timeout(5000) })
+  return response.ok && (await response.json())?.service === 'spacelink'
+}
+
+/**
  * Read the running server's address and token from the discovery file the
- * server writes. Throws a sentence a person can act on when it is not there.
+ * server writes, once it is sure that server is still the one there. Throws a
+ * sentence a person can act on when it is not.
  * @returns {Promise<{ url: string, token: string, vault: string }>}
  */
 async function discoverServer() {
@@ -56,11 +83,14 @@ async function discoverServer() {
   for (const file of candidates) {
     try {
       const parsed = JSON.parse(await fsReadFile(file, 'utf8'))
-      if (parsed?.url && parsed?.token) {
-        return { url: String(parsed.url).replace(/\/$/, ''), token: String(parsed.token), vault: String(parsed.vault ?? '') }
-      }
+      if (!parsed?.url || !parsed?.token) continue
+      // A file without a pid is taken as it is: the check below still holds.
+      if (parsed.pid != null && !isRunning(parsed.pid)) continue
+      const url = String(parsed.url).replace(/\/$/, '')
+      if (!(await isSpaceLink(url))) continue
+      return { url, token: String(parsed.token), vault: String(parsed.vault ?? '') }
     } catch {
-      // Not this one; try the next.
+      // Not this one, or nobody answers there; try the next.
     }
   }
   throw new Error(
@@ -148,17 +178,23 @@ async function readNote(path, shown = false) {
 }
 
 /**
- * Creates a note, or replaces one over the version `over` names.
+ * Creates a note, or replaces one over the version `over` names. The server
+ * answers a write with the hash of what it wrote, so an answer without one is
+ * not a write that happened.
  * @param {string} path
  * @param {string} content
  * @param {string} [over]
  */
 async function writeNote(path, content, over = '*') {
-  return api(`/api/file?path=${encodeURIComponent(path)}`, {
+  const result = await api(`/api/file?path=${encodeURIComponent(path)}`, {
     method: 'PUT',
     headers: { 'content-type': 'text/markdown; charset=utf-8', 'if-match': over },
     body: Buffer.from(content, 'utf8'),
   })
+  if (typeof result?.hash !== 'string' || !result.hash) {
+    throw new Error(`The server did not confirm that it wrote ${path}. Read the note to see what it holds.`)
+  }
+  return result
 }
 
 /** A vault-relative path, cleaned so it cannot escape the vault. */
@@ -328,8 +364,8 @@ const TOOLS = [
             : `${path} already exists. Nothing was written. Read it first to replace it.`,
         )
       })
-      if (result?.hash) seen.set(path, `"${result.hash}"`)
-      return `Wrote ${result?.path ?? args.path} (hash ${String(result?.hash ?? '').slice(0, 12)}).`
+      seen.set(path, `"${result.hash}"`)
+      return `Wrote ${result.path ?? args.path} (hash ${result.hash.slice(0, 12)}).`
     },
   },
   {

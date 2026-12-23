@@ -4,7 +4,8 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import type { AppState } from '../state/store'
 import type { Note, NotePath, SearchHit } from '../types'
 import { buildIndex, emptyIndex } from '../core/graph/index'
-import { DEFAULT_SETTINGS, makeNote, useAppStore } from '../state/store'
+import { createMemoryVault } from '../core/vault/memoryVault'
+import { DEFAULT_SETTINGS, clearRecentSearchesOfOpenVault, makeNote, useAppStore } from '../state/store'
 import {
   DEBOUNCE_MS,
   SearchPanel,
@@ -520,5 +521,50 @@ describe('SearchPanel chrome', () => {
     expect(container.querySelector('.sidebar-header')).toBeNull()
     // A full tab owns its pane, so it takes the caret without being asked.
     expect(document.activeElement).toBe(input())
+  })
+})
+
+describe('SearchPanel — recent searches of each vault', () => {
+  const open = (name: string): Promise<unknown> =>
+    act(() => useAppStore.getState().openVault(createMemoryVault({ 'Home.md': `# ${name}\n` }, { name })))
+  const recent = (container: HTMLElement): (string | null)[] =>
+    [...container.querySelectorAll('.search-recent-item')].map((item) => item.textContent)
+
+  /** Search for `query` and open the hit, which is what makes it a recent one. */
+  function search(container: HTMLElement, query: string): void {
+    vi.useFakeTimers()
+    fireEvent.change(input(), { target: { value: query } })
+    act(() => void vi.advanceTimersByTime(DEBOUNCE_MS))
+    fireEvent.click(titleRows(container)[0]!)
+    fireEvent.change(input(), { target: { value: '' } })
+    act(() => void vi.advanceTimersByTime(DEBOUNCE_MS))
+    vi.useRealTimers()
+  }
+
+  it('the next vault does not offer what was searched for in the last, and each keeps its own', async () => {
+    useAppStore.setState({ sidebarPanel: 'search' })
+    await open('Anna')
+    const { container } = render(<SearchPanel />)
+    search(container, 'anna')
+    expect(recent(container)).toEqual(['anna'])
+
+    await open('Ben')
+    expect(recent(container)).toEqual([])
+    search(container, 'ben')
+    expect(recent(container)).toEqual(['ben'])
+
+    await open('Anna')
+    expect(recent(container)).toEqual(['anna'])
+  })
+
+  it('signing out takes them off the screen as well', async () => {
+    useAppStore.setState({ sidebarPanel: 'search' })
+    await open('Anna')
+    const { container } = render(<SearchPanel />)
+    search(container, 'anna')
+    expect(recent(container)).toEqual(['anna'])
+    act(() => clearRecentSearchesOfOpenVault())
+    expect(recent(container)).toEqual([])
+    expect(JSON.stringify({ ...localStorage })).not.toContain('["anna"]')
   })
 })

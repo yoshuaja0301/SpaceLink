@@ -274,6 +274,12 @@ export interface VaultAdapter {
    * and a backend without it is never the same vault as another adapter.
    */
   sameVault?(other: VaultAdapter): Promise<boolean>
+  /**
+   * Optional. The backend's own id for the vault, the same at every address it
+   * is reached by. This browser files its starred notes and recent searches
+   * under it (`core/vaultLists.ts`).
+   */
+  readonly id?: string
 }
 
 /* ------------------------------------------------------------------ *

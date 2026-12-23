@@ -445,6 +445,63 @@ async fn a_root_that_is_missing_or_not_a_folder_is_unreachable() {
     assert_eq!(missing.list().await.unwrap(), Vec::new());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_root_is_looked_at_again_every_time() {
+    let (dir, store) = vault();
+    store.check_root().await.unwrap();
+    let first = store.real_root().await.unwrap();
+    // Moved, with a link left in its place: the notes are where they were.
+    let moved = dir.path().join("Moved");
+    fs::rename(store.root(), &moved).unwrap();
+    assert_eq!(message(store.check_root().await), (503, ROOT_MISSING.into()));
+    assert_eq!(message(store.read("Home.md").await), (503, ROOT_MISSING.into()));
+    std::os::unix::fs::symlink(&moved, store.root()).unwrap();
+    store.check_root().await.unwrap();
+    assert_ne!(store.real_root().await.unwrap(), first);
+    assert!(store.read("Home.md").await.is_ok());
+    // A file in its place, which has a real path and cannot be listed.
+    fs::remove_file(store.root()).unwrap();
+    fs::write(store.root(), "x").unwrap();
+    assert_eq!(message(store.check_root().await), (503, ROOT_NOT_A_FOLDER.into()));
+}
+
+#[tokio::test]
+async fn a_save_under_way_does_not_make_a_vault_folder_that_has_gone() {
+    let (dir, store) = vault();
+    for name in ["New.md", "Ideas/New.md", "Deep/er/New.md"] {
+        // Found in its place, and then the folder is moved away.
+        let (entry, _) = store.resolve_to_change(name).await.unwrap();
+        let away = dir.path().join("Away");
+        fs::rename(store.root(), &away).unwrap();
+        assert_eq!(message(store.disk.write_now(&entry, b"x", None)), (503, ROOT_MISSING.into()), "{name}");
+        assert!(!store.root().exists(), "an empty vault was made for {name}");
+        fs::rename(&away, store.root()).unwrap();
+        store.disk.write_now(&entry, b"x", None).unwrap();
+        assert_eq!(on_disk(&store, name), "x");
+    }
+}
+
+#[tokio::test]
+async fn a_change_that_loses_the_vault_folder_half_way_says_so() {
+    for name in ["Home.md", "Ideas/New.md"] {
+        let (dir, plain) = vault();
+        // The folder goes once everything has been checked and made, just before
+        // the file is moved into place.
+        let (root, away) = (plain.root().to_path_buf(), dir.path().join("Away"));
+        let hook: BeforeChange = {
+            let (root, away) = (root.clone(), away.clone());
+            Arc::new(move |_: &str, _: &str| drop(fs::rename(&root, &away)))
+        };
+        let store = VaultStore::new(root.clone(), Some(hook));
+        assert_eq!(message(store.write(name, Bytes::from("x"), None).await), (503, ROOT_MISSING.into()), "{name}");
+        assert!(!root.exists());
+        fs::rename(&away, &root).unwrap();
+        assert_eq!(message(store.rename("Home.md", "Other.md").await), (503, ROOT_MISSING.into()));
+        assert!(!root.exists());
+    }
+}
+
 #[tokio::test]
 async fn ensure_root_makes_every_missing_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -1292,13 +1349,16 @@ async fn the_lock_table_empties_once_everything_is_done() {
     for task in tasks {
         task.await.unwrap();
     }
-    assert!(store.disk.locks.lock().unwrap().is_empty());
+    // The table is the whole process's, so only this vault's keys are looked for.
+    let root = path_text(&store.real_root().await.unwrap()).to_lowercase();
+    assert!(!LOCKS.lock().unwrap().keys().any(|key| key.starts_with(&root)));
 }
 
 #[tokio::test]
 async fn an_operation_waits_for_the_one_before_it_on_the_same_file() {
     let (_dir, store) = vault();
-    let held = store.lock(&[&store.root().join("Home.md")]).await;
+    let root = store.real_root().await.unwrap();
+    let held = lock_files(&[&root.join("Home.md")]).await;
     let waiting = store.write("home.md", Bytes::from("x"), None);
     tokio::pin!(waiting);
     // Lock keys ignore case, so `home.md` waits for `Home.md`.
@@ -1306,7 +1366,7 @@ async fn an_operation_waits_for_the_one_before_it_on_the_same_file() {
     drop(held);
     tokio::time::timeout(Duration::from_secs(5), &mut waiting).await.unwrap().unwrap();
     // A different file does not wait.
-    let _other = store.lock(&[&store.root().join("Ideas/Seed.md")]).await;
+    let _other = lock_files(&[&root.join("Ideas/Seed.md")]).await;
     tokio::time::timeout(Duration::from_secs(5), store.write("Free.md", Bytes::from("y"), None))
         .await
         .unwrap()
@@ -1315,9 +1375,46 @@ async fn an_operation_waits_for_the_one_before_it_on_the_same_file() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn one_file_has_one_lock_whichever_vault_it_is_reached_through() {
+    let (_dir, outer) = vault();
+    // A vault inside the vault, one more spelling of it, and through the link
+    // a file that is not there yet.
+    let inner = VaultStore::new(outer.root().join("Ideas"), None);
+    let link = outer.root().with_file_name("link");
+    std::os::unix::fs::symlink(inner.root(), &link).unwrap();
+    let linked = VaultStore::new(link, None);
+    let real = outer.real_root().await.unwrap();
+    for (held, store, name) in [
+        ("Ideas/Seed.md", &inner, "Seed.md"),
+        ("Ideas/Seed.md", &linked, "seed.md"),
+        ("Ideas/New.md", &linked, "New.md"),
+    ] {
+        let held = lock_files(&[&real.join(held)]).await;
+        let waiting = store.write(name, Bytes::from("x"), None);
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut waiting).await.is_err(), "{name} did not wait");
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), &mut waiting).await.unwrap().unwrap();
+    }
+
+    // What it is for: of two saves that both say "if it is still that one",
+    // through two vaults and at once, one wins.
+    for round in 0..20 {
+        fs::write(outer.root().join("Ideas/Seed.md"), "# Seed\n").unwrap();
+        let first = outer.read("Ideas/Seed.md").await.unwrap().hash;
+        let (a, b) = tokio::join!(
+            outer.write("Ideas/Seed.md", Bytes::from(format!("a{round}")), Some(&first)),
+            inner.write("Seed.md", Bytes::from(format!("b{round}")), Some(&first)),
+        );
+        assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1, "round {round}: an edit was lost silently");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_rename_takes_both_locks_in_order() {
     let (_dir, store) = vault();
-    let locks = store.lock(&[&store.root().join("b.md"), &store.root().join("A.md"), &store.root().join("a.md")]).await;
+    let locks = lock_files(&[&store.root().join("b.md"), &store.root().join("A.md"), &store.root().join("a.md")]).await;
     let keys: Vec<&str> = locks.held.iter().map(|(key, _)| key.as_str()).collect();
     let root = path_text(store.root()).to_lowercase();
     assert_eq!(keys, [format!("{root}/a.md"), format!("{root}/b.md")]);

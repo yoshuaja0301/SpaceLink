@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setPassword, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
+import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, removeAccount, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setPassword, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
 
 /** @type {string} */
 let home
@@ -130,6 +130,35 @@ describe('checking a sign-in', () => {
   }, 30_000)
 })
 
+describe('a password typed on another system', () => {
+  const COMPOSED = 'p\u00e4ssw\u00f6rter'
+  const DECOMPOSED = 'pa\u0308sswo\u0308rter'
+
+  it('is hashed the same however its accents are spelled', async () => {
+    const stored = { ...(await hashPassword(DECOMPOSED)), id: 'x', email: 'x', vault: '/x', createdAt: 0 }
+    expect(await verifyPassword(COMPOSED, stored)).toBe(true)
+  })
+
+  it('takes as long to refuse for an address nobody has, when it has to be tried twice', async () => {
+    // A password that is not in its composed form is tried in both. Tried
+    // once for an unknown address, the time would tell which ones exist.
+    const accounts = [await make()]
+    const time = async (email) => {
+      const started = performance.now()
+      expect(await verifyLogin(accounts, email, DECOMPOSED)).toBeNull()
+      return performance.now() - started
+    }
+    const hits = []
+    const misses = []
+    for (let round = 0; round < 5; round += 1) {
+      hits.push(await time('me@example.com'))
+      misses.push(await time('nobody@example.com'))
+    }
+    const [hit, miss] = [Math.min(...hits), Math.min(...misses)]
+    expect(miss, `hit ${hit.toFixed(1)}ms vs miss ${miss.toFixed(1)}ms`).toBeGreaterThan(hit * 0.75)
+  }, 30_000)
+})
+
 describe('making an account', () => {
   it('writes it down, readable only by its owner', async () => {
     const account = await make()
@@ -197,6 +226,13 @@ describe('the file the accounts live in', () => {
     expect(((await stat(join(nested, 'accounts.json'))).mode & 0o777).toString(8)).toBe('600')
   })
 
+  it('leaves no scratch file behind when it cannot be put in place', async () => {
+    // It holds every password hash, under a name nobody would look for.
+    await mkdir(file)
+    await expect(saveAccounts(file, { accounts: [], sessions: [] })).rejects.toThrow()
+    expect(await readdir(home)).toEqual(['accounts.json'])
+  })
+
   it('is written whole or not at all, leaving nothing behind', async () => {
     await saveAccounts(file, { accounts: [], sessions: [] })
     await make()
@@ -242,7 +278,7 @@ describe('sessions', () => {
 
   it('keeps at most a hundred devices signed in to one account, dropping the oldest', async () => {
     const account = await make()
-    const other = { ...account, id: 'someone-else' }
+    const other = await addAccount({ file, email: 'them@example.com', password: 'a long enough password', vault: join(home, 'Theirs') })
     await createSession({ file, account: other, device: 'theirs', now: 1 })
     const tokens = []
     for (let index = 0; index < MAX_SESSIONS_PER_ACCOUNT + 2; index += 1) {
@@ -315,6 +351,23 @@ describe('sessions', () => {
   })
 })
 
+describe('signing in to an account that is changing', () => {
+  it('writes no session for a password that was changed after it was checked', async () => {
+    const account = await make()
+    await setPassword({ file, email: 'me@example.com', password: 'a password nobody else knows' })
+    const before = await readFile(file, 'utf8')
+    expect(await createSession({ file, account, device: 'a Mac' })).toBeNull()
+    expect(await readFile(file, 'utf8')).toBe(before)
+  })
+
+  it('writes none for an account that is gone', async () => {
+    const account = await make()
+    await removeAccount({ file, email: 'me@example.com' })
+    expect(await createSession({ file, account })).toBeNull()
+    expect((await loadAccounts(file)).sessions).toEqual([])
+  })
+})
+
 describe('text that came from somewhere else', () => {
   it('refuses an address that would forge a line in the listing', async () => {
     // `--list-accounts` is the command you run to see who can reach your
@@ -381,6 +434,10 @@ describe('text that came from somewhere else', () => {
     expect(plainText('one\ntwo')).toBe('onetwo')
     expect(plainText('\u001b[31mred\u001b[0m')).toBe('[31mred[0m')
     expect(plainText(undefined)).toBe('')
+    // The ones that turn the direction of writing round, and only those of the
+    // invisible ones: a joined emoji must not come apart.
+    expect(plainText('a\u202eb\u2066c\u2069\u200e\u200f\u061c')).toBe('abc')
+    expect(plainText('\u{1f469}\u200d\u{1f4bb}')).toBe('\u{1f469}\u200d\u{1f4bb}')
   })
 })
 
@@ -530,6 +587,32 @@ describe('slowing down a password guesser', () => {
     expect(limiter.retryAfter('me@example.com', now)).toBeGreaterThan(0)
     limiter.succeed('me@example.com')
     expect(limiter.retryAfter('me@example.com', now)).toBe(0)
+  })
+
+  it('waits no longer than it says when the clock is set back', () => {
+    // A clock corrected after a boot, a virtual machine resumed: the last
+    // attempt then lies in the future, and the wait was as long as the
+    // clock had moved. A day back was a day locked out.
+    const limiter = createAttemptLimiter()
+    const day = 24 * 60 * 60 * 1000
+    for (let index = 0; index < 6; index += 1) limiter.fail('me@example.com', 2 * day)
+    expect(limiter.retryAfter('me@example.com', 2 * day)).toBe(1000)
+    expect(limiter.retryAfter('me@example.com', day)).toBe(1000)
+    // Counted down from there, not begun again at every try.
+    expect(limiter.retryAfter('me@example.com', day + 600)).toBe(400)
+    expect(limiter.retryAfter('me@example.com', day + 1000)).toBe(0)
+  })
+
+  it('does not hold on to a lock-out from before the clock was set back', () => {
+    const limiter = createAttemptLimiter({ freeAttempts: 0, maxKeys: 2 })
+    const day = 24 * 60 * 60 * 1000
+    limiter.fail('from-before', 2 * day)
+    limiter.fail('fresh', day)
+    // Two seconds on, both waits of a second are over, and the older of the
+    // two makes room.
+    limiter.fail('newest', day + 2000)
+    limiter.fail('fresh', day + 2000)
+    expect(limiter.retryAfter('fresh', day + 2000), 'the fresh one was dropped in its place').toBe(2000)
   })
 
   it('counts each address separately, so one guesser cannot lock another out', () => {

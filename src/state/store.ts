@@ -28,8 +28,19 @@ import { parseNote } from '../core/markdown/parse'
 import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget } from '../core/graph/index'
 import { toVaultFile } from '../core/vault/paths'
 import { downloadFile } from '../core/download'
+import { adoptSharedLists, loadVaultList, namesOf, saveVaultList } from '../core/vaultLists'
+import type { VaultNames } from '../core/vaultLists'
 import { reconnectFailure } from '../core/vault/remoteConnection'
-import { RemoteRefused } from '../core/vault/remoteVault'
+import {
+  asOneChange,
+  changesAnswered,
+  changesUnderway,
+  connectionOf,
+  letGo,
+  nextAnswer,
+  RemoteRefused,
+  signedOutHere,
+} from '../core/vault/remoteVault'
 import {
   attachmentName,
   DEFAULT_ATTACHMENT_FOLDER,
@@ -82,7 +93,6 @@ export const DEFAULT_SETTINGS: Settings = {
 const SETTINGS_KEY = 'spacelink.settings'
 /** Which kind of vault was last opened, so a reload comes back to the same one. */
 export const LAST_VAULT_KEY = 'spacelink.vault'
-const STARRED_KEY = 'spacelink.starred'
 
 /**
  * Read a persisted value, keeping the fallback's shape.
@@ -196,6 +206,19 @@ export interface AppState {
   /* vault ------------------------------------------------------------ */
   adapter: VaultAdapter | null
   vaultName: string
+  /**
+   * How many times another vault has taken the place of the one that was open.
+   * Not raised by a reload, nor by the same vault reached another way. What the
+   * page knows about a note by its path alone — what can be undone in it, where
+   * the caret was — is over when this changes: the note of that name is another.
+   */
+  vaultEpoch: number
+  /**
+   * The names the open vault's own lists are kept under (`core/vaultLists.ts`);
+   * empty while no vault has been opened. A new array says that whoever shows
+   * one of them must load it again.
+   */
+  listsOf: VaultNames
   notes: Map<NotePath, Note>
   attachments: VaultFile[]
   index: VaultIndex
@@ -247,8 +270,12 @@ export interface AppState {
    * `remember: false` loads it without recording it as the user's choice —
    * used for the automatic fallback at boot, so a vault that could not be
    * reopened this time is still the one reopened next time.
+   *
+   * Resolves to why it could not be opened, or null. The failure itself rather
+   * than its text (`error`): a refused sign-in asks for other advice than a
+   * server that is away.
    */
-  openVault: (adapter: VaultAdapter, options?: { remember?: boolean }) => Promise<void>
+  openVault: (adapter: VaultAdapter, options?: { remember?: boolean }) => Promise<Error | null>
   reloadVault: () => Promise<void>
   /**
    * Apply a change that happened outside this device — another device saving
@@ -258,8 +285,14 @@ export interface AppState {
   setNoteContent: (path: NotePath, content: string) => void
   saveNote: (path: NotePath) => Promise<void>
   saveAll: () => Promise<void>
-  createNote: (path: NotePath, content?: string) => Promise<NotePath>
-  createNoteFromTitle: (title: string, folder?: string) => Promise<NotePath>
+  /**
+   * Make a note; returns the name it got. Null when another vault was opened
+   * before it could be made: it is then made in neither, and the caller, which
+   * may not open it, says so.
+   */
+  createNote: (path: NotePath, content?: string) => Promise<NotePath | null>
+  /** Make a note and open it. Null when another vault was opened meanwhile, which the reader has been told. */
+  createNoteFromTitle: (title: string, folder?: string) => Promise<NotePath | null>
   deleteNote: (path: NotePath) => Promise<void>
   /** Write attachment bytes into the vault; returns how many landed. */
   restoreAttachments: (entries: readonly [NotePath, Blob][]) => Promise<number>
@@ -454,26 +487,77 @@ let openPublished = 0
  */
 const FLUSH_MS = 5_000
 
-/** Save everything, waiting at most `ms`. */
-async function flush(ms: number): Promise<void> {
+/** The latest save of a note, and whether the vault it was sent to has its text: `null` while it is on its way. */
+interface SentSave {
+  text: string
+  arrived: boolean | null
+  answered: Promise<void>
+}
+
+/** The latest save of each note, for each vault: one that has been left still gets its answers. */
+const sentSaves = new WeakMap<VaultAdapter, Map<NotePath, SentSave>>()
+
+/** Send a save, and keep note of what becomes of it. */
+function sendSave(adapter: VaultAdapter, path: NotePath, text: string, base: string | null): Promise<void> {
+  const writing = adapter.write(path, text, base)
+  const sent: SentSave = {
+    text,
+    arrived: null,
+    answered: writing.then(
+      () => {
+        sent.arrived = true
+      },
+      (error: unknown) => {
+        // Refused over another device's change: the text is in the vault, as a copy.
+        sent.arrived = error instanceof Error && error.name === 'RemoteConflict'
+      },
+    ),
+  }
+  const saves = sentSaves.get(adapter) ?? new Map<NotePath, SentSave>()
+  sentSaves.set(adapter, saves.set(path, sent))
+  return writing
+}
+
+/** Whether `adapter`, open or not, has answered that it holds what was last saved to `path`. */
+export function hasArrived(adapter: VaultAdapter, path: NotePath): boolean {
+  return sentSaves.get(adapter)?.get(path)?.arrived === true
+}
+
+/** Wait for `work`, but at most `ms`. Resolves to whether it was done by then. */
+export async function atMost(ms: number, work: Promise<unknown>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  await Promise.race([
-    useAppStore.getState().saveAll(),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, ms)
+  const done = await Promise.race([
+    work.then(() => true),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms)
     }),
   ])
   clearTimeout(timer)
+  return done
+}
+
+/**
+ * How long a sign-out waits for changes altogether. A long import is answered
+ * file by file, and the picker offers nothing else until the wait is over.
+ */
+const SIGN_OUT_MS = 60_000
+
+/** Save everything, waiting at most `ms`. */
+async function flush(ms: number): Promise<void> {
+  await atMost(ms, useAppStore.getState().saveAll())
 }
 
 /** Text a vault was left with and no other can take: the reader may keep it as a file. */
-async function offerDownload(names: string, lost: { path: NotePath; text: string }[]): Promise<void> {
+async function offerDownload(
+  names: string,
+  lost: { path: NotePath; text: string }[],
+  message = `The changes in ${names} could not be saved to the vault they were made in, ` +
+    'and are not put into this one. Download them, or they are lost.',
+): Promise<void> {
   const { askConfirm, pushToast } = useAppStore.getState()
   while (
     !(await askConfirm('Unsaved changes', {
-      message:
-        `The changes in ${names} could not be saved to the vault they were made in, ` +
-        'and are not put into this one. Download them, or they are lost.',
+      message,
       confirmLabel: 'Download',
     }))
   ) {
@@ -498,6 +582,108 @@ async function offerDownload(names: string, lost: { path: NotePath; text: string
           'text/markdown',
         )
   if (!saved) pushToast('Downloads are not available in this browser', 'error')
+}
+
+/** How many saves to a vault that was left are still waited for: `reportLost`. */
+let leftBehind = 0
+
+/** Whether closing the page now would lose text: some is unsaved, or was on its way when its vault was left. */
+export function wouldLoseText(): boolean {
+  return leftBehind > 0 || useAppStore.getState().dirty.size > 0
+}
+
+/**
+ * Name what the vault that was left, `adapter`, does not have, and offer it as
+ * a file. A save only on its way there is waited for first: most often it
+ * arrives, and the reader was told that a note was lost which was not.
+ */
+async function reportLost(adapter: VaultAdapter, unsaved: { path: NotePath; text: string }[]): Promise<void> {
+  const sentFor = ({ path, text }: { path: NotePath; text: string }): SentSave | undefined => {
+    const sent = sentSaves.get(adapter)?.get(path)
+    return sent?.text === text ? sent : undefined
+  }
+  const waiting = unsaved.flatMap((note) => {
+    const sent = sentFor(note)
+    return sent?.arrived === null ? [sent.answered] : []
+  })
+  leftBehind += waiting.length
+  if (waiting.length > 0) await atMost(FLUSH_MS, Promise.all(waiting))
+  leftBehind -= waiting.length
+  const lost = unsaved.filter((note) => sentFor(note)?.arrived !== true)
+  if (lost.length === 0) return
+  const names = lost.map(({ path }) => path).join(', ')
+  useAppStore.getState().pushToast(`Unsaved changes in ${names} could not be saved before loading the vault`, 'error')
+  await offerDownload(names, lost)
+}
+
+/**
+ * Before the session `token` is ended: save what is unsaved in the open vault,
+ * if that is the one it opened, and wait for every change already on its way.
+ * An upload or a delete is in no list of unsaved notes, and was refused.
+ *
+ * `FLUSH_MS` is for a server that does not answer, so it starts again with each
+ * change that got its answer: a picture and then the note that shows it, or a
+ * save behind another of the same note, can take longer together, on a line that
+ * works. `SIGN_OUT_MS` is for a chain of them that has no end.
+ */
+export async function saveBeforeSignOut(token: string): Promise<void> {
+  const end = Date.now() + SIGN_OUT_MS
+  /** Wait for `work` for as long as changes are being answered. Resolves to whether it was done by then. */
+  const inTimeFor = async (work: Promise<void>): Promise<boolean> => {
+    let done = false
+    const finished = work.then(() => {
+      done = true
+    })
+    while (!done) {
+      const left = end - Date.now()
+      if (left <= 0) return false
+      if (!(await atMost(Math.min(FLUSH_MS, left), Promise.race([finished, nextAnswer(token)])))) return false
+    }
+    return true
+  }
+  const saved = async (): Promise<boolean> => {
+    if (connectionOf(useAppStore.getState().adapter)?.token !== token) return true
+    clearSaveTimers()
+    return inTimeFor(useAppStore.getState().saveAll())
+  }
+  const underway = changesUnderway(token)
+  let inTime = await saved()
+  // A save that was on its way already stands for the one asked for here. Should
+  // it not get through, the text has not been sent since: once more.
+  if (inTime && underway) inTime = await saved()
+  while (inTime && changesUnderway(token)) {
+    inTime = await inTimeFor(changesAnswered(token))
+    // One change leads to the next: once a picture has arrived, the link to it
+    // is put into the note, and that is unsaved then.
+    await new Promise((resolve) => setTimeout(resolve))
+    if (inTime) inTime = await saved()
+  }
+}
+
+/**
+ * The device is signed out of the open vault: stop following it, and say what
+ * could not be saved to it.
+ *
+ * Followed on, the vault reported the refusal the sign-out itself had asked
+ * for, and every one ended with "That sign-in is no longer valid" in red.
+ */
+export async function signedOutOfOpenVault(): Promise<void> {
+  detachVaultWatch?.()
+  detachVaultWatch = null
+  const { dirty, notes, pushToast } = useAppStore.getState()
+  const lost = [...dirty].flatMap((path) => {
+    const note = notes.get(path)
+    return note ? [{ path, text: toFileText(note) }] : []
+  })
+  if (lost.length === 0) return
+  const names = lost.map(({ path }) => path).join(', ')
+  pushToast(`Unsaved changes in ${names} could not be saved before signing out`, 'error')
+  await offerDownload(
+    names,
+    lost,
+    `The changes in ${names} could not be saved before this device was signed out. ` +
+      'Download them, or they are lost when this page is closed.',
+  )
 }
 
 /** Trailing debounce before a typing burst is reflected in the link index. */
@@ -680,7 +866,7 @@ function undoRename(rename: { from: NotePath; target: NotePath; moved: string; o
     dirty.delete(target)
     if (unsaved) dirty.add(from)
     const starred = s.starred.map((p) => (p === target ? from : p))
-    saveJSON(STARRED_KEY, starred)
+    saveVaultList('starred', s.listsOf, starred)
     return {
       notes,
       index: buildIndex(notes),
@@ -726,6 +912,84 @@ function undoRewrites(
     return undone.length > 0 ? { notes, index: buildIndex(notes), dirty, revision: s.revision + 1 } : {}
   })
   for (const path of undone) void useAppStore.getState().saveNote(path)
+}
+
+/**
+ * The names `adapter`'s own lists go by, once the lists that every vault used
+ * to share have found their owner.
+ *
+ * `chosen` is false for a vault opened because the reader's own could not be.
+ * That one does not get them — unless it is what was open last time, or nothing
+ * was: a reader who keeps to the demo has theirs there.
+ */
+function listsFor(adapter: VaultAdapter, chosen: boolean): VaultNames {
+  const names = namesOf(adapter)
+  const last = loadJSON<{ kind?: unknown }>(LAST_VAULT_KEY, {}).kind
+  if (chosen || last === undefined || last === adapter.kind) adoptSharedLists(names)
+  return names
+}
+
+/** The vault that is open forgets what was searched for in it, on the screen as well. */
+export function clearRecentSearchesOfOpenVault(): void {
+  const { listsOf } = useAppStore.getState()
+  saveVaultList('recentSearches', listsOf, [])
+  useAppStore.setState({ listsOf: [...listsOf] })
+}
+
+/**
+ * Why `adapter` did not do something, for the reader. "No longer valid" is news
+ * of something done elsewhere, and this reader signed out right here; `again` is
+ * what signing in is needed for then.
+ */
+function reasonOf(error: unknown, adapter: VaultAdapter, again: string): string {
+  if (error instanceof RemoteRefused && signedOutHere(adapter)) {
+    return `this device is signed out of the vault. Sign in again to ${again} it.`
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The work of `createNote`, which counts all of it as one change under way. */
+async function makeNewNote(path: NotePath, content: string): Promise<NotePath | null> {
+  const { getState: get, setState: set } = useAppStore
+  // The vault it was asked for. Asking whether the name is free takes a while
+  // on a slow connection, and a note begun in one person's vault used to be
+  // made in the next person's when they signed in meanwhile.
+  const { adapter } = get()
+  const wanted = path.toLowerCase().endsWith('.md') ? path : `${path}.md`
+  let target = wanted
+  // Taken means taken on disk too, not only in the store. A directory vault
+  // has no change feed, so a file another program created while the app
+  // was open is unknown here — and writing over it would be the app
+  // destroying a note it never showed.
+  // The store is asked again after the disk: a note of that name may have
+  // come in while the answer was on its way. That answer counts by itself too:
+  // a sign-out waits for as long as there are any.
+  const taken = async (candidate: NotePath): Promise<boolean> =>
+    get().notes.has(candidate) ||
+    (adapter !== null && (await asOneChange(adapter, adapter.exists(candidate)).catch(() => false))) ||
+    get().notes.has(candidate)
+  for (let n = 1; await taken(target); n += 1) target = `${wanted.slice(0, -3)} ${n}.md`
+  if (get().adapter !== adapter) return null
+  // Settled first: clearPendingIndex below forgets which notes still owe a
+  // parse, and a note it forgot would keep stale links and tags for good.
+  const next = new Map(settleParses(get().notes))
+  next.set(target, makeNote(target, content, Date.now()))
+  const index = buildIndex(next)
+  clearPendingIndex()
+  // Unsaved until the vault has it, like any other text: that is what gets
+  // it sent again, kept as a copy if the name was taken there meanwhile, and
+  // taken along if another address of the vault is opened first.
+  set((s) => ({ notes: next, index, dirty: adapter?.writable ? new Set(s.dirty).add(target) : s.dirty }))
+  editBase.delete(target)
+  await get().saveNote(target)
+  return target
+}
+
+/** Said when a note, or a file for one, was on its way as another vault was opened. */
+function sayNotMade(name: string): void {
+  useAppStore
+    .getState()
+    .pushToast(`Another vault was opened, so "${name}" was not made. Make it again if you still want it.`, 'error')
 }
 
 /** Disarm every autosave debounce — used when the vault underneath them goes away. */
@@ -863,6 +1127,8 @@ const initialPane = firstPane()
 export const useAppStore = create<AppState>((set, get) => ({
   adapter: null,
   vaultName: '',
+  vaultEpoch: 0,
+  listsOf: [],
   notes: new Map(),
   attachments: [],
   index: emptyIndex(),
@@ -883,7 +1149,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   palette: null,
   dialog: null,
   toasts: [],
-  starred: loadJSON<NotePath[]>(STARRED_KEY, []).filter((path) => typeof path === 'string'),
+  starred: loadVaultList('starred', []),
   recent: [],
   searchQuery: '',
   hoveredPath: null,
@@ -993,7 +1259,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       // whatever has been typed in it.
       if (reloading ? get().adapter !== adapter : openPublished > asked) {
         set({ loadingProgress: null })
-        return
+        if (!reloading) letGo(adapter)
+        return null
       }
 
       // A reload: whatever changed in the store while the vault was read wins
@@ -1101,10 +1368,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       // dropping the reader back into the demo with their notes seemingly gone.
       // A fallback never overwrites the choice: one revoked folder permission
       // must not cost the reader their vault for good.
+      const lists = reloading ? get().listsOf : listsFor(adapter, options.remember !== false)
+      const sameLists = lists[0] === get().listsOf[0]
       if (options.remember !== false) saveJSON(LAST_VAULT_KEY, { kind: adapter.kind })
+      const left = get().adapter
+      if (left && left !== adapter) letGo(left)
       set((s) => ({
         adapter,
         vaultName: adapter.name,
+        // Everything the page keeps by a note's path alone ends with the vault
+        // it was about; what was searched for is nobody else's to read.
+        vaultEpoch: reloading || same ? s.vaultEpoch : s.vaultEpoch + 1,
+        searchQuery: reloading || (same && sameLists) ? s.searchQuery : '',
+        listsOf: lists,
+        starred: sameLists ? s.starred : loadVaultList('starred', lists),
         notes,
         attachments,
         index,
@@ -1144,11 +1421,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       for (const { path, vault, local } of diverged) keepAsCopy(path, local, { server: vault })
       for (const path of unsettled) void get().applyVaultChange({ type: 'upsert', path })
       if (get().dirty.size > 0) void get().saveAll()
-      if (lost.length > 0) {
-        const names = lost.map(({ path }) => path).join(', ')
-        get().pushToast(`Unsaved changes in ${names} could not be saved before loading the vault`, 'error')
-        void offerDownload(names, lost)
-      }
+      if (left && lost.length > 0) void reportLost(left, lost)
 
       // Land on a sensible first note when nothing is open yet.
       const state = get()
@@ -1160,10 +1433,14 @@ export const useAppStore = create<AppState>((set, get) => ({
           [...notes.keys()].sort()[0]!
         get().openPath(home)
       }
+      return null
     } catch (error) {
       // The load failed: leave the vault that is open exactly as it was, down
       // to its adapter, rather than running on with a half-swapped store.
-      set({ loading: false, loadingProgress: null, error: error instanceof Error ? error.message : String(error) })
+      const failure = error instanceof Error ? error : new Error(String(error))
+      set({ loading: false, loadingProgress: null, error: failure.message })
+      if (get().adapter !== adapter) letGo(adapter)
+      return failure
     }
   },
 
@@ -1275,7 +1552,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const starred = s.starred.map((path) => (path === from ? to : path))
         // What renameNote does; a remote rename must not leave the persisted
         // list pointing at a name that no longer exists.
-        saveJSON(STARRED_KEY, starred)
+        saveVaultList('starred', s.listsOf, starred)
         return {
           notes,
           index: buildIndex(notes),
@@ -1561,7 +1838,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       // Restored to the file's own line endings on the way out; the app works
       // in `\n` everywhere inside.
-      await adapter.write(path, toFileText(note), base)
+      await sendSave(adapter, path, toFileText(note), base)
       // Another vault was opened while this was on its way: what happened to
       // it says nothing about the notes on screen now, and the note not being
       // among them does not mean it was deleted.
@@ -1603,7 +1880,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         void get().applyVaultChange({ type: 'upsert', path })
       }
     } catch (error) {
-      if (get().adapter !== adapter) return
+      if (get().adapter !== adapter) {
+        // Nobody else says where the text has gone.
+        if (error instanceof Error && error.name === 'RemoteConflict') get().pushToast(error.message, 'info')
+        return
+      }
       set(doneSaving)
 
       // A sync conflict is already resolved by the time it reaches here: the
@@ -1685,7 +1966,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       maybeSaved.add(path)
-      get().pushToast(`Could not save ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
+      get().pushToast(`Could not save ${path}: ${reasonOf(error, adapter, 'save')}`, 'error')
     }
   },
 
@@ -1694,41 +1975,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     await Promise.all(dirty.map((path) => get().saveNote(path)))
   },
 
-  async createNote(path, content = '') {
-    const { adapter } = get()
-    const wanted = path.toLowerCase().endsWith('.md') ? path : `${path}.md`
-    let target = wanted
-    // Taken means taken on disk too, not only in the store. A directory vault
-    // has no change feed, so a file another program created while the app
-    // was open is unknown here — and writing over it would be the app
-    // destroying a note it never showed.
-    // The store is asked again after the disk: a note of that name may have
-    // come in while the answer was on its way.
-    const taken = async (candidate: NotePath): Promise<boolean> =>
-      get().notes.has(candidate) ||
-      ((await adapter?.exists(candidate).catch(() => false)) ?? false) ||
-      get().notes.has(candidate)
-    for (let n = 1; await taken(target); n += 1) target = `${wanted.slice(0, -3)} ${n}.md`
-    // Settled first: clearPendingIndex below forgets which notes still owe a
-    // parse, and a note it forgot would keep stale links and tags for good.
-    const next = new Map(settleParses(get().notes))
-    next.set(target, makeNote(target, content, Date.now()))
-    const index = buildIndex(next)
-    clearPendingIndex()
-    // Unsaved until the vault has it, like any other text: that is what gets
-    // it sent again, kept as a copy if the name was taken there meanwhile, and
-    // taken along if another address of the vault is opened first.
-    set((s) => ({ notes: next, index, dirty: adapter?.writable ? new Set(s.dirty).add(target) : s.dirty }))
-    editBase.delete(target)
-    await get().saveNote(target)
-    return target
+  createNote(path, content = '') {
+    return asOneChange(get().adapter, makeNewNote(path, content))
   },
 
   async createNoteFromTitle(title, folder) {
-    const { settings } = get()
+    const { adapter, settings } = get()
     const name = sanitizeFileName(title)
     const dir = folder ?? settings.newNoteFolder
     const path = await get().createNote(joinPath(dir, `${name}.md`), `# ${name}\n\n`)
+    if (path === null) sayNotMade(name)
+    // Made, and then another vault opened while it was saved: nothing to open.
+    if (path === null || get().adapter !== adapter) return null
     get().openPath(path, { mode: 'edit' })
     return path
   },
@@ -1739,16 +1997,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const written: VaultFile[] = []
     for (const [path, blob] of entries) {
+      if (get().adapter !== adapter || signedOutHere(adapter)) break
       try {
         await adapter.writeBinary(path, blob)
         written.push(toVaultFile(path, blob.size, Date.now()))
       } catch (error) {
         // Named, not swallowed: an attachment that did not land looks exactly
         // like one the export never had.
-        get().pushToast(`Could not write ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        get().pushToast(`Could not write ${path}: ${reasonOf(error, adapter, 'save')}`, 'error')
       }
     }
-    if (written.length === 0) return 0
+    // They are in the vault they were meant for, and not in this one's listing.
+    if (written.length === 0 || get().adapter !== adapter) return written.length
 
     // The listing is what the preview resolves `![[diagram.png]]` against, so a
     // restored file that is not in it stays a broken image until the next load.
@@ -1789,13 +2049,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       try {
         await state.adapter.writeBinary(path, file, null)
       } catch (error) {
+        if (get().adapter !== state.adapter) {
+          sayNotMade(attachmentName(file))
+          return null
+        }
         if (error instanceof Error && error.name === 'RemoteFileExists') {
           refused.push(path)
           // It is a file in the vault, so the listing shows it.
           void get().applyVaultChange({ type: 'upsert', path })
           continue
         }
-        get().pushToast(`Could not write ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        get().pushToast(`Could not write ${path}: ${reasonOf(error, state.adapter, 'save')}`, 'error')
+        return null
+      }
+      if (get().adapter !== state.adapter) {
+        get().pushToast(
+          `${path} is in the ${state.vaultName} vault, but another vault was opened before the note could link to it.`,
+          'error',
+        )
         return null
       }
       set((s) => ({
@@ -1842,7 +2113,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         // Not there any more: that is what was asked for.
         if (!isNotFound(error)) {
-          get().pushToast(`Could not delete ${path}: ${error instanceof Error ? error.message : String(error)}`, 'error')
+          get().pushToast(`Could not delete ${path}: ${reasonOf(error, adapter, 'delete')}`, 'error')
           return
         }
       }
@@ -1864,7 +2135,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const dirty = new Set(s.dirty)
       dirty.delete(path)
       const starred = s.starred.filter((p) => p !== path)
-      saveJSON(STARRED_KEY, starred)
+      saveVaultList('starred', s.listsOf, starred)
       return {
         notes: next,
         index: buildIndex(next),
@@ -1955,7 +2226,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       dirty.add(target)
       rewritten.forEach((p) => dirty.add(p))
       const starred = s.starred.map((p) => (p === from ? target : p))
-      saveJSON(STARRED_KEY, starred)
+      saveVaultList('starred', s.listsOf, starred)
       return {
         notes: next,
         index,
@@ -2009,7 +2280,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // What took the name is a note in the vault, so it is shown; and the
         // old name may not be there any more, or hold something newer.
         for (const path of [target, from]) void get().applyVaultChange({ type: 'upsert', path })
-        get().pushToast(`Could not rename: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        get().pushToast(`Could not rename: ${reasonOf(error, adapter, 'rename')}`, 'error')
         return
       }
       await Promise.all([target, ...rewritten].map((p) => get().saveNote(p)))
@@ -2034,6 +2305,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (adapter && (await adapter.exists(path).catch(() => false))) {
       try {
         const content = await adapter.read(path)
+        if (get().adapter !== adapter) return sayNotMade(name)
         set((s) => {
           const next = new Map(s.notes)
           next.set(path, makeNote(path, content, Date.now()))
@@ -2045,7 +2317,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Fall through: if it cannot be read, creating it is the next best thing.
       }
     }
-    await get().createNote(path, `# ${name}\n\n`)
+    if (get().adapter !== adapter) return sayNotMade(name)
+    if ((await get().createNote(path, `# ${name}\n\n`)) === null) return sayNotMade(name)
+    if (get().adapter !== adapter) return
     get().openPath(path, { mode: 'edit' })
   },
 
@@ -2102,6 +2376,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const folder = dirname(fromPath) || state.settings.newNoteFolder
     const name = sanitizeFileName(target)
     const path = await get().createNote(joinPath(folder, `${name}.md`), `# ${name}\n\n`)
+    if (path === null) return sayNotMade(name)
+    if (get().adapter !== state.adapter) return
     get().openPath(path, { ...options, mode: 'edit' })
     get().pushToast(`Created ${path}`, 'success')
   },
@@ -2343,7 +2619,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleStar(path) {
     set((state) => {
       const starred = state.starred.includes(path) ? state.starred.filter((p) => p !== path) : [...state.starred, path]
-      saveJSON(STARRED_KEY, starred)
+      saveVaultList('starred', state.listsOf, starred)
       return { starred }
     })
   },

@@ -3,7 +3,8 @@
 The config directory, `server.json`, `accounts.json`, the file lock, email and password rules,
 scrypt, sessions, the sign-in limiter and the server's accounts cache. The source of truth is
 `server/accounts.mjs` (AC), `server/config.mjs` (CF) and the parts of `server/index.mjs` (IX)
-that use them, all at 83798f1. accounts.mjs has not changed since c39b3da.
+that use them. Line references are to 83798f1 (README); both servers have changed since, and the
+text here describes them as they are now.
 
 The HTTP routes (`/api/auth/login`, `/logout`, `/me`, credential extraction, `identify`) are in
 [http.md](http.md) §5-§6. The account commands, prompts, `main`, the ready line and
@@ -51,7 +52,7 @@ RUNTIME_FILE  = CONFIG_DIRECTORY/runtime.json      (IX:51)
   `/private/var/…`, and a test compares `ready.vault` with the folder byte for byte. On Windows
   `canonicalize` also adds `\\?\`. Use `std::path::absolute` plus lexical `..` folding.
 - `--accounts` is **not** resolved: it is used and printed as typed. The in-process write queue
-  keys on `resolve(file)` (AC:265).
+  keys on `resolve(file)` (AC:265). Only a write follows links, to the real file (§3.3).
 
 ---
 
@@ -188,18 +189,43 @@ Two JS facts cannot be copied by `preserve_order` alone:
 3. `JSON.parse`; failure throws ‹${file} is not valid JSON. Move it aside to start over, or
    repair it — it holds every account.› (an em dash, U+2014). Lone surrogates parse in Node
    (README).
-4. `accounts = Array.isArray(parsed?.accounts) ? parsed.accounts : []`, the same for `sessions`.
+4. `accounts` and `sessions`: left out or `null` is an empty list; anything else that is not an
+   array throws the "is not valid JSON" sentence of step 3. (Read as empty, as both servers once
+   did, one account written without its brackets was listed as "No accounts yet", and the next
+   write lost it.) So every account command says it, the server does not start on such a file
+   (cli.md §6 step 6), and a running one answers 500, not 401, until it is repaired (§4).
    A top-level array, number or `null` reads as empty.
 5. Keep only records (`isRecord`, AC:109: an object, not `null`, not an array). `unreadable` is
    the number of dropped entries in both arrays. It is never written back.
 
 ### 3.3 `saveAccounts(file, store)` (AC:164-174)
 
-1. `mkdir -p dirname(file)`, mode 0700 for folders created now. A test expects a fresh
-   `~/.spacelink` to be 700 and `accounts.json` 600.
-2. Write `${file}.<12 lowercase hex>.tmp` with mode 0600.
-3. `rename` it over `file` (the file takes the temp file's mode).
-4. No fsync, and a failed write leaves the temp file (fix 3).
+0. `real` is the file the path leads to (below). Everything here happens beside `real`; the
+   messages keep the path as it was typed.
+1. `mkdir -p dirname(real)`, mode 0700 for folders created now. A test expects a fresh
+   `~/.spacelink` to be 700 and `accounts.json` 600. In Node this is `makeFolder` (vault.md §7) with
+   that mode, not its recursive `mkdir`, which goes round for ever where a folder is there and none
+   can be made in it (`--accounts /proc/x/accounts.json`): the command never came back. The same for
+   the lock below. A failure names the folder that was wanted: ‹ENOENT: no such file or directory,
+   mkdir '/proc/x'›.
+2. Write `${real}.<12 lowercase hex>.tmp` with mode 0600.
+3. `rename` it over `real` (the file takes the temp file's mode).
+4. When 2 or 3 fails the temp file is removed: it holds every password hash. The port also
+   syncs the file before the rename, and the folder after it on Unix; Node does not (§9 fix 2).
+
+**A path that is a link** (`realFile`; `real_file` in Rust) is resolved again for every write:
+- `realpath(file)`, when that works;
+- when it fails because something is missing, `readlink` a step at a time, at most 40 steps, each
+  target read from the real folder of its link, until a name that is not a link: the file is made
+  there, and the link stays a link;
+- any other failure, or more than 40 links: the path as given.
+
+A rename onto the link used to replace the link. The link and the file it had led to then went
+their own ways: a password changed through one was still refused, or still taken, through the
+other. The folder the link leads to must be writable. The lock (§3.4) sits beside the real file
+too, so an older SpaceLink running at the same time through the link uses another lock name and
+does not take turns with this one. On Windows the port follows links of the last part of the path
+only.
 
 On Windows, `std::fs::rename` uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` like libuv, and
 fails if another process holds the target open without `FILE_SHARE_DELETE`. Open the file for
@@ -211,9 +237,10 @@ reading with full share flags.
 LOCK_STALE_MS = 10_000    (AC:181)
 LOCK_WAIT_MS  = 5_000     (AC:183)
 
-lock = file + ".lock"
-mkdir -p dirname(file), mode 0700
-deadline = now + 5000
+lock = real + ".lock"                             // real as in §3.3
+mkdir -p dirname(real), mode 0700
+deadline = 5000 ms from now, on a clock that only goes forward
+first = null
 loop:
   try create(lock, O_CREAT | O_EXCL | O_WRONLY)   // Node "wx"; mode 0666 & ~umask; nothing written
   on error:
@@ -221,8 +248,12 @@ loop:
     held = stat(lock) or null
     if held and now - held.mtimeMs > 10000:
         rm(lock, force); continue                  // at once, no sleep, no deadline check
-    if now > deadline:
-        throw `Could not get exclusive access to ${file}: ${lock} has been held for too long.`   (AC:227)
+    first = first ?? held                          // the lock this wait began behind
+    if past the deadline:
+        if held has the mtime and inode of first, and held.mtimeMs - now > 10000:
+            rm(lock, force); continue              // dated ahead, and nobody has touched it
+        throw `Could not get exclusive access to ${file}: ${lock} has been held for too long.
+               If no SpaceLink server or command is running, delete that file.`      // one line
     sleep 15 + floor(random() * 20) ms             // 15..34
     continue
   on success:
@@ -231,9 +262,13 @@ loop:
     return result
 ```
 
+- **A lock dated in the future** never gets ten seconds old: one left behind before the clock was
+  set back stopped every sign-in until the clock had caught up. It is waited for like any held
+  lock, because on a network drive whose clock runs ahead a lock that is really held has such a
+  date, and it is taken away only when it is still the same one at the deadline.
 - The lock file is empty and carries no PID; staleness is judged by mtime only.
 - No scrypt work happens inside the lock: passwords are hashed before it is taken.
-- The Node CLI may run against a file a Rust server is serving, so keep the same lock name and
+- Either server's commands may run against a file the other is serving, so keep the same lock name and
   `O_EXCL` semantics.
 - Windows: a lock deleted while its owner still has it open is "delete pending", and a new
   `create_new` fails with access-denied, not `AlreadyExists`. Treat `PermissionDenied` on create
@@ -254,9 +289,27 @@ loop:
 ### 3.6 Email comparison (AC:298-309)
 
 ```
-sameEmail(a, b)   = js_lower(js_trim(String(a ?? ""))) == js_lower(js_trim(String(b ?? "")))
+foldEmail(x)      = js_lower(nfc(js_trim(String(x ?? ""))))
+sameEmail(a, b)   = foldEmail(a) == foldEmail(b)
 findAccount(list, email) = the first account where sameEmail(account.email, email), else null
 ```
+
+NFC comes before the lower-casing: some systems type `é` as `e` and an accent after it, which looks
+the same and used to be another address. The limiter's key (§6) and `accountProblems` (§7) fold
+the same way. The stored address stays as it was typed.
+
+`setPassword`, `setVault` and `removeAccount` find their account with `accountsMeant(list, email,
+file)` (`account_meant` in Rust):
+1. the accounts that `sameEmail` matches, if there is one; the first of them is the one changed;
+2. otherwise the one account for which `sameEmail(plainText(account.email), email)`: whose address
+   reads as the one typed where `--list-accounts` prints it (`plainText`, §5.3). An
+   earlier version took an address with a mark in it that nobody sees, and the listing leaves the
+   mark out;
+3. more than one such: throw ‹More than one account reads as ${email}. Change the address of one of
+   them in ${file}, then run this again.› (`file` as typed);
+4. none: throw ‹There is no account for ${email}.› (`email` as given).
+
+Signing in and `addAccount` use `findAccount` alone, and so do not take one address for another.
 
 `String(x)` matters only for hand-edited records: a number becomes its JS text, `true` becomes
 `"true"`, `null` or missing becomes `""`, an object `"[object Object]"`, an array its elements
@@ -268,20 +321,28 @@ On `address = js_trim(String(email ?? ''))`, in order:
 1. JS length < 3 or > 254: ‹"${address}" does not look like an email address.› (AC:426)
 2. Any char in U+0000-U+001F or U+007F-U+009F: ‹An email address cannot contain control
    characters.› (AC:430)
-3. Any JS whitespace (`/\s/`, the `js_trim` set): ‹An email address cannot contain spaces.›
+3. Any invisible character (`/\p{Cf}/u`: zero-width spaces and joiners, the soft hyphen, direction
+   marks): ‹That email address contains an invisible character. Type it instead of pasting it.›
+4. Any JS whitespace (`/\s/`, the `js_trim` set): ‹An email address cannot contain spaces.›
    (AC:432)
-4. `@` missing, first, last, or more than one: ‹"${address}" does not look like an email
+5. `@` missing, first, last, or more than one: ‹"${address}" does not look like an email
    address.› (AC:435)
 
-Nothing else is checked.
+Nothing else is checked, and an account already in the file is never refused for its address.
 
 ### 3.8 Passwords
 
-- `MIN_PASSWORD_LENGTH = 8` (AC:57), in **JS length** of `String(password ?? '')` (an emoji
-  counts 2). Shorter: ‹The password must be at least 8 characters.›.
+- `MIN_PASSWORD_LENGTH = 8` (AC:57), in **JS length** of the NFC form of `String(password ?? '')`
+  (an emoji counts 2; an accent typed apart from its letter does not count). Shorter: ‹The
+  password must be at least 8 characters.›.
 - Checked by `addAccount` (after the email) and `setPassword`; neither CLI path checks before
   prompting. Never checked at sign-in. No maximum (the sign-in body is capped at 4096 bytes).
-- Passed to scrypt as UTF-8, with no normalisation and no trimming.
+- A new hash is made from the **NFC form** of the password, as UTF-8, with no trimming. Sign-in
+  tries the text as it was sent and then its NFC form (§3.10), so a password matches however the
+  system it is typed on spells its accents.
+- An account whose password was stored by an earlier version keeps the form it was typed in. One
+  stored decomposed is still matched only by the same decomposed text, until the password is set
+  again.
 
 ### 3.9 scrypt
 
@@ -336,31 +397,50 @@ Test vectors (Node `crypto.scryptSync`, N=32768, r=8, p=1, dkLen=64):
 ### 3.10 `verifyLogin(accounts, email, password)` (AC:363-389)
 
 - `account = findAccount(accounts, email)`.
-- None: run one full `verifyPassword` against `DECOY` (AC:363: 16 zero bytes of salt, 64 zero
-  bytes of hash, the default `kdf`) and return null, so an unknown address takes as long as a
-  wrong password.
-- Found: the account if `verifyPassword` is true, else null.
-- Only the first case-insensitive match is tried, so a duplicated address can never sign in
+- None: the record to check is `DECOY` (AC:363: 16 zero bytes of salt, 64 zero bytes of hash, the
+  default `kdf`), and the answer is null whatever comes out, so an unknown address takes as long
+  as a wrong password.
+- `verifyPassword` with the password **as it was sent**; when that fails and its NFC form differs,
+  again with the NFC form. The second try is made for the decoy too, or its time would tell which
+  addresses have an account.
+- Found and either try is true: the account. Else null.
+- Only the first matching account is tried, so a duplicated address can never sign in
   (§7).
 
-### 3.11 `addAccount({file, email, password, vault})` (AC:445-470)
+### 3.11 `addAccount({file, email, password, vault, beforeAdding})` (AC:445-470)
 
 1. `address = js_trim(String(email ?? ''))`; validate it (§3.7).
 2. Check the password length (§3.8).
 3. Hash the password, outside the lock.
 4. `updateAccounts`, and inside it: if `findAccount(store.accounts, address)` matches, throw
    ‹There is already an account for ${address}.› (AC:456; the trimmed input, not the stored
-   address); otherwise push `{id, email: address, vault: resolve(vault), salt, hash, kdf, createdAt}`.
+   address). Then `beforeAdding`, whose failure leaves the file as it is: `--add-account` makes the
+   folder of notes there (cli.md §5.2), after everything that could still refuse, so a refused
+   command leaves no empty folder. In Rust this is `add_account_and_folder`. Then push
+   `{id, email: address, vault: resolve(vault), salt, hash, kdf, createdAt}`.
 5. Return the account.
 
 ### 3.12 `setPassword({file, email, password})` (AC:480-494)
 
 1. Check the password length (no email validation).
 2. Hash it, outside the lock.
-3. `updateAccounts`, and inside it: `findAccount(store.accounts, email)`, or throw
-   ‹There is no account for ${email}.› (AC:487; `email` as given); set `salt`, `hash`, `kdf` in
-   place; remove every session of that account. **Every device on that account is signed out.**
+3. `updateAccounts`, and inside it: find the account (`accountsMeant`, §3.6, which throws when there
+   is none; AC:487); set `salt`, `hash`, `kdf` in place; remove every session of that account. **Every device on that account is signed out.**
 4. Return the account.
+
+### 3.13 `setVault({file, email, vault})`
+
+`updateAccounts`, and inside it: find the account (`accountsMeant`, §3.6); set `vault = resolve(vault)` and nothing else. Return the
+account. The sessions stay: who may read has not changed, only where the notes are. The next
+request of each device gets the new folder, and its open change stream is ended at the next
+re-check (feed.md §5.4).
+
+### 3.14 `removeAccount({file, email})`
+
+`updateAccounts`, and inside it: take out **every** account that `accountsMeant` (§3.6) gives, all
+those with the address or the one that reads so, and every session whose `accountId` is the `id` of
+one of them. Return the first of the removed records. Taking only the first would let the
+second in, which could not be signed in to until then (§7). The notes are not touched.
 
 ---
 
@@ -393,17 +473,25 @@ Test vectors (Node `crypto.scryptSync`, N=32768, r=8, p=1, dkLen=64):
 
 ### 5.3 `createSession({file, account, device = 'a device', now})` (AC:523-544)
 
+- `account` is the record the password was found right for, which was a moment ago. Inside
+  `updateAccounts` the first account with that `id` is looked up again; when it is gone, or its
+  `salt` or `hash` is another, nothing is written and the answer is null (`None`). Sign-in then
+  answers its ordinary 401 (http.md §6.2 step 12). Without this, a sign-in that overlapped
+  `--set-password` made a session with the old password after every device had been signed out.
 - Label (AC:534): `js_trim(first 80 code points of plainText(device)) || 'a device'`.
   - `plainText(x)` (AC:402-405) = `String(x ?? '')` with every char in U+0000-U+001F and
-    U+007F-U+009F removed.
+    U+007F-U+009F removed, and the characters that turn the direction of the text: U+061C,
+    U+200E, U+200F, U+202A-U+202E and U+2066-U+2069. The rest of `Cf` stays: a zero-width joiner
+    holds some emoji together.
   - 80 **code points** (`[...s].slice(0, 80)`), so an emoji is never split.
 - Inside `updateAccounts`: `sessions = [...sessions with expiresAt > now, newSession]`. This is
-  the only place expired sessions are swept. The file is always written.
+  the only place expired sessions are swept. The file is always written, unless the account was
+  refused as above.
 - At most `MAX_SESSIONS_PER_ACCOUNT = 100` live sessions per account (those whose `accountId`
   is `=== account.id`): before the new one is added, the oldest of the account's own are dropped
   until 99 are left. Other accounts' sessions are untouched. Both servers do this; before it, a
   password holder could add a thirty-day session per sign-in and grow the file without end.
-- Returns `{token, session}`.
+- Returns `{token, session}`, or null.
 
 ### 5.4 `accountForSession(store, token, now)` (AC:557-570)
 
@@ -438,7 +526,7 @@ Two instances per server (IX:610-611), in memory, reset on restart:
 
 | instance | key | free attempts | max delay | forget after | max keys |
 |---|---|---|---|---|---|
-| email | `limiterKey(email)`: `js_lower(email)`, first 254 UTF-16 units (IX:209-211) | 5 | 900 000 ms | 3 600 000 ms | 10 000 |
+| email | `limiterKey(email)`: `foldEmail(email)` (§3.6), first 254 UTF-16 units (IX:209-211) | 5 | 900 000 ms | 3 600 000 ms | 10 000 |
 | address | the socket's remote address, or `unknown` (IX:224-226) | 25 | 900 000 ms | 3 600 000 ms | 10 000 |
 
 (AC:639 `MAX_KEYS`, 641 `FREE_ATTEMPTS` default 5, 643 `MAX_DELAY_MS`, 645 `FORGET_AFTER_MS`.)
@@ -452,6 +540,7 @@ lockedUntil(rec) = rec.failures <= free ? 0
                  : rec.last + min(maxDelay, 1000 * 2^(rec.failures - free - 1))
 retryAfter(key, now):
     rec = map[key]; none: 0
+    if rec.last > now: rec.last = now           // the clock was set back
     now - rec.last > forget: delete key; return 0
     return max(0, lockedUntil(rec) - now)
 fail(key, now):
@@ -463,11 +552,15 @@ succeed(key): map.remove(key)
 ```
 
 `prune(now, except)` after each `fail`:
-1. delete every entry with `now - last > forget`;
+1. set `last = now` on every entry whose `last` is later than `now`, then delete every entry with
+   `now - last > forget`;
 2. if `size <= maxKeys`, stop;
 3. walk from oldest to newest, skipping `except` and entries still locked
    (`failures > free && lockedUntil > now`), deleting until `size <= maxKeys`;
 4. if still too big, walk from oldest again deleting anything but `except`.
+
+A `last` later than now was noted before the clock was set back. Kept, it made the wait as long as
+the clock had moved: a day for a clock set back by a day.
 
 Use an insertion-ordered map (`indexmap::IndexMap` with `shift_remove`).
 
@@ -484,7 +577,7 @@ counted.
 ## 7. `accountProblems(accounts)` (AC:583-611)
 
 A map from index to message, used by `--list-accounts`:
-- key `js_lower(js_trim(String(email ?? '')))`: every account after the first with that address
+- key `foldEmail(email)` (§3.6): every account after the first with that address
   gets ‹another account already has this address, so this one can never be signed in to› (AC:594);
 - key `String(id ?? '')`: **every** account in a group of two or more sharing an id gets
   ‹this account shares its id with another, so no device can sign in to either› (AC:607), which
@@ -509,12 +602,9 @@ A `null` entry anywhere in the arrays must not break sign-in, requests or the li
    while the listing and the sweep (`> now`) treat it as expired. Only a hand edit creates one.
    Reproduce the JS comparison exactly (`null` → 0, numeric strings converted, anything else
    never `<=`).
-4. **Present but non-array `accounts` or `sessions`** read as empty without counting as
-   unreadable, and the next write replaces them. The CLI and server would otherwise disagree with
-   a Node process sharing the file; reproduce, and see fix 2.
-5. **Integer-like keys and number formatting** follow JS on rewrite (§3.1).
-6. **Lone surrogates** in the file or a request body parse (README).
-7. **mtime-only cache key** (§4). A write by another process in the same mtime tick as the cached
+4. **Integer-like keys and number formatting** follow JS on rewrite (§3.1).
+5. **Lone surrogates** in the file or a request body parse (README).
+6. **mtime-only cache key** (§4). A write by another process in the same mtime tick as the cached
    read is missed until the file changes again. A port may key on `(mtime_ns, len, file id)`,
    which only ever reloads more often; that is not a visible difference.
 
@@ -525,22 +615,15 @@ A `null` entry anywhere in the arrays must not break sign-in, requests or the li
    - Port: return `false` when `keylen < 16` or the decoded hash is shorter than 16 bytes. No
      record this server writes is affected.
    - Node fix: the same check in `verifyPassword`.
-2. **Non-array `accounts` or `sessions` are lost silently** (quirk 4). The port reproduces the
-   read, but **refuses to write** a file in that state: `updateAccounts` fails with ‹${file} is
-   not valid JSON. Move it aside to start over, or repair it — it holds every account.›, so
-   nothing is destroyed.
-   - Node fix: the same refusal in `loadAccounts` when a present `accounts` or `sessions` is not
-     an array.
-3. **A failed write leaves `<file>.<hex>.tmp`** holding password hashes (AC:172-173), and nothing
-   is fsynced.
-   - Port: remove the temp file on failure; `sync_all()` before the rename, and fsync the folder
-     on Unix.
-   - Node fix: `rm(temporary, {force: true})` in a catch, and `handle.sync()` before the rename.
-     The same applies to `server.json` (CF:90-92).
-4. **Stale-lock takeover race** (AC:220-224). Two processes that both see a stale lock can both
+2. **Nothing is synced to the disk** before the rename (AC:172-173), so a power cut can leave an
+   empty or missing file.
+   - Port: `sync_all()` before the rename, and fsync the folder on Unix.
+   - Node fix: `handle.sync()` before the rename. The same applies to `server.json` (CF:90-92).
+3. **Stale-lock takeover race** (AC:220-224). Two processes that both see a stale lock can both
    end up holding it.
    - Port: write the PID into the lock and take a stale one over by renaming a fresh lock onto it,
      which stays compatible because Node never reads the contents. Optional.
    - Node fix: the same rename-based takeover.
-5. **`--accounts ""` with an account command** writes `./.lock` and `./.<hex>.tmp` in the working
-   directory and fails at `rename(tmp, '')` (cli.md §12 item 1).
+
+Fixed in Node since, and so the same in both: a list that is not one (§3.2 step 4), the temp file
+left behind by a failed write (§3.3 step 4), and `--accounts ""` with an account command (cli.md §5).

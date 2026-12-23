@@ -9,7 +9,7 @@
  * reimplement: a focus trap, Escape / backdrop dismissal, focus restoration,
  * `role="dialog"` wiring and a body scroll lock.
  */
-import { useCallback, useEffect, useId, useRef } from 'react'
+import { useCallback, useEffect, useId, useInsertionEffect, useRef } from 'react'
 import type { JSX, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
 import { Icon } from './Icon'
@@ -57,6 +57,8 @@ export function Modal({ open, title, onClose, children, footer, width }: ModalPr
   const dialogRef = useRef<HTMLDivElement | null>(null)
   /** Whatever had focus when the modal opened, so it can be handed back. */
   const restoreRef = useRef<HTMLElement | null>(null)
+  /** The same, noted before anything in the modal could take the focus. */
+  const beforeRef = useRef<Element | null>(null)
   /**
    * Whether the pointer went *down* on the backdrop. A click whose mousedown
    * started inside the dialog (selecting text and releasing outside) must not
@@ -65,13 +67,22 @@ export function Modal({ open, title, onClose, children, footer, width }: ModalPr
    */
   const pressedBackdropRef = useRef<boolean | null>(null)
 
+  // A field with `autoFocus` has the focus by the time the effect below runs.
+  // The modal then took that field for what to hand the focus back to, and it
+  // was gone with the modal. Insertion effects run before any such field gets it.
+  useInsertionEffect(() => {
+    if (open) beforeRef.current = document.activeElement
+  }, [open])
+
   // Open lifecycle: remember focus, move it inside, lock scrolling, and undo
   // all three on close. Keyed on `open` so re-renders do not re-run it.
   useEffect(() => {
     if (!open) return undefined
 
-    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    restoreRef.current = previouslyFocused
+    // What has the focus now goes first: a modal that closed as this one opened
+    // has just handed it back to its own opener.
+    const active = dialogRef.current?.contains(document.activeElement) ? beforeRef.current : document.activeElement
+    restoreRef.current = active instanceof HTMLElement ? active : null
 
     // The dialog container carries `tabIndex={-1}`, so focusing it parks the
     // caret at the top of the dialog rather than on an arbitrary control.
@@ -100,6 +111,9 @@ export function Modal({ open, title, onClose, children, footer, width }: ModalPr
     const onKeyDown = (event: KeyboardEvent): void => {
       const dialog = dialogRef.current
       if (!dialog) return
+      // With one modal over another, the key is for the one on top, which is
+      // the last on the page. Both heard an Escape, and both closed.
+      if ([...document.querySelectorAll('.modal[aria-modal="true"]')].at(-1) !== dialog) return
 
       if (event.key === 'Escape') {
         event.preventDefault()

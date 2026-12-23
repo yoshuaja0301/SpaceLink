@@ -155,6 +155,10 @@ export function parseArgs(argv) {
     addAccount: null,
     /** @type {string | null} */
     setPassword: null,
+    /** @type {string | null} */
+    setVault: null,
+    /** @type {string | null} */
+    removeAccount: null,
     listAccounts: false,
     /** @type {string | null} */
     password: null,
@@ -204,6 +208,12 @@ export function parseArgs(argv) {
         break
       case '--set-password':
         options.setPassword = value()
+        break
+      case '--set-vault':
+        options.setVault = value()
+        break
+      case '--remove-account':
+        options.removeAccount = value()
         break
       case '--list-accounts':
         options.listAccounts = true
@@ -295,6 +305,11 @@ Accounts — sign in from any device instead of pasting a token
                           only here: the server has no sign-up page.
   --set-password <email>  Change a password. Every device signed in on that
                           account is signed out.
+  --set-vault <email>     Point an account at another folder: the one named with
+                          --vault. The password and the signed-in devices stay.
+  --remove-account <email>
+                          Remove an account and sign its devices out. The notes
+                          stay where they are.
   --list-accounts         Show the accounts, where their notes live, and which
                           devices are signed in.
   --password <value>      Supply the password instead of being asked, for a

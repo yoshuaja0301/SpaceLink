@@ -17,9 +17,10 @@ use super::{BoxError, LOGIN_BODY_BYTES, ResponseBody};
 use crate::accounts::{self, Record};
 use crate::common::js::{self, js_string_or_empty, js_trim};
 use crate::common::util::{now_ms, path_text};
-use crate::common::{AccountsError, ServerState};
+use crate::common::{AccountsError, ServerState, VaultError};
 use crate::config::tokens_match;
-use crate::feed::VaultContext;
+use crate::feed::{Reached, VaultContext, Vaults};
+use crate::vault::ROOT_MISSING;
 
 /// A caller that passed authentication, and the vault folder it reaches.
 #[derive(Clone)]
@@ -27,7 +28,8 @@ pub enum Identity {
     /// The static token: the command line's folder.
     Token { context: Arc<VaultContext> },
     /// A signed-in account: its own folder (shared with anyone naming the same one).
-    Account { account: Record, context: Arc<VaultContext> },
+    /// `remembered`: [`crate::feed::Reached::remembered`].
+    Account { account: Record, context: Arc<VaultContext>, remembered: bool },
 }
 
 impl Identity {
@@ -35,6 +37,12 @@ impl Identity {
         match self {
             Identity::Token { context } | Identity::Account { context, .. } => context,
         }
+    }
+
+    /// Whether nothing but memory says that this is still the caller's folder,
+    /// so that nothing may be changed in it.
+    pub fn is_remembered(&self) -> bool {
+        matches!(self, Identity::Account { remembered: true, .. })
     }
 }
 
@@ -70,28 +78,68 @@ fn bearer_of(value: &str) -> String {
 /// `identify(credential)` (http.md §5.2): `None` for an empty or unknown
 /// credential; the static token before the accounts file is touched; then the
 /// session lookup, which may open and watch a new folder (`Vaults::vault_for`).
-/// `Err` when the accounts file cannot be read (a 500 through the outer catch).
-pub(super) async fn identify(state: &ServerState, credential: &str) -> Result<Option<Identity>, AccountsError> {
+/// `Err` when the accounts file cannot be read (a 500 through the outer catch),
+/// or the drive under the caller's own folder does not answer when it has to be
+/// looked at (the 503 of a folder that is not there).
+///
+/// Asked again while a request is open (http.md §5.2): by the change stream and
+/// the bundle now and then, and by a change just before it is made.
+pub(super) async fn identify(state: &Arc<ServerState>, credential: &str) -> Result<Option<Identity>, ApiError> {
     if credential.is_empty() {
         return Ok(None);
     }
     if tokens_match(credential, &state.token) {
-        return Ok(Some(Identity::Token { context: Arc::clone(state.vaults.primary()) }));
+        let mut context = Arc::clone(state.vaults.primary());
+        if context.is_unresolved() {
+            refuse_a_silent_drive(state.vaults.answers(context.root()).await)?;
+            context = on_disk(state, move |vaults| vaults.settled(&context)).await?;
+        }
+        return Ok(Some(Identity::Token { context }));
     }
     // With accounts off Node looks the credential up in an empty store, which
     // never matches; answering that here leaves the cache alone.
     if state.accounts_file.is_none() {
         return Ok(None);
     }
-    let store = state.accounts.store().await?;
+    let store = state.accounts.store().await.map_err(internal)?;
     let Some(account) = accounts::account_for_session(&store, credential, now_ms()) else { return Ok(None) };
     let folder = match account.get("vault") {
         Some(Value::String(folder)) => folder.clone(),
         // `resolve(account.vault)` throws on anything but a string.
-        other => return Err(AccountsError::new(not_a_string("paths[0]", other))),
+        other => return Err(ApiError::Internal(not_a_string("paths[0]", other))),
     };
-    let context = state.vaults.vault_for(&folder);
-    Ok(Some(Identity::Account { account: account.clone(), context }))
+    let account = account.clone();
+    let reached = match state.vaults.at_hand(&folder) {
+        Some(reached) => reached,
+        None => {
+            refuse_a_silent_drive(state.vaults.answers_to(&folder).await)?;
+            on_disk(state, move |vaults| vaults.reach(&folder)).await?
+        }
+    };
+    let Reached { context, remembered } = reached;
+    Ok(Some(Identity::Account { account, context, remembered }))
+}
+
+/// The 503 of a vault folder that is not there, for one whose drive has not
+/// answered ([`Vaults::answers`]).
+pub(super) fn refuse_a_silent_drive(answered: bool) -> Result<(), ApiError> {
+    if answered { Ok(()) } else { Err(VaultError::Unreachable(ROOT_MISSING.to_string()).into()) }
+}
+
+fn internal(error: AccountsError) -> ApiError {
+    ApiError::Internal(error.message)
+}
+
+/// Asks the registry on a blocking thread: it may have to look at the folders,
+/// and a drive that has stopped answering must not hold up everybody else.
+async fn on_disk<T: Send + 'static>(
+    state: &Arc<ServerState>,
+    ask: impl FnOnce(&Vaults) -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    let state = Arc::clone(state);
+    tokio::task::spawn_blocking(move || ask(&state.vaults))
+        .await
+        .map_err(|error| ApiError::Internal(format!("the vault's folder could not be looked at: {error}")))
 }
 
 /// Node's message for `path.resolve` or `.split` called on something that is
@@ -197,8 +245,9 @@ where
 
     // 8. and 9. The store, then scrypt, even for an unknown address.
     let store = state.accounts.store().await.map_err(|error| ApiError::Internal(error.message))?;
+    let refused = || send_error(401, "That email and password do not match an account.");
     let Some(account) = accounts::verify_login(&store.accounts, &email, &password).await else {
-        return Ok(send_error(401, "That email and password do not match an account."));
+        return Ok(refused());
     };
 
     // 10. A success clears both keys.
@@ -216,6 +265,9 @@ where
         .await
         .map_err(|error| ApiError::Internal(error.message))?;
     state.accounts.forget();
+    // The password was changed, or the account removed, while it was being
+    // checked: it does not match an account any more.
+    let Some(session) = session else { return Ok(refused()) };
 
     // 13. The vault is named from the raw string, after the session was written.
     let vault = match account.get("vault") {

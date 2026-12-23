@@ -384,7 +384,7 @@ describe('the project directory', () => {
     expect(plist).toMatch(/<key>CFBundleExecutable<\/key>\s*<string>SpaceLink<\/string>/)
     for (const setting of settings) {
       expect(setting.PRODUCT_NAME).toBe('$(TARGET_NAME)')
-      expect(setting.MARKETING_VERSION).toBe('0.3.0')
+      expect(setting.MARKETING_VERSION).toBe('0.3.1')
     }
     // The deployment target in the project must not promise more than the
     // Info.plist does, or the app will launch on a system it cannot run on.

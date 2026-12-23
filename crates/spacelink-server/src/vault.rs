@@ -122,7 +122,7 @@ const PATH_REQUIRED: &str = "A path is required.";
 const PATH_NOT_VALID: &str = "That path is not valid.";
 const TOO_LONG: &str = "That path, or a name in it, is too long for the disk the vault is on.";
 const ROOT_NOT_A_FOLDER: &str = "The path this vault points at is not a folder.";
-const ROOT_MISSING: &str =
+pub(crate) const ROOT_MISSING: &str =
     "The folder this vault lives in is not there. It may have been moved or renamed, or its drive may not be mounted.";
 const ALREADY_EXISTS: &str = "That file already exists.";
 const CHANGED: &str = "The file changed since you last read it.";
@@ -544,6 +544,14 @@ fn windows_file_identity(path: &Path) -> io::Result<(u32, u64)> {
     Ok((info.dwVolumeSerialNumber, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
 }
 
+/// `locks` (VS:239): one async mutex per lock key, dropped when nobody holds it.
+///
+/// One table for the whole process, not one per store. Two accounts can have
+/// folders inside one another, or one folder and a link to it: that is two
+/// stores and one file, and with a table each, two devices saving it at the
+/// same moment were both let through.
+static LOCKS: LazyLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// What a store keeps, shared with the blocking threads that do its file work.
 struct Disk {
     root: PathBuf,
@@ -551,10 +559,6 @@ struct Disk {
     after_change: Option<BeforeChange>,
     /// `hashes` (VS:210): absolute lexical path to the last hash seen there.
     hashes: Mutex<HashMap<PathBuf, Remembered>>,
-    /// `realRoot` (VS:189): set on success only, so a drive mounted again works at once.
-    real_root: Mutex<Option<PathBuf>>,
-    /// `locks` (VS:194): one async mutex per lock key, dropped when nobody holds it.
-    locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     /// Names that are not UTF-8, already logged once.
     logged_names: Mutex<HashSet<PathBuf>>,
     /// How many times `hash_for` has read a file, for the cache tests.
@@ -733,16 +737,14 @@ impl Disk {
         Ok(ResolvedPath { relative, absolute })
     }
 
-    /// `realRootPath` (VS:313-331), blocking.
+    /// `realRootPath` (VS:391-407), blocking. Asked every time, since the answer
+    /// changes: remembered, a folder that had gone was still said to be there,
+    /// and one moved away with a link left in its place kept its old locks.
     fn real_root(&self) -> Result<PathBuf, VaultError> {
-        if let Some(real) = unpoisoned(&self.real_root).as_ref() {
-            return Ok(real.clone());
-        }
+        #[cfg(test)]
+        crate::feed::tests::wait_for_the_drive(&self.root);
         match fs::canonicalize(&self.root) {
-            Ok(real) => {
-                *unpoisoned(&self.real_root) = Some(real.clone());
-                Ok(real)
-            }
+            Ok(real) => Ok(real),
             Err(error) => match error.kind() {
                 io::ErrorKind::NotADirectory => Err(VaultError::Unreachable(ROOT_NOT_A_FOLDER.to_string())),
                 io::ErrorKind::NotFound => Err(VaultError::Unreachable(ROOT_MISSING.to_string())),
@@ -824,6 +826,8 @@ impl Disk {
 
     /// `list` (VS:402-478), blocking.
     fn list(&self) -> Result<Vec<VaultEntry>, VaultError> {
+        #[cfg(test)]
+        crate::feed::tests::wait_for_the_drive(&self.root);
         // The root is read directly, so a symlinked root is followed. Any failure
         // is a 503: "I cannot see your notes" must never read as "you have none".
         let top = fs::read_dir(&self.root).map_err(|error| {
@@ -891,15 +895,51 @@ impl Disk {
         }
     }
 
-    /// `makeFolderFor` (VS:637-646): `mkdir -p` the folder `absolute` lives in.
+    /// [`VaultStore::check_root`], blocking.
+    fn check_root(&self) -> Result<(), VaultError> {
+        match fs::metadata(self.real_root()?) {
+            Ok(info) if !info.is_dir() => Err(VaultError::Unreachable(ROOT_NOT_A_FOLDER.to_string())),
+            Ok(_) => Ok(()),
+            Err(_) => Err(VaultError::Unreachable(ROOT_MISSING.to_string())),
+        }
+    }
+
+    /// `checkRootAfter(error)`: says so when a change found something missing
+    /// because the vault's own folder went away after it had been seen.
+    fn check_root_after(&self, error: &io::Error) -> Result<(), VaultError> {
+        if error.kind() == io::ErrorKind::NotFound { self.check_root() } else { Ok(()) }
+    }
+
+    /// `makeFolderFor` (VS:637-646): makes the folder `absolute` lives in, and
+    /// those above it, but never the vault's own. That one was there a moment
+    /// ago; made anew after it had been moved away or its drive had gone, it was
+    /// an empty vault that took every save from then on.
     fn make_folder_for(&self, absolute: &Path, rel: &str) -> Result<(), VaultError> {
         let Some(folder) = absolute.parent() else { return Ok(()) };
-        match fs::create_dir_all(folder) {
-            Ok(()) => Ok(()),
-            Err(error) if matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory) => {
-                Err(cannot_be_created(rel))
-            }
-            Err(error) => Err(refuse("make the folder", folder, error, rel)),
+        let Err(error) = self.make_folder(folder) else { return Ok(()) };
+        self.check_root_after(&error)?;
+        match error.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => Err(cannot_be_created(rel)),
+            _ => Err(refuse("make the folder", folder, error, rel)),
+        }
+    }
+
+    /// `makeFolder(path, root)`: `mkdir -p`, as far up as the vault's own folder.
+    fn make_folder(&self, folder: &Path) -> io::Result<()> {
+        if folder == self.root {
+            return fs::metadata(folder).map(drop);
+        }
+        let mut made = fs::create_dir(folder);
+        if let Err(error) = &made
+            && error.kind() == io::ErrorKind::NotFound
+            && let Some(above) = folder.parent()
+        {
+            self.make_folder(above)?;
+            made = fs::create_dir(folder);
+        }
+        match made {
+            Err(_) if folder.is_dir() => Ok(()),
+            made => made,
         }
     }
 
@@ -969,6 +1009,7 @@ impl Disk {
             let _ = fs::remove_file(&temporary);
             // Another device turning this path into a folder, or one of its folders
             // into a file, between the checks above and here.
+            self.check_root_after(&error)?;
             return Err(refuse("save", absolute, error, rel));
         }
         sync_folder(folder);
@@ -1045,6 +1086,7 @@ impl Disk {
         self.landed(&source.relative, "");
         self.landed(&target.relative, &hash);
         if let Err(error) = moved {
+            self.check_root_after(&error)?;
             return Err(refuse("rename", &source.absolute, error, &target.relative));
         }
         if let Some(folder) = target.absolute.parent() {
@@ -1064,7 +1106,6 @@ impl Disk {
 /// The per-file locks one operation holds (vault.md §10). Dropping it releases
 /// them and takes each key out of the table when nobody else wants it.
 struct FileLocks {
-    disk: Arc<Disk>,
     held: Vec<(String, OwnedMutexGuard<()>)>,
 }
 
@@ -1073,7 +1114,7 @@ impl Drop for FileLocks {
         for (key, guard) in self.held.drain(..).rev() {
             let mutex = Arc::clone(OwnedMutexGuard::mutex(&guard));
             drop(guard);
-            let mut table = unpoisoned(&self.disk.locks);
+            let mut table = unpoisoned(&LOCKS);
             // Two references are the table's and this one: nobody is waiting.
             if Arc::strong_count(&mutex) == 2 && table.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &mutex)) {
                 table.remove(&key);
@@ -1105,8 +1146,6 @@ impl VaultStore {
                 before_change,
                 after_change,
                 hashes: Mutex::new(HashMap::new()),
-                real_root: Mutex::new(None),
-                locks: Mutex::new(HashMap::new()),
                 logged_names: Mutex::new(HashSet::new()),
                 #[cfg(test)]
                 hash_reads: std::sync::atomic::AtomicUsize::new(0),
@@ -1140,26 +1179,38 @@ impl VaultStore {
     /// `resolveOnDisk`: [`Self::resolve_path`], then the link check (vault.md
     /// §2.2, with the component walk of §13 item 2).
     pub async fn resolve_on_disk(&self, input: &str) -> Result<ResolvedPath, VaultError> {
+        self.resolve_to_change(input).await.map(|(entry, _)| entry)
+    }
+
+    /// [`Self::resolve_on_disk`], and where the file is, or would be, whatever
+    /// path the vault goes by: what its lock is kept under.
+    async fn resolve_to_change(&self, input: &str) -> Result<(ResolvedPath, PathBuf), VaultError> {
         // Validation errors come first, before any disk access.
         let entry = self.disk.resolve_path(input)?;
         let disk = Arc::clone(&self.disk);
         let input = input.to_string();
         blocking(move || {
-            disk.real_root()?;
+            let mut real = disk.real_root()?;
             disk.check_links(&input, &entry)?;
-            Ok(entry)
+            real.extend(entry.relative.split('/'));
+            Ok((entry, real))
         })
         .await
     }
 
-    /// `realRootPath`: the root's realpath, cached on success only (vault.md §2.4).
-    /// 503 when the root is missing or not a folder. `GET /api/vault` calls it.
+    /// `realRootPath`: the root's realpath as it is now (vault.md §2.4). 503
+    /// when the root is missing.
     pub async fn real_root(&self) -> Result<PathBuf, VaultError> {
-        if let Some(real) = unpoisoned(&self.disk.real_root).as_ref() {
-            return Ok(real.clone());
-        }
         let disk = Arc::clone(&self.disk);
         blocking(move || disk.real_root()).await
+    }
+
+    /// Whether the root is there now, and a folder: the same 503 as
+    /// [`Self::list`] when not. `GET /api/vault` asks, so a device about to pair
+    /// is told what it would find out from its first listing.
+    pub async fn check_root(&self) -> Result<(), VaultError> {
+        let disk = Arc::clone(&self.disk);
+        blocking(move || disk.check_root()).await
     }
 
     /// `vaultId` (http.md §6.5): which folder this vault is, whatever address
@@ -1240,8 +1291,8 @@ impl VaultStore {
     /// after `ifMatchOf` (one quote stripped from each end), or `None` when the
     /// header was absent.
     pub async fn write(&self, input: &str, body: Bytes, expected: Option<&str>) -> Result<WriteOutcome, VaultError> {
-        let entry = self.resolve_on_disk(input).await?;
-        let locks = self.lock(&[&entry.absolute]).await;
+        let (entry, real) = self.resolve_to_change(input).await?;
+        let locks = lock_files(&[&real]).await;
         let disk = Arc::clone(&self.disk);
         let expected = expected.map(str::to_string);
         // The locks travel with the work, so they are held until the disk is done
@@ -1256,8 +1307,8 @@ impl VaultStore {
     /// `remove`: `DELETE /api/file` (vault.md §8), with the same `expected` as
     /// [`Self::write`].
     pub async fn remove(&self, input: &str, expected: Option<&str>) -> Result<RemoveOutcome, VaultError> {
-        let entry = self.resolve_on_disk(input).await?;
-        let locks = self.lock(&[&entry.absolute]).await;
+        let (entry, real) = self.resolve_to_change(input).await?;
+        let locks = lock_files(&[&real]).await;
         let disk = Arc::clone(&self.disk);
         let expected = expected.map(str::to_string);
         blocking(move || {
@@ -1271,9 +1322,9 @@ impl VaultStore {
     /// coerced to strings by the route.
     pub async fn rename(&self, from: &str, to: &str) -> Result<RenameOutcome, VaultError> {
         // In that order, so a bad source is reported first.
-        let source = self.resolve_on_disk(from).await?;
-        let target = self.resolve_on_disk(to).await?;
-        let locks = self.lock(&[&source.absolute, &target.absolute]).await;
+        let (source, source_real) = self.resolve_to_change(from).await?;
+        let (target, target_real) = self.resolve_to_change(to).await?;
+        let locks = lock_files(&[&source_real, &target_real]).await;
         let disk = Arc::clone(&self.disk);
         blocking(move || {
             let _locks = locks;
@@ -1281,32 +1332,33 @@ impl VaultStore {
         })
         .await
     }
+}
 
-    /// `serialized(keys, …)` (VS:378-391): waits until everything earlier on any
-    /// of these paths is done, and holds them until the returned value is dropped.
-    ///
-    /// The keys are lowercased, so `a.md` and `A.md` serialise even on a
-    /// case-insensitive disk, where they are one file. On a case-sensitive one
-    /// that only makes two files wait for each other now and then, which is
-    /// harmless. They are taken in sorted order, which keeps two renames over the
-    /// same pair from deadlocking, as the sort in Node does.
-    async fn lock(&self, paths: &[&Path]) -> FileLocks {
-        // One key for every spelling the disk may take for one file: letter
-        // case (APFS, NTFS) and composed or decomposed accents (APFS). Two
-        // files that differ only so on a disk that tells them apart share a
-        // lock, which costs nothing but a moment's wait.
-        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
-        let mut keys: Vec<String> = paths.iter().map(|path| nfc.normalize(&path_text(path)).to_lowercase()).collect();
-        keys.sort();
-        keys.dedup();
-        let mut locks = FileLocks { disk: Arc::clone(&self.disk), held: Vec::with_capacity(keys.len()) };
-        for key in keys {
-            let mutex = Arc::clone(unpoisoned(&self.disk.locks).entry(key.clone()).or_default());
-            let guard = mutex.lock_owned().await;
-            locks.held.push((key, guard));
-        }
-        locks
+/// `serialized(keys, …)` (VS:378-391): waits until everything earlier on any
+/// of these files is done, and holds them until the returned value is dropped.
+/// `paths` are real paths, so that every way to a file waits for the same lock.
+///
+/// The keys are lowercased, so `a.md` and `A.md` serialise even on a
+/// case-insensitive disk, where they are one file. On a case-sensitive one
+/// that only makes two files wait for each other now and then, which is
+/// harmless. They are taken in sorted order, which keeps two renames over the
+/// same pair from deadlocking, as the sort in Node does.
+async fn lock_files(paths: &[&Path]) -> FileLocks {
+    // One key for every spelling the disk may take for one file: letter
+    // case (APFS, NTFS) and composed or decomposed accents (APFS). Two
+    // files that differ only so on a disk that tells them apart share a
+    // lock, which costs nothing but a moment's wait.
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    let mut keys: Vec<String> = paths.iter().map(|path| nfc.normalize(&path_text(path)).to_lowercase()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut locks = FileLocks { held: Vec::with_capacity(keys.len()) };
+    for key in keys {
+        let mutex = Arc::clone(unpoisoned(&LOCKS).entry(key.clone()).or_default());
+        let guard = mutex.lock_owned().await;
+        locks.held.push((key, guard));
     }
+    locks
 }
 
 /// The name a vault goes by: the last segment of its resolved root, or `vault`

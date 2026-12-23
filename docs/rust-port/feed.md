@@ -22,6 +22,9 @@ watch is taken again when the vault's folder is replaced.
 | `WATCH_FIRST_RETRY_MS` (the first wait before taking a lost watch again) | 100 | IX |
 | `WATCH_FAILING_RETRY_MS` (the longest wait while the folder is there and cannot be watched) | 60 000 | IX |
 | `SSE_PING_MS` (heartbeat) | 25 000 | IX:102 |
+| `OTHERS_LOOK_MS` (a look at another account's folder, §2.2) | 2 000 | IX |
+| `OWN_LOOK_MS` (the look at a request's own folder, §2.2) | 15 000 | IX |
+| `LOST_LOOK_MS` (when the disk is asked once more, §2.2) | 30 000 | IX |
 | `TEMP_PREFIX` | `.spacelink-tmp-` | VS:17 |
 
 ---
@@ -30,7 +33,7 @@ watch is taken again when the vault's folder is replaced.
 
 ### 2.1 What a context holds (`createVault(root)`, IX:293-581)
 
-`{root, store, listeners, broadcast, noteOwnWrite, isOwnEcho, announceChange, startWatching}`:
+`{root, store, listeners, broadcast, noteOwnWrite, isOwnEcho, announceChange, startWatching, abandon}`:
 - `store`: a `VaultStore` for `root` (vault.md);
 - `listeners`: the open SSE responses, in insertion order;
 - `recentWrites: Map<rel, {hash, at, seq}[]>`, `lastLanded` and `recentRemoves: Map<rel, at>` (§4);
@@ -43,13 +46,72 @@ watch is taken again when the vault's folder is replaced.
   it, and start watching it if watching has started and was not aborted (IX:666). Two accounts
   naming the same folder, or an account naming the primary folder, share one context: one
   watcher, one echo window, one set of listeners.
-- The key is lexical, and a spelling not seen before is looked up on disk once: when it leads to
-  a folder already open (through a link, in another letter case), it shares that folder's
-  context and is registered as a second key for it. Both servers do this. Before it, two
-  spellings got two contexts, and so two sets of per-file locks: two devices saving one note
-  with the same `If-Match`, one through each spelling, were both let through (quirk 6, fixed).
-  A folder that does not exist yet when first named is keyed by its spelling alone.
-- Contexts are never removed.
+- The key is lexical, and a spelling not seen before is looked up on disk: when it leads to a
+  folder already open (through a link, in another letter case), judged by device and inode, it
+  shares that folder's context and is registered as a second key for it. Two contexts for one
+  folder would announce each other's saves as edits made outside the app.
+- **Each context remembers its folder's identity**, from when it was opened or settled and from every
+  look of its watch (§3.2). A new account's folder is compared with what is remembered, not with the
+  disk: one drive that had stopped answering held up everybody who came for the first time. Only
+  when one matches is the disk asked whether it still does. If it does not (another folder, or none),
+  what was remembered is put right, and that context is compared again (below).
+- **A look at another account's folder is waited for 2 s at most**, and there is at most one under way
+  for each path: whoever asks meanwhile waits for the next one, since the one under way may have
+  begun before the folder changed. In the port one that is overdue is not waited for at all (before
+  a lookup, for 100 ms: a disk that wakes answers for two paths one after the other), so a drive that
+  never answers costs one thread and one wait of 2 s.
+- **A look that is out for 30 s is asked for once more**, and whichever answer comes first counts for
+  everybody who waits. The usual way out of a network drive that hangs is to unmount it and mount it
+  anew, and what was asked of the old one is never answered: the vault stayed at `503` until the
+  server was started again. Each such question keeps one more thread. Node has one of them out at a
+  time, for all drives together; the port asks when a request comes, the first time after 30 s and
+  then after twice as long each time. In the port the folder's watch (§3.2) does not ask again, so
+  changes made outside the app go unheard until a restart then.
+- **A request's own folder is waited for 15 s at most**, since a disk that has to spin up takes up to
+  ten seconds. A request that waited inside a file operation kept the thread it waited on (Node has
+  four for files, the port 512), and once those were gone nobody was served, whatever folder was
+  theirs. So before anything is done in a vault (http.md §6), and before a lookup looks at the
+  account's path, the same shared look is waited for: one for each path however many requests ask,
+  and none of them holds a thread. The one under way will do, because all it has to show is that the
+  drive answers. Not answered 15 s after it was begun, or overdue already, the request is told
+  `503` ‹The folder this vault lives in is not there. …› (http.md §6.5). What the look finds changes
+  nothing: a folder that is missing gets the answer each route has for it. The primary folder is no
+  exception. What this does not cover is an operation already begun when the drive stops answering.
+- **A key that is not the context's own root is looked at again on every lookup.** When the two no
+  longer lead to the same device and inode, or either is gone, the key is taken for a new spelling.
+  A link can be replaced by a folder of the account's own; known by the old context for ever, that
+  account went on reading and writing the other one's notes until a restart. When the context's own
+  folder does not answer in time, that is not known, and the key keeps its context as long as it
+  leads to the folder the context was last seen on: taken for another folder, one slow moment split a
+  shared folder in two. That is good enough to read on and to keep a stream, but the context's
+  own path may have been pointed elsewhere, and a save went where it led. So such an answer is marked
+  as **remembered**, and a change is refused on the strength of it (http.md §6.9 step 3).
+- **A context is unresolved** while another one may be open on the same folder: its own folder was
+  missing when it was opened or last looked at, or is another one than before, or one that seemed to
+  be the same could not be asked. On later lookups, once its folder is there, another context on the
+  same device and inode is looked for, as above. Found, the two become one: every key of the
+  one that is left goes to the one that is kept, the watch of the one left is ended, and so are its
+  streams, whose devices reconnect to the one that is kept. The primary context is always the one
+  that is kept, since the static token is given it without a look at this map; the token's lookups
+  settle it in the same way. Not found, the mark is cleared. The other one not answering in time, the
+  mark stays, and its account does not wait for that on every request: Node goes on comparing without
+  the request, the port waits 100 ms for the next 5 s. An unresolved context whose folder is missing
+  is passed over by the others, but for the primary one, which the port asks for 100 ms.
+- **Any number of spellings asked for in the same moment** must end on one context too, although each
+  is looked up before the others are entered. In the port every new context starts unresolved and is
+  settled, as above, right after it is entered with its folder's identity, so of any two the later
+  one finds the earlier. Contexts are given up meanwhile, so what was found is looked up in the map
+  again before it is entered or handed out, and a context counts as settled only when nothing
+  changed while it was compared; otherwise it is compared once more (32 times at the most, and it
+  stays unresolved after that). When the key has come to lead to another context meanwhile, the
+  lookup starts over, so that this one too is asked whether the key leads to its folder. Handed out
+  unasked, it gave an account the notes of another one, whose link had shared its context and been
+  pointed elsewhere. After 32 rounds the account gets the context whose own root its path is, opened
+  if there is none, and never one that was not asked about. In Node nothing is waited for between the last look and the entry,
+  and the search starts over when the key was entered meanwhile.
+- Per-file locks do not depend on any of this: there is one table for the process, keyed by real
+  paths (vault.md §10).
+- Otherwise contexts are never removed.
 
 ### 2.3 Starting and stopping
 
@@ -108,7 +170,9 @@ watch is taken again when the vault's folder is replaced.
   once: not again until a watch has held for 60 s, whichever of the two reasons comes next.
 - **The look** (IX:505-506, 559-566): every 5 s (an unref'd interval), if a watch is held,
   `stat(root)`; if the result is missing, or not the same folder (`dev`, `ino` and `birthtimeMs`
-  all equal, IX:1224-1226), `rearm()`. This catches a folder replaced by a copy, a drive mounted
+  all equal, IX:1224-1226), `rearm()`. What it finds is what the context remembers (§2.2). No look
+  is begun while the last one has not come back: in Node four of them, at a drive that did not
+  answer, took every file thread, and no account was served. This catches a folder replaced by a copy, a drive mounted
   over an empty mount point, and a folder deleted and re-made.
 - **`rearm()`** (IX:549-556): unless closed or no watch is held, stop the current watch and
   `attach()` again after the wait of step 3 above: 100 ms, long enough for `mv` and `mkdir` to
@@ -193,7 +257,7 @@ Rules:
 
 ### 3.4 Recursive mode: `watchRecursively` (IX:1233-1238)
 
-The platform's recursive watch, relayed as it is. See quirk 5 for what it misses.
+The platform's recursive watch, relayed as it is. See quirk 4 for what it misses.
 
 ### 3.5 `announceChange(filename)` (IX:405-434): the single decision point
 
@@ -409,12 +473,16 @@ No compression and no timeout on this response.
   destroyed, else write; a throwing write drops it. Errors never propagate.
 - No back-pressure: Node buffers without limit for a stalled reader (fix 1).
 - **Re-check** every 5 s (IX:992-1021) with `identify(sameCredential)`:
-  - any identity: keep the stream (a static-token stream always passes);
+  - someone, whose context is the one this stream was opened on: keep the stream (a static-token
+    stream always passes);
+  - someone whose folder is another one now (`--set-vault`, a replaced link): end the stream as
+    below. The device reconnects and hears of the folder it now has. Kept, the stream went on
+    telling it about the notes in the old one, which can be somebody else's;
   - none: clear the re-check and `response.end()` (a clean end of the chunked body, no final
     event); the client's reconnect then gets 401;
   - throws (for example an unreadable accounts file): keep the stream and log
     `SpaceLink: could not re-check an open stream (${message}).\n` once per stream.
-  - Side effect: `identify` may open and watch a new folder through `vaultFor` (quirk 4).
+  - Side effect: `identify` may open and watch a new folder through `vaultFor`.
 - The request's `close` clears both timers and removes the listener (IX:1023-1027).
 
 ### 5.5 What the web client expects (RV)
@@ -486,21 +554,17 @@ tests over the context, the echo maps and `announce_change`.
 2. **Same-content saves are silent**, from the API and from the watcher alike (the watcher's hash
    is an echo of the last noted one).
 3. **No backlog**: events while a device is disconnected are lost; catch-up reconciles.
-4. **A stream stays on its old context.** The re-check asks only whether the credential still
-   identifies someone. If an account's `vault` changes in the accounts file, its open stream keeps
-   receiving the old folder's events until it reconnects, and the re-check opens and watches the
-   new folder as a side effect.
-5. **Recursive mode (macOS, Windows) misses folder-level changes.** A folder deleted or moved away
+4. **Recursive mode (macOS, Windows) misses folder-level changes.** A folder deleted or moved away
    reaches `announceChange` as its own path and is dropped at step 5 or announced as a `remove`
    of the folder path if it is already gone. Its files are announced only if the platform reports
    each (FSEvents usually does for `rm -r`, not for a move to the Trash; ReadDirectoryChangesW
    reports only the folder). A folder moved in is ignored, and its files are not announced. The
    client tolerates a `remove` of a folder path. A port that uses one strategy everywhere (§3.3)
    is better; see fix 2.
-6. **Lexical context keys** (fixed in both servers, §2.2): one real folder under two spellings
+5. **Lexical context keys** (fixed in both servers, §2.2): one real folder under two spellings
    was watched twice and had two sets of per-file locks. A new spelling now joins the context
-   of the folder it leads to, if that folder is already open.
-7. **Changes while the root is away are not announced** one by one; the streams are ended once it is
+   of the folder it leads to, if that folder is already open, and leaves it once it leads elsewhere.
+6. **Changes while the root is away are not announced** one by one; the streams are ended once it is
    watched again, and each device finds them in a listing (§3.2).
 
 ## 8. Node bugs the port fixes (and the Node fix that should follow)
@@ -510,7 +574,7 @@ tests over the context, the echo maps and `announce_change`.
    - Port: a bounded queue per listener (for example 1 024 events); on overflow, end that stream.
      The client reconnects and catches up, so nothing is lost.
    - Node fix: check `listener.writableLength` before writing and end the stream past a limit.
-2. **Recursive-mode gaps** (quirk 5).
+2. **Recursive-mode gaps** (quirk 4).
    - Port: use the folders-mode logic on every platform: keep per-folder file sets from the
      events and walks, announce each known file when a folder goes, and walk a folder that
      appears. Never announce a folder path as a remove.

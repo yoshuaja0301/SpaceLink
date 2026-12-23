@@ -166,6 +166,10 @@ It asks for the password twice, without echoing it, and says:
   Sign in from any device with that email and password.
 ```
 
+If the folder is not there yet, it is made, and that line says so: `(new
+folder)`. If you did not mean a new one, look at the path again. A command that
+is refused makes no folder.
+
 Then start the server as usual — accounts need no flag to switch on:
 
 ```bash
@@ -177,9 +181,22 @@ it on **Sign in**, and enter that email and password. The Mac, the Windows
 laptop and the iPhone end up looking at the same folder, live.
 
 Each device gets its own session, good for 30 days. **Sign out** in the same
-form ends that one on the server — not merely in that browser, which is what a
-laptop being handed back needs. `--set-password` on the host ends every session
-at once.
+form, on a button that names the account, ends the session of the vault open in
+that window — on the server, not merely in that browser, which is what a laptop
+being handed back needs. Text that is not saved yet is saved first, and a picture,
+a delete or an import of notes still on its way is waited for: for as long as the
+server keeps answering, up to a minute. An import that takes longer stops there,
+and the app says how many of its notes were saved. If saving the text does not work within that, or the
+server has not answered for a few seconds, the app says so and offers it as a
+download. If that browser holds another session of the same account, made in
+another tab, the app says that it is still signed in, and the button then ends
+that one.
+`--set-password` on the host ends every session of an account at once.
+
+Starred notes, recent searches and the folders open in the file list are kept in
+each browser, separately for each account, so the next person to sign in there
+does not see yours. Signing out clears your recent searches there and keeps your
+stars.
 
 ### Accounts are made here and nowhere else
 
@@ -197,10 +214,12 @@ surface.
 
 | | |
 | --- | --- |
-| `--add-account <email>` | make one; it gets `--vault` as its folder of notes |
+| `--add-account <email>` | make one; it gets `--vault` as its folder of notes, which is made if it is not there |
 | `--set-password <email>` | change a password — every device signed in on that account is signed out |
+| `--set-vault <email>` | point an account at another folder, the one named with `--vault` — the password and the signed-in devices stay |
+| `--remove-account <email>` | remove an account and sign its devices out — the notes stay where they are |
 | `--list-accounts` | who exists, where their notes are — and whether that folder is actually there — and which devices are signed in |
-| `--password <value>` | give the password instead of being asked, for a script. It lands in your shell history — piping it in keeps it out: `printf 'pw\npw\n' \| … --add-account you@example.com`, one line per prompt |
+| `--password <value>` | give the password instead of being asked, for a script. It lands in your shell history — piping it in keeps it out: `printf 'pw\npw\n' \| … --add-account you@example.com`, one line per prompt. It has to arrive as UTF-8 text; anything else is refused before anything is written |
 | `--accounts <file>` | where accounts live (default `~/.spacelink/accounts.json`) |
 
 The listing also marks an account that cannot be signed in to at all. Neither
@@ -213,7 +232,9 @@ session to an account.
 
 `--add-account` insists on `--vault` rather than defaulting it: a default would
 write whichever folder you happened to be standing in into the account record,
-permanently. It also refuses an address carrying control characters or spaces —
+permanently. `--set-vault` insists on it too, and on a folder that is already
+there: move the notes first. `--add-account` also refuses an address carrying
+control characters, invisible characters or spaces —
 this listing is what you read to see who has access, and an address holding a
 newline prints a second `notes` line under its own entry, while one holding a
 terminal escape rewrites the line it is on. The command that answers "who can
@@ -232,7 +253,29 @@ $ npm run server -- --list-accounts
 ```
 
 A device in that list you no longer recognise is a reason to run
-`--set-password`, which ends every session at once.
+`--set-password`, which ends every session of that account at once.
+
+### Moving the notes of an account
+
+Move the folder first, then tell the account where it went:
+
+```bash
+npm run server -- --vault ~/Documents/Notes --set-vault you@example.com
+```
+
+The password is unchanged, and so are the signed-in devices: they stay signed in
+and open the new folder. The server need not be restarted.
+
+### Taking one person's access away
+
+```bash
+npm run server -- --remove-account them@example.com
+```
+
+It asks nothing further. The account is gone, every device that was signed in on
+it is signed out, and the notes in its folder are not touched. The other
+accounts are left as they were. The access token is a separate way in: if that
+person had it as well, rotate it too ([Security, plainly](#security-plainly)).
 
 ### Several people, several vaults
 
@@ -244,6 +287,9 @@ npm run server -- --vault ~/Notes  --add-account you@example.com
 npm run server -- --vault ~/Shared --add-account them@example.com
 npm run server -- --vault ~/Notes --host 0.0.0.0
 ```
+
+Somebody who has no notes yet needs no folder made for them: `--add-account`
+makes the one it is given.
 
 Two accounts may also name the *same* folder, which is how two people share one
 set of notes. A folder is opened once however many accounts reach it, so it is
@@ -271,6 +317,9 @@ write by one is not announced to the other.
 So that file in a backup, or over your shoulder in a screenshot, is not a way
 in: neither the password nor any device's session appears in it, and a test
 reads the file back after signing in to check.
+
+The accounts file may be a link to a file somewhere else. The link stays a link,
+and the file it leads to is the one that is changed.
 
 Every change to it is made under a lock, and that is not belt-and-braces. A
 change is a read, an edit and a write, and two of those overlapping keeps only
@@ -532,7 +581,8 @@ else changed it.
   and takes the same time to say it: an address nobody has still pays for a full
   hash, so the delay cannot be read as an answer either.
 - **There is no way to create an account over HTTP.** Accounts come from
-  `--add-account` on the host, and nothing else.
+  `--add-account` on the host, and nothing else. They are moved and removed there
+  too.
 - **Plain HTTP on a local network is readable by anything else on that network.**
   For a home Wi-Fi that is usually acceptable; on a café or office network it is
   not. Both tunnel options above give you HTTPS.
@@ -547,12 +597,17 @@ else changed it.
   `~/.spacelink` itself is `0700` when this server creates it; a folder that was
   already there keeps the mode you gave it.
 - **Rotate the token** by deleting `~/.spacelink/server.json` and restarting;
-  **change a password** with `--set-password`. Either signs every device out,
+  **change a password** with `--set-password`. The first signs out every device
+  that uses the token, the second every device on that account,
   which is exactly what you want if one has been lost — including a device that
   is connected right now: an open change stream is asked again every few seconds
   whether its credential still holds, and is closed within seconds of the answer
   becoming no, rather than staying open until the reader happens to close the
-  app. A device signed out this way is told which of the two things happened —
+  app. The same goes for a request already under way when a session ends, by
+  `--set-password`, `--remove-account` or **Sign out**: a save or a rename that
+  is still being sent is refused, a download of all the notes is broken off, and
+  a sign-in with the old password that was still being checked is refused like
+  any wrong one. A device signed out this way is told which of the two things happened —
   "that sign-in is no longer valid, sign in again" rather than "could not reach
   your sync server" — and keeps its address and email, so signing in again is
   one field. That includes a device that is only showing notes and never saves:
@@ -603,17 +658,18 @@ should not happen — `~/.spacefore` is read when `~/.spacelink` does not exist 
 but if both are there, the new one wins and holds a different token. Move the
 old files across (`mv ~/.spacefore/*.json ~/.spacelink/`) and restart.
 
-**"The path this vault points at is not a folder."** An account was pointed at
-a file. Waiting will not help, and neither will putting anything back: make the
-account again with `--add-account` and a folder. New accounts are refused this
-at the moment they are made.
+**"The path this vault points at is not a folder."** The account's path leads to
+a file. Waiting will not help: point the account at a folder with `--set-vault`
+([Moving the notes of an account](#moving-the-notes-of-an-account)).
+`--add-account` and `--set-vault` both refuse a file at the moment they are run.
 
 **"The folder this vault lives in is not there."** Exactly what it says: that
 account's folder has been moved, renamed, or is on a drive that is not mounted.
 The server answers `503` rather than reporting an empty vault, because "I cannot
 see your notes" and "you have no notes" are not the same sentence. Put the folder
-back, or point the account at where it went with a new `--add-account`, and it
-starts working again by itself — no restart. A device asked to pair with such
+back, or point the account at where it went with `--set-vault`
+([Moving the notes of an account](#moving-the-notes-of-an-account)), and it
+starts working again by itself — no restart, and no signing in again. A device asked to pair with such
 an account is refused in those same words rather than paired and then broken,
 and the session that sign-in created is ended again rather than left in
 `--list-accounts` as a device that never got in. Its live change feed comes back
@@ -650,7 +706,9 @@ announced instead, while every device was configured with the one that was meant
 to be passed. It is now refused, with the reason.
 
 **"That sign-in is no longer valid."** The session expired, or somebody ran
-`--set-password` on that account, which ends every session. Sign in again.
+`--set-password` on that account, which ends every session. Sign in again. If
+that is refused with the right password, `--list-accounts` on the host says
+whether the account is still there.
 
 **"That email and password do not match an account."** The same answer covers a
 wrong password and an address with no account, on purpose. `--list-accounts` on
@@ -678,7 +736,8 @@ signed-in device got a 500 on every request.
 
 **The server refuses to start, naming the accounts file.** The path it was
 given exists and cannot be read — a mistyped `--accounts`, a folder in the path
-that turned into a file, a file that is not valid JSON. It is said here rather
+that turned into a file, a file that is not valid JSON or whose accounts or
+sessions are not a list. It is said here rather
 than to every device, which used to hear it as "that email and password do not
 match an account" while every signed-in device was told its session had ended.
 A file that is simply *not there* is not an error: that is a server with no
@@ -767,9 +826,9 @@ which vault the request reaches.
 | `GET /api/auth/me` | `{ signedIn, email, vault }` for whatever credential was presented |
 | `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing |
 | `GET /api/files` | every file with size, mtime and a SHA-256 of its contents |
-| `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash |
+| `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash. A session that ends meanwhile breaks the response off |
 | `GET /api/file?path=…` | the file; `ETag` is its hash |
-| `PUT /api/file?path=…` | write it. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices |
+| `PUT /api/file?path=…` | write it. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices. The credential is checked again once the body has arrived: `401`, and nothing written, when the session has ended meanwhile. A rename does the same |
 | `DELETE /api/file?path=…` | remove it. `If-Match: "<hash>"` makes it conditional exactly as for `PUT`: a file that no longer has that hash is left alone and the answer is `409` with the current hash. Without the header (or with `If-Match: *`) it removes whatever is there |
 | `POST /api/rename` | `{ from, to }` |
 | `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request. The stream opens with the comment `: connected`, then carries one `data: <json>` message per change and a heartbeat, `event: ping` / `data: {}`, as it opens and every 25 seconds — a named event, so a client listening with `onmessage` never sees it, while one listening for `ping` can tell a quiet stream from a dead one (see "Changes are not appearing on the other device" above) |

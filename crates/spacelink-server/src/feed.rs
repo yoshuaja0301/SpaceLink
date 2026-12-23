@@ -36,8 +36,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
@@ -72,6 +72,27 @@ const BIG_FILE_EVERY: Duration = Duration::from_millis(1_000);
 /// How many events may wait for one slow change stream before it is ended
 /// (feed.md §8, fix 1). The client reconnects and catches up, so nothing is lost.
 pub const LISTENER_QUEUE: usize = 1_024;
+/// How long an account waits for a look at another one's folder
+/// (`OTHERS_LOOK_MS`): the drive under that one may have stopped answering.
+const OTHERS_LOOK: Duration = Duration::from_millis(2_000);
+/// How long an account waits for its own folder to be looked at. A disk that has
+/// to spin up takes up to ten seconds; one that takes longer than this has
+/// stopped answering.
+const OWN_LOOK: Duration = Duration::from_millis(15_000);
+/// How long a look may be out before the disk is asked once more, and then for
+/// as long again each time. The usual way out of a network drive that hangs is to
+/// unmount it and mount it anew, and what was asked of the old one is never answered.
+const LOST_LOOK: Duration = Duration::from_millis(30_000);
+/// How long it waits for one that is likely not to answer: enough for a drive
+/// that is well again, and nothing a person would notice for one that is not.
+const SHORT_LOOK: Duration = Duration::from_millis(100);
+/// How long a folder that did not answer within [`OTHERS_LOOK`] is given only
+/// [`SHORT_LOOK`] by the same context.
+const NO_PATIENCE: Duration = Duration::from_millis(5_000);
+/// How often one request looks up a path, or compares a context, before it does
+/// without. Each round after the first follows a change another request made, so
+/// this many are never needed; it is here so that no request can go round for ever.
+const COMPARE_ROUNDS: usize = 32;
 
 /// Echo suppression (feed.md §4.1): which changes the server made itself, so the
 /// watcher's report of them is not announced a second time.
@@ -248,9 +269,28 @@ pub struct VaultContext {
     /// is watched once at a time: a second start while the first still runs
     /// would put two watches, and two of every announcement, on one folder.
     watch: Mutex<Option<CancellationToken>>,
+    /// Which folder its root was when last looked at, and whether that has been
+    /// compared with the others.
+    seen: Mutex<Seen>,
+    /// Another context has taken its place ([`Self::abandon`]).
+    abandoned: AtomicBool,
     /// What the watch said on stderr, kept for the tests to read.
     #[cfg(test)]
     said: Mutex<Vec<String>>,
+}
+
+/// What is remembered of a context's folder. A new account's folder is compared
+/// with this, and not with the disk: one drive that had stopped answering kept
+/// every account waiting that had not been asked for before.
+#[derive(Default)]
+struct Seen {
+    /// `None` while the folder is missing, or has never been seen.
+    folder: Option<tree::Identity>,
+    /// Whether it has been compared with every other context's folder.
+    compared: bool,
+    /// When to wait long again for the folder it may share with another
+    /// context. The last time, that one did not answer.
+    patient_at: Option<Instant>,
 }
 
 /// What `announce_change` found at a path.
@@ -288,6 +328,8 @@ impl VaultContext {
             next_listener: AtomicU64::new(0),
             big_files: Mutex::new(HashMap::new()),
             watch: Mutex::new(None),
+            seen: Mutex::new(Seen::default()),
+            abandoned: AtomicBool::new(false),
             #[cfg(test)]
             said: Mutex::new(Vec::new()),
         })
@@ -332,6 +374,44 @@ impl VaultContext {
     /// it has yielded what is already queued.
     pub fn end_streams(&self) {
         self.listeners.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Whether another context may still be open on its folder, as far as anybody
+    /// knows ([`Vaults::settled`]).
+    pub fn is_unresolved(&self) -> bool {
+        !self.seen().compared
+    }
+
+    /// Remembers which folder the root is now, or that there is none. Another
+    /// one than before has yet to be compared with the other contexts' folders.
+    fn saw(&self, folder: Option<tree::Identity>) {
+        let mut seen = self.seen();
+        if folder.is_none() || seen.folder != folder {
+            *seen = Seen { folder, ..Seen::default() };
+        }
+    }
+
+    /// No other context is open on `folder`: settled, if that is still its folder.
+    fn alone_on(&self, folder: tree::Identity) {
+        let mut seen = self.seen();
+        seen.compared |= seen.folder == Some(folder);
+    }
+
+    fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Lets go of a context another one has taken the place of: its watch ends,
+    /// for good, and its devices reconnect and are given the other.
+    fn abandon(&self) {
+        {
+            let watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+            self.abandoned.store(true, Ordering::Relaxed);
+            if let Some(cancel) = watch.as_ref() {
+                cancel.cancel();
+            }
+        }
+        self.end_streams();
     }
 
     fn unsubscribe(&self, id: u64) {
@@ -469,7 +549,8 @@ impl VaultContext {
         }
         {
             let mut current = self.watch.lock().unwrap_or_else(|e| e.into_inner());
-            if current.as_ref().is_some_and(|running| !running.is_cancelled()) {
+            let running = current.as_ref().is_some_and(|running| !running.is_cancelled());
+            if running || self.abandoned.load(Ordering::Relaxed) {
                 return None;
             }
             *current = Some(cancel.clone());
@@ -616,31 +697,212 @@ impl Drop for Subscription {
 /// Which folder `root` leads to, if it is a folder that can be told apart
 /// from others (Windows gives zeros for one it cannot open).
 fn folder_identity(root: &Path) -> Option<tree::Identity> {
-    let meta = std::fs::metadata(root).ok().filter(|meta| meta.is_dir())?;
-    Some(tree::Identity::of(root, &meta, true)).filter(|identity| identity.known())
+    #[cfg(test)]
+    tests::wait_for_the_drive(root);
+    identity_in(root, &std::fs::metadata(root).ok()?)
+}
+
+/// [`folder_identity`], for a root that has been looked at already.
+fn identity_in(root: &Path, meta: &std::fs::Metadata) -> Option<tree::Identity> {
+    meta.is_dir().then(|| tree::Identity::of(root, meta, true)).filter(tree::Identity::known)
+}
+
+/// The looks at folders that are under way, by path: one at a time for each, on
+/// one blocking thread, however many requests ask. A drive that never answers
+/// costs that one thread.
+#[derive(Default)]
+struct Looks {
+    going: Arc<Mutex<HashMap<PathBuf, Arc<Look>>>>,
+}
+
+struct Look {
+    began: Instant,
+    /// How long after `began` the disk is asked once more ([`LOST_LOOK`]).
+    again_after: Mutex<Duration>,
+    /// `None` until the disk has answered.
+    found: Mutex<Option<Option<tree::Identity>>>,
+    done: Condvar,
+    /// `done`, for those who wait without a thread.
+    answered: CancellationToken,
+}
+
+impl Looks {
+    /// What [`folder_identity`] finds at `root` now, or `None` when the disk has
+    /// not said within `limit`, which tells nothing about the folder.
+    ///
+    /// A look that was under way already may have begun before the folder
+    /// changed, so it is waited for and another one made. One that is overdue is
+    /// not waited for at all.
+    fn at(&self, root: &Path, limit: Duration) -> Option<Option<tree::Identity>> {
+        let asked = Instant::now();
+        loop {
+            let look = self.under_way(root)?;
+            let left = (look.began.min(asked) + limit).saturating_duration_since(Instant::now());
+            let found = look.found.lock().unwrap_or_else(|e| e.into_inner());
+            let (found, _) =
+                look.done.wait_timeout_while(found, left, |found| found.is_none()).unwrap_or_else(|e| e.into_inner());
+            if found.is_none() || look.began >= asked {
+                return *found;
+            }
+        }
+    }
+
+    /// Whether the disk says anything at all about `root` before a look at it has
+    /// taken `limit`. The one under way will do for that. Nobody holds a thread
+    /// while waiting here, and none waits for a look that is overdue.
+    /// Only for `grace`, if that is longer.
+    async fn answers(&self, root: &Path, limit: Duration, grace: Duration) -> bool {
+        let Some(look) = self.under_way(root) else { return false };
+        let until = (look.began + limit).max(Instant::now() + grace);
+        tokio::time::timeout_at(until.into(), look.answered.cancelled()).await.is_ok()
+    }
+
+    /// The look at `root` under way, begun now if there is none.
+    fn under_way(&self, root: &Path) -> Option<Arc<Look>> {
+        let mut going = self.going.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(look) = going.get(root) {
+            let mut again_after = look.again_after.lock().unwrap_or_else(|e| e.into_inner());
+            if look.began.elapsed() >= *again_after && self.ask(root, look).is_some() {
+                *again_after = look.began.elapsed() * 2;
+            }
+            return Some(Arc::clone(look));
+        }
+        let look = Arc::new(Look {
+            began: Instant::now(),
+            again_after: Mutex::new(LOST_LOOK),
+            found: Mutex::new(None),
+            done: Condvar::new(),
+            answered: CancellationToken::new(),
+        });
+        self.ask(root, &look)?;
+        going.insert(root.to_path_buf(), Arc::clone(&look));
+        Some(look)
+    }
+
+    /// Has the disk asked for `look`. Whichever answer comes first counts, for
+    /// everybody who waits. The caller holds the lock on `going`.
+    fn ask(&self, root: &Path, look: &Arc<Look>) -> Option<()> {
+        let (mine, all, path) = (Arc::clone(look), Arc::clone(&self.going), root.to_path_buf());
+        let look_now = move || {
+            let answer = folder_identity(&path);
+            let mut going = all.lock().unwrap_or_else(|e| e.into_inner());
+            // Not one begun since, when this answer is the later of two.
+            if going.get(&path).is_some_and(|now| Arc::ptr_eq(now, &mine)) {
+                going.remove(&path);
+            }
+            drop(going);
+            mine.found.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(answer);
+            mine.done.notify_all();
+            mine.answered.cancel();
+        };
+        // On a thread kept for such work where there is one: every request asks
+        // for a look, and a new thread takes longer than reading a note.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(look_now)),
+            Err(_) => drop(std::thread::Builder::new().name("folder-look".to_string()).spawn(look_now).ok()?),
+        }
+        Some(())
+    }
 }
 
 /// The folder registry (`byFolder`, feed.md §2.2): one context per folder,
 /// found by its lexically resolved path or, for a new spelling, by what the
-/// disk says it is; the command line's folder first. Contexts are never removed.
+/// disk says it is; the command line's folder first. A path keeps its entry,
+/// but the context it is known by can change ([`Vaults::vault_for`]).
 pub struct Vaults {
     primary: Arc<VaultContext>,
     by_folder: Mutex<HashMap<PathBuf, Arc<VaultContext>>>,
     watching: Mutex<Option<(CancellationToken, WatchMode)>>,
+    looks: Looks,
+}
+
+/// The context in use where `context` was: itself, unless it has been given up
+/// for another. A context's own path always leads to one that is in use.
+fn in_use(by_folder: &HashMap<PathBuf, Arc<VaultContext>>, context: &Arc<VaultContext>) -> Arc<VaultContext> {
+    Arc::clone(by_folder.get(context.root()).unwrap_or(context))
+}
+
+/// The context a path leads to ([`Vaults::reach`]).
+pub struct Reached {
+    pub context: Arc<VaultContext>,
+    /// Whether that is only so as far as anybody remembers: the context is known
+    /// by another path, whose drive did not answer. Good enough to read on and
+    /// to keep a stream, never to change anything: written through that path, a
+    /// save ended up wherever it had been pointed meanwhile.
+    pub remembered: bool,
+}
+
+/// Whether a path still leads to the folder of the context it is known by.
+#[derive(PartialEq)]
+enum Leads {
+    There,
+    /// It did when that folder was last seen, and now it does not answer.
+    ThereAsRemembered,
+    Elsewhere,
+}
+
+/// Whether another context is open on a folder.
+enum Beside {
+    Nobody,
+    Same(Arc<VaultContext>),
+    /// One was when last seen, and its folder did not answer in time.
+    Unknown,
 }
 
 impl Vaults {
     /// The registry, holding only the primary folder (already absolute and resolved).
     pub fn new(primary_root: PathBuf) -> Self {
         let primary = VaultContext::new(primary_root.clone());
+        let folder = folder_identity(&primary_root);
+        primary.saw(folder);
+        if let Some(folder) = folder {
+            primary.alone_on(folder);
+        }
         let mut by_folder = HashMap::new();
         by_folder.insert(primary_root, Arc::clone(&primary));
-        Vaults { primary, by_folder: Mutex::new(by_folder), watching: Mutex::new(None) }
+        Vaults { primary, by_folder: Mutex::new(by_folder), watching: Mutex::new(None), looks: Looks::default() }
     }
 
     /// The command line's folder: what the static token serves.
     pub fn primary(&self) -> &Arc<VaultContext> {
         &self.primary
+    }
+
+    /// Whether the drive under `root` answers. Asked before each operation on a
+    /// vault's files: each request that waited for a drive that had stopped
+    /// answering kept a thread, and once those were gone nobody was served.
+    pub async fn answers(&self, root: &Path) -> bool {
+        self.looks.answers(root, OWN_LOOK, Duration::ZERO).await
+    }
+
+    /// The same before [`Self::reach`], which looks at `folder`, and at the path
+    /// its context is known by. That one is waited for here too, but whether it
+    /// has answered is for `reach` to say: it finds the look overdue.
+    pub async fn answers_to(&self, folder: &str) -> bool {
+        let root = resolve_from_cwd(folder);
+        if !self.answers(&root).await {
+            return false;
+        }
+        let known = self.folders().get(&root).filter(|known| known.root() != root).cloned();
+        if let Some(known) = known {
+            // One that is overdue gets a moment more: a disk that wakes answers
+            // for the two paths one after the other.
+            self.looks.answers(known.root(), OTHERS_LOOK, SHORT_LOOK).await;
+        }
+        true
+    }
+
+    /// What [`Self::reach`] finds when it need not look at the disk: a context's
+    /// own path, once that one has been compared with the others.
+    pub fn at_hand(&self, folder: &str) -> Option<Reached> {
+        let root = resolve_from_cwd(folder);
+        let context = self.folders().get(&root).filter(|open| open.root() == root && !open.is_unresolved())?.clone();
+        Some(Reached { context, remembered: false })
+    }
+
+    /// The context of [`Self::reach`].
+    pub fn vault_for(&self, folder: &str) -> Arc<VaultContext> {
+        self.reach(folder).context
     }
 
     /// `vaultFor(account)` (feed.md §2.2): the context of `folder` (an account's
@@ -650,71 +912,251 @@ impl Vaults {
     /// A spelling not seen before that leads to a folder already open (through
     /// a link, in another letter case, with `..` in it) shares that folder's
     /// context, and from then on is known by that spelling too. Two contexts
-    /// for one folder would hold two sets of per-file locks, and two devices
-    /// saving one note with the same `If-Match` through the two would both be
-    /// let through, the first edit lost without a conflict.
-    pub fn vault_for(&self, folder: &str) -> Arc<VaultContext> {
+    /// for one folder announce each other's saves as edits made outside the app.
+    ///
+    /// It may look at the disk, so call it where blocking is allowed.
+    pub fn reach(&self, folder: &str) -> Reached {
         let root = resolve_from_cwd(folder);
-        if let Some(existing) = self.by_folder.lock().unwrap_or_else(|e| e.into_inner()).get(&root) {
-            return Arc::clone(existing);
+        for _ in 0..COMPARE_ROUNDS {
+            if let Some(reached) = self.look_up(&root) {
+                return reached;
+            }
         }
-        // Only a spelling never seen before gets here, so the disk is asked
-        // once per spelling, not once per request.
-        let identity = folder_identity(&root);
-        let others: Vec<(PathBuf, Arc<VaultContext>)> = match identity {
-            Some(_) => self
-                .by_folder
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .map(|(path, context)| (path.clone(), Arc::clone(context)))
-                .collect(),
-            None => Vec::new(),
-        };
-        let same = others.into_iter().find(|(path, _)| identity.is_some() && folder_identity(path) == identity);
+        Reached { context: self.opened_at(root), remembered: false }
+    }
+
+    /// One round of [`Self::reach`]. `None` when another request changed what
+    /// `root` is known by meanwhile. The context found there instead may be of
+    /// another folder: handed out unasked, it gave an account the notes of
+    /// another one, whose link had shared its context and been pointed elsewhere.
+    fn look_up(&self, root: &Path) -> Option<Reached> {
+        let known = self.folders().get(root).cloned();
+        if let Some(existing) = &known {
+            let leads = self.still_leads_to(root, existing);
+            if leads != Leads::Elsewhere {
+                return self.settled_as_it_is(existing, leads == Leads::ThereAsRemembered);
+            }
+        }
+        let identity = folder_identity(root);
+        let same = identity.and_then(|identity| match self.context_on(identity, None, OTHERS_LOOK) {
+            Beside::Same(context) => Some(context),
+            Beside::Nobody | Beside::Unknown => None,
+        });
         let (context, created) = {
-            let mut by_folder = self.by_folder.lock().unwrap_or_else(|e| e.into_inner());
-            match (by_folder.get(&root), same) {
-                (Some(existing), _) => (Arc::clone(existing), false),
-                (None, Some((_, context))) => {
-                    by_folder.insert(root, Arc::clone(&context));
-                    (context, false)
-                }
-                (None, None) => {
-                    let context = VaultContext::new(root.clone());
-                    by_folder.insert(root, Arc::clone(&context));
+            let mut by_folder = self.folders();
+            if by_folder.get(root).map(Arc::as_ptr) != known.as_ref().map(Arc::as_ptr) {
+                return None;
+            }
+            let (context, created) = match same {
+                // Given up for another since it was found.
+                Some(context) if !Arc::ptr_eq(&context, &in_use(&by_folder, &context)) => return None,
+                Some(context) => (context, false),
+                None => {
+                    let context = VaultContext::new(root.to_path_buf());
+                    // Not compared yet: another request may have opened the same
+                    // folder by another spelling since the look above, which
+                    // `settled` asks about now that both can be found.
+                    context.saw(identity);
                     (context, true)
                 }
+            };
+            by_folder.insert(root.to_path_buf(), Arc::clone(&context));
+            (context, created)
+        };
+        let reached = self.settled_as_it_is(&context, false)?;
+        if created {
+            self.watch(&context);
+        }
+        Some(reached)
+    }
+
+    /// `context`, settled. `None` when it was given up for another, which has not
+    /// been asked about.
+    fn settled_as_it_is(&self, context: &Arc<VaultContext>, remembered: bool) -> Option<Reached> {
+        let kept = self.settled(context);
+        Arc::ptr_eq(&kept, context).then_some(Reached { context: kept, remembered })
+    }
+
+    /// The context whose own path is `root`, opened if there is none. Whatever
+    /// else changes, that one is on no other folder. It is compared with the
+    /// others when it is next asked for.
+    fn opened_at(&self, root: PathBuf) -> Arc<VaultContext> {
+        let context = {
+            let mut by_folder = self.folders();
+            match by_folder.get(&root) {
+                Some(own) if own.root() == root => Arc::clone(own),
+                _ => {
+                    let context = VaultContext::new(root.clone());
+                    by_folder.insert(root, Arc::clone(&context));
+                    context
+                }
             }
         };
-        if created {
-            let watching = self.watching.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some((cancel, mode)) = watching
-                && !cancel.is_cancelled()
-            {
-                context.start_watching(cancel, mode);
+        self.watch(&context);
+        context
+    }
+
+    /// Starts watching a context opened after [`Self::start_watching`], once.
+    fn watch(&self, context: &Arc<VaultContext>) {
+        let watching = self.watching.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((cancel, mode)) = watching
+            && !cancel.is_cancelled()
+        {
+            context.start_watching(cancel.child_token(), mode);
+        }
+    }
+
+    /// Whether `root` still leads to the folder of the context it is known by.
+    ///
+    /// Only for a spelling that is not the context's own is there anything to look
+    /// at. Two paths that led to one folder can part: a link replaced by a folder
+    /// of the account's own. Known by the old context for ever, that account went
+    /// on reading and writing the other one's notes until a restart.
+    ///
+    /// When the context's folder does not answer in time, what it was when last
+    /// seen counts. Taken for another folder, one slow moment split a shared
+    /// folder in two contexts.
+    fn still_leads_to(&self, root: &Path, context: &VaultContext) -> Leads {
+        if root == context.root() {
+            return Leads::There;
+        }
+        let Some(here) = folder_identity(root) else { return Leads::Elsewhere };
+        let answer = self.looks.at(context.root(), OTHERS_LOOK);
+        if let Some(there) = answer {
+            context.saw(there);
+        }
+        match context.seen().folder == Some(here) {
+            true if answer.is_some() => Leads::There,
+            true => Leads::ThereAsRemembered,
+            false => Leads::Elsewhere,
+        }
+    }
+
+    /// The open context whose own folder this is, if any, the primary first.
+    /// The spellings that are not a context's own are passed over: one may no
+    /// longer lead where it did.
+    ///
+    /// The folders are compared as they were last seen, and only for one that
+    /// matches is the disk asked, whether it still does. Those that do not match
+    /// may be on a drive that has stopped answering. Nor is one looked at whose
+    /// folder was missing: it compares itself once its folder is seen
+    /// ([`Self::settled`]). Only the primary one is, for a moment: it would take
+    /// the place of a context a device had been given just before.
+    fn context_on(&self, identity: tree::Identity, except: Option<&Arc<VaultContext>>, limit: Duration) -> Beside {
+        let mut contexts = vec![Arc::clone(&self.primary)];
+        for context in self.folders().values() {
+            if !contexts.iter().any(|seen| Arc::ptr_eq(seen, context)) {
+                contexts.push(Arc::clone(context));
             }
         }
-        context
+        let mut answer = Beside::Nobody;
+        for context in contexts {
+            if except.is_some_and(|except| Arc::ptr_eq(except, &context)) {
+                continue;
+            }
+            if Arc::ptr_eq(&context, &self.primary)
+                && context.seen().folder.is_none()
+                && let Some(now) = self.looks.at(context.root(), SHORT_LOOK)
+            {
+                context.saw(now);
+            }
+            if context.seen().folder != Some(identity) {
+                continue;
+            }
+            match self.looks.at(context.root(), limit) {
+                Some(now) if now == Some(identity) => return Beside::Same(context),
+                Some(now) => context.saw(now),
+                None => answer = Beside::Unknown,
+            }
+        }
+        answer
+    }
+
+    /// `settled(context)`: the context to use where `context` was found.
+    ///
+    /// Two spellings of one folder that were both first asked for while it was
+    /// missing (a drive not mounted yet), or in the same moment, each got a
+    /// context of their own. Once the folder is there, the two become one. Never
+    /// at the cost of the primary one, which the access token is given without a
+    /// look at the map.
+    ///
+    /// It looks at the disk only while [`VaultContext::is_unresolved`], which lasts
+    /// until the comparison with every other context is known.
+    pub fn settled(&self, context: &Arc<VaultContext>) -> Arc<VaultContext> {
+        for _ in 0..COMPARE_ROUNDS {
+            // Another request may have given it up since it was found.
+            let context = in_use(&self.folders(), context);
+            if !context.is_unresolved() {
+                return context;
+            }
+            // It may be another account's path, whose drive has stopped answering.
+            let Some(identity) = self.looks.at(context.root(), OTHERS_LOOK) else { break };
+            context.saw(identity);
+            let Some(identity) = identity else { break };
+            let impatient = context.seen().patient_at.is_some_and(|at| Instant::now() < at);
+            let limit = if impatient { SHORT_LOOK } else { OTHERS_LOOK };
+            let left = match self.context_on(identity, Some(&context), limit) {
+                Beside::Unknown => {
+                    if !impatient {
+                        context.seen().patient_at = Some(Instant::now() + NO_PATIENCE);
+                    }
+                    break;
+                }
+                Beside::Nobody => {
+                    // Under the same lock as `join`, which gives up nothing that
+                    // a request may have been handed as settled.
+                    let _by_folder = self.folders();
+                    context.alone_on(identity);
+                    None
+                }
+                Beside::Same(other) => self.join(&context, &other),
+            };
+            if let Some(left) = left {
+                left.abandon();
+            }
+        }
+        in_use(&self.folders(), context)
+    }
+
+    /// Makes one of two contexts found on the same folder, and returns the one to
+    /// let go of. `None` when another request has settled or given up either of
+    /// them meanwhile: what was found is old then, and is looked for again. A third
+    /// context may be on the folder too.
+    fn join(&self, context: &Arc<VaultContext>, other: &Arc<VaultContext>) -> Option<Arc<VaultContext>> {
+        let mut by_folder = self.folders();
+        let open = [context, other].iter().all(|one| Arc::ptr_eq(&in_use(&by_folder, one), one));
+        if !open || !context.is_unresolved() {
+            return None;
+        }
+        let (kept, left) = if Arc::ptr_eq(context, &self.primary) { (context, other) } else { (other, context) };
+        for known in by_folder.values_mut() {
+            if Arc::ptr_eq(known, left) {
+                *known = Arc::clone(kept);
+            }
+        }
+        Some(Arc::clone(left))
+    }
+
+    fn folders(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Arc<VaultContext>>> {
+        self.by_folder.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// `startWatching(signal, mode)` (feed.md §2.3): the primary folder first,
     /// then every other, and every folder opened later.
     pub fn start_watching(&self, cancel: CancellationToken, mode: WatchMode) {
         *self.watching.lock().unwrap_or_else(|e| e.into_inner()) = Some((cancel.clone(), mode));
-        self.primary.start_watching(cancel.clone(), mode);
-        let others: Vec<_> = {
-            let by_folder = self.by_folder.lock().unwrap_or_else(|e| e.into_inner());
-            by_folder.values().filter(|c| !Arc::ptr_eq(c, &self.primary)).cloned().collect()
-        };
+        // A token of its own for each, so that one can be stopped alone.
+        self.primary.start_watching(cancel.child_token(), mode);
+        let others: Vec<_> =
+            self.folders().values().filter(|context| !Arc::ptr_eq(context, &self.primary)).cloned().collect();
         for context in others {
-            context.start_watching(cancel.clone(), mode);
+            context.start_watching(cancel.child_token(), mode);
         }
     }
 
     /// `endStreams()` (feed.md §5.6): ends every open change stream of every folder.
     pub fn end_streams(&self) {
-        let contexts: Vec<_> = self.by_folder.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        let contexts: Vec<_> = self.folders().values().cloned().collect();
         for context in contexts {
             context.end_streams();
         }
@@ -722,7 +1164,7 @@ impl Vaults {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::common::util::sha256_hex;
 
@@ -774,6 +1216,377 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &linked));
         let other = vaults.vault_for(&home.path().join("Other").to_string_lossy());
         assert!(!Arc::ptr_eq(&first, &other));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spellings_first_asked_for_in_the_same_moment_end_on_one_context() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("Notes");
+        std::fs::create_dir(&folder).unwrap();
+        let mut spellings = vec![folder.to_string_lossy().into_owned()];
+        for n in 1..4 {
+            let link = home.path().join(format!("Linked{n}"));
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            spellings.push(link.to_string_lossy().into_owned());
+        }
+        // How many spellings, and how many requests for each: a device opens
+        // several at once. Only some rounds overlap closely enough to matter.
+        for (count, each, rounds) in [(2, 1, 500), (2, 2, 250), (3, 1, 250), (3, 2, 250), (4, 1, 250), (4, 2, 250)] {
+            let spellings = &spellings[..count];
+            for round in 0..rounds {
+                let vaults = Vaults::new(home.path().join("Primary"));
+                let ready = AtomicU64::new(0);
+                let ask = |spelling: &str| {
+                    ready.fetch_add(1, Ordering::SeqCst);
+                    while ready.load(Ordering::SeqCst) < (count * each) as u64 {
+                        std::hint::spin_loop();
+                    }
+                    vaults.vault_for(spelling)
+                };
+                let given: Vec<_> = std::thread::scope(|scope| {
+                    let ask = &ask;
+                    let asked: Vec<_> =
+                        (0..count * each).map(|n| scope.spawn(move || ask(&spellings[n % count]))).collect();
+                    asked.into_iter().map(|asked| asked.join().unwrap()).collect()
+                });
+                let at = format!("{count} spellings, {each} requests each, round {round}");
+                let now: Vec<_> = spellings.iter().map(|spelling| vaults.vault_for(spelling)).collect();
+                assert!(now.iter().all(|context| Arc::ptr_eq(context, &now[0])), "two contexts: {at}");
+                assert!(!now[0].abandoned.load(Ordering::Relaxed) && !now[0].is_unresolved(), "{at}");
+                assert!(given.iter().all(|context| Arc::ptr_eq(context, &now[0])), "given one that was left: {at}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_spelling_that_leads_elsewhere_now_leaves_the_context_it_shared() {
+        let home = tempfile::tempdir().unwrap();
+        let (theirs, own) = (home.path().join("Theirs"), home.path().join("Own"));
+        std::fs::create_dir(&theirs).unwrap();
+        std::os::unix::fs::symlink(&theirs, &own).unwrap();
+        let vaults = Vaults::new(home.path().join("Primary"));
+        let first = vaults.vault_for(&theirs.to_string_lossy());
+        assert!(Arc::ptr_eq(&first, &vaults.vault_for(&own.to_string_lossy())));
+        // The link is replaced by a folder of the account's own.
+        std::fs::remove_file(&own).unwrap();
+        std::fs::create_dir(&own).unwrap();
+        let moved = vaults.vault_for(&own.to_string_lossy());
+        assert!(!Arc::ptr_eq(&first, &moved), "still served the other folder's notes");
+        assert_eq!(moved.root(), own);
+        assert!(Arc::ptr_eq(&moved, &vaults.vault_for(&own.to_string_lossy())), "one context from then on");
+        assert!(Arc::ptr_eq(&first, &vaults.vault_for(&theirs.to_string_lossy())));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_spellings_of_a_folder_that_was_missing_become_one_context_once_it_is_there() {
+        let home = tempfile::tempdir().unwrap();
+        let drive = home.path().join("Drive");
+        std::os::unix::fs::symlink(&drive, home.path().join("Link")).unwrap();
+        let (plain, link) = (drive.join("Notes"), home.path().join("Link/Notes"));
+        for primary_too in [false, true] {
+            let started_on = if primary_too { plain.clone() } else { home.path().join("Primary") };
+            let vaults = Vaults::new(started_on);
+            let cancel = CancellationToken::new();
+            vaults.start_watching(cancel.clone(), WatchMode::Folders);
+            let first = vaults.vault_for(&plain.to_string_lossy());
+            let second = vaults.vault_for(&link.to_string_lossy());
+            assert!(!Arc::ptr_eq(&first, &second), "nothing can tell while the folder is missing");
+            assert_eq!(Arc::ptr_eq(&first, vaults.primary()), primary_too);
+            let mut streams = [first.subscribe(), second.subscribe()];
+
+            std::fs::create_dir_all(&plain).unwrap();
+            // Asked for by the spelling that is not the primary's, so that the
+            // one asked about would be the one kept if nothing looked.
+            let kept = vaults.vault_for(&link.to_string_lossy());
+            assert!(Arc::ptr_eq(&kept, &vaults.vault_for(&plain.to_string_lossy())), "still two contexts");
+            assert!(Arc::ptr_eq(&kept, &vaults.vault_for(&link.to_string_lossy())));
+            if primary_too {
+                assert!(Arc::ptr_eq(&kept, vaults.primary()), "the primary one was given up");
+                assert!(Arc::ptr_eq(&kept, &vaults.settled(vaults.primary())));
+            }
+            // The one given up is not watched any more, its devices are sent to
+            // reconnect, and the other is left alone.
+            let (left, open) = if Arc::ptr_eq(&kept, &first) { (&second, 0) } else { (&first, 1) };
+            assert!(left.watch.lock().unwrap().as_ref().unwrap().is_cancelled());
+            assert!(!kept.watch.lock().unwrap().as_ref().unwrap().is_cancelled());
+            assert_eq!(streams[1 - open].next().await, None);
+            assert_eq!(kept.listener_count(), 1);
+            left.start_watching(cancel.child_token(), WatchMode::Folders);
+            assert!(left.watch.lock().unwrap().as_ref().unwrap().is_cancelled(), "watched again");
+            cancel.cancel();
+            std::fs::remove_dir_all(&drive).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_primary_folder_takes_over_a_context_opened_while_both_were_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("Notes");
+        let link = home.path().join("Link");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let vaults = Vaults::new(folder.clone());
+        let other = vaults.vault_for(&link.to_string_lossy());
+        std::fs::create_dir(&folder).unwrap();
+        // The access token asks first: it keeps its context, and the account's
+        // path leads there from now on.
+        assert!(Arc::ptr_eq(&vaults.settled(vaults.primary()), vaults.primary()));
+        assert!(!Arc::ptr_eq(&other, vaults.primary()));
+        assert!(Arc::ptr_eq(&vaults.vault_for(&link.to_string_lossy()), vaults.primary()));
+    }
+
+    /// Folders on a drive that has stopped answering, and how many looks at each
+    /// wait for it.
+    static DEAD: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+    fn dead() -> std::sync::MutexGuard<'static, Vec<(PathBuf, usize)>> {
+        DEAD.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `folder_identity` begins with this, and so do the store's looks at its
+    /// root: it comes back once the drive does.
+    pub(crate) fn wait_for_the_drive(root: &Path) {
+        let mut counted = false;
+        loop {
+            match dead().iter_mut().find(|(path, _)| path == root) {
+                None => return,
+                Some((_, waiting)) => *waiting += usize::from(!std::mem::replace(&mut counted, true)),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Makes every look at `root` wait until this is dropped, at the latest when
+    /// the test ends.
+    pub(crate) struct DeadDrive(PathBuf);
+
+    impl DeadDrive {
+        pub(crate) fn at(root: &Path) -> Self {
+            dead().push((root.to_path_buf(), 0));
+            DeadDrive(root.to_path_buf())
+        }
+
+        /// How many threads wait for the drive.
+        pub(crate) fn looks_waiting(&self) -> usize {
+            dead().iter().find(|(path, _)| *path == self.0).map_or(0, |(_, waiting)| *waiting)
+        }
+    }
+
+    impl Drop for DeadDrive {
+        fn drop(&mut self) {
+            dead().retain(|(path, _)| *path != self.0);
+        }
+    }
+
+    /// Asks for each folder on a thread of its own, all at once. `None` for one
+    /// that got no answer within `limit`.
+    fn ask_at_once(vaults: &Arc<Vaults>, folders: &[PathBuf], limit: Duration) -> Vec<Option<Arc<VaultContext>>> {
+        let until = Instant::now() + limit;
+        let asked: Vec<_> = folders
+            .iter()
+            .map(|folder| {
+                let (vaults, folder) = (Arc::clone(vaults), folder.to_string_lossy().into_owned());
+                let (answer, asked) = std::sync::mpsc::channel();
+                std::thread::spawn(move || answer.send(vaults.vault_for(&folder)));
+                asked
+            })
+            .collect();
+        asked.iter().map(|a| a.recv_timeout(until.saturating_duration_since(Instant::now())).ok()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_new_account_does_not_wait_for_somebody_elses_dead_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let folders: Vec<PathBuf> = (0..10).map(|n| home.path().join(format!("F{n}"))).collect();
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let vaults = Arc::new(Vaults::new(home.path().join("Primary")));
+        let known = vaults.vault_for(&folders[0].to_string_lossy());
+        let drive = DeadDrive::at(known.root());
+        let limit = Duration::from_millis(1_000);
+        assert!(ask_at_once(&vaults, &folders[1..2], limit)[0].is_some(), "one new account waited");
+        let eight = ask_at_once(&vaults, &folders[2..], limit);
+        assert_eq!(eight.iter().filter(|context| context.is_some()).count(), 8, "of eight new accounts");
+        assert_eq!(drive.looks_waiting(), 0, "nobody had a reason to look there");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_account_whose_folder_may_be_a_dead_one_waits_once_and_shares_it_when_the_drive_is_back() {
+        let home = tempfile::tempdir().unwrap();
+        let (folder, link) = (home.path().join("Notes"), home.path().join("Linked"));
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let vaults = Arc::new(Vaults::new(home.path().join("Primary")));
+        let first = vaults.vault_for(&folder.to_string_lossy());
+        // Only the way there by the other path has stopped answering.
+        let drive = DeadDrive::at(&folder);
+        let ask = |limit| ask_at_once(&vaults, std::slice::from_ref(&link), Duration::from_millis(limit)).remove(0);
+        let own = ask(3_000).expect("waited longer than the limit");
+        assert!(own.is_unresolved(), "nothing could tell whether the two are one folder");
+        for _ in 0..3 {
+            assert!(Arc::ptr_eq(&ask(500).expect("waited again"), &own));
+        }
+        assert_eq!(drive.looks_waiting(), 1, "one look at a time");
+        drop(drive);
+        let until = Instant::now() + Duration::from_secs(1);
+        while !Arc::ptr_eq(&ask(500).unwrap(), &first) {
+            assert!(Instant::now() < until, "still two contexts for one folder");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(own.abandoned.load(Ordering::Relaxed) && !first.abandoned.load(Ordering::Relaxed));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_account_is_not_given_what_another_request_puts_in_the_place_of_its_context() {
+        let home = tempfile::tempdir().unwrap();
+        let (own, other, link) = (home.path().join("Own"), home.path().join("Other"), home.path().join("Link"));
+        std::fs::create_dir(&own).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        let vaults = Arc::new(Vaults::new(home.path().join("Primary")));
+        // The folder is first known by somebody else's link to it.
+        let shared = vaults.vault_for(&link.to_string_lossy());
+        assert!(Arc::ptr_eq(&shared, &vaults.vault_for(&own.to_string_lossy())));
+        let theirs = vaults.vault_for(&other.to_string_lossy());
+        // The link is pointed at another folder, and the watch has seen it.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        shared.saw(folder_identity(&link));
+
+        // While the account's own folder is looked at, the owner of the link asks.
+        let slow = DeadDrive::at(&own);
+        let (answer, asked) = std::sync::mpsc::channel();
+        let (asking, path) = (Arc::clone(&vaults), own.to_string_lossy().into_owned());
+        std::thread::spawn(move || answer.send(asking.vault_for(&path)));
+        while slow.looks_waiting() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(Arc::ptr_eq(&vaults.vault_for(&link.to_string_lossy()), &theirs));
+        drop(slow);
+        let given = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!Arc::ptr_eq(&given, &theirs), "given the notes of another account");
+        assert_eq!(given.root(), own);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_that_cannot_be_settled_gets_a_context_of_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let (own, link) = (home.path().join("Own"), home.path().join("Link"));
+        std::fs::create_dir(&own).unwrap();
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        let vaults = Vaults::new(home.path().join("Primary"));
+        let shared = vaults.vault_for(&link.to_string_lossy());
+        assert!(Arc::ptr_eq(&shared, &vaults.vault_for(&own.to_string_lossy())));
+        // Where the rounds end: what the path was known by is not handed out.
+        let given = vaults.opened_at(own.clone());
+        assert_eq!(given.root(), own);
+        assert!(Arc::ptr_eq(&given, &vaults.opened_at(own.clone())), "one for each request");
+        // Compared with the others, the two become one again.
+        assert!(Arc::ptr_eq(&vaults.vault_for(&own.to_string_lossy()), &shared));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_account_does_not_wait_for_ever_for_the_folder_its_context_is_known_by() {
+        let home = tempfile::tempdir().unwrap();
+        let (own, link) = (home.path().join("Own"), home.path().join("Link"));
+        std::fs::create_dir(&own).unwrap();
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        let vaults = Arc::new(Vaults::new(home.path().join("Primary")));
+        let shared = vaults.vault_for(&link.to_string_lossy());
+        assert!(!vaults.reach(&own.to_string_lossy()).remembered);
+        shared.seen().compared = false;
+        let drive = DeadDrive::at(&link);
+        let given = ask_at_once(&vaults, std::slice::from_ref(&own), Duration::from_millis(3_000)).remove(0);
+        assert!(Arc::ptr_eq(&given.expect("no limit"), &shared));
+        assert!(vaults.reach(&own.to_string_lossy()).remembered);
+        assert_eq!(drive.looks_waiting(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_that_gave_nothing_does_not_part_two_accounts_for_good() {
+        let home = tempfile::tempdir().unwrap();
+        let (drive, by) = (home.path().join("Drive"), home.path().join("By"));
+        std::fs::create_dir_all(drive.join("Notes")).unwrap();
+        std::os::unix::fs::symlink(&drive, &by).unwrap();
+        let vaults = Arc::new(Vaults::new(home.path().join("Primary")));
+        let first = vaults.vault_for(&by.join("Notes").to_string_lossy());
+        let ask = |limit| ask_at_once(&vaults, &[drive.join("Notes")], Duration::from_millis(limit)).remove(0);
+        assert!(Arc::ptr_eq(&ask(500).unwrap(), &first));
+
+        // It does not answer.
+        let dead = DeadDrive::at(first.root());
+        assert!(Arc::ptr_eq(&ask(3_000).expect("no limit"), &first), "parted by a look that ran out of time");
+        assert!(Arc::ptr_eq(&ask(500).expect("waited again"), &first));
+        drop(dead);
+        while !vaults.looks.going.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // It is missing for a moment. The other account's folder is there, and
+        // served, and the two share it again once both are.
+        std::fs::remove_file(&by).unwrap();
+        let own = ask(500).unwrap();
+        assert!(!Arc::ptr_eq(&own, &first));
+        std::os::unix::fs::symlink(&drive, &by).unwrap();
+        let shared = vaults.vault_for(&by.join("Notes").to_string_lossy());
+        assert!(Arc::ptr_eq(&ask(500).unwrap(), &shared), "two contexts for good");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_missing_when_another_account_came_is_shared_once_it_is_back() {
+        let home = tempfile::tempdir().unwrap();
+        let (drive, by) = (home.path().join("Drive"), home.path().join("By"));
+        std::fs::create_dir_all(drive.join("Notes")).unwrap();
+        std::os::unix::fs::symlink(&drive, &by).unwrap();
+        let vaults = Vaults::new(home.path().join("Primary"));
+        let first = vaults.vault_for(&by.join("Notes").to_string_lossy());
+        std::fs::remove_file(&by).unwrap();
+        let second = vaults.vault_for(&drive.join("Notes").to_string_lossy());
+        assert!(!Arc::ptr_eq(&first, &second));
+        std::os::unix::fs::symlink(&drive, &by).unwrap();
+        let now = vaults.vault_for(&drive.join("Notes").to_string_lossy());
+        assert!(Arc::ptr_eq(&now, &vaults.vault_for(&by.join("Notes").to_string_lossy())), "two contexts for good");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_the_watch_finds_changed_is_compared_with_the_others_again() {
+        let home = tempfile::tempdir().unwrap();
+        let (by, other) = (home.path().join("By"), home.path().join("Other"));
+        std::fs::create_dir(home.path().join("Notes")).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(home.path().join("Notes"), &by).unwrap();
+        let vaults = Vaults::new(home.path().join("Primary"));
+        let first = vaults.vault_for(&by.to_string_lossy());
+        let (soon, never) = (Duration::from_millis(50), Duration::from_secs(60));
+        let timing = watch::Timing { first: soon, missing: soon, failing: never, look: Duration::from_millis(500) };
+        let mut changes = first.spawn_watch(CancellationToken::new(), WatchMode::Folders, timing).unwrap();
+        // Watched, once it reports something.
+        while changes.try_recv().is_err() {
+            std::fs::write(by.join("Note.md"), "# Note\n").unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The link is pointed at a folder that another account opens before the
+        // watch has looked again.
+        std::fs::remove_file(&by).unwrap();
+        std::os::unix::fs::symlink(&other, &by).unwrap();
+        let second = vaults.vault_for(&other.to_string_lossy());
+        assert!(!Arc::ptr_eq(&first, &second), "compared with what was last seen");
+        let until = Instant::now() + Duration::from_secs(8);
+        while !Arc::ptr_eq(&vaults.vault_for(&by.to_string_lossy()), &second) {
+            assert!(Instant::now() < until, "two contexts on one folder for good");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     // ---- the echo filter (feed.md §4.3, one rule each) ----

@@ -164,6 +164,11 @@ checking("a fresh token is 32 random bytes, URL-safe, and different every time")
     return a != b && a.count == 43 && a.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
 }
 
+checking("a fresh token never starts with --, which the server takes for an option") {
+    // Once in 4096 draws, so this many would all miss it once in 17,000 runs.
+    (0..<40_000).allSatisfy { _ in !SyncServer.freshToken().hasPrefix("--") }
+}
+
 checking("starts the server and reads back where it is listening") {
     let address = try server.start(node: node, entry: entry, vault: vault, token: launchToken)
     started = address
@@ -181,8 +186,8 @@ checking("the server is genuinely answering at that address") {
     return statusOf(url) == 200
 }
 
-checking("the token is the one this launch made up, and it never touched the disk") {
-    // The README promises a per-launch token that "never touches
+checking("the token is the one this launch made up, and server.json was never written") {
+    // The README promises a per-launch token that "is never written to
     // ~/.spacelink/server.json". Without --token the server would create that
     // file; with HOME pointed somewhere empty, its absence afterwards is the
     // proof that the app's token was used instead.

@@ -17,13 +17,14 @@
 //! thread; the `async` ones run that work (and scrypt) on blocking threads, so
 //! they are safe to await from a request. The pure lookups are plain functions.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use indexmap::IndexMap;
@@ -39,11 +40,11 @@ pub type Record = Map<String, Value>;
 
 /// How long a session lasts: 30 days in milliseconds (AC:54).
 pub const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-/// The shortest password, in UTF-16 units (AC:57).
 /// The most devices one account keeps signed in at once (accounts.md §5.3):
 /// the oldest session goes when a new one would pass it. Without it anyone
 /// holding a password could grow the accounts file without end.
 pub const MAX_SESSIONS_PER_ACCOUNT: usize = 100;
+/// The shortest password, in UTF-16 units of its composed form (AC:57).
 pub const MIN_PASSWORD_LENGTH: usize = 8;
 /// scrypt cost for new hashes (AC:51): N, r, p, key length, and OpenSSL's memory cap.
 pub const SCRYPT_N: u64 = 32768;
@@ -51,7 +52,8 @@ pub const SCRYPT_R: u64 = 8;
 pub const SCRYPT_P: u64 = 1;
 pub const SCRYPT_KEYLEN: u64 = 64;
 pub const SCRYPT_MAXMEM: u64 = 100_663_296;
-/// A lock file older than this is taken over (AC:181).
+/// A lock file older than this is taken over (AC:181), and one dated further
+/// ahead than this is taken over once the wait for it is up.
 pub const LOCK_STALE_MS: i64 = 10_000;
 /// How long to wait for the lock before giving up (AC:183).
 pub const LOCK_WAIT_MS: i64 = 5_000;
@@ -73,9 +75,6 @@ pub struct AccountsFile {
     /// Entries of either array that were not objects and were dropped (§3.2 step 5).
     /// Never written back; `--list-accounts` reports it.
     pub unreadable: usize,
-    /// A present `accounts` or `sessions` that was not an array (§8 quirk 4). Read
-    /// as empty, but such a file is never written over (§9 fix 2).
-    pub malformed: bool,
 }
 
 impl AccountsFile {
@@ -275,8 +274,8 @@ fn fs_error(error: &io::Error, syscall: &str, path: &Path) -> AccountsError {
     }
 }
 
-/// ‹${file} is not valid JSON. …› (AC:144), also the refusal to write over a
-/// file whose arrays are not arrays (§9 fix 2).
+/// ‹${file} is not valid JSON. …› (AC:144), also the answer to a file whose
+/// `accounts` or `sessions` is there and is not a list.
 fn not_valid_json(file: &Path) -> AccountsError {
     AccountsError::new(format!(
         "{} is not valid JSON. Move it aside to start over, or repair it \u{2014} it holds every account.",
@@ -349,30 +348,23 @@ fn parse_accounts(file: &Path, raw: &str) -> Result<AccountsFile, AccountsError>
     // `parsed?.accounts`: only an object has fields; a top-level array, string,
     // number or null reads as an empty store.
     if let Value::Object(top) = parsed {
-        let take = |key: &str, unreadable: &mut usize, malformed: &mut bool| -> Vec<Record> {
-            match top.get(key) {
-                None => Vec::new(),
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .filter_map(|item| match item {
-                        Value::Object(record) => Some(record.clone()),
-                        _ => {
-                            *unreadable += 1;
-                            None
-                        }
-                    })
-                    .collect(),
-                Some(_) => {
-                    *malformed = true;
-                    Vec::new()
-                }
-            }
+        let mut take = |key: &str| -> Result<Vec<Record>, AccountsError> {
+            let items = match top.get(key) {
+                None | Some(Value::Null) => return Ok(Vec::new()),
+                Some(Value::Array(items)) => items,
+                // One object where the list was meant, or a list wrapped in
+                // another key, is a slip of a hand edit. Read as empty it said
+                // "no accounts yet", and the next write threw it away.
+                Some(_) => return Err(not_valid_json(file)),
+            };
+            let records: Vec<Record> = items.iter().filter_map(|item| item.as_object().cloned()).collect();
+            store.unreadable += items.len() - records.len();
+            Ok(records)
         };
-        let (mut unreadable, mut malformed) = (0, false);
-        store.accounts = take("accounts", &mut unreadable, &mut malformed);
-        store.sessions = take("sessions", &mut unreadable, &mut malformed);
-        store.unreadable = unreadable;
-        store.malformed = malformed;
+        let accounts = take("accounts")?;
+        let sessions = take("sessions")?;
+        store.accounts = accounts;
+        store.sessions = sessions;
     }
     Ok(store)
 }
@@ -389,17 +381,50 @@ fn accounts_body(store: &AccountsFile) -> String {
     body
 }
 
-/// `saveAccounts` (accounts.md §3.3, with fix 3: the temp file is removed on
-/// failure and synced before the rename). Blocking.
+/// The most links followed to find the accounts file, as many as Linux follows.
+const MAX_LINKS: usize = 40;
+
+/// Where the accounts file really is: `file`, or what it leads to when it is a
+/// link. A rename onto a link replaces the link, and the file it pointed at
+/// (kept in a synced folder, say) would go on being read by whoever names that
+/// one directly. So the lock, the temporary file and the rename all go beside
+/// the real file. Asked on every write, so a link pointed elsewhere is followed.
+///
+/// Only the last part of the path matters: a link among the folders leads
+/// everyone to the same file already. A link to a file that is not there yet
+/// gives that file, which the write then makes.
+fn real_file(file: &Path) -> PathBuf {
+    // Not on Windows, where the answer is spelled `\\?\C:\…`, which nobody
+    // typed and a message would show.
+    #[cfg(not(windows))]
+    if let Ok(real) = fs::canonicalize(file) {
+        return real;
+    }
+    let mut at = file.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        // Not a link, or nothing there: this is the place.
+        let Ok(target) = fs::read_link(&at) else { return at };
+        at = match at.parent() {
+            Some(parent) => parent.join(target),
+            None => target,
+        };
+    }
+    // Links that go round in circles: reading the file says what is wrong.
+    file.to_path_buf()
+}
+
+/// `saveAccounts` (accounts.md §3.3): through a temporary file, synced, and
+/// removed again on failure, beside the real file when `file` is a link. Blocking.
 pub fn save_accounts(file: &Path, store: &AccountsFile) -> Result<(), AccountsError> {
+    let file = &real_file(file);
     make_parent(file)?;
     let temporary = with_suffix(file, &format!(".{}.tmp", random_hex(6)));
     let body = accounts_body(store);
     let written = write_temporary(&temporary, body.as_bytes())
         .and_then(|()| fs::rename(&temporary, file).map_err(|error| fs_error(&error, "rename", &temporary)));
     if let Err(error) = written {
-        // The temporary file holds every password hash; Node leaves it behind
-        // on a failed write, and nothing ever cleans it up.
+        // The temporary file holds every password hash, and nothing else ever
+        // cleans it up.
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
@@ -490,34 +515,75 @@ fn lock_backoff() -> Duration {
     Duration::from_millis(15 + u64::from(byte[0]) % 20)
 }
 
-/// `withFileLock`: `work` runs while `<file>.lock` is held (accounts.md §3.4).
-/// Blocking; it sleeps between tries.
+/// Which lock file this is: when it was dated, and which file it is on the
+/// disk. A lock made anew by somebody else differs in at least one of them.
+fn lock_identity(meta: &fs::Metadata) -> (Option<SystemTime>, u64) {
+    #[cfg(unix)]
+    let number = {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.ino()
+    };
+    // Windows has no number to ask for without opening the file; the date it
+    // was made does as well for a file nobody rewrites.
+    #[cfg(not(unix))]
+    let number = meta
+        .created()
+        .ok()
+        .and_then(|made| made.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos() as u64);
+    (meta.modified().ok(), number)
+}
+
+/// Takes a lock away whose owner is gone. One that went by itself is fine.
+fn remove_lock(lock: &Path) -> Result<(), AccountsError> {
+    match fs::remove_file(lock) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(fs_error(&error, "rm", lock)),
+        _ => Ok(()),
+    }
+}
+
+/// `withFileLock`: `work` runs while `<file>.lock` is held (accounts.md §3.4),
+/// beside the real file when `file` is a link. Blocking; it sleeps between tries.
 pub fn with_file_lock<T>(file: &Path, work: impl FnOnce() -> Result<T, AccountsError>) -> Result<T, AccountsError> {
-    let lock = with_suffix(file, ".lock");
-    make_parent(file)?;
-    let deadline = now_ms() + LOCK_WAIT_MS;
+    let real = real_file(file);
+    let lock = with_suffix(&real, ".lock");
+    make_parent(&real)?;
+    // Measured on a clock that only goes forward: the system's own may be set
+    // back during the wait.
+    let wait = Duration::from_millis(LOCK_WAIT_MS as u64);
+    let began = Instant::now();
+    // The lock this wait began behind.
+    let mut first = None;
     loop {
         if let Some(handle) = try_create_lock(&lock)? {
             let _guard = LockGuard { lock: lock.clone(), handle: Some(handle) };
             return work();
         }
         let held = fs::metadata(&lock).ok();
-        if let Some(stamp) = held.as_ref().and_then(mtime_ms)
-            && now_ms() as f64 - stamp > LOCK_STALE_MS as f64
-        {
+        // Positive for a lock dated in the past.
+        let age = held.as_ref().and_then(mtime_ms).map(|stamp| now_ms() as f64 - stamp);
+        if age.is_some_and(|age| age > LOCK_STALE_MS as f64) {
             // Whoever held this is gone: the guarded region is one read and
             // one write of a small file, far shorter than ten seconds. Taken at
             // once, without waiting or looking at the deadline, as Node does.
-            match fs::remove_file(&lock) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(fs_error(&error, "rm", &lock)),
-            }
+            remove_lock(&lock)?;
             continue;
         }
-        if now_ms() > deadline {
+        let identity = held.as_ref().map(lock_identity);
+        first = first.or(identity);
+        if began.elapsed() > wait {
+            // Dated ahead of the clock, as one left behind before the clock was
+            // set back is, so it would not grow old until the clock has caught
+            // up. It is not taken at sight: on a network drive whose own clock
+            // runs ahead, a lock that is really held has such a date. But
+            // nobody holds one this long, and this is still the very same.
+            if first == identity && age.is_some_and(|age| age < -(LOCK_STALE_MS as f64)) {
+                remove_lock(&lock)?;
+                continue;
+            }
             return Err(AccountsError::new(format!(
-                "Could not get exclusive access to {}: {} has been held for too long.",
+                "Could not get exclusive access to {}: {} has been held for too long. If no SpaceLink server or \
+                 command is running, delete that file.",
                 path_text(file),
                 path_text(&lock)
             )));
@@ -559,12 +625,6 @@ fn update_blocking<T>(
         match change(&mut store)? {
             Change::Unchanged(value) => Ok(value),
             Change::Write(value) => {
-                // Node reads an `accounts` or `sessions` that is not an array
-                // as empty, and the next write then throws it away. Reading it
-                // that way is kept; destroying it is not.
-                if store.malformed {
-                    return Err(not_valid_json(file));
-                }
                 save_accounts(file, &store)?;
                 Ok(value)
             }
@@ -575,7 +635,7 @@ fn update_blocking<T>(
 /// `updateAccounts` (accounts.md §3.5): one at a time per resolved file within
 /// this process, then under the file lock: load, apply `change`, and write
 /// unless it answered [`Change::Unchanged`]. An error from `change` writes
-/// nothing. Refuses to write a [`AccountsFile::malformed`] file (§9 fix 2).
+/// nothing.
 pub async fn update_accounts<T, F>(file: &Path, change: F) -> Result<T, AccountsError>
 where
     T: Send + 'static,
@@ -620,12 +680,19 @@ where
  * Addresses
  * ------------------------------------------------------------------ */
 
-/// `String(x ?? '').trim().toLowerCase()`: how an address is compared.
-fn fold_email(text: &str) -> String {
-    js_trim(text).to_lowercase()
+/// `text.normalize('NFC')`: accented letters as one character each. A Mac's
+/// keyboard and a copied text may give `e` and an accent as two, which look the
+/// same and compare as different.
+fn composed(text: &str) -> Cow<'_, str> {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(text)
 }
 
-/// `sameEmail`: JS-trimmed, lowercased, and compared; a stored value that is not
+/// `String(x ?? '').trim().normalize('NFC').toLowerCase()`: how an address is compared.
+fn fold_email(text: &str) -> String {
+    composed(js_trim(text)).to_lowercase()
+}
+
+/// `sameEmail`: JS-trimmed, composed, lowercased, and compared; a stored value that is not
 /// a string goes through `String(x ?? '')` first (accounts.md §3.6).
 pub fn same_email(stored: Option<&Value>, typed: &str) -> bool {
     fold_email(&js_string_or_empty(stored)) == fold_email(typed)
@@ -642,6 +709,44 @@ fn is_control(c: char) -> bool {
     matches!(c, '\u{0000}'..='\u{001F}' | '\u{007F}'..='\u{009F}')
 }
 
+/// The marks, overrides and isolates that change the direction of the text
+/// around them: they can make a line in a terminal read as another one.
+fn is_direction_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// JavaScript's `\p{Cf}`, the format characters: nothing is drawn for them.
+/// The list is Unicode 17's, as Node 22 has it.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
 /// `assertUsableEmail` (accounts.md §3.7), on an address already trimmed.
 fn assert_usable_email(address: &str) -> Result<(), AccountsError> {
     let does_not_look = || AccountsError::new(format!("\"{address}\" does not look like an email address."));
@@ -651,6 +756,12 @@ fn assert_usable_email(address: &str) -> Result<(), AccountsError> {
     }
     if address.chars().any(is_control) {
         return Err(AccountsError::new("An email address cannot contain control characters."));
+    }
+    // It looks like the address without it, and nobody could ever type it.
+    if address.chars().any(is_format) {
+        return Err(AccountsError::new(
+            "That email address contains an invisible character. Type it instead of pasting it.",
+        ));
     }
     if address.chars().any(is_js_whitespace) {
         return Err(AccountsError::new("An email address cannot contain spaces."));
@@ -662,9 +773,10 @@ fn assert_usable_email(address: &str) -> Result<(), AccountsError> {
     }
 }
 
-/// The password rule shared by `addAccount` and `setPassword` (§3.8).
+/// The password rule shared by `addAccount` and `setPassword` (§3.8), counted on
+/// the form that is hashed.
 fn assert_usable_password(password: &str) -> Result<(), AccountsError> {
-    if js_len(password) < MIN_PASSWORD_LENGTH {
+    if js_len(&composed(password)) < MIN_PASSWORD_LENGTH {
         return Err(AccountsError::new(format!("The password must be at least {MIN_PASSWORD_LENGTH} characters.")));
     }
     Ok(())
@@ -717,9 +829,10 @@ fn hash_password_blocking(password: &str) -> HashedPassword {
 }
 
 /// `hashPassword`: a fresh 16-byte salt and scrypt with the constants above,
-/// on a blocking thread.
+/// on a blocking thread. The composed (NFC) form is what is hashed, so the same
+/// password typed on another system matches ([`verify_login`]).
 pub async fn hash_password(password: &str) -> HashedPassword {
-    let password = password.to_owned();
+    let password = composed(password).into_owned();
     run_scrypt(move || hash_password_blocking(&password)).await
 }
 
@@ -863,55 +976,131 @@ static DECOY: LazyLock<Record> = LazyLock::new(|| {
 });
 
 /// `verifyLogin` (accounts.md §3.10): the first matching account if the password
-/// verifies; an unknown address still runs scrypt once against the decoy.
+/// verifies, as it was sent or in its composed form. As sent comes first: that
+/// is what was hashed before passwords were composed. An unknown address runs
+/// scrypt just as often, against the decoy.
 pub async fn verify_login(accounts: &[Record], email: &str, password: &str) -> Option<Record> {
-    match find_account(accounts, email) {
-        None => {
-            // The same work as a wrong password, so the time taken does not say
-            // which addresses have accounts.
-            verify_password(password, &DECOY).await;
-            None
-        }
-        Some(index) => {
-            let account = &accounts[index];
-            if verify_password(password, account).await { Some(account.clone()) } else { None }
+    let found = find_account(accounts, email).map(|index| &accounts[index]);
+    // The same work as a wrong password, so the time taken does not say which
+    // addresses have accounts.
+    let against = found.unwrap_or(&DECOY);
+    let mut matches = verify_password(password, against).await;
+    if !matches {
+        let composed = composed(password);
+        if composed != password {
+            matches = verify_password(&composed, against).await;
         }
     }
+    found.filter(|_| matches).cloned()
 }
 
-/// `plainText`: `text` with U+0000-U+001F and U+007F-U+009F removed (AC:402-405).
-/// The caller does the `String(x ?? '')`.
+/// `plainText`: `text` without control characters and without the characters
+/// that turn the direction of the text around (accounts.md §3.7). The other
+/// format characters stay: a joined emoji is held together by one. The caller
+/// does the `String(x ?? '')`.
 pub fn plain_text(text: &str) -> String {
-    text.chars().filter(|&c| !is_control(c)).collect()
+    text.chars().filter(|&c| !is_control(c) && !is_direction_control(c)).collect()
 }
 
 /// `addAccount` (accounts.md §3.11). `vault` is stored as its lexical
-/// resolution. Returns the new record.
+/// resolution; the disk is not asked about it. Returns the new record.
 pub async fn add_account(file: &Path, email: &str, password: &str, vault: &Path) -> Result<Record, AccountsError> {
+    add_account_with(file, email, password, vault, |_| Ok(())).await.map(|(account, ())| account)
+}
+
+/// [`add_account`], and the folder made first when it is not there: for
+/// `--add-account`, which goes on to say "Sign in from any device". Returns the
+/// new record, and whether the folder is new.
+pub async fn add_account_and_folder(
+    file: &Path,
+    email: &str,
+    password: &str,
+    vault: &Path,
+) -> Result<(Record, bool), AccountsError> {
+    add_account_with(file, email, password, vault, |folder| {
+        if fs::metadata(folder).is_ok() {
+            return Ok(false);
+        }
+        fs::create_dir_all(folder).map(|()| true).map_err(|error| {
+            // A link to a drive that is not mounted, or to itself, is a name
+            // already taken, which says nothing of use; following it says why.
+            let error = match error.kind() {
+                io::ErrorKind::AlreadyExists => fs::metadata(folder).err().unwrap_or(error),
+                _ => error,
+            };
+            AccountsError::new(format!("{} could not be made ({}).", path_text(folder), errno_name(&error)))
+        })
+    })
+    .await
+}
+
+/// The body of both: `prepare` is given the resolved folder once every other
+/// check has passed, so a refused command leaves nothing behind.
+async fn add_account_with<T, F>(
+    file: &Path,
+    email: &str,
+    password: &str,
+    vault: &Path,
+    prepare: F,
+) -> Result<(Record, T), AccountsError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Path) -> Result<T, AccountsError> + Send + 'static,
+{
     let address = js_trim(email).to_string();
     assert_usable_email(&address)?;
     assert_usable_password(password)?;
     // Hashed before the lock is taken: it needs nothing from the file, and
     // holding the lock across it would stall every other write.
     let hashed = hash_password(password).await;
-    let vault = path_text(&queue_key(vault));
+    let folder = queue_key(vault);
     update_accounts(file, move |store| {
         // Checked inside the lock, so two of these at once cannot both pass.
         if find_account(&store.accounts, &address).is_some() {
             return Err(AccountsError::new(format!("There is already an account for {address}.")));
         }
+        let prepared = prepare(&folder)?;
         let mut account = Map::new();
         account.insert("id".into(), Value::String(random_base64url(9)));
         account.insert("email".into(), Value::String(address));
-        account.insert("vault".into(), Value::String(vault));
+        account.insert("vault".into(), Value::String(path_text(&folder)));
         account.insert("salt".into(), Value::String(hashed.salt));
         account.insert("hash".into(), Value::String(hashed.hash));
         account.insert("kdf".into(), hashed.kdf);
         account.insert("createdAt".into(), Value::from(now_ms()));
         store.accounts.push(account.clone());
-        Ok(Change::Write(account))
+        Ok(Change::Write((account, prepared)))
     })
     .await
+}
+
+/// What the commands that change an account say to an address nobody has.
+fn no_account(email: &str) -> AccountsError {
+    AccountsError::new(format!("There is no account for {email}."))
+}
+
+/// `accountMeant` (accounts.md §3.6): the index of the account that a command
+/// typed at this machine is about.
+///
+/// An address stored by an earlier version can hold a mark nobody sees, and
+/// `--list-accounts` prints it without. Typed as it is shown it matched nothing,
+/// and the account could not be taken away. So an address that matches none is
+/// looked for once more among them as they read. Signing in does not do this.
+fn account_meant(file: &Path, accounts: &[Record], email: &str) -> Result<usize, AccountsError> {
+    if let Some(index) = find_account(accounts, email) {
+        return Ok(index);
+    }
+    let wanted = fold_email(email);
+    let reads_so = |account: &Record| fold_email(&plain_text(&js_string_or_empty(account.get("email")))) == wanted;
+    let mut alike = accounts.iter().enumerate().filter(|(_, account)| reads_so(account)).map(|(index, _)| index);
+    let index = alike.next().ok_or_else(|| no_account(email))?;
+    if alike.next().is_some() {
+        return Err(AccountsError::new(format!(
+            "More than one account reads as {email}. Change the address of one of them in {}, then run this again.",
+            path_text(file)
+        )));
+    }
+    Ok(index)
 }
 
 /// `setPassword` (accounts.md §3.12): every session of the account is removed.
@@ -919,11 +1108,9 @@ pub async fn add_account(file: &Path, email: &str, password: &str, vault: &Path)
 pub async fn set_password(file: &Path, email: &str, password: &str) -> Result<Record, AccountsError> {
     assert_usable_password(password)?;
     let hashed = hash_password(password).await;
-    let email = email.to_owned();
+    let (named, email) = (file.to_path_buf(), email.to_owned());
     update_accounts(file, move |store| {
-        let Some(index) = find_account(&store.accounts, &email) else {
-            return Err(AccountsError::new(format!("There is no account for {email}.")));
-        };
+        let index = account_meant(&named, &store.accounts, &email)?;
         let account = &mut store.accounts[index];
         // Assigned in place: an existing field keeps its position and a
         // missing `kdf` is appended, as a JavaScript assignment does.
@@ -935,6 +1122,42 @@ pub async fn set_password(file: &Path, email: &str, password: &str) -> Result<Re
         // it may be known.
         store.sessions.retain(|session| !js_strict_equal(session.get("accountId"), account.get("id")));
         Ok(Change::Write(account))
+    })
+    .await
+}
+
+/// `setVault` (accounts.md §3.13): points the account at another folder, stored
+/// as its lexical resolution. Nothing else changes: the password and the
+/// signed-in devices stay. Returns the changed record.
+pub async fn set_vault(file: &Path, email: &str, vault: &Path) -> Result<Record, AccountsError> {
+    let vault = path_text(&queue_key(vault));
+    let (named, email) = (file.to_path_buf(), email.to_owned());
+    update_accounts(file, move |store| {
+        let index = account_meant(&named, &store.accounts, &email)?;
+        let account = &mut store.accounts[index];
+        account.insert("vault".into(), Value::String(vault));
+        Ok(Change::Write(account.clone()))
+    })
+    .await
+}
+
+/// `removeAccount` (accounts.md §3.14): removes every record with the address,
+/// so one that was hidden behind another does not come to life, and their
+/// sessions. Returns the first record removed, the one that could sign in.
+pub async fn remove_account(file: &Path, email: &str) -> Result<Record, AccountsError> {
+    let (named, email) = (file.to_path_buf(), email.to_owned());
+    update_accounts(file, move |store| {
+        let first = store.accounts[account_meant(&named, &store.accounts, &email)?].clone();
+        // By the address it is stored under, which need not be the one typed.
+        let address = js_string_or_empty(first.get("email"));
+        let (removed, kept): (Vec<Record>, Vec<Record>) = std::mem::take(&mut store.accounts)
+            .into_iter()
+            .partition(|account| same_email(account.get("email"), &address));
+        store.accounts = kept;
+        store.sessions.retain(|session| {
+            !removed.iter().any(|account| js_strict_equal(session.get("accountId"), account.get("id")))
+        });
+        Ok(Change::Write(first))
     })
     .await
 }
@@ -1063,12 +1286,17 @@ fn expires_after(session: &Record, now: i64) -> bool {
 /// `createSession` (accounts.md §5.3): sweeps expired sessions and always writes.
 /// `device` is the raw label (`String(header ?? body.device ?? 'a device')`);
 /// it is cleaned here.
+///
+/// `account` is the record the password was checked against. `None`, and
+/// nothing written, when the file no longer holds that account with that
+/// password: checking one takes a while, and `--set-password` may have signed
+/// every device out in the meantime.
 pub async fn create_session(
     file: &Path,
     account: &Record,
     device: &str,
     now: i64,
-) -> Result<NewSession, AccountsError> {
+) -> Result<Option<NewSession>, AccountsError> {
     let token = random_base64url(32);
     // Cut by character, never inside one, and a label that is blank once its
     // control characters are gone is no label at all.
@@ -1088,7 +1316,13 @@ pub async fn create_session(
     session.insert("createdAt".into(), Value::from(now));
     session.insert("expiresAt".into(), Value::from(now + SESSION_MS));
     let stored = session.clone();
-    update_accounts(file, move |store| {
+    let checked = account.clone();
+    let added = update_accounts(file, move |store| {
+        let same = |now: &Record, field: &str| js_strict_equal(now.get(field), checked.get(field));
+        let current = store.accounts.iter().find(|now| same(now, "id"));
+        if !current.is_some_and(|now| same(now, "salt") && same(now, "hash")) {
+            return Ok(Change::Unchanged(false));
+        }
         // Expired sessions are swept here rather than on a timer: this is the
         // only moment the file is being rewritten anyway.
         store.sessions.retain(|existing| expires_after(existing, now));
@@ -1104,10 +1338,10 @@ pub async fn create_session(
             true
         });
         store.sessions.push(stored);
-        Ok(Change::Write(()))
+        Ok(Change::Write(true))
     })
     .await?;
-    Ok(NewSession { token, session })
+    Ok(added.then_some(NewSession { token, session }))
 }
 
 /// `accountForSession` (accounts.md §5.4), with JavaScript's comparison of a
@@ -1187,13 +1421,14 @@ pub fn account_problems(accounts: &[Record]) -> BTreeMap<usize, String> {
  * The sign-in limiter
  * ------------------------------------------------------------------ */
 
-/// `limiterKey`: the email lowercased, at most 254 UTF-16 units (IX:209-211).
+/// `limiterKey`: the email composed and lowercased, at most 254 UTF-16 units
+/// (IX:209-211), so two spellings of one address share one count.
 /// Where Node's cut would split a surrogate pair, the whole character is left
 /// out instead, which the spec allows.
 pub fn limiter_key(email: &str) -> String {
     let mut key = String::new();
     let mut units = 0;
-    for c in email.to_lowercase().chars() {
+    for c in composed(email).to_lowercase().chars() {
         units += c.len_utf16();
         if units > 254 {
             break;
@@ -1208,6 +1443,14 @@ pub fn limiter_key(email: &str) -> String {
 pub struct AttemptRecord {
     pub failures: u32,
     pub last: i64,
+}
+
+impl AttemptRecord {
+    /// A failure dated later than now was counted before the clock was set
+    /// back. Taken as it is, the wait would grow by as much as the clock moved.
+    fn not_after(&mut self, now: i64) {
+        self.last = self.last.min(now);
+    }
 }
 
 /// `createAttemptLimiter` (accounts.md §6). Not thread-safe by itself; the server
@@ -1264,7 +1507,9 @@ impl AttemptLimiter {
 
     /// Milliseconds until `key` may try again; 0 if it may now.
     pub fn retry_after(&mut self, key: &str, now: i64) -> i64 {
-        let Some(record) = self.records.get(key).copied() else { return 0 };
+        let Some(record) = self.records.get_mut(key) else { return 0 };
+        record.not_after(now);
+        let record = *record;
         if now - record.last > self.forget_after_ms {
             self.records.shift_remove(key);
             return 0;
@@ -1296,7 +1541,10 @@ impl AttemptLimiter {
     /// locked out, the oldest of those. Never the key just counted.
     fn prune(&mut self, now: i64, except: &str) {
         let forget = self.forget_after_ms;
-        self.records.retain(|_, record| now - record.last <= forget);
+        self.records.retain(|_, record| {
+            record.not_after(now);
+            now - record.last <= forget
+        });
         if self.records.len() <= self.max_keys {
             return;
         }
@@ -1377,7 +1625,7 @@ impl Default for SignInLimiter {
  * ------------------------------------------------------------------ */
 
 /// What identifies one version of the accounts file on disk. Node keys on
-/// `mtimeMs` alone (quirk 7), which misses a change made in the same tick.
+/// `mtimeMs` alone (quirk 6), which misses a change made in the same tick.
 /// Every write replaces the file by a rename, so the file's identity changes
 /// with each one; keying on it as well only ever reloads more often.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1766,6 +2014,13 @@ mod tests {
         assert_eq!(refused("a@b.c\u{85}x"), "An email address cannot contain control characters.");
         assert_eq!(refused("tab@ex\u{a0}ample.com"), "An email address cannot contain spaces.");
         assert_eq!(refused("a b@example.com"), "An email address cannot contain spaces.");
+        for hidden in ["me\u{200b}@example.com", "me@exa\u{ad}mple.com", "\u{202e}me@example.com", "m\u{feff}e@x.y"] {
+            assert_eq!(
+                refused(hidden),
+                "That email address contains an invisible character. Type it instead of pasting it.",
+                "{hidden:?}"
+            );
+        }
         assert_eq!(refused("nobody"), "\"nobody\" does not look like an email address.");
         assert_eq!(refused("ab"), "\"ab\" does not look like an email address.");
         for bad in ["@example.com", "me@", "me@@example.com", "no-at-sign", "@", "a@b@c"] {
@@ -1796,6 +2051,9 @@ mod tests {
         assert_eq!(plain_text("\u{1b}[31mred\u{1b}[0m"), "[31mred[0m");
         assert_eq!(plain_text("\u{7f}\u{80}\u{9f}\u{a0}"), "\u{a0}");
         assert_eq!(plain_text(""), "");
+        // The marks that turn text around go; the one that joins an emoji stays.
+        assert_eq!(plain_text("a\u{200e}b\u{200f}c\u{61c}d\u{202a}\u{202e}e\u{2066}\u{2069}f"), "abcdef");
+        assert_eq!(plain_text("\u{1f469}\u{200d}\u{1f4bb}"), "\u{1f469}\u{200d}\u{1f4bb}");
     }
 
     /* ---------------- the file ---------------- */
@@ -1871,28 +2129,36 @@ mod tests {
         assert_eq!(store.accounts[0]["id"], json!("a"));
         assert_eq!(store.sessions.len(), 1);
         assert_eq!(store.unreadable, 4);
-        assert!(!store.malformed);
     }
 
     #[test]
-    fn reads_odd_shapes_as_empty_and_only_present_non_arrays_as_malformed() {
+    fn reads_odd_shapes_as_empty_and_refuses_a_list_that_is_not_one() {
         let home = scratch();
         let file = home.path().join("odd.json");
-        for (text, malformed) in [
-            ("null", false),
-            ("[]", false),
-            ("5", false),
-            ("\"x\"", false),
-            ("{}", false),
-            (r#"{"accounts":{"a":1}}"#, true),
-            (r#"{"accounts":[],"sessions":null}"#, true),
-            (r#"{"sessions":"none"}"#, true),
+        for text in [
+            "null",
+            "[]",
+            "5",
+            "\"x\"",
+            "{}",
+            r#"{"accounts":null}"#,
+            r#"{"accounts":[],"sessions":null}"#,
+            r#"{"account":{"a":1}}"#,
         ] {
             fs::write(&file, text).unwrap();
-            let store = load_accounts(&file).unwrap();
-            assert!(store.accounts.is_empty() && store.sessions.is_empty(), "{text}");
-            assert_eq!(store.unreadable, 0, "{text}");
-            assert_eq!(store.malformed, malformed, "{text}");
+            assert_eq!(load_accounts(&file).unwrap(), AccountsFile::empty(), "{text}");
+        }
+        // One account where the list was meant: "no accounts yet" would be a lie.
+        for text in [
+            r#"{"accounts":{"id":"a","email":"me@example.com"}}"#,
+            r#"{"accounts":[],"sessions":{}}"#,
+            r#"{"sessions":"none"}"#,
+            r#"{"accounts":0}"#,
+            r#"{"accounts":false}"#,
+            r#"{"accounts":""}"#,
+        ] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(load_accounts(&file).unwrap_err(), not_valid_json(&file), "{text}");
         }
     }
 
@@ -2016,7 +2282,7 @@ mod tests {
         let handle = fs::File::create(&lock).unwrap();
         handle.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
         drop(handle);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         assert_eq!(update_accounts(&file, |_| Ok(Change::Unchanged("went through"))).await.unwrap(), "went through");
         assert!(started.elapsed() < Duration::from_secs(2), "a stale lock was waited out instead of taken");
         assert!(!lock.exists());
@@ -2052,13 +2318,14 @@ mod tests {
         let file = home.path().join("accounts.json");
         let lock = with_suffix(&file, ".lock");
         fs::write(&lock, "").unwrap();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let error = update_accounts(&file, |_| Ok(Change::Write(()))).await.unwrap_err();
         let waited = started.elapsed();
         assert_eq!(
             error.message,
             format!(
-                "Could not get exclusive access to {}: {} has been held for too long.",
+                "Could not get exclusive access to {}: {} has been held for too long. If no SpaceLink server or \
+                 command is running, delete that file.",
                 file.display(),
                 lock.display()
             )
@@ -2066,6 +2333,107 @@ mod tests {
         assert!(waited >= Duration::from_millis(4900) && waited < Duration::from_secs(8), "{waited:?}");
         assert!(lock.exists(), "somebody else's lock was removed");
         assert!(!file.exists());
+    }
+
+    /// A lock made by a computer whose clock was ahead, or before this one's
+    /// was set back, would not grow old for as long as that difference.
+    fn date_ahead(lock: &Path) {
+        let handle = fs::File::options().create(true).append(true).open(lock).unwrap();
+        handle.set_modified(SystemTime::now() + Duration::from_secs(3600)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn takes_a_lock_dated_ahead_once_the_wait_for_it_is_over() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        let lock = with_suffix(&file, ".lock");
+        date_ahead(&lock);
+        let started = Instant::now();
+        update_accounts(&file, |_| Ok(Change::Write(()))).await.unwrap();
+        let waited = started.elapsed();
+        // Not at once: on a drive whose own clock is ahead it could be a lock
+        // somebody holds this moment.
+        assert!(waited >= Duration::from_millis(4900) && waited < Duration::from_secs(8), "{waited:?}");
+        assert!(!lock.exists());
+        assert!(file.exists());
+    }
+
+    #[tokio::test]
+    async fn leaves_a_lock_dated_ahead_that_somebody_renews() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        let lock = with_suffix(&file, ".lock");
+        date_ahead(&lock);
+        let renewed = lock.clone();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            let handle = fs::File::options().append(true).open(&renewed).unwrap();
+            handle.set_modified(SystemTime::now() + Duration::from_secs(7200)).unwrap();
+        });
+        let error = update_accounts(&file, |_| Ok(Change::Write(()))).await.unwrap_err();
+        other.join().unwrap();
+        assert!(error.message.contains("has been held for too long"), "{}", error.message);
+        assert!(lock.exists(), "somebody else's lock was removed");
+        assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn writes_through_a_link_to_the_file_it_leads_to() {
+        use std::os::unix::fs::symlink;
+        let home = scratch();
+        let synced = home.path().join("synced");
+        fs::create_dir(&synced).unwrap();
+        let real = synced.join("accounts.json");
+        seed(&real, vec![cheap_account("a", "me@example.com", PASSWORD)]);
+        // A link to a link, the second one relative to its own folder.
+        symlink("synced/accounts.json", home.path().join("middle.json")).unwrap();
+        let link = home.path().join("accounts.json");
+        symlink(home.path().join("middle.json"), &link).unwrap();
+
+        update_accounts(&link, move |store| {
+            // The lock whoever names the real file looks for.
+            assert!(synced.join("accounts.json.lock").exists());
+            store.sessions.push(record(json!({"id": "s"})));
+            Ok(Change::Write(()))
+        })
+        .await
+        .unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink(), "the link was replaced by a copy");
+        assert_eq!(load_accounts(&real).unwrap().sessions.len(), 1);
+        assert!(leftovers(home.path()).is_empty() && leftovers(real.parent().unwrap()).is_empty());
+
+        // Held through the real name, and named as the file to delete.
+        let lock = with_suffix(&real, ".lock");
+        fs::write(&lock, "").unwrap();
+        let error = update_accounts(&link, |_| Ok(Change::Write(()))).await.unwrap_err();
+        assert!(
+            error.message.starts_with(&format!(
+                "Could not get exclusive access to {}: {} has been held for too long.",
+                link.display(),
+                lock.display()
+            )),
+            "{}",
+            error.message
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_not_there_yet_stays_a_link() {
+        use std::os::unix::fs::symlink;
+        let home = scratch();
+        let link = home.path().join("accounts.json");
+        let real = home.path().join("later").join("accounts.json");
+        symlink(&real, &link).unwrap();
+        save_accounts(&link, &AccountsFile::empty()).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(fs::symlink_metadata(&real).unwrap().is_file());
+        // Links that lead round in a circle end, with the path as it was given.
+        let round = home.path().join("round.json");
+        symlink(home.path().join("trip.json"), &round).unwrap();
+        symlink(&round, home.path().join("trip.json")).unwrap();
+        assert_eq!(real_file(&round), round);
     }
 
     #[tokio::test]
@@ -2104,8 +2472,7 @@ mod tests {
             "is not valid JSON. Move it aside to start over, or repair it \u{2014} it holds every account."
         ));
         assert_eq!(read_text(&file), original);
-        // A change that writes nothing still answers, as in Node.
-        assert!(!revoke_session(&file, "token").await.unwrap());
+        assert_eq!(revoke_session(&file, "token").await.unwrap_err(), error);
         assert_eq!(read_text(&file), original);
     }
 
@@ -2119,7 +2486,7 @@ mod tests {
         for index in 0..8 {
             let (file, account) = (file.clone(), account.clone());
             tasks.push(tokio::spawn(async move {
-                create_session(&file, &account, &format!("device {index}"), now_ms()).await.unwrap()
+                create_session(&file, &account, &format!("device {index}"), now_ms()).await.unwrap().unwrap()
             }));
         }
         let mut made = Vec::new();
@@ -2140,10 +2507,12 @@ mod tests {
         let account = cheap_account("a", "me@example.com", PASSWORD);
         let other = cheap_account("b", "you@example.com", PASSWORD);
         seed(&file, vec![account.clone(), other.clone()]);
-        create_session(&file, &other, "theirs", 1).await.unwrap();
+        create_session(&file, &other, "theirs", 1).await.unwrap().unwrap();
         let mut tokens = Vec::new();
         for index in 0..MAX_SESSIONS_PER_ACCOUNT as i64 + 2 {
-            tokens.push(create_session(&file, &account, &format!("device {index}"), 2 + index).await.unwrap().token);
+            tokens.push(
+                create_session(&file, &account, &format!("device {index}"), 2 + index).await.unwrap().unwrap().token,
+            );
         }
         let store = load_accounts(&file).unwrap();
         let mine: Vec<_> = store.sessions.iter().filter(|session| session["accountId"] == json!("a")).collect();
@@ -2197,7 +2566,7 @@ mod tests {
         let home = scratch();
         let file = home.path().join("accounts.json");
         let vault = home.path().join("Notes");
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let error = add_account(&file, "me@example.com", "short", &vault).await.unwrap_err();
         assert_eq!(error.message, "The password must be at least 8 characters.");
         let error = add_account(&file, "nobody", "short", &vault).await.unwrap_err();
@@ -2234,11 +2603,11 @@ mod tests {
             create_session(&file, &account, "a laptop", now_ms())
         );
         made.unwrap();
-        laptop.unwrap();
+        laptop.unwrap().unwrap();
         let store = load_accounts(&file).unwrap();
         assert_eq!(store.accounts.len(), 2);
         assert_eq!(store.sessions.len(), 2);
-        assert!(account_for_session(&store, &phone.unwrap().token, now_ms()).is_some());
+        assert!(account_for_session(&store, &phone.unwrap().unwrap().token, now_ms()).is_some());
     }
 
     #[tokio::test]
@@ -2250,9 +2619,9 @@ mod tests {
         mine.shift_remove("kdf");
         let theirs = cheap_account("b", "you@example.com", PASSWORD);
         seed(&file, vec![mine.clone(), theirs.clone()]);
-        let phone = create_session(&file, &mine, "iPhone", now_ms()).await.unwrap();
-        let laptop = create_session(&file, &mine, "MacBook", now_ms()).await.unwrap();
-        let other = create_session(&file, &theirs, "theirs", now_ms()).await.unwrap();
+        let phone = create_session(&file, &mine, "iPhone", now_ms()).await.unwrap().unwrap();
+        let laptop = create_session(&file, &mine, "MacBook", now_ms()).await.unwrap().unwrap();
+        let other = create_session(&file, &theirs, "theirs", now_ms()).await.unwrap().unwrap();
 
         let error = set_password(&file, "nobody@example.com", "long enough").await.unwrap_err();
         assert_eq!(error.message, "There is no account for nobody@example.com.");
@@ -2271,6 +2640,172 @@ mod tests {
         assert!(!verify_password(PASSWORD, &store.accounts[0]).await);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn says_what_is_wrong_with_a_link_a_folder_cannot_be_made_at() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        let (broken, looping) = (home.path().join("Broken"), home.path().join("Looping"));
+        std::os::unix::fs::symlink(home.path().join("Unmounted"), &broken).unwrap();
+        std::os::unix::fs::symlink(&looping, &looping).unwrap();
+        for (vault, code) in [
+            (broken.clone(), "ENOENT"),
+            (broken.join("Notes"), "ENOENT"),
+            (broken.join("a").join("b"), "ENOENT"),
+            (looping.clone(), "ELOOP"),
+            (looping.join("Notes"), "ELOOP"),
+        ] {
+            let error = add_account_and_folder(&file, "me@example.com", PASSWORD, &vault).await.unwrap_err();
+            assert_eq!(error.message, format!("{} could not be made ({code}).", vault.display()));
+        }
+        assert!(!home.path().join("Unmounted").exists());
+        assert!(load_accounts(&file).unwrap().accounts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn makes_the_folder_of_a_new_account_after_every_other_check() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        let vault = home.path().join("new").join("Notes");
+        seed(&file, vec![cheap_account("a", "me@example.com", PASSWORD)]);
+        for (email, password) in [("me@example.com", PASSWORD), ("nobody", PASSWORD), ("you@example.com", "short")] {
+            add_account_and_folder(&file, email, password, &vault).await.unwrap_err();
+            assert!(!home.path().join("new").exists(), "{email}: a refused command left a folder behind");
+        }
+        let (account, made) = add_account_and_folder(&file, "you@example.com", PASSWORD, &vault).await.unwrap();
+        assert!(made && vault.is_dir());
+        assert_eq!(account["vault"], json!(path_text(&vault)));
+        let (_, made) = add_account_and_folder(&file, "third@example.com", PASSWORD, &vault).await.unwrap();
+        assert!(!made, "a folder that was there is not new");
+
+        // One that cannot be made: no account either.
+        fs::write(home.path().join("plain"), "").unwrap();
+        let through = home.path().join("plain").join("Notes");
+        let error = add_account_and_folder(&file, "fourth@example.com", PASSWORD, &through).await.unwrap_err();
+        assert_eq!(error.message, format!("{} could not be made (ENOTDIR).", through.display()));
+        assert_eq!(load_accounts(&file).unwrap().accounts.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn points_an_account_at_another_folder_and_changes_nothing_else() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        let mine = cheap_account("a", "me@example.com", PASSWORD);
+        // Hidden behind the first, so nobody signs in to it and it is not the one meant.
+        let hidden = cheap_account("b", "ME@example.com", PASSWORD);
+        seed(&file, vec![mine.clone(), hidden.clone()]);
+        let phone = create_session(&file, &mine, "iPhone", now_ms()).await.unwrap().unwrap();
+        let moved = home.path().join("x").join("..").join("Moved");
+        let changed = set_vault(&file, " Me@Example.com", &moved).await.unwrap();
+
+        let mut expected = mine;
+        expected.insert("vault".into(), json!(path_text(&home.path().join("Moved"))));
+        assert_eq!(changed, expected);
+        let store = load_accounts(&file).unwrap();
+        assert_eq!(store.accounts, vec![expected.clone(), hidden]);
+        assert_eq!(account_for_session(&store, &phone.token, now_ms()), Some(&expected));
+        let error = set_vault(&file, "nobody@example.com", &moved).await.unwrap_err();
+        assert_eq!(error.message, "There is no account for nobody@example.com.");
+    }
+
+    #[tokio::test]
+    async fn removes_every_account_with_the_address_and_their_sessions() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        let mine = cheap_account("a", "me@example.com", PASSWORD);
+        let theirs = cheap_account("c", "you@example.com", PASSWORD);
+        let hidden = cheap_account("b", " ME@example.com", PASSWORD);
+        seed(&file, vec![mine.clone(), theirs.clone(), hidden.clone()]);
+        for account in [&mine, &theirs, &hidden] {
+            create_session(&file, account, "x", now_ms()).await.unwrap().unwrap();
+        }
+        assert_eq!(remove_account(&file, "Me@Example.com ").await.unwrap(), mine);
+        let store = load_accounts(&file).unwrap();
+        assert_eq!(store.accounts, vec![theirs]);
+        assert_eq!(store.sessions.len(), 1);
+        assert_eq!(store.sessions[0]["accountId"], json!("c"));
+        let before = stamp(&file);
+        let error = remove_account(&file, "me@example.com").await.unwrap_err();
+        assert_eq!(error.message, "There is no account for me@example.com.");
+        assert_eq!(stamp(&file), before);
+    }
+
+    #[tokio::test]
+    async fn an_account_is_found_by_the_address_it_is_listed_under() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        // The address as a web page gave it, with a mark behind it.
+        let marked = "anna@example.com\u{200E}";
+        let theirs = cheap_account("b", "them@example.com", PASSWORD);
+        seed(&file, vec![theirs.clone(), cheap_account("a", marked, PASSWORD)]);
+        let moved = set_vault(&file, "Anna@example.com", Path::new("/srv/moved")).await.unwrap();
+        assert_eq!((&moved["id"], &moved["vault"]), (&json!("a"), &json!("/srv/moved")));
+        let changed = set_password(&file, "anna@example.com", "another long password").await.unwrap();
+        assert_eq!(changed["id"], json!("a"));
+        create_session(&file, &changed, "iPhone", now_ms()).await.unwrap().unwrap();
+        // Signing in takes the address as it is stored.
+        let accounts = load_accounts(&file).unwrap().accounts;
+        assert!(verify_login(&accounts, marked, "another long password").await.is_some());
+        assert!(verify_login(&accounts, "anna@example.com", "another long password").await.is_none());
+        assert_eq!(remove_account(&file, "anna@example.com").await.unwrap()["email"], json!(marked));
+        let store = load_accounts(&file).unwrap();
+        assert_eq!((store.accounts, store.sessions.len()), (vec![theirs], 0));
+
+        // The one that has exactly that address comes first.
+        let plain = cheap_account("c", "anna@example.com", PASSWORD);
+        seed(&file, vec![cheap_account("a", marked, PASSWORD), plain.clone()]);
+        assert_eq!(remove_account(&file, "anna@example.com").await.unwrap(), plain);
+        assert_eq!(load_accounts(&file).unwrap().accounts[0]["id"], json!("a"));
+
+        // Two that look the same are not told apart by guessing.
+        seed(
+            &file,
+            vec![cheap_account("a", marked, PASSWORD), cheap_account("b", "\u{200F}anna@example.com", PASSWORD)],
+        );
+        let before = stamp(&file);
+        for refused in [
+            set_password(&file, "anna@example.com", PASSWORD).await,
+            set_vault(&file, "anna@example.com", Path::new("/srv/moved")).await,
+            remove_account(&file, "anna@example.com").await,
+        ] {
+            assert_eq!(
+                refused.unwrap_err().message,
+                format!(
+                    "More than one account reads as anna@example.com. Change the address of one of them in {}, then run this again.",
+                    file.display()
+                )
+            );
+        }
+        assert_eq!(stamp(&file), before);
+    }
+
+    #[tokio::test]
+    async fn a_password_matches_however_its_accents_were_typed() {
+        // The same text, with the accents as characters of their own and not.
+        let (split, joined) = ("pa\u{308}sswo\u{308}rd e\u{301}", "p\u{e4}ssw\u{f6}rd \u{e9}");
+        let stored = hash_password(split).await;
+        let account = record(json!({
+            "id": "a", "email": "rene\u{301}@example.com", "salt": stored.salt, "hash": stored.hash, "kdf": stored.kdf,
+        }));
+        assert!(verify_password(joined, &account).await, "the composed form is what is stored");
+        let accounts = [account];
+        assert!(verify_login(&accounts, "REN\u{c9}@example.com", split).await.is_some());
+        assert!(verify_login(&accounts, "ren\u{e9}@example.com", joined).await.is_some());
+        // One stored as it was typed, before passwords were composed.
+        let old = [cheap_account("a", "me@example.com", split)];
+        assert!(verify_login(&old, "me@example.com", split).await.is_some());
+        assert!(verify_login(&old, "me@example.com", joined).await.is_none());
+        assert!(verify_login(&old, "nobody@example.com", split).await.is_none());
+
+        assert!(assert_usable_password("a\u{308}a\u{308}a\u{308}a\u{308}").is_err(), "four letters, not eight");
+        assert_eq!(limiter_key("RENE\u{301}@example.com"), limiter_key("ren\u{e9}@example.com"));
+        let twice = account_problems(&[
+            record(json!({"id": "a", "email": "rene\u{301}@example.com"})),
+            record(json!({"id": "b", "email": "ren\u{e9}@example.com"})),
+        ]);
+        assert!(twice[&1].contains("already has this address"));
+    }
+
     /* ---------------- sessions ---------------- */
 
     #[tokio::test]
@@ -2279,7 +2814,7 @@ mod tests {
         let file = home.path().join("accounts.json");
         let account = cheap_account("a", "me@example.com", PASSWORD);
         seed(&file, vec![account.clone()]);
-        let made = create_session(&file, &account, "iPhone", 1_000).await.unwrap();
+        let made = create_session(&file, &account, "iPhone", 1_000).await.unwrap().unwrap();
         assert_eq!(made.token.len(), 43);
         assert!(made.token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
         assert_eq!(
@@ -2300,12 +2835,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signs_nobody_in_with_a_password_that_was_changed_meanwhile() {
+        let home = scratch();
+        let file = home.path().join("accounts.json");
+        let checked = cheap_account("a", "me@example.com", PASSWORD);
+        let mut accounts = vec![checked.clone(), cheap_account("b", "you@example.com", PASSWORD)];
+        seed(&file, accounts.clone());
+        assert!(create_session(&file, &checked, "x", now_ms()).await.unwrap().is_some());
+
+        // Each of these happened between checking the password and here.
+        let refused = async |what: &str, accounts: Vec<Record>| {
+            seed(&file, accounts);
+            let before = stamp(&file);
+            assert_eq!(create_session(&file, &checked, "x", now_ms()).await.unwrap(), None, "{what}");
+            assert_eq!(stamp(&file), before, "{what}: the file was written");
+        };
+        accounts[0].insert("salt".into(), json!(b64(&[8u8; 16])));
+        refused("another salt", accounts.clone()).await;
+        accounts[0] = checked.clone();
+        accounts[0].insert("hash".into(), json!(b64(&[8u8; 64])));
+        refused("another hash", accounts.clone()).await;
+        accounts[0] = checked.clone();
+        accounts[0].insert("id".into(), json!("c"));
+        refused("another account under the address", accounts.clone()).await;
+        refused("removed", accounts[1..].to_vec()).await;
+
+        // A new folder, or anything else about the account, is no reason.
+        accounts[0] = checked.clone();
+        accounts[0].insert("vault".into(), json!("/elsewhere"));
+        seed(&file, accounts);
+        assert!(create_session(&file, &checked, "x", now_ms()).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
     async fn sweeps_expired_sessions_when_the_next_one_is_made() {
         let home = scratch();
         let file = home.path().join("accounts.json");
         let account = cheap_account("a", "me@example.com", PASSWORD);
         seed(&file, vec![account.clone()]);
-        create_session(&file, &account, "old", 0).await.unwrap();
+        create_session(&file, &account, "old", 0).await.unwrap().unwrap();
         // Hand-edited sessions that JavaScript's `expiresAt > now` keeps or drops.
         let day = 24 * 60 * 60 * 1000;
         let now = SESSION_MS + day;
@@ -2323,7 +2891,7 @@ mod tests {
         })
         .await
         .unwrap();
-        create_session(&file, &account, "new", now).await.unwrap();
+        create_session(&file, &account, "new", now).await.unwrap().unwrap();
         let devices: Vec<Value> = load_accounts(&file).unwrap().sessions.iter().map(|s| s["device"].clone()).collect();
         assert_eq!(devices, [json!("string"), json!("array"), json!("new")]);
     }
@@ -2334,8 +2902,8 @@ mod tests {
         let file = home.path().join("accounts.json");
         let account = cheap_account("a", "me@example.com", PASSWORD);
         seed(&file, vec![account.clone()]);
-        let phone = create_session(&file, &account, "iPhone", now_ms()).await.unwrap();
-        let laptop = create_session(&file, &account, "MacBook", now_ms()).await.unwrap();
+        let phone = create_session(&file, &account, "iPhone", now_ms()).await.unwrap().unwrap();
+        let laptop = create_session(&file, &account, "MacBook", now_ms()).await.unwrap().unwrap();
         assert!(revoke_session(&file, &phone.token).await.unwrap());
         assert!(!revoke_session(&file, &phone.token).await.unwrap());
         let store = load_accounts(&file).unwrap();
@@ -2351,7 +2919,9 @@ mod tests {
         seed(&file, vec![account.clone()]);
         let label = |device: String| {
             let (file, account) = (file.clone(), account.clone());
-            async move { create_session(&file, &account, &device, now_ms()).await.unwrap().session["device"].clone() }
+            async move {
+                create_session(&file, &account, &device, now_ms()).await.unwrap().unwrap().session["device"].clone()
+            }
         };
         // Cut by character: an emoji at the edge is kept whole, never halved.
         let keys = label(format!("a{}", "🔑".repeat(100))).await;
@@ -2379,7 +2949,7 @@ mod tests {
         let mut account = cheap_account("a", "me@example.com", PASSWORD);
         account.shift_remove("id");
         seed(&file, vec![account.clone()]);
-        let made = create_session(&file, &account, "x", now_ms()).await.unwrap();
+        let made = create_session(&file, &account, "x", now_ms()).await.unwrap().unwrap();
         assert!(!made.session.contains_key("accountId"));
         // undefined === undefined, so in Node the session does reach it.
         let store = load_accounts(&file).unwrap();
@@ -2564,6 +3134,23 @@ mod tests {
         }
         forgetful.fail("me@example.com", 2_002_000);
         assert_eq!(forgetful.records["me@example.com"].failures, 1);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_lengthen_the_wait() {
+        let mut limiter = AttemptLimiter::new(5);
+        let (ahead, now) = (100_000_000, 1_000_000);
+        for _ in 0..8 {
+            limiter.fail("me@example.com", ahead);
+        }
+        assert_eq!(limiter.retry_after("me@example.com", ahead), 4000);
+        assert_eq!(limiter.retry_after("me@example.com", now), 4000);
+        assert_eq!(limiter.retry_after("me@example.com", now + 4000), 0, "the wait started over with every question");
+        // And one nobody asks about is forgotten an hour from now, not from then.
+        limiter.fail("asleep@example.com", ahead);
+        limiter.fail("other@example.com", now);
+        limiter.fail("other@example.com", now + limiter.forget_after_ms + 1);
+        assert!(!limiter.records.contains_key("asleep@example.com"));
     }
 
     #[test]

@@ -15,7 +15,9 @@
  *    own save.
  */
 import type { NotePath, VaultAdapter, VaultChange, VaultFile } from '../../types'
+import { fingerprint } from './fingerprint'
 import { canonicalPath, comparePaths, dirName, extensionOf, isMarkdown, stemOf } from './paths'
+import { holdSession } from './tabSessions'
 
 export interface RemoteVaultOptions {
   /** Base address of the sync server, e.g. `https://notes.example.ts.net`. */
@@ -27,6 +29,8 @@ export interface RemoteVaultOptions {
   email?: string
   /** How long a change waits for its answer, before what its size adds. For tests; see `ANSWER_MS`. */
   answerMs?: number
+  /** How long reading the whole vault waits for the next byte. For tests; see `FIRST_BYTE_MS`. */
+  silenceMs?: { first: number; next: number }
 }
 
 /** What the server returns for one file. */
@@ -92,28 +96,21 @@ const REACH_MS = 10_000
 const ANSWER_MS = 20_000
 const BYTES_PER_SECOND = 32 * 1024
 
+/**
+ * How long the listing and the download of all notes may be silent: until the
+ * first byte, and from one byte to the next.
+ *
+ * They are the two longest requests there are, and had no limit. A laptop that
+ * changed networks while its notes were on the way showed "Opening vault…"
+ * for good, with no button to press. The first byte gets far longer, since the
+ * server reads through the whole vault before it answers, and a big one on a
+ * slow disk would otherwise never open.
+ */
+const FIRST_BYTE_MS = 90_000
+const NEXT_BYTE_MS = 20_000
+
 /** The waits before asking what became of a rename that was not answered. */
 const RENAME_RETRIES_MS = [250, 1000, 3000]
-
-/**
- * A short stand-in for the text of a note, the same however its lines end.
- *
- * It names a version by what it says, so 64 bits and a length are plenty: the
- * texts compared are one vault's own, and nobody is trying to make two alike.
- */
-function fingerprint(text: string): string {
-  const plain = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
-  let a = 0x9e3779b9
-  let b = 0x41c6ce57
-  for (let at = 0; at < plain.length; at += 1) {
-    const code = plain.charCodeAt(at)
-    a = Math.imul(a ^ code, 2654435761)
-    b = Math.imul(b ^ code, 1597334677)
-    a ^= b >>> 15
-    b ^= a >>> 13
-  }
-  return `${plain.length} ${a >>> 0} ${b >>> 0}`
-}
 
 /**
  * How many changes are sent at once. A browser holds six connections to one
@@ -195,7 +192,7 @@ export async function probeServer(
   url: string,
   token: string,
   credential: Credential = 'token',
-): Promise<{ ok: true; name: string; id?: string } | { ok: false; error: string; refused?: true }> {
+): Promise<{ ok: true; name: string; id?: string } | { ok: false; error: string; refused?: true; said?: true }> {
   let origin: string
   try {
     origin = normalizeServerUrl(url)
@@ -221,13 +218,121 @@ export async function probeServer(
   // The server's own words when it has any: "the folder this vault lives in is
   // not there" tells the reader what to do about it, and a bare status code
   // does not.
-  if (!vault.ok) return { ok: false, error: info?.error ?? `The server answered ${vault.status}.` }
+  if (!vault.ok) {
+    return info?.error
+      ? { ok: false, error: info.error, said: true }
+      : { ok: false, error: `The server answered ${vault.status}.` }
+  }
   const id = typeof info?.id === 'string' && info.id ? { id: info.id } : {}
   return { ok: true, name: info?.name ?? 'Sync server', ...id }
 }
 
 /** The server's own id for the folder behind each adapter, where it gave one (`sameVault`). */
 const vaultIds = new WeakMap<VaultAdapter, string>()
+
+/** What a vault was opened with: the server, the credential, and whose it is. */
+export interface OpenedWith {
+  /** Origin of the server. */
+  url: string
+  token: string
+  /** Set when `token` is the session of an account rather than the server's own. */
+  email?: string
+}
+
+const openedWith = new WeakMap<VaultAdapter, OpenedWith>()
+
+/** An account's email as the server compares it. */
+export const accountKey = (email: string): string => email.trim().normalize('NFC').toLowerCase()
+
+/** The sessions this window has ended itself (`signOut`). */
+const ended = new Set<string>()
+
+/**
+ * What `adapter` was opened with, or null for a vault that is on no server.
+ *
+ * The pairing in storage does not say it: every tab of the browser shares that
+ * one, and it holds whichever account signed in last. "Sign out" went by it,
+ * and in a tab showing one person's notes it signed out the other.
+ */
+export function connectionOf(adapter: VaultAdapter | null): OpenedWith | null {
+  return (adapter && openedWith.get(adapter)) ?? null
+}
+
+/** Whether this window has signed `adapter` out, so that a refusal is no news to its reader. */
+export function signedOutHere(adapter: VaultAdapter | null): boolean {
+  const connection = connectionOf(adapter)
+  return connection !== null && ended.has(connection.token)
+}
+
+/** For each adapter, how to say that this tab no longer uses its session. */
+const releases = new WeakMap<VaultAdapter, () => void>()
+
+/**
+ * This tab is done with `adapter`: another vault has taken its place, or it
+ * never opened. Its session counts as used until the last change is answered,
+ * so that no other tab ends it while a picture is still on its way.
+ */
+export function letGo(adapter: VaultAdapter): void {
+  const connection = openedWith.get(adapter)
+  const release = releases.get(adapter)
+  if (connection && release) void changesAnswered(connection.token).then(release)
+}
+
+/**
+ * The changes this window has begun and has no answer to yet: saves, uploads,
+ * deletes, renames, and those waiting for their turn.
+ *
+ * By credential and not by adapter, since that is what a sign-out ends: a vault
+ * reconnected to with the same session is a second adapter, and the first may
+ * still be sending.
+ */
+const underway = new Map<string, Set<Promise<void>>>()
+
+/** Whether a change sent with `token` still waits for its answer. */
+export function changesUnderway(token: string): boolean {
+  return underway.has(token)
+}
+
+/**
+ * Resolves once every change sent with `token` has been answered, or given up
+ * on. A session ended before that had the server refuse them: a picture on a
+ * slow line was then in no folder, and a deleted note came back.
+ */
+export async function changesAnswered(token: string): Promise<void> {
+  for (let some = underway.get(token); some; some = underway.get(token)) await Promise.all(some)
+}
+
+/** Resolves when the next of those changes has its answer; with none under way, never. */
+export function nextAnswer(token: string): Promise<void> {
+  return Promise.race(underway.get(token) ?? [])
+}
+
+/**
+ * Count `work`, made of more than one request to the vault, as one change until
+ * it is done. A note of an import first asks whether its name is free, and
+ * between that answer and its save there was nothing under way: the session
+ * ended there, and the rest of the import was refused.
+ */
+export function asOneChange<T>(adapter: VaultAdapter | null, work: Promise<T>): Promise<T> {
+  const connection = connectionOf(adapter)
+  if (connection) countUnderway(connection.token, work)
+  return work
+}
+
+/** Count `change` among those sent with `token` until it is settled. Resolves then. */
+function countUnderway(token: string, change: Promise<unknown>): Promise<void> {
+  const settled = change.then(
+    () => undefined,
+    () => undefined,
+  )
+  const others = underway.get(token) ?? new Set()
+  underway.set(token, others.add(settled))
+  void settled.then(() => {
+    others.delete(settled)
+    if (others.size === 0) underway.delete(token)
+  })
+  return settled
+}
 
 /* ------------------------------------------------------------------ *
  * Signing in
@@ -305,12 +410,17 @@ export async function signIn(
  * Best effort on purpose: the device is being disconnected either way, and a
  * server that cannot be reached must not be able to keep someone signed in to
  * a vault they are trying to leave.
+ *
+ * `keepalive`, so that it still goes out when the page is closed right after:
+ * signing out is often the last thing done on a borrowed device.
  */
 export async function signOut(url: string, token: string): Promise<void> {
+  ended.add(token)
   try {
     await fetch(`${normalizeServerUrl(url)}/api/auth/logout`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
+      keepalive: true,
       ...withinReach(),
     })
   } catch {
@@ -368,6 +478,18 @@ export class RemoteRefused extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'RemoteRefused'
+  }
+}
+
+/**
+ * Thrown with the server's own words for why it could not open the vault, such
+ * as "The folder this vault lives in is not there". It was reached, and what it
+ * says tells the reader what to do about it; a status code did not.
+ */
+export class RemoteSaid extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'RemoteSaid'
   }
 }
 
@@ -471,6 +593,9 @@ function fitStem(stem: string, bytes: number): string {
 export async function createRemoteVault(options: RemoteVaultOptions): Promise<VaultAdapter> {
   const origin = normalizeServerUrl(options.url)
   const token = options.token
+  // From now on and not once the vault is open: a big one takes a while, and
+  // another tab that signed in as somebody else meanwhile ended its session.
+  const release = holdSession(token)
   const client = clientId()
   /** A few characters of `client`, to keep this client's conflict copies apart from others'. */
   const tag = client.replace(/[^0-9a-z]/gi, '').slice(0, 4).toLowerCase()
@@ -547,10 +672,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   function inOrder<T>(paths: readonly NotePath[], operation: () => Promise<T>): Promise<T> {
     const earlier = paths.flatMap((path) => inFlight.get(path) ?? [])
     const run = earlier.length > 0 ? Promise.all(earlier).then(operation) : operation()
-    const settled = run.then(
-      () => undefined,
-      () => undefined,
-    )
+    const settled = countUnderway(token, run)
     for (const path of paths) {
       inFlight.set(path, settled)
       lastSave.delete(path)
@@ -772,8 +894,77 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     return response
   }
 
-  const probe = await probeServer(origin, token, options.email ? 'account' : 'token')
-  if (!probe.ok) throw probe.refused ? new RemoteRefused(probe.error) : new Error(probe.error)
+  const probe = await probeServer(origin, token, options.email ? 'account' : 'token').catch((error: unknown) => {
+    release()
+    throw error
+  })
+  if (!probe.ok) {
+    release()
+    if (probe.refused) throw new RemoteRefused(probe.error)
+    throw probe.said ? new RemoteSaid(probe.error) : new Error(probe.error)
+  }
+
+  /** A failed answer to one of the requests that open the vault, as an error to throw. */
+  const saidNo = (body: string, otherwise: string): Error => {
+    try {
+      const { error } = JSON.parse(body) as { error?: unknown }
+      if (typeof error === 'string' && error !== '') return new RemoteSaid(error)
+    } catch {
+      /* not the server's own answer: a proxy's page, or nothing at all */
+    }
+    return new Error(otherwise)
+  }
+
+  /**
+   * Ask for something long, and hand its body over as it arrives. Given up on
+   * when nothing has come for a while (`FIRST_BYTE_MS`), or when the connection
+   * breaks: the browser's own words for that, "network error", say nothing.
+   *
+   * The clock only runs while this device waits for the server. What the
+   * caller does with a piece takes time too, and is not the server's silence.
+   */
+  async function receive(path: string): Promise<{ response: Response; pieces: AsyncGenerator<Uint8Array> }> {
+    const { first, next } = options.silenceMs ?? { first: FIRST_BYTE_MS, next: NEXT_BYTE_MS }
+    const stop = new AbortController()
+    let timer = setTimeout(() => stop.abort(), first)
+    let response: Response
+    try {
+      response = await request(path, { signal: stop.signal })
+    } catch (error) {
+      clearTimeout(timer)
+      throw error
+    }
+
+    async function* pieces(): AsyncGenerator<Uint8Array> {
+      const reader = response.body?.getReader()
+      let whole = false
+      try {
+        while (reader) {
+          const { done, value } = await reader.read()
+          clearTimeout(timer)
+          if (done) break
+          yield value
+          timer = setTimeout(() => stop.abort(), next)
+        }
+        whole = true
+      } catch {
+        owe()
+        throw new Error(`Could not reach ${origin}. The connection was lost before everything had arrived.`)
+      } finally {
+        clearTimeout(timer)
+        if (!whole) stop.abort()
+      }
+    }
+    return { response, pieces: pieces() }
+  }
+
+  /** All of `pieces`, as text. */
+  async function textOf(pieces: AsyncGenerator<Uint8Array>): Promise<string> {
+    const decoder = new TextDecoder()
+    let text = ''
+    for await (const piece of pieces) text += decoder.decode(piece, { stream: true })
+    return text + decoder.decode()
+  }
 
   /* ---- change stream ------------------------------------------------ */
 
@@ -1633,13 +1824,12 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   /** The notes of the vault, a batch at a time; see `readAll`. */
   async function* everyNote(): AsyncGenerator<ReadonlyMap<NotePath, string>> {
     const sent = ++clock
-    const response = await request('/api/bundle')
+    const { response, pieces } = await receive('/api/bundle')
     if (!response.ok || !response.body) {
-      throw new Error(`The server could not send the vault (${response.status}).`)
+      throw saidNo(await textOf(pieces), `The server could not send the vault (${response.status}).`)
     }
     baseline = true
 
-    const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let pending = ''
     let batch = new Map<NotePath, string>()
@@ -1669,10 +1859,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       batch.set(path, record.text)
     }
 
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      pending += decoder.decode(value, { stream: true })
+    for await (const piece of pieces) {
+      pending += decoder.decode(piece, { stream: true })
       let newline = pending.indexOf('\n')
       while (newline !== -1) {
         take(pending.slice(0, newline))
@@ -1694,15 +1882,18 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     kind: 'remote',
     name: options.name ?? probe.name,
     writable: true,
+    // The name its stars and searches are kept under (`core/vaultLists.ts`).
+    ...(probe.id !== undefined ? { id: probe.id } : {}),
 
     async sameVault(other: VaultAdapter): Promise<boolean> {
       return probe.id !== undefined && vaultIds.get(other) === probe.id
     },
 
     async list(): Promise<VaultFile[]> {
-      const response = await request('/api/files')
-      if (!response.ok) throw new Error(`The server could not list the vault (${response.status}).`)
-      const body = (await response.json()) as { files: RemoteFile[] }
+      const { response, pieces } = await receive('/api/files')
+      const answer = await textOf(pieces)
+      if (!response.ok) throw saidNo(answer, `The server could not list the vault (${response.status}).`)
+      const body = JSON.parse(answer) as { files: RemoteFile[] }
       unread ??= {
         hashes: new Map(hashes),
         listed: new Map(listed),
@@ -1807,6 +1998,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         last.base = base
         return last.done
       }
+      // The very save that is on its way, with nothing behind it (that would be
+      // the last change then): a sign-out saves everything, and waited for the
+      // same text to be sent a second time.
+      if (last && last.started && last.content === content && last.base === base) return last.done
       const save: Save = { content, base, started: false, done: Promise.resolve() }
       if (last && last.base === base) last.next = save
       save.done = inOrder([target], () => writeNote(target, save))
@@ -1901,5 +2096,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   }
 
   if (probe.id !== undefined) vaultIds.set(adapter, probe.id)
+  // Accepted, so not ended: an access token that was forgotten here, a session
+  // whose sign-out never arrived.
+  ended.delete(token)
+  openedWith.set(adapter, { url: origin, token, ...(options.email ? { email: options.email } : {}) })
+  releases.set(adapter, release)
   return adapter
 }

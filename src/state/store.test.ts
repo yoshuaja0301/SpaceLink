@@ -20,12 +20,14 @@ import { createSyncServer } from '../../server/index.mjs'
 
 import type { Note, NotePath, Pane, VaultAdapter, VaultChange } from '../types'
 import { buildIndex, resolveLinkTarget } from '../core/graph/index'
+import { createDemoVault } from '../core/vault/demoVault'
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { createRemoteVault, RemoteConflict, RemoteDeleteConflict } from '../core/vault/remoteVault'
 import type { AppState } from './store'
 import {
   LAST_VAULT_KEY,
   basename,
+  clearRecentSearchesOfOpenVault,
   dirname,
   formatDate,
   joinPath,
@@ -77,6 +79,14 @@ async function bootStore(starred: string | null): Promise<AppState> {
   vi.resetModules()
   const fresh = await import('./store')
   return fresh.useAppStore.getState()
+}
+
+/** What a fresh copy of the store has starred once the seeded vault is opened in it, as after a reload. */
+async function starredAfterReload(): Promise<NotePath[]> {
+  vi.resetModules()
+  const fresh = (await import('./store')).useAppStore
+  await fresh.getState().openVault(createMemoryVault({ ...SEED }, { name: 'Test vault' }))
+  return fresh.getState().starred
 }
 
 /** The pane the store considers active. */
@@ -630,6 +640,7 @@ describe('createNote', () => {
     adapter.write = () => Promise.reject(new Error('QuotaExceededError'))
 
     const path = await useAppStore.getState().createNote('Important Idea.md', '# Important Idea\n\nseed')
+    if (path === null) throw new Error('not made')
 
     const state = useAppStore.getState()
     expect(state.notes.has(path)).toBe(true)
@@ -737,12 +748,12 @@ describe('starred persistence', () => {
     await openSeededVault()
     useAppStore.getState().toggleStar('Concepts/Zettelkasten.md')
 
-    const restored = await bootStore(localStorage.getItem('spacelink.starred'))
+    const starred = await starredAfterReload()
 
-    expect(Array.isArray(restored.starred)).toBe(true)
-    expect(restored.starred).toEqual(['Concepts/Zettelkasten.md'])
-    expect(restored.starred.includes('Concepts/Zettelkasten.md')).toBe(true)
-    expect([...restored.starred]).toEqual(['Concepts/Zettelkasten.md'])
+    expect(Array.isArray(starred)).toBe(true)
+    expect(starred).toEqual(['Concepts/Zettelkasten.md'])
+    expect(starred.includes('Concepts/Zettelkasten.md')).toBe(true)
+    expect([...starred]).toEqual(['Concepts/Zettelkasten.md'])
   })
 
   it('falls back to an empty list for a corrupt or legacy value', async () => {
@@ -769,10 +780,10 @@ describe('starred persistence', () => {
     useAppStore.getState().toggleStar('Concepts/Zettelkasten.md')
 
     await useAppStore.getState().renameNote('Concepts/Zettelkasten.md', 'Concepts/Slip Box.md')
-    expect((await bootStore(localStorage.getItem('spacelink.starred'))).starred).toEqual(['Concepts/Slip Box.md'])
+    expect(await starredAfterReload()).toEqual(['Concepts/Slip Box.md'])
 
     await useAppStore.getState().deleteNote('Concepts/Slip Box.md')
-    expect((await bootStore(localStorage.getItem('spacelink.starred'))).starred).toEqual([])
+    expect(await starredAfterReload()).toEqual([])
   })
 })
 
@@ -1252,7 +1263,7 @@ describe('where an edit can be lost, and now is not', () => {
     await useAppStore.getState().adapter!.rename('A.md', 'B.md')
     await useAppStore.getState().applyVaultChange({ type: 'rename', from: 'A.md', to: 'B.md' })
     expect(useAppStore.getState().starred).toEqual(['B.md'])
-    expect(JSON.parse(localStorage.getItem('spacelink.starred')!)).toEqual(['B.md'])
+    expect(JSON.parse(localStorage.getItem('spacelink.starred@demo:Test vault')!)).toEqual(['B.md'])
   })
 
   it('a sign-in refused while only watching is told to the reader, as a refused save is', async () => {
@@ -2524,4 +2535,195 @@ describe('a slow read of an announced note', () => {
     await second
     expect(useAppStore.getState().notes.get('New.md')?.content).toBe('new\n')
   })
+})
+
+/* ------------------------------------------------------------------ *
+ * Another vault opened in the same window
+ * ------------------------------------------------------------------ */
+
+/** Lets a promise be answered when the test says so. */
+function gate(): { opened: Promise<void>; open: () => void } {
+  let open = (): void => {}
+  const opened = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { opened, open }
+}
+
+describe('what belongs to one vault only', () => {
+  const store = (): AppState => useAppStore.getState()
+  const vault = (name: string, notes: Record<NotePath, string> = { 'Home.md': `# ${name}\n` }): VaultAdapter =>
+    createMemoryVault(notes, { name })
+
+  it('counts another vault as another, and not a reload or the same one opened again', async () => {
+    await store().openVault(vault('Anna'))
+    const { vaultEpoch } = store()
+    await store().reloadVault()
+    expect(store().vaultEpoch).toBe(vaultEpoch)
+    await store().openVault({ ...vault('Anna'), sameVault: async () => true })
+    expect(store().vaultEpoch).toBe(vaultEpoch)
+    await store().openVault(vault('Ben'))
+    expect(store().vaultEpoch).toBe(vaultEpoch + 1)
+  })
+
+  it('does not show the next vault what was starred and searched for in the last', async () => {
+    await store().openVault(vault('Anna'))
+    store().toggleStar('Home.md')
+    store().setSearchQuery('divorce')
+    await store().reloadVault()
+    expect(store().searchQuery).toBe('divorce')
+
+    await store().openVault(vault('Ben'))
+    expect(store().starred).toEqual([])
+    expect(store().searchQuery).toBe('')
+    store().toggleStar('Bens.md')
+
+    await store().openVault(vault('Anna'))
+    expect(store().starred).toEqual(['Home.md'])
+  })
+
+  it('keeps what is starred for the vault of the reader when only the demo could be opened', async () => {
+    localStorage.setItem('spacelink.starred', '["Home.md"]')
+    localStorage.setItem('spacelink.vault', '{"kind":"remote"}')
+    await store().openVault(createDemoVault(), { remember: false })
+    expect(store().starred).toEqual([])
+    await store().openVault(vault('Anna'))
+    expect(store().starred).toEqual(['Home.md'])
+    await store().openVault(vault('Ben'))
+    expect(store().starred).toEqual([])
+  })
+
+  it('gives a reader who keeps to the demo theirs there', async () => {
+    localStorage.setItem('spacelink.starred', '["Home.md"]')
+    localStorage.setItem('spacelink.vault', '{"kind":"demo"}')
+    await store().openVault(createDemoVault(), { remember: false })
+    expect(store().starred).toEqual(['Home.md'])
+  })
+
+  it('forgets on signing out what was searched for, and not what is starred', async () => {
+    await store().openVault(vault('Ben'))
+    localStorage.setItem('spacelink.recentSearches@demo:Ben', '["bread"]')
+    await store().openVault(vault('Anna'))
+    store().toggleStar('Home.md')
+    localStorage.setItem('spacelink.recentSearches@demo:Anna', '["divorce"]')
+    clearRecentSearchesOfOpenVault()
+    expect(JSON.stringify({ ...localStorage })).not.toContain('divorce')
+    expect(localStorage.getItem('spacelink.recentSearches@demo:Ben')).toBe('["bread"]')
+    expect(store().starred).toEqual(['Home.md'])
+    expect(localStorage.getItem('spacelink.starred@demo:Anna')).toBe('["Home.md"]')
+  })
+})
+
+describe('a note on its way when another vault is opened', () => {
+  const store = (): AppState => useAppStore.getState()
+
+  /** Anna's vault, which says whether a name is free only once `answer` is open; and Ben's. */
+  async function slowAnna(): Promise<{ anna: VaultAdapter; ben: VaultAdapter; answer: ReturnType<typeof gate> }> {
+    const anna = createMemoryVault({ 'Home.md': '# Anna\n' }, { name: 'Anna' })
+    const ben = createMemoryVault({ 'Home.md': '# Ben\n' }, { name: 'Ben' })
+    const answer = gate()
+    const { exists } = anna
+    anna.exists = async (path) => {
+      await answer.opened
+      return exists(path)
+    }
+    await store().openVault(anna)
+    return { anna, ben, answer }
+  }
+
+  const files = async (adapter: VaultAdapter): Promise<string[]> => (await adapter.list()).map((file) => file.path)
+
+  const WAYS: [string, () => Promise<unknown>][] = [
+    ['a new note', () => store().createNoteFromTitle('Idea')],
+    ['a daily note', () => store().openDailyNote()],
+    ['a link to a note that is not there', () => store().openLink('Idea', 'Home.md')],
+  ]
+  it.each(WAYS)('%s is made in neither, not opened, and the reader is told', async (_what, make) => {
+    const { anna, ben, answer } = await slowAnna()
+    const making = make()
+    await store().openVault(ben)
+    answer.open()
+    await making
+
+    expect(await files(ben)).toEqual(['Home.md'])
+    expect(await files(anna)).toEqual(['Home.md'])
+    expect([...store().notes.keys()]).toEqual(['Home.md'])
+    expect(store().activeTab()?.path).toBe('Home.md')
+    expect(store().toasts.map((toast) => toast.message).join()).toMatch(/^Another vault was opened, so ".+" was not made\./)
+  })
+
+  it('a save refused after that is not called lost, and the reader is told of its copy', async () => {
+    vi.useFakeTimers()
+    try {
+      const anna = createMemoryVault({ 'Home.md': '# Anna\n', 'Also.md': '' }, { name: 'Anna' })
+      await store().openVault(anna)
+      const kept = '"Home" was edited on another device. Your version was kept as "Home (conflict)".'
+      // As the sync adapter does it: asked for once more, it is the same save.
+      const refused = (error: Error): Promise<void> =>
+        new Promise((_resolve, reject) => setTimeout(() => reject(error), 8_000))
+      const saves: Record<string, Promise<void>> = {}
+      anna.write = (path) =>
+        (saves[path] ??= refused(
+          path === 'Home.md' ? Object.assign(new Error(kept), { name: 'RemoteConflict' }) : new Error('The disk is full.'),
+        ))
+      store().setNoteContent('Home.md', '# Anna\n\nmine\n')
+      store().setNoteContent('Also.md', 'mine as well\n')
+      const opening = store().openVault(createMemoryVault({ 'Home.md': '# Ben\n' }, { name: 'Ben' }))
+      await vi.advanceTimersByTimeAsync(7_000)
+      await opening
+      expect(store().toasts).toEqual([])
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(store().toasts.map((toast) => toast.message)).toEqual([
+        kept,
+        'Unsaved changes in Also.md could not be saved before loading the vault',
+      ])
+      expect(store().dialog?.message).toContain('The changes in Also.md could not be saved')
+      expect(store().notes.get('Home.md')?.content).toBe('# Ben\n')
+      store().resolveDialog(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('createNote says that it made none', async () => {
+    const { ben, answer } = await slowAnna()
+    const making = store().createNote('Idea')
+    await store().openVault(ben)
+    answer.open()
+    expect(await making).toBeNull()
+  })
+
+  it('today\'s note read from the last vault is not shown in the next', async () => {
+    const { anna, ben, answer } = await slowAnna()
+    const today = `Daily/${formatDate('YYYY-MM-DD', new Date())}.md`
+    await anna.write(today, 'my secret\n', null)
+    const opening = store().openDailyNote()
+    await store().openVault(ben)
+    answer.open()
+    await opening
+    expect([...store().notes.keys()]).toEqual(['Home.md'])
+  })
+
+  it.each([
+    ['attached', () => store().attachFile(new File(['x'], 'plan.png', { type: 'image/png' })), null],
+    ['restored', () => store().restoreAttachments([['plan.png', new Blob(['x'])], ['two.png', new Blob(['y'])]]), 1],
+  ] as [string, () => Promise<unknown>, unknown][])(
+    'a file being %s is not listed in the vault opened since',
+    async (_what, write, answered) => {
+      const { anna, ben } = await slowAnna()
+      const answer = gate()
+      const { writeBinary } = anna
+      anna.writeBinary = async (path, data, base) => {
+        await answer.opened
+        return writeBinary(path, data, base)
+      }
+      const writing = write()
+      await store().openVault(ben)
+      answer.open()
+      expect(await writing).toEqual(answered)
+      expect(store().attachments).toEqual([])
+      expect((await files(anna)).filter((path) => path.endsWith('.png'))).toHaveLength(1)
+      expect(await files(ben)).toEqual(['Home.md'])
+    },
+  )
 })

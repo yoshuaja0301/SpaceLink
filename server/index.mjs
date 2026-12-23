@@ -23,9 +23,9 @@
 import { EventEmitter } from 'node:events'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
-import { createHash } from 'node:crypto'
-import { createReadStream, readFileSync, rmSync, statSync, watch as watchDirectory } from 'node:fs'
-import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { createReadStream, mkdirSync, readFileSync, renameSync, rmSync, statSync, watch as watchDirectory, writeFileSync } from 'node:fs'
+import { lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { networkInterfaces } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,10 +36,13 @@ import {
   addAccount,
   createAttemptLimiter,
   createSession,
+  foldEmail,
   loadAccounts,
   plainText,
+  removeAccount,
   revokeSession,
   setPassword,
+  setVault,
   verifyLogin,
 } from './accounts.mjs'
 import { ACCOUNTS_FILE, HELP, loadOrCreateToken, MIN_TOKEN_LENGTH, parseArgs, tightenMode, tokensMatch } from './config.mjs'
@@ -51,8 +54,10 @@ import {
   VaultStore,
   VaultUnreachableError,
   MAX_FILE_BYTES,
+  ROOT_MISSING,
   attachmentHash,
   isSkippedDirectory,
+  makeFolder,
   tooBigToRead,
 } from './vaultStore.mjs'
 
@@ -81,6 +86,10 @@ const DIST = resolve(HERE, '..', 'dist')
 /** Bodies larger than this are refused outright rather than buffered. */
 const MAX_BODY_BYTES = MAX_FILE_BYTES
 const STOPPING_MESSAGE = 'The server is stopping. The change was not made; try again in a moment.'
+/** What a change is told whose account has another folder than when it was sent. */
+const FOLDER_CHANGED_MESSAGE = "This account's folder has just changed. Try again in a moment."
+/** What a request without a credential that holds is told. */
+const NO_CREDENTIAL = 'A valid access token is required.'
 
 /**
  * The SHA-256 of a file's bytes, read a piece at a time so that a file of any
@@ -106,7 +115,8 @@ const BIG_FILE_EVERY_MS = 1000
 const ECHO_WINDOW_MS = 4000
 
 /**
- * How often an open change stream is asked whether its credential still holds.
+ * How often an open change stream, or a whole vault on its way to a device, is
+ * asked whether its credential still holds.
  *
  * The bound on how long a revoked device keeps hearing about a vault. Short,
  * because that is the point; and cheap, because the accounts file is only read
@@ -132,6 +142,9 @@ const REVOCATION_CHECK_MS = 5000
  */
 const SSE_PING_MS = 25_000
 const SSE_PING = 'event: ping\ndata: {}\n\n'
+
+/** How long a file operation may hold up the end of the process (`leave`). */
+const STUCK_MS = 300
 
 /** How long a change stream that was ended may take to be written out. */
 const STREAM_END_GRACE_MS = 5000
@@ -206,6 +219,26 @@ const MISSED_REPORTS_AT = (() => {
   }
   return 8192
 })()
+
+/**
+ * How long a look at the folder of another account may take before it is done
+ * without. An account must not wait for a drive that is somebody else's and
+ * does not answer.
+ */
+const OTHERS_LOOK_MS = 2000
+
+/**
+ * How long a request waits for the folder of its own vault to answer. A disk
+ * that has to spin up first takes five to ten seconds.
+ */
+const OWN_LOOK_MS = 15_000
+
+/**
+ * How long a look may be out before the disk is asked once more. The usual way
+ * out of a network drive that hangs is to unmount it and mount it anew, and
+ * what was asked of the old one is never answered.
+ */
+const LOST_LOOK_MS = 30_000
 
 /** @type {Record<string, string>} */
 const CONTENT_TYPES = {
@@ -304,17 +337,111 @@ function readBody(request, limit = MAX_BODY_BYTES, tooLarge = 'That file is too 
 }
 
 /**
- * The device and inode of the folder `path` leads to, or null when it is not
- * a folder that can be looked at.
+ * What a look at a path found: the folder it leads to, or null, with the
+ * error, if any, that kept it from being looked at.
+ * @typedef {{ folder: FolderIdentity | null, error: any }} Look
+ */
+
+/**
+ * The looks at folders under way, by path, and the one to be made after each.
+ * @type {Map<string, { since: number, now: Promise<Look>, next: Promise<Look> | null }>}
+ */
+const looks = new Map()
+
+/** Whether a look asked for once more is out: one for all drives, since it keeps a thread as well. */
+let askingAgain = false
+
+/**
+ * Look at what `path` leads to.
+ *
+ * Never on the main thread, where one drive that is slow to answer held up
+ * every request of every account. And one look at a path at a time: Node does
+ * four such things at once, and four looks at that drive would hold up the
+ * others all the same. Whoever asks meanwhile is given the next look, not the
+ * one under way, which may have begun before the folder changed.
+ * @param {string} path
+ * @returns {Promise<Look>}
+ */
+function lookAt(path) {
+  const going = looks.get(path)
+  if (going) return (going.next ??= going.now.then(() => startLook(path)))
+  return startLook(path)
+}
+
+/**
+ * @param {string} path
+ * @returns {Promise<Look>}
+ */
+function startLook(path) {
+  const ask = () =>
+    stat(path, { bigint: true }).then(
+      (info) => ({ folder: info.isDirectory() ? folderIdentity(info) : null, error: null }),
+      (error) => ({ folder: null, error }),
+    )
+  /** @type {(found: Look) => void} */
+  let answered = () => {}
+  // Whichever is answered first counts, for everybody who waits.
+  const now = /** @type {Promise<Look>} */ (new Promise((done) => (answered = done)))
+  void ask().then(answered)
+  const again = setInterval(() => {
+    if (askingAgain) return
+    askingAgain = true
+    void ask().then((found) => {
+      askingAgain = false
+      answered(found)
+    })
+  }, LOST_LOOK_MS)
+  again.unref()
+  const look = { since: performance.now(), now, next: null }
+  looks.set(path, look)
+  void now.then(() => {
+    clearInterval(again)
+    if (looks.get(path) === look) looks.delete(path)
+  })
+  return now
+}
+
+/**
+ * The folder `path` leads to, or null when it is not one that can be looked at.
  * @param {string} path
  */
-function folderIdentityOf(path) {
-  try {
-    const info = statSync(path, { bigint: true })
-    return info.isDirectory() && (info.dev !== 0n || info.ino !== 0n) ? { dev: info.dev, ino: info.ino } : null
-  } catch {
-    return null
-  }
+const folderIdentityOf = async (path) => (await lookAt(path)).folder
+
+/**
+ * What a look at a folder finds, or undefined when it takes too long: that says
+ * nothing about the folder, unlike null.
+ * @template T
+ * @param {Promise<T>} look
+ * @param {number} [limit] that for somebody else's folder, unless given
+ * @returns {Promise<T | undefined>}
+ */
+function inTime(look, limit = OTHERS_LOOK_MS) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer
+  /** @type {Promise<undefined>} */
+  const tooLate = new Promise((done) => (timer = setTimeout(() => done(undefined), limit)))
+  return Promise.race([look, tooLate]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * What a look at the folder of a request's own vault finds.
+ *
+ * A drive that does not answer keeps the thread that asks it, and Node has four
+ * for files: four requests to that vault stopped every other account. So each
+ * asks here before it does anything there, where all of them together wait for
+ * the one look, and are told that the folder is not there when it is overdue.
+ * What the look finds, a missing folder included, is for the caller.
+ * @param {string} path
+ * @param {boolean} [fresh] whether it has to be a look begun from now on, and
+ *   not only a sign that the drive answers
+ * @returns {Promise<FolderIdentity | null>}
+ */
+async function ownFolder(path, fresh = false) {
+  const going = looks.get(path)
+  const left = OWN_LOOK_MS - (going ? performance.now() - going.since : 0)
+  const found = await inTime(going && !fresh ? going.now : lookAt(path), left)
+  if (!found) throw new VaultUnreachableError(ROOT_MISSING)
+  return found.folder
 }
 
 /**
@@ -341,6 +468,24 @@ async function vaultId(root) {
 }
 
 /**
+ * A value out of a JSON body, as text.
+ *
+ * `{"toString":1}` is an object JavaScript cannot turn into text: `String()`
+ * throws. In a sign-in that was before the attempt was counted, so each such
+ * request was a 500 and a line on stderr, for anyone on the network, without
+ * end. It is taken for what any other object is, which no address, password or
+ * path is.
+ * @param {unknown} value
+ */
+function textOf(value) {
+  try {
+    return String(value)
+  } catch {
+    return '[object Object]'
+  }
+}
+
+/**
  * The key an address is counted under, folded and bounded.
  *
  * The address comes from the request body, and the limiter holds ten thousand
@@ -356,7 +501,7 @@ async function vaultId(root) {
  * @param {string} email
  */
 function limiterKey(email) {
-  return email.toLowerCase().slice(0, 254)
+  return foldEmail(email).slice(0, 254)
 }
 
 /**
@@ -438,8 +583,10 @@ function localAddresses() {
  * with a hash of their contents.
  *
  * @param {string} root
+ * @param {(folder: FolderIdentity | null) => void} [onLook] told which folder
+ *   the watch finds at `root`, each time it looks
  */
-function createVault(root) {
+function createVault(root, onLook = () => {}) {
   const store = new VaultStore(root)
 
   /** @type {Set<import('node:http').ServerResponse>} */
@@ -672,6 +819,31 @@ function createVault(root) {
   }
 
   /**
+   * End every change stream of this folder: each device reconnects and
+   * catches up from a listing, which holds whatever the watch did not see.
+   * Left open, the streams stayed quiet about it until each device happened
+   * to reconnect.
+   */
+  function endListeners() {
+    for (const stream of listeners) {
+      listeners.delete(stream)
+      endStream(stream)
+    }
+  }
+
+  /** Ends the watch, once there is one (`startWatching`). */
+  let stopWatching = () => {}
+
+  /**
+   * Let go of a context another one has taken the place of: its watch ends,
+   * and its devices reconnect and are given the other.
+   */
+  function abandon() {
+    stopWatching()
+    endListeners()
+  }
+
+  /**
    * Watch the folder so edits made outside the app reach every device.
    *
    * On macOS and Windows the operating system offers a recursive watch and
@@ -706,8 +878,10 @@ function createVault(root) {
    *
    * @param {AbortSignal} [signal]
    * @param {'folders' | 'recursive'} [mode]
+   * @param {boolean} [there] false when the folder was just found missing: it
+   *   is then waited for from the start
    */
-  function startWatching(signal, mode = process.platform === 'linux' ? 'folders' : 'recursive') {
+  function startWatching(signal, mode = process.platform === 'linux' ? 'folders' : 'recursive', there = true) {
     if (signal?.aborted) return null
     // The `close` it is handed back by is part of what this is, not something
     // bolted on afterwards — and a no-op until the real one is set below, so
@@ -781,19 +955,6 @@ function createVault(root) {
       })
     })
 
-    /**
-     * End every change stream of this folder: each device reconnects and
-     * catches up from a listing, which holds whatever the watch did not see.
-     * Left open, the streams stayed quiet about it until each device happened
-     * to reconnect.
-     */
-    function endListeners() {
-      for (const stream of listeners) {
-        listeners.delete(stream)
-        endStream(stream)
-      }
-    }
-
     /** Some changes may never have been reported: thousands at once. */
     function missedSome() {
       if (!saidMissed) {
@@ -840,6 +1001,8 @@ function createVault(root) {
     let takenAt = 0
     /** Whether there was a time without a watch that no device has caught up on. */
     let behind = false
+    /** Whether there has been a watch at all. */
+    let watched = false
     /** Tries since the folder was last there, and since a watch last held. */
     let missing = 0
     let failing = 0
@@ -886,10 +1049,34 @@ function createVault(root) {
      * @param {number} longest
      */
     const attachLater = (tries, longest) => {
-      retry = setTimeout(attach, Math.min(WATCH_FIRST_RETRY_MS * 2 ** tries, longest))
+      retry = setTimeout(attachOnceThere, Math.min(WATCH_FIRST_RETRY_MS * 2 ** tries, longest))
       // Nothing should be kept alive by the wait: a server with nothing else
       // to do must still be able to exit.
       retry.unref?.()
+    }
+
+    /** The folder is not there: say so, once, and look again later. */
+    const waitForFolder = () => {
+      if (missing === 0) {
+        process.stderr.write(
+          watched
+            ? `SpaceLink: ${store.root} has gone; watching for it to come back.\n`
+            : `SpaceLink: ${store.root} is not there yet; watching for it.\n`,
+        )
+      }
+      attachLater(missing++, WATCH_RETRY_MS)
+    }
+
+    /**
+     * Take the watch, once the folder is there. Taking it blocks, and a drive
+     * that is away can need seconds to say so, during which no other account
+     * was served, every few seconds. So it is asked for here first.
+     */
+    const attachOnceThere = async () => {
+      const { error } = await lookAt(store.root)
+      if (closed) return
+      if (error?.code === 'ENOENT') waitForFolder()
+      else attach()
     }
 
     /**
@@ -909,15 +1096,17 @@ function createVault(root) {
       try {
         // Which folder this is, taken before the watch: one swapped in between
         // is then told apart at the next look, and the watch taken again.
-        const folder = statSync(store.root)
+        const folder = statSync(store.root, { bigint: true })
         if (!folder.isDirectory()) throw new Error(`${store.root} is not a folder`)
+        const identity = folderIdentity(folder)
+        onLook(identity)
         const taken = mode === 'recursive' ? watchRecursively(store.root, watcher) : watchEachFolder(store.root, watcher, refused)
         stop = taken.stop
         lookAgain = taken.lookAgain
-        const identity = folderIdentity(folder)
         watching = identity
         takenAt = performance.now()
         missing = 0
+        watched = true
         if (starting) {
           behind = false
           return
@@ -933,14 +1122,7 @@ function createVault(root) {
           attachLater(failing++, WATCH_FAILING_RETRY_MS)
           return
         }
-        if (missing === 0) {
-          process.stderr.write(
-            starting
-              ? `SpaceLink: ${store.root} is not there yet; watching for it.\n`
-              : `SpaceLink: ${store.root} has gone; watching for it to come back.\n`,
-          )
-        }
-        attachLater(missing++, WATCH_RETRY_MS)
+        waitForFolder()
       }
     }
 
@@ -963,13 +1145,24 @@ function createVault(root) {
       attachLater(failing++, WATCH_FAILING_RETRY_MS)
     }
 
-    /** Whether the vault's path still leads to the folder being watched. */
+    /** Whether a look at the vault's folder has not come back yet. */
+    let asking = false
+    /**
+     * Whether the vault's path still leads to the folder being watched.
+     *
+     * Not asked again while the last look has not come back. A drive that
+     * never answers was looked at every five seconds, each look kept one of
+     * Node's four file threads, and after twenty no account was served.
+     */
     const checkFolder = async () => {
       const taken = watching
-      if (!taken) return // not watching: waiting to take it again
-      const now = await stat(store.root).catch(() => null)
+      if (!taken || asking) return // not watching: waiting to take it again
+      asking = true
+      const now = await folderIdentityOf(store.root)
+      asking = false
       if (watching !== taken) return // taken again meanwhile
-      if (now && sameFolder(now, taken)) return
+      onLook(now)
+      if (now && sameIdentity(now, taken)) return
       rearm()
     }
 
@@ -977,13 +1170,18 @@ function createVault(root) {
     // its drive unmounted.
     watcher.on('gone', () => rearm())
 
-    attach()
+    if (there) attach()
+    else {
+      behind = true
+      attachLater(0, WATCH_RETRY_MS)
+    }
 
     signal?.addEventListener('abort', () => watcher.close(), { once: true })
+    stopWatching = () => watcher.close()
     return watcher
   }
 
-  return { root, store, listeners, broadcast, noteOwnWrite, isOwnEcho, announceChange, startWatching }
+  return { root, store, listeners, broadcast, noteOwnWrite, isOwnEcho, announceChange, startWatching, abandon }
 }
 
 /**
@@ -993,7 +1191,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   // The folder named on the command line. It is what the static token serves —
   // the macOS app, and every device paired before accounts existed — and it is
   // what an account gets when none was chosen for it.
-  const primary = createVault(vault)
+  const primary = openVault(vault)
   /** Set by `beginStopping`: changes to the vault are refused from then on. */
   let stopping = false
 
@@ -1006,6 +1204,25 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    * the command line is simply the first entry.
    */
   const byFolder = new Map([[resolve(vault), primary]])
+  /**
+   * Every open context, and the folder it was last found on, or null while
+   * that is not known. A new account's folder is compared with these, not with
+   * the disk: somebody else's drive that does not answer held up everybody
+   * who came after. The watch keeps them up to date (`checkFolder`).
+   * @type {Map<ReturnType<typeof createVault>, FolderIdentity | null>}
+   */
+  const foundOn = new Map([[primary, null]])
+  /**
+   * Contexts not told apart from every other one yet (`settle`): their own
+   * folder was not there, or has changed, or one that seems to be the same did
+   * not answer. True for the last of these: a request does not wait for that.
+   *
+   * Two contexts on one folder announce each other's saves as edits made
+   * outside the app. So of any two found on the same folder, at least one is
+   * in here.
+   * @type {Map<ReturnType<typeof createVault>, boolean>}
+   */
+  const unresolved = new Map([[primary, false]])
   /**
    * Held so a vault opened after the server started is watched too.
    * @type {AbortSignal | null}
@@ -1059,45 +1276,188 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   }
 
   /**
-   * The vault an account owns, opened and watched the first time it is asked for.
-   * @param {import('./accounts.mjs').Account} account
+   * A context on `path`, whose watch says which folder it finds there.
+   * @param {string} path
    */
-  function vaultFor(account) {
-    const root = resolve(account.vault)
-    const existing = byFolder.get(root)
-    // Whether that is the folder the server was started on or one another
-    // account is already using: a folder is watched once and its changes are
-    // announced once, to everyone reading it.
-    if (existing) return existing
-    // A spelling not seen before that leads to a folder already open (through
-    // a link, in another letter case) shares that folder's context and is
-    // known by it from now on. Two contexts for one folder hold two sets of
-    // per-file locks, and two devices saving one note with the same If-Match
-    // through the two were both let through, the first edit lost without a
-    // conflict. Only a new spelling is looked up on disk.
-    const same = sameFolderAs(root)
-    if (same) {
-      byFolder.set(root, same)
-      return same
-    }
-    const context = createVault(account.vault)
-    byFolder.set(root, context)
-    if (watchSignal && !watchSignal.aborted) context.startWatching(watchSignal)
+  function openVault(path) {
+    /** @type {ReturnType<typeof createVault>} */
+    const context = createVault(path, (folder) => {
+      remember(context, folder)
+      if (folder) void settle(context)
+    })
     return context
   }
 
   /**
-   * The open context whose folder `root` leads to, if any.
-   * @param {string} root
+   * Take down which folder a context was found on. Another one than before has
+   * to be compared with the others again.
+   * @param {ReturnType<typeof createVault>} context
+   * @param {FolderIdentity | null} folder
+   * @returns {boolean} whether it is another one
    */
-  function sameFolderAs(root) {
-    const identity = folderIdentityOf(root)
-    if (!identity) return null
-    for (const [other, context] of byFolder) {
-      const theirs = folderIdentityOf(other)
-      if (theirs && theirs.dev === identity.dev && theirs.ino === identity.ino) return context
+  function remember(context, folder) {
+    const before = foundOn.get(context)
+    if (before === undefined) return false // given up meanwhile
+    if (folder === before || (folder && before && sameIdentity(folder, before))) return false
+    foundOn.set(context, folder)
+    unresolved.set(context, false)
+    return true
+  }
+
+  /**
+   * The vault an account owns, opened and watched the first time it is asked for.
+   *
+   * Looking at a folder takes a moment, and other requests go on meanwhile. So
+   * what was found is only acted on when nobody has entered the same path
+   * since, and between the last look and the entry nothing is waited for:
+   * two devices arriving together by two spellings of one folder would each
+   * find it not open yet, and open it twice.
+   * @param {import('./accounts.mjs').Account} account
+   * @returns {Promise<{ context: ReturnType<typeof createVault>, remembered: boolean }>}
+   *   `remembered`: only memory says that the account's path leads there
+   */
+  async function vaultFor(account) {
+    const root = resolve(account.vault)
+    for (;;) {
+      const existing = byFolder.get(root)
+      // Whether that is the folder the server was started on or one another
+      // account is already using: a folder is watched once and its changes are
+      // announced once, to everyone reading it.
+      const leads = existing ? await stillLeadsTo(root, existing) : 'no'
+      if (existing && leads !== 'no') {
+        await settled(existing)
+        // Asked for again: it may have become one with another just now.
+        return { context: byFolder.get(root) ?? existing, remembered: leads === 'remembered' }
+      }
+      // A spelling not seen before that leads to a folder already open (through
+      // a link, in another letter case) shares that folder's context and is
+      // known by it from now on.
+      const folder = await ownFolder(root, true)
+      const alike = folder ? openOn(folder) : []
+      const { same, known } = folder && alike.length > 0 ? await confirm(alike, folder) : { same: null, known: true }
+      // From here on nothing is waited for.
+      if (byFolder.get(root) !== existing || (same && !foundOn.has(same))) continue
+      if (same) {
+        byFolder.set(root, same)
+        return { context: same, remembered: false }
+      }
+      // Each of them turned out to be elsewhere by now: look once more.
+      if (known && alike.length > 0) continue
+      const context = openVault(account.vault)
+      byFolder.set(root, context)
+      foundOn.set(context, folder)
+      if (!folder || !known) unresolved.set(context, !known)
+      if (watchSignal && !watchSignal.aborted) context.startWatching(watchSignal, undefined, folder !== null)
+      return { context, remembered: false }
     }
-    return null
+  }
+
+  /**
+   * Whether `root` still leads to the folder of the context it is known by.
+   *
+   * Only for a spelling that is not the context's own is there anything to
+   * look at. Two paths that led to one folder can part: a link replaced by a
+   * folder of the account's own. Known by the old context for ever, that
+   * account went on reading and writing the other one's notes until a restart.
+   *
+   * The disk is asked, not what is remembered, or a save could follow the
+   * other one's link to wherever it was pointed just now. When it does not
+   * answer, nothing says that the two have parted, and they stay together,
+   * unless `root` itself leads to another folder than the one they shared.
+   * That is said, because nothing may be written on the strength of it.
+   * @param {string} root
+   * @param {ReturnType<typeof createVault>} context
+   * @returns {Promise<'yes' | 'no' | 'remembered'>}
+   */
+  async function stillLeadsTo(root, context) {
+    if (root === context.store.root) return 'yes'
+    const here = await ownFolder(root, true)
+    if (!here) return 'no'
+    const answer = await inTime(folderIdentityOf(context.store.root))
+    const there = answer === undefined ? foundOn.get(context) : answer
+    if (there == null || !sameIdentity(here, there)) return 'no'
+    return answer === undefined ? 'remembered' : 'yes'
+  }
+
+  /**
+   * The open contexts last found on this folder.
+   *
+   * By their own path only: another spelling may no longer lead where it did.
+   * A system that numbers its folders 0 tells none of them apart.
+   * @param {FolderIdentity} folder
+   * @param {ReturnType<typeof createVault>} [except]
+   */
+  function openOn(folder, except) {
+    if (!folder.dev && !folder.ino) return []
+    return [...foundOn].filter(([context, on]) => context !== except && on && sameIdentity(on, folder)).map(([context]) => context)
+  }
+
+  /**
+   * Ask the disk which of these contexts really is on `folder`, since what is
+   * remembered may be seconds old.
+   * @param {ReturnType<typeof createVault>[]} contexts
+   * @param {FolderIdentity} folder
+   * @returns {Promise<{ same: ReturnType<typeof createVault> | null, known: boolean }>}
+   *   `same` may have been given up by the time the caller goes on; `known` is
+   *   false when one of them did not answer
+   */
+  async function confirm(contexts, folder) {
+    const found = await Promise.all(contexts.map((context) => inTime(folderIdentityOf(context.store.root))))
+    let same = null
+    for (const [index, context] of contexts.entries()) {
+      const on = found[index]
+      if (on === undefined) continue
+      if (remember(context, on) && on) void settle(context)
+      if (on && sameIdentity(on, folder)) same ??= context
+    }
+    return { same, known: !found.includes(undefined) }
+  }
+
+  /**
+   * Make one of two contexts that turn out to be on the same folder.
+   *
+   * Two spellings of one folder that were both first asked for while it was
+   * missing — a drive not mounted yet — each got a context of their own. Once
+   * the folder is there, the two become one. Never at the cost of the primary
+   * one, which the access token is given without a look at the map.
+   * @param {ReturnType<typeof createVault>} context
+   */
+  async function settle(context) {
+    while (unresolved.has(context)) {
+      const folder = await folderIdentityOf(context.store.root)
+      remember(context, folder)
+      if (!folder || !unresolved.has(context)) return
+      const alike = openOn(folder, context)
+      if (alike.length === 0) {
+        unresolved.delete(context)
+        return
+      }
+      const { same, known } = await confirm(alike, folder)
+      if (!unresolved.has(context)) return
+      // Given up meanwhile, for this one or for a third: look again.
+      if (same && !foundOn.has(same)) continue
+      if (same) {
+        const [kept, left] = context === primary ? [context, same] : [same, context]
+        for (const [root, open] of byFolder) if (open === left) byFolder.set(root, kept)
+        foundOn.delete(left)
+        unresolved.delete(left)
+        left.abandon()
+      } else if (!known) {
+        unresolved.set(context, true)
+        return
+      }
+    }
+  }
+
+  /**
+   * `settle`, as far as a request waits for it. When another drive did not
+   * answer last time, it goes on without the request, whose own folder is fine.
+   * @param {ReturnType<typeof createVault>} context
+   */
+  async function settled(context) {
+    if (unresolved.has(context)) await ownFolder(context.store.root)
+    const done = settle(context)
+    if (!unresolved.get(context)) await done
   }
 
   /**
@@ -1111,7 +1471,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    * itself.
    *
    * @param {unknown} presented
-   * @returns {Promise<{ kind: 'token' | 'account', account?: any, context: ReturnType<typeof createVault> } | null>}
+   * @returns {Promise<{ kind: 'token' | 'account', account?: any, context: ReturnType<typeof createVault>, remembered: boolean } | null>}
    */
   async function identify(presented) {
     // No credential is never a credential. `tokensMatch` compares two strings,
@@ -1120,10 +1480,13 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     // The command line refuses `--token ""` now, which is how that used to
     // happen; this is the door itself refusing to be opened by nothing.
     if (typeof presented !== 'string' || presented === '') return null
-    if (tokensMatch(presented, token)) return { kind: 'token', context: primary }
+    if (tokensMatch(presented, token)) {
+      await settled(primary)
+      return { kind: 'token', context: primary, remembered: false }
+    }
     const store = await accountsStore()
     const account = accountForSession(store, presented)
-    if (account) return { kind: 'account', account, context: vaultFor(account) }
+    if (account) return { kind: 'account', account, ...(await vaultFor(account)) }
     return null
   }
 
@@ -1214,9 +1577,18 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         ? String(url.searchParams.get('token')).trim()
         : bearerToken(request)
 
-    const caller = await identify(presented)
+    /** @type {Awaited<ReturnType<typeof identify>>} */
+    let caller
+    try {
+      caller = await identify(presented)
+    } catch (error) {
+      // The caller's own folder does not answer, which was asked about already.
+      if (!(error instanceof VaultUnreachableError)) throw error
+      sendJson(response, error.status, { error: error.message })
+      return
+    }
     if (!caller) {
-      sendJson(response, 401, { error: 'A valid access token is required.' })
+      sendJson(response, 401, { error: NO_CREDENTIAL })
       return
     }
 
@@ -1231,8 +1603,9 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
 
     try {
       // The credential is handed along so an open change stream can ask again
-      // later whether it is still one.
-      await handleApi(request, response, url, caller.context, () => identify(presented).then(Boolean))
+      // later whether it is still one, and whose, and a change whose body took
+      // its time can ask before it is made.
+      await handleApi(request, response, url, caller.context, () => identify(presented))
     } catch (error) {
       // Only an error raised on purpose carries a status and a message written
       // for the caller. Anything else is Node's own, and those name the file
@@ -1274,11 +1647,35 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    * @param {import('node:http').ServerResponse} response
    * @param {URL} url
    * @param {ReturnType<typeof createVault>} context
-   * @param {(() => Promise<boolean>) | null} [stillAllowed]
+   * @param {() => ReturnType<typeof identify>} askAgain who the request's credential belongs to now
    */
-  async function handleApi(request, response, url, context, stillAllowed = null) {
+  async function handleApi(request, response, url, context, askAgain) {
     const path = url.searchParams.get('path') ?? ''
     const client = String(request.headers['x-spacelink-client'] ?? '')
+    const opened = performance.now()
+
+    /** Before anything is done in the vault: see `ownFolder`. */
+    const answering = () => ownFolder(context.store.root)
+
+    /**
+     * Refuse a change whose body has arrived after its device was signed out,
+     * or after the server was told to stop. A body can take minutes, and a
+     * device whose password was changed meanwhile still replaced the note.
+     *
+     * And one whose account has been given another folder, or whose folder is
+     * known by a path that was pointed elsewhere: written where the request
+     * began, it ended up in a folder the account no longer has, or in somebody
+     * else's. A 503 leaves it unsaved, and the device sends it again. The same
+     * when that path does not answer: it may have been pointed elsewhere, and a
+     * save on a disk that was only slow followed it there.
+     */
+    const refuseIfTooLate = async () => {
+      const now = await askAgain()
+      if (!now) throw Object.assign(new Error(NO_CREDENTIAL), { status: 401 })
+      if (now.context !== context || now.remembered) throw new VaultUnreachableError(FOLDER_CHANGED_MESSAGE)
+      await answering()
+      refuseWhileStopping()
+    }
 
     if (url.pathname === '/api/vault' && request.method === 'GET') {
       // The folder is checked, not just named. This is the call a device makes
@@ -1286,7 +1683,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // path string alone said yes to a vault the server cannot read: the
       // device saved the pairing, opened, failed on its first listing, and
       // reconnected to the same unreadable vault on every launch afterwards.
-      await context.store.realRootPath()
+      await answering()
+      await context.store.checkRoot()
       sendJson(response, 200, {
         name: context.store.root.split(/[\\/]/).pop() || 'vault',
         writable: true,
@@ -1296,6 +1694,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     }
 
     if (url.pathname === '/api/files' && request.method === 'GET') {
+      await answering()
       sendJson(response, 200, { files: await context.store.list() })
       return
     }
@@ -1313,6 +1712,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // a vault whose folder is not there, a disk that stopped answering —
       // can only drop the connection, and the app is left with a socket error
       // where a sentence would have done.
+      await answering()
       const files = await context.store.list()
       response.writeHead(200, {
         'content-type': 'application/x-ndjson; charset=utf-8',
@@ -1329,11 +1729,31 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       response.once('close', () => {
         gone = true
       })
+      // A device that stops reading holds this open for as long as it likes.
+      // Asked only at the start, one signed out meanwhile was still handed
+      // notes written long after; and so was one whose account has been given
+      // another folder.
+      let asked = opened
+      const notTheirs = async () => {
+        asked = performance.now()
+        try {
+          return (await askAgain())?.context !== context
+        } catch {
+          // Not being able to look is not a no, as for the change stream.
+          return false
+        }
+      }
       response.write(JSON.stringify({ type: 'head', files: files.length, notes: files.filter((f) => f.isMarkdown).length }) + '\n')
       // The same listing: walking a large vault twice per device that opens
       // it is pure cost, and the notes are read fresh below either way.
       for await (const note of context.store.readAllMarkdown(files)) {
         if (gone) return
+        // Broken off, not ended: an end is what tells the device that it has
+        // the whole vault.
+        if (performance.now() - asked >= REVOCATION_CHECK_MS && (await notTheirs())) {
+          response.destroy()
+          return
+        }
         // Back-pressure: a fast disk must not outrun a slow connection into an
         // unbounded write buffer.
         if (!response.write(JSON.stringify({ type: 'note', ...note }) + '\n')) {
@@ -1341,6 +1761,10 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
             response.once('drain', resolve)
             response.once('close', resolve)
           })
+          if (!gone && (await notTheirs())) {
+            response.destroy()
+            return
+          }
         }
       }
       if (gone) return
@@ -1354,6 +1778,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
 
     if (url.pathname === '/api/file') {
       if (request.method === 'GET') {
+        await answering()
         const file = await context.store.read(path)
         response.writeHead(200, {
           'content-type': CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
@@ -1374,7 +1799,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announced the same write again, anonymously.
       if (request.method === 'PUT') {
         const body = await readBody(request)
-        refuseWhileStopping()
+        await refuseIfTooLate()
         const written = await context.store.write(path, body, ifMatchOf(request))
         // A save that changed nothing is not news: every other device would
         // read the note again to find exactly what it already has.
@@ -1386,7 +1811,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       if (request.method === 'DELETE') {
         // Conditional exactly as a save is. No header still deletes whatever is
         // there, which is what every client written before this expects.
-        refuseWhileStopping()
+        await refuseIfTooLate()
         const removed = await context.store.remove(path, ifMatchOf(request))
         context.broadcast({ type: 'remove', path: removed.path, origin: client })
         sendJson(response, 200, { path: removed.path, removed: true })
@@ -1411,14 +1836,17 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announce them as an anonymous delete and write — which the renaming
       // device, whose note is still marked unsaved, takes for somebody else's
       // edit.
-      refuseWhileStopping()
-      const renamed = await context.store.rename(String(body.from ?? ''), String(body.to ?? ''))
+      await refuseIfTooLate()
+      const renamed = await context.store.rename(textOf(body.from ?? ''), textOf(body.to ?? ''))
       context.broadcast({ type: 'rename', from: renamed.from, to: renamed.to, origin: client })
       sendJson(response, 200, { from: renamed.from, to: renamed.to, renamed: true })
       return
     }
 
     if (url.pathname === '/api/events' && request.method === 'GET') {
+      // Gone while its folder was being looked at: the `close` that takes a
+      // stream off the list below has been, and does not come again.
+      if (response.destroyed) return
       response.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store',
@@ -1454,41 +1882,45 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
        * So the credential is re-checked while the stream is open. Often enough
        * to matter, cheaply enough not to: the accounts file is read only when
        * its mtime has changed, so this is a `stat` a few times a minute.
+       *
+       * And so is the folder it leads to. An account pointed at another one is
+       * served that one from its next request on, while its stream went on
+       * telling it about the notes in the old one, which can be somebody
+       * else's. The device reconnects, and hears of the folder it now has.
        */
       let complained = false
-      const recheck = stillAllowed
-        ? setInterval(async () => {
-            try {
-              if (await stillAllowed()) return
-              // Stop asking, and end it. Everything else — the keep-alive, the
-              // listeners set — the connection's `close` handler below already
-              // owns, and ending the response is what fires it.
-              if (recheck) clearInterval(recheck)
-              endStream(response)
-            } catch (error) {
-              /*
-               * A check that could not be made is not an answer of "no". An
-               * accounts file missing a brace, or a drive answering EIO, is the
-               * same failure an ordinary request meets — and a request that
-               * meets it gets a 500 and keeps its credential, rather than being
-               * signed out. So the stream is kept, and the next tick decides
-               * once the file can be read again.
-               *
-               * Unhandled, this was worse than either answer: the rejection
-               * escaped the interval and ended the process, so one unreadable
-               * file took down every device's sync rather than none. Said once
-               * per stream — every five seconds would bury the reason.
-               */
-              if (complained) return
-              complained = true
-              process.stderr.write(`SpaceLink: could not re-check an open stream (${error?.message ?? error}).\n`)
-            }
-          }, REVOCATION_CHECK_MS)
-        : null
+      const recheck = setInterval(async () => {
+        try {
+          const now = await askAgain()
+          if (now && now.context === context) return
+          // Stop asking, and end it. Everything else — the keep-alive, the
+          // listeners set — the connection's `close` handler below already
+          // owns, and ending the response is what fires it.
+          clearInterval(recheck)
+          endStream(response)
+        } catch (error) {
+          /*
+           * A check that could not be made is not an answer of "no". An
+           * accounts file missing a brace, or a drive answering EIO, is the
+           * same failure an ordinary request meets — and a request that
+           * meets it gets a 500 and keeps its credential, rather than being
+           * signed out. So the stream is kept, and the next tick decides
+           * once the file can be read again.
+           *
+           * Unhandled, this was worse than either answer: the rejection
+           * escaped the interval and ended the process, so one unreadable
+           * file took down every device's sync rather than none. Said once
+           * per stream — every five seconds would bury the reason.
+           */
+          if (complained) return
+          complained = true
+          process.stderr.write(`SpaceLink: could not re-check an open stream (${error?.message ?? error}).\n`)
+        }
+      }, REVOCATION_CHECK_MS)
 
       request.on('close', () => {
         clearInterval(keepAlive)
-        if (recheck) clearInterval(recheck)
+        clearInterval(recheck)
         context.listeners.delete(response)
       })
       return
@@ -1549,8 +1981,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         sendJson(response, 400, { error: 'The request body must be a JSON object with an email and a password.' })
         return true
       }
-      const email = String(body.email ?? '').trim()
-      const password = String(body.password ?? '')
+      const email = textOf(body.email ?? '').trim()
+      const password = textOf(body.password ?? '')
       // Two keys, and an attempt has to clear both.
       //
       // The address alone is not enough: it is the account being guessed at,
@@ -1590,16 +2022,23 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // addresses have accounts is not something an unauthenticated caller
       // gets to learn, by reading the message or by timing it.
       const account = await verifyLogin(store.accounts, email, password)
+      const refuse = () => sendJson(response, 401, { error: 'That email and password do not match an account.' })
       if (!account) {
-        sendJson(response, 401, { error: 'That email and password do not match an account.' })
+        refuse()
         return true
       }
       for (const [limiter, key] of limits) limiter.succeed(key)
-      const device = String(request.headers['x-spacelink-device'] ?? body.device ?? 'a device')
-      const { token: session } = await createSession({ file: accountsFile, account, device })
+      const device = textOf(request.headers['x-spacelink-device'] ?? body.device ?? 'a device')
+      const made = await createSession({ file: accountsFile, account, device })
       forgetAccounts()
+      // The password was right for an account that has been given another one,
+      // or removed, while this was under way.
+      if (!made) {
+        refuse()
+        return true
+      }
       sendJson(response, 200, {
-        token: session,
+        token: made.token,
         email: account.email,
         vault: account.vault.split(/[\\/]/).pop() || 'vault',
       })
@@ -1635,7 +2074,10 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   function startWatching(signal, mode) {
     watchSignal = signal ?? null
     const watcher = primary.startWatching(signal, mode)
-    for (const context of byFolder.values()) {
+    // Before anybody asks, so that an account on the same folder by another
+    // path shares it from the start.
+    void settle(primary)
+    for (const context of new Set(byFolder.values())) {
       if (context !== primary) context.startWatching(signal, mode)
     }
     return watcher
@@ -1696,8 +2138,8 @@ const KEEPS_BIRTH_TIMES =
  * time is part of it as well, where one is kept. Where it is
  * not (`born` is 0 on both sides), a folder deleted and made again under the
  * same number cannot be told from the one before.
- * @typedef {{ dev: number, ino: number, born: number }} FolderIdentity
- * @param {import('node:fs').Stats} info
+ * @typedef {{ dev: number | bigint, ino: number | bigint, born: number | bigint }} FolderIdentity
+ * @param {import('node:fs').Stats | import('node:fs').BigIntStats} info
  * @returns {FolderIdentity}
  */
 function folderIdentity(info) {
@@ -1705,12 +2147,19 @@ function folderIdentity(info) {
 }
 
 /**
+ * @param {FolderIdentity} one
+ * @param {FolderIdentity} other taken from the same kind of `Stats`
+ */
+function sameIdentity(one, other) {
+  return one.dev === other.dev && one.ino === other.ino && one.born === other.born
+}
+
+/**
  * @param {import('node:fs').Stats} info
  * @param {FolderIdentity} identity
  */
 function sameFolder(info, identity) {
-  const now = folderIdentity(info)
-  return now.dev === identity.dev && now.ino === identity.ino && now.born === identity.born
+  return sameIdentity(folderIdentity(info), identity)
 }
 
 /**
@@ -2161,12 +2610,19 @@ function askPassword(prompt) {
 
   if (!input.isTTY) {
     pipedLines ??= new Promise((done, fail) => {
-      let buffered = ''
-      input.setEncoding('utf8')
-      input.on('data', (chunk) => {
-        buffered += chunk
+      /** @type {Buffer[]} */
+      const chunks = []
+      input.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+      input.on('end', () => {
+        // Decoded strictly. Every byte that is not UTF-8 used to become the
+        // same replacement mark, in both lines alike, so an accented password
+        // from an older script was stored as one nobody can type.
+        try {
+          done(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks)).split(/\r?\n/))
+        } catch {
+          fail(new Error('The password that was piped in is not UTF-8 text. Send it as UTF-8, or type it when asked.'))
+        }
       })
-      input.on('end', () => done(buffered.split(/\r?\n/)))
       input.on('error', fail)
     })
     return pipedLines.then((lines) => {
@@ -2278,21 +2734,40 @@ async function runAccountCommand(options, accountsFile) {
     return true
   }
 
+  const changes = options.addAccount || options.setPassword || options.setVault || options.removeAccount
+  if (changes && accountsFile === '') {
+    // Said before a password is asked for. Without this the account was
+    // written to a scratch file in the current folder, password hash and all,
+    // and left there when it could not be moved to a file with no name.
+    throw new Error('--accounts "" turns accounts off, so there is nowhere to keep an account.')
+  }
+
   if (options.addAccount) {
     if (!options.vaultChosen) throw new Error('--add-account needs --vault, so the account has a folder of notes.')
-    // A folder that does not exist yet is fine — the server makes it. A path
+    // A folder that does not exist yet is fine, and is made below. A path
     // that exists and is not one is not: the account was made cheerfully, and
     // the device that signed in to it got a 503 on everything. This is the
     // moment to say so, with the person standing right here.
     const chosen = await stat(options.vault).catch(() => null)
-    if (chosen && !chosen.isDirectory()) {
-      throw new Error(`${options.vault} is not a folder, so it cannot hold an account's notes.`)
-    }
+    if (chosen && !chosen.isDirectory()) throw notAFolder(options.vault)
     const password = options.password ?? (await askPassword(`  Password for ${options.addAccount}: `))
     const again = options.password ?? (await askPassword('  Again: '))
     if (password !== again) throw new Error('Those did not match.')
-    const account = await addAccount({ file: accountsFile, email: options.addAccount, password, vault: options.vault })
-    process.stdout.write(`\n  Made an account for ${account.email}\n    notes  ${account.vault}\n\n  Sign in from any device with that email and password.\n\n`)
+    // Said when it is made, since the path may also be a mistyped one, or on
+    // a drive that is not mounted: then this is the only thing that shows it.
+    let made = false
+    const beforeAdding = async () => {
+      if (chosen) return
+      try {
+        made = await makeFolder(options.vault)
+      } catch (error) {
+        throw new Error(`${options.vault} could not be made (${error?.code ?? error?.message ?? error}).`)
+      }
+    }
+    const account = await addAccount({ file: accountsFile, email: options.addAccount, password, vault: options.vault, beforeAdding })
+    process.stdout.write(
+      `\n  Made an account for ${account.email}\n    notes  ${account.vault}${made ? ' (new folder)' : ''}\n\n  Sign in from any device with that email and password.\n\n`,
+    )
     return true
   }
 
@@ -2305,7 +2780,106 @@ async function runAccountCommand(options, accountsFile) {
     return true
   }
 
+  if (options.setVault) {
+    if (!options.vaultChosen) throw new Error('--set-vault needs --vault, so the account has a folder to move to.')
+    // Not made here, unlike for a new account: this one has notes, and a
+    // mistyped path would open an empty folder in their place.
+    const chosen = await stat(options.vault).catch(() => null)
+    if (!chosen) {
+      throw new Error(`${options.vault} is not there. Move the notes there first, or make the folder, then run this again.`)
+    }
+    if (!chosen.isDirectory()) throw notAFolder(options.vault)
+    const account = await setVault({ file: accountsFile, email: options.setVault, vault: options.vault })
+    process.stdout.write(
+      `\n  ${account.email} now uses\n    notes  ${account.vault}\n\n  The password is unchanged. Devices that are signed in stay signed in and open the new folder.\n\n`,
+    )
+    return true
+  }
+
+  if (options.removeAccount) {
+    const account = await removeAccount({ file: accountsFile, email: options.removeAccount })
+    process.stdout.write(
+      `\n  Removed the account for ${account.email}.\n  Every device that was signed in has been signed out. The notes in ${account.vault} were not touched.\n\n`,
+    )
+    return true
+  }
+
   return false
+}
+
+/**
+ * End the process, with status 0 unless a file operation never comes back.
+ *
+ * `process.exit` waits for each one under way, so with a drive that does not
+ * answer the server could not be stopped at all. One that takes this long is
+ * taken for such a drive, and then only a kill ends the process.
+ */
+function leave() {
+  // Node lists them by kind in public, and one by one only here. A write to a
+  // device that has stopped reading is in the list too, and holds up nothing.
+  // Closing a file is a kind of its own, and on a network drive it is where
+  // what was written is sent.
+  /** @returns {object[]} */
+  const underWay = () =>
+    (/** @type {any} */ (process)._getActiveRequests?.() ?? []).filter((/** @type {object} */ one) =>
+      /^(FSReq|FileHandleClose)/.test(one.constructor.name),
+    )
+  let waitingFor = underWay()
+  const since = performance.now()
+  const look = () => {
+    const now = new Set(underWay())
+    waitingFor = waitingFor.filter((one) => now.has(one))
+    if (waitingFor.length === 0) process.exit(0)
+    if (performance.now() - since >= STUCK_MS) process.kill(process.pid, 'SIGKILL')
+    setTimeout(look, 20)
+  }
+  look()
+}
+
+/** @param {string} path */
+const notAFolder = (path) => new Error(`${path} is not a folder, so it cannot hold an account's notes.`)
+
+/**
+ * Write `runtime.json`, the discovery file beside the token, so a local tool —
+ * the MCP server — can find the running server without being told its port. The
+ * port is chosen by the OS (`--port 0`) and printed only on the ready line,
+ * which the launching app consumes; nothing else can see it. Written 0600
+ * because it carries the token.
+ *
+ * Whole or not at all, since a tool may read it at any moment. And in one go:
+ * written in the background, the file of a server stopped right after its
+ * ready line could still land once that server had cleaned up behind itself.
+ * @param {Record<string, unknown>} details
+ */
+function writeRuntimeFile(details) {
+  const temporary = `${RUNTIME_FILE}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    // The config directory may not exist yet: when a token is passed on the
+    // command line — as the macOS app does — nothing has created it.
+    mkdirSync(dirname(RUNTIME_FILE), { recursive: true, mode: 0o700 })
+    writeFileSync(temporary, `${JSON.stringify({ ...details, pid: process.pid }, null, 2)}\n`, { mode: 0o600 })
+    renameSync(temporary, RUNTIME_FILE)
+  } catch {
+    // Discovery is a convenience; a server that cannot write it still runs.
+    try {
+      rmSync(temporary, { force: true })
+    } catch {
+      // The folder itself is not one, so there is nothing in it.
+    }
+  }
+}
+
+/**
+ * Remove the discovery file, so it never points a tool at a port nobody is
+ * listening on — unless another server, started after this one, has put its
+ * own there. In one go: the process may exit before anything later runs.
+ */
+function removeRuntimeFile() {
+  try {
+    if (JSON.parse(readFileSync(RUNTIME_FILE, 'utf8'))?.pid === process.pid) rmSync(RUNTIME_FILE, { force: true })
+  } catch {
+    // Already gone, or not something this server wrote.
+  }
 }
 
 async function main() {
@@ -2371,7 +2945,13 @@ async function main() {
     accountsFile,
     ...(options.dist !== null ? { distDir: options.dist } : {}),
   })
-  await server.store.ensureRoot()
+  try {
+    await server.store.ensureRoot()
+  } catch (error) {
+    process.stderr.write(`SpaceLink: could not make the vault folder ${server.store.root} (${error?.code ?? error?.message ?? error}).\n`)
+    process.exit(1)
+    return
+  }
 
   const controller = new AbortController()
   void server.startWatching(controller.signal)
@@ -2383,6 +2963,9 @@ async function main() {
           (request, response) => void server.handle(request, response),
         )
       : createHttpServer((request, response) => void server.handle(request, response))
+
+  /** Set by `shutdown`: the discovery file must not be written after it. */
+  let stopping = false
 
   listener.listen(options.port, options.host, () => {
     const scheme = options.tlsCert ? 'https' : 'http'
@@ -2404,28 +2987,7 @@ async function main() {
           vault: server.store.root,
         })}\n`,
       )
-
-      // A discovery file beside the token, so a local tool — the MCP server —
-      // can find the running server without being told its port. The port is
-      // chosen by the OS (`--port 0`) and printed only on the line above, which
-      // the launching app consumes; nothing else can see it. Written 0600
-      // because it carries the token, and removed on shutdown so a stale file
-      // never points a tool at a port nobody is listening on.
-      void (async () => {
-        try {
-          // The config directory may not exist yet: when a token is passed on
-          // the command line — as the macOS app does — nothing has created it.
-          await mkdir(dirname(RUNTIME_FILE), { recursive: true, mode: 0o700 })
-          await rm(RUNTIME_FILE, { force: true })
-          await writeFile(
-            RUNTIME_FILE,
-            `${JSON.stringify({ url: `${scheme}://127.0.0.1:${port}/`, port, token: stored.token, vault: server.store.root, pid: process.pid }, null, 2)}\n`,
-            { mode: 0o600 },
-          )
-        } catch {
-          // Discovery is a convenience; a server that cannot write it still runs.
-        }
-      })()
+      if (!stopping) writeRuntimeFile({ url: `${scheme}://127.0.0.1:${port}/`, port, token: stored.token, vault: server.store.root })
     }
 
     const lines = [
@@ -2450,31 +3012,38 @@ async function main() {
   })
 
   const shutdown = () => {
+    if (stopping) return
     controller.abort()
-    // Remove the discovery file synchronously: the process may exit before any
-    // async unlink runs, and a leftover file would point a tool at a dead port.
-    if (options.printReady) {
-      try {
-        rmSync(RUNTIME_FILE, { force: true })
-      } catch {
-        // Already gone, or never ours to remove.
-      }
-    }
+    stopping = true
+    if (options.printReady) removeRuntimeFile()
     server.beginStopping()
-    listener.close(() => process.exit(0))
+    listener.close(leave)
     // Open change streams are ended first; once they are, their connections
     // are idle and can be closed, and nothing is left for `close` to wait on.
     void server.endStreams().then(() => listener.closeIdleConnections())
-    setTimeout(() => process.exit(0), 2000).unref()
+    setTimeout(leave, 2000).unref()
   }
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
+  // A second one means at once, whatever is still under way. Only of these
+  // two: a terminal closing sends a hang-up and the end of stdin together, and
+  // that is one stop, not somebody losing patience.
+  let signals = 0
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      signals += 1
+      if (signals > 1) leave()
+      shutdown()
+    })
+  }
 
   // A server started by another program outlives it if that program crashes,
   // and then sits on a port and a file watcher with nobody to stop it. So when
   // we were launched by one — which `--print-ready` says — the parent's end of
-  // stdin becomes the leash: the moment it closes, we go too.
+  // stdin becomes the leash: the moment it closes, we go too. The terminal it
+  // was launched from closing is the same thing, and says so with SIGHUP; a
+  // server started by hand keeps the usual meaning of that one, so that
+  // `nohup` still keeps it running.
   if (options.printReady) {
+    process.on('SIGHUP', shutdown)
     process.stdin.on('end', shutdown)
     process.stdin.on('close', shutdown)
     process.stdin.resume()

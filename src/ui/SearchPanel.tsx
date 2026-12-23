@@ -23,6 +23,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { Note, NotePath, SearchHit, SearchLineMatch } from '../types'
 import { useAppStore } from '../state/store'
+import { loadVaultList, saveVaultList } from '../core/vaultLists'
+import type { VaultNames } from '../core/vaultLists'
 import { searchNotes } from '../core/search/engine'
 import { highlight } from '../core/search/fuzzy'
 import { Icon } from './Icon'
@@ -34,7 +36,6 @@ export const RESULT_LIMIT = 200
 /** Line matches rendered per note before the rest are summarised in the badge. */
 export const MATCHES_PER_NOTE = 5
 
-const RECENT_KEY = 'spacelink.recentSearches'
 const RECENT_MAX = 8
 
 /* ------------------------------------------------------------------ *
@@ -101,25 +102,11 @@ export function appendOperator(query: string, operator: string): string {
  * Recent searches
  * ------------------------------------------------------------------ */
 
-export function loadRecentSearches(): string[] {
-  try {
-    const raw = localStorage.getItem(RECENT_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0).slice(0, RECENT_MAX)
-  } catch {
-    // Private mode, quota, or a value written by an older build.
-    return []
-  }
-}
-
-function saveRecentSearches(list: string[]): void {
-  try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list))
-  } catch {
-    /* nothing to do — recent searches are a convenience, not data */
-  }
+/** What was searched for in the vault whose lists go by `vault`, newest first. */
+export function loadRecentSearches(vault: VaultNames = []): string[] {
+  return loadVaultList('recentSearches', vault)
+    .filter((entry) => entry.length > 0)
+    .slice(0, RECENT_MAX)
 }
 
 /* ------------------------------------------------------------------ *
@@ -230,7 +217,15 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
   }))
   const [collapsed, setCollapsed] = useState<Set<NotePath>>(() => new Set())
   const [selected, setSelected] = useState(0)
-  const [recent, setRecent] = useState<string[]>(loadRecentSearches)
+  const listsOf = useAppStore((s) => s.listsOf)
+  const [recent, setRecent] = useState<string[]>(() => loadRecentSearches(listsOf))
+  // Another vault was opened, or this one was signed out of, with the panel on
+  // the screen: what was searched for before is not this vault's, or gone.
+  const [recentOf, setRecentOf] = useState(listsOf)
+  if (recentOf !== listsOf) {
+    setRecentOf(listsOf)
+    setRecent(loadRecentSearches(listsOf))
+  }
 
   const inputRef = useRef<HTMLInputElement | null>(null)
   const rowRefs = useRef(new Map<string, HTMLElement>())
@@ -326,15 +321,15 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
     if (!trimmed) return
     setRecent((prev) => {
       const next = [trimmed, ...prev.filter((entry) => entry !== trimmed)].slice(0, RECENT_MAX)
-      saveRecentSearches(next)
+      saveVaultList('recentSearches', listsOf, next)
       return next
     })
-  }, [])
+  }, [listsOf])
 
   const clearRecent = useCallback((): void => {
     setRecent([])
-    saveRecentSearches([])
-  }, [])
+    saveVaultList('recentSearches', listsOf, [])
+  }, [listsOf])
 
   /* -- actions ------------------------------------------------------- */
 

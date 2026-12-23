@@ -8,7 +8,7 @@ use bytes::Bytes;
 use hyper::{Method, Request, Response};
 use url::Url;
 
-use super::api::{ApiOutcome, ApiRequest, handle_api};
+use super::api::{ApiOutcome, ApiRequest, NO_CREDENTIAL, handle_api};
 use super::auth::{self, bearer_token, identify};
 use super::response::{ApiError, SOMETHING_WENT_WRONG, cors_headers, empty, respond, send_error};
 use super::server::ConnectionHints;
@@ -112,8 +112,11 @@ where
     };
 
     // Outside handleApi's catch: an unreadable accounts file lands in layer 3.
-    let Some(identity) = identify(state, &credential).await.map_err(|error| error.message)? else {
-        return Ok(send_error(401, "A valid access token is required."));
+    let identity = match identify(state, &credential).await {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return Ok(send_error(401, NO_CREDENTIAL)),
+        Err(error) if error.is_deliberate() => return Ok(error.to_response()),
+        Err(error) => return Err(error.message().to_string()),
     };
 
     if target.pathname == "/api/auth/me" && method == Method::GET {
@@ -121,7 +124,7 @@ where
     }
 
     let context = identity.context();
-    let request = ApiRequest { method, target: &target, headers: &parts.headers, stopping: &state.shutdown };
+    let request = ApiRequest { method, target: &target, headers: &parts.headers, state, credential: &credential };
     match handle_api(request, body, context, &abandon).await {
         Ok(ApiOutcome::Response(response)) => Ok(response),
         Ok(ApiOutcome::Events) => {
@@ -474,5 +477,222 @@ mod tests {
         assert_eq!((answer.status, answer.body.as_str()), (200, "shell"));
         let answer = send(&state, request("GET", "/%ZZ", &[], b"")).await;
         assert_eq!(answer.status, 400);
+    }
+
+    /// A server on `Primary` with two accounts, and the sessions they are signed
+    /// in with.
+    #[cfg(unix)]
+    async fn with_accounts(home: &Path, folders: [&Path; 2]) -> (Arc<ServerState>, [String; 2]) {
+        use crate::accounts;
+        let file = home.join("accounts.json");
+        let state = ServerState::new(&ServerConfig {
+            vault: home.join("Primary"),
+            token: TOKEN.into(),
+            accounts_file: Some(file.clone()),
+            dist_dir: PathBuf::from("/nowhere/dist"),
+            host: "127.0.0.1".into(),
+            port: 0,
+            tls: None,
+            watch_mode: WatchMode::Folders,
+        });
+        let mut sessions = Vec::new();
+        for (n, folder) in folders.into_iter().enumerate() {
+            let email = format!("a{n}@example.com");
+            let account = accounts::add_account(&file, &email, "correct horse", folder).await.unwrap();
+            let session = accounts::create_session(&file, &account, "a device", crate::common::util::now_ms());
+            sessions.push(session.await.unwrap().unwrap().token);
+        }
+        (state, sessions.try_into().unwrap())
+    }
+
+    /// One request for each thing that can be done with a vault, all at once.
+    #[cfg(unix)]
+    fn ask_everything(state: &Arc<ServerState>, credential: &str) -> Vec<tokio::task::JoinHandle<Answer>> {
+        let all = [
+            ("GET", "/api/vault", ""),
+            ("GET", "/api/files", ""),
+            ("GET", "/api/bundle", ""),
+            ("GET", "/api/file?path=Home.md", ""),
+            ("GET", "/api/file?path=Home.md", ""),
+            ("PUT", "/api/file?path=Home.md", "changed"),
+            ("DELETE", "/api/file?path=Home.md", ""),
+            ("POST", "/api/rename", r#"{"from":"Home.md","to":"Gone.md"}"#),
+        ];
+        let ask = |(method, target, body): (&str, &str, &str)| {
+            let request = request(method, target, &[("authorization", &format!("Bearer {credential}"))], body);
+            let state = Arc::clone(state);
+            tokio::spawn(async move { send(&state, request).await })
+        };
+        all.into_iter().map(ask).collect()
+    }
+
+    #[cfg(unix)]
+    async fn get(state: &Arc<ServerState>, credential: &str, target: &str) -> Answer {
+        send(state, request("GET", target, &[("authorization", &format!("Bearer {credential}"))], b"")).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn requests_to_a_silent_drive_hold_one_thread_and_are_answered_in_the_end() {
+        use crate::feed::tests::DeadDrive;
+        use std::time::{Duration, Instant};
+        // Whose folder is silent: the access token's, an account's own, and one an
+        // account is known by a link to.
+        let silent = async |who: &str| {
+            let home = tempfile::tempdir().unwrap();
+            let (folder, well, link) = (home.path().join("Notes"), home.path().join("Well"), home.path().join("Link"));
+            for folder in [&home.path().join("Primary"), &folder, &well] {
+                std::fs::create_dir(folder).unwrap();
+                std::fs::write(folder.join("Home.md"), "# Home\n").unwrap();
+            }
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            let by = if who == "link" { &link } else { &folder };
+            let (state, [account, other]) = with_accounts(home.path(), [by, &well]).await;
+            let (credential, dead) = match who {
+                "token" => (TOKEN, home.path().join("Primary")),
+                "link" => {
+                    // Known by the folder's own path first.
+                    let context = state.vaults.vault_for(&folder.to_string_lossy());
+                    assert!(Arc::ptr_eq(&context, &state.vaults.vault_for(&link.to_string_lossy())));
+                    (account.as_str(), link)
+                }
+                _ => (account.as_str(), folder),
+            };
+            for credential in [credential, &other] {
+                assert_eq!(get(&state, credential, "/api/files").await.status, 200);
+            }
+
+            let drive = DeadDrive::at(&dead);
+            let asked = Instant::now();
+            let waiting = ask_everything(&state, credential);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(drive.looks_waiting(), 1, "threads held by eight requests ({who})");
+            let beside = Instant::now();
+            assert_eq!(get(&state, &other, "/api/files").await.status, 200);
+            assert!(beside.elapsed() < Duration::from_millis(500), "another account waited ({who})");
+            let missing = format!("{{\"error\":\"{}\"}}", crate::vault::ROOT_MISSING);
+            for answer in waiting {
+                let answer = tokio::time::timeout(Duration::from_secs(20), answer).await.expect("no answer").unwrap();
+                assert_eq!((answer.status, &answer.body), (503, &missing), "{who}");
+            }
+            assert!(asked.elapsed() > Duration::from_secs(14), "a disk that has to spin up needs longer ({who})");
+            // Known to be silent by now, so the next one is told at once.
+            let next = Instant::now();
+            assert_eq!(get(&state, credential, "/api/file?path=Home.md").await.status, 503);
+            assert!(next.elapsed() < Duration::from_secs(1));
+            assert_eq!(drive.looks_waiting(), 1);
+
+            drop(drive);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let answer = get(&state, credential, "/api/file?path=Home.md").await;
+            assert_eq!((answer.status, answer.body.as_str()), (200, "# Home\n"), "nothing was changed ({who})");
+        };
+        tokio::join!(silent("token"), silent("account"), silent("link"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waiting_for_the_folder_a_context_is_known_by_holds_no_thread_either() {
+        use crate::feed::tests::DeadDrive;
+        use std::time::{Duration, Instant};
+        // Fewer threads for files than requests.
+        let mut runtime = tokio::runtime::Builder::new_multi_thread();
+        let runtime = runtime.worker_threads(2).max_blocking_threads(4).enable_all().build().unwrap();
+        runtime.block_on(async {
+            let home = tempfile::tempdir().unwrap();
+            let [own, well, link] = ["Own", "Well", "Link"].map(|name| home.path().join(name));
+            for folder in [&own, &well] {
+                std::fs::create_dir(folder).unwrap();
+                std::fs::write(folder.join("Home.md"), "# Home\n").unwrap();
+            }
+            std::os::unix::fs::symlink(&own, &link).unwrap();
+            let (state, [mine, other]) = with_accounts(home.path(), [&own, &well]).await;
+            // Somebody else's link was there first, and is now on a silent drive.
+            state.vaults.vault_for(&link.to_string_lossy());
+            for credential in [&mine, &other] {
+                assert_eq!(get(&state, credential, "/api/files").await.status, 200);
+            }
+            let drive = DeadDrive::at(&link);
+            let waiting = ask_everything(&state, &mine);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let beside = Instant::now();
+            assert_eq!(get(&state, &other, "/api/files").await.status, 200);
+            assert!(beside.elapsed() < Duration::from_millis(500), "another account waited {:?}", beside.elapsed());
+            drop(drive);
+            for answer in waiting {
+                answer.await.unwrap();
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_drive_that_takes_a_few_seconds_is_waited_for() {
+        use crate::feed::tests::DeadDrive;
+        use std::time::Duration;
+        let home = tempfile::tempdir().unwrap();
+        let folders = ["Primary", "Own", "Other"].map(|name| home.path().join(name));
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("Home.md"), "# Home\n").unwrap();
+        }
+        let (state, [own, _]) = with_accounts(home.path(), [&folders[1], &folders[2]]).await;
+        assert_eq!(get(&state, &own, "/api/files").await.status, 200);
+        let drive = DeadDrive::at(&folders[1]);
+        let auth = format!("Bearer {own}");
+        let save = request("PUT", "/api/file?path=New.md", &[("authorization", &auth)], b"typed");
+        let (asking, state) = (Arc::clone(&state), &state);
+        let save = tokio::spawn(async move { send(&asking, save).await });
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!save.is_finished());
+        drop(drive);
+        let answer = save.await.unwrap();
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(get(state, &own, "/api/file?path=New.md").await.body, "typed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_is_changed_in_a_folder_that_is_an_accounts_as_far_as_is_remembered() {
+        use crate::feed::tests::DeadDrive;
+        use std::time::Duration;
+        let home = tempfile::tempdir().unwrap();
+        let [own, other, link] = ["Own", "Other", "Link"].map(|name| home.path().join(name));
+        for folder in [&own, &other] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("Home.md"), "# Home\n").unwrap();
+        }
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        let (state, [theirs, mine]) = with_accounts(home.path(), [&link, &own]).await;
+        for credential in [&theirs, &mine] {
+            assert_eq!(get(&state, credential, "/api/files").await.status, 200);
+        }
+        // The two share a context known by the link, which leads to another
+        // folder from now on, on a drive that takes a moment too long to say so.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        let drive = DeadDrive::at(&link);
+        let mut asked = ask_everything(&state, &mine);
+        tokio::time::sleep(Duration::from_millis(2_300)).await;
+        let me = get(&state, &mine, "/api/auth/me").await;
+        assert_eq!(me.status, 200, "nothing but a change is refused: {}", me.body);
+        drop(drive);
+        for change in asked.drain(5..) {
+            let answer = change.await.unwrap();
+            let changed = r#"{"error":"This account's folder has just changed. Try again in a moment."}"#;
+            assert_eq!((answer.status, answer.body.as_str()), (503, changed));
+        }
+        for folder in [&own, &other] {
+            let names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(names, ["Home.md"], "{}", folder.display());
+            assert_eq!(std::fs::read_to_string(folder.join("Home.md")).unwrap(), "# Home\n");
+        }
+        // The next try, once the drive has answered, reaches the account's own folder.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let auth = format!("Bearer {mine}");
+        let save = request("PUT", "/api/file?path=New.md", &[("authorization", &auth)], b"mine");
+        assert_eq!(send(&state, save).await.status, 200);
+        assert_eq!(std::fs::read_to_string(own.join("New.md")).unwrap(), "mine");
+        assert!(!other.join("New.md").exists());
     }
 }

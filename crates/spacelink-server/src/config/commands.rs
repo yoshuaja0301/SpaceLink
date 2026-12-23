@@ -1,6 +1,7 @@
-//! `--list-accounts`, `--add-account` and `--set-password` (cli.md §5), which run
-//! instead of the server. They use the accounts module for every file
-//! operation and never touch `accounts.json` themselves.
+//! `--list-accounts`, `--add-account`, `--set-password`, `--set-vault` and
+//! `--remove-account` (cli.md §5), which run instead of the server. They use
+//! the accounts module for every file operation and never touch
+//! `accounts.json` themselves.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,13 +22,11 @@ use crate::common::util::{now_ms, path_text};
 const MAX_DATE_MS: f64 = 8.64e15;
 
 /// What an account command says when `--accounts ""` leaves nowhere to keep
-/// the account (cli.md §12 fix 1). Node would lock `./.lock` in the working
-/// directory and fail at the final rename, possibly leaving a temp file
-/// holding a password hash; this refuses before asking for a password.
+/// the account (cli.md §5), before asking for a password.
 pub const ACCOUNTS_OFF: &str = "--accounts \"\" turns accounts off, so there is nowhere to keep an account.";
 
 /// `runAccountCommand(options, accountsFile)` (IX:1691-1765). `accounts_file` is
-/// the path as typed, `""` when accounts are off (§12 fix 1 applies then).
+/// the path as typed, `""` when accounts are off (`ACCOUNTS_OFF` applies then).
 ///
 /// - `Ok(None)`: no command was asked for; start the server.
 /// - `Ok(Some(text))`: the command ran; print `text` to stdout and exit 0.
@@ -55,29 +54,30 @@ pub async fn run_account_command(
         if !options.vault_chosen {
             return Err("--add-account needs --vault, so the account has a folder of notes.".to_string());
         }
-        // A folder that is not there yet is fine: the server makes it. A path
-        // that is there and is not a folder would give every device on the
-        // account a 503, so it is refused while the person is still here.
-        let vault = options.vault.clone();
-        let not_a_folder = blocking(move || matches!(std::fs::metadata(&vault), Ok(info) if !info.is_dir())).await;
-        if not_a_folder {
-            return Err(format!(
-                "{} is not a folder, so it cannot hold an account's notes.",
-                path_text(&options.vault)
-            ));
+        // A folder that is not there yet is made below, once everything else is
+        // in order. A path that is there and is not a folder would give every
+        // device on the account a 503, so it is refused while the person is
+        // still here.
+        if look_at(&options.vault).await == Some(false) {
+            return Err(not_a_folder(&options.vault));
         }
         let password = answer(options, prompt, &format!("  Password for {email}: "))?;
         let again = answer(options, prompt, "  Again: ")?;
         if password != again {
             return Err("Those did not match.".to_string());
         }
-        let account = accounts::add_account(Path::new(accounts_file), email, &password, &options.vault)
-            .await
-            .map_err(|error| error.message)?;
+        let (account, new_folder) =
+            accounts::add_account_and_folder(Path::new(accounts_file), email, &password, &options.vault)
+                .await
+                .map_err(|error| error.message)?;
+        // Said out loud: a mistyped path or a drive that is not mounted now has
+        // an empty folder there, which `--list-accounts` cannot tell from one
+        // that was meant.
         return Ok(Some(format!(
-            "\n  Made an account for {}\n    notes  {}\n\n  Sign in from any device with that email and password.\n\n",
+            "\n  Made an account for {}\n    notes  {}{}\n\n  Sign in from any device with that email and password.\n\n",
             js_string_or_empty(account.get("email")),
             js_string_or_empty(account.get("vault")),
+            if new_folder { " (new folder)" } else { "" },
         )));
     }
 
@@ -96,7 +96,60 @@ pub async fn run_account_command(
         )));
     }
 
+    if let Some(email) = options.set_vault.as_deref().filter(|email| !email.is_empty()) {
+        if accounts_file.is_empty() {
+            return Err(ACCOUNTS_OFF.to_string());
+        }
+        if !options.vault_chosen {
+            return Err("--set-vault needs --vault, so the account has a folder to move to.".to_string());
+        }
+        // Not made here, unlike in `--add-account`: this is for notes that were
+        // moved, and an empty folder would look to every device as if they were
+        // all gone.
+        match look_at(&options.vault).await {
+            Some(true) => {}
+            Some(false) => return Err(not_a_folder(&options.vault)),
+            None => {
+                return Err(format!(
+                    "{} is not there. Move the notes there first, or make the folder, then run this again.",
+                    path_text(&options.vault)
+                ));
+            }
+        }
+        let account = accounts::set_vault(Path::new(accounts_file), email, &options.vault)
+            .await
+            .map_err(|error| error.message)?;
+        return Ok(Some(format!(
+            "\n  {} now uses\n    notes  {}\n\n  The password is unchanged. Devices that are signed in stay signed in and open the new folder.\n\n",
+            js_string_or_empty(account.get("email")),
+            js_string_or_empty(account.get("vault")),
+        )));
+    }
+
+    if let Some(email) = options.remove_account.as_deref().filter(|email| !email.is_empty()) {
+        if accounts_file.is_empty() {
+            return Err(ACCOUNTS_OFF.to_string());
+        }
+        let account = accounts::remove_account(Path::new(accounts_file), email).await.map_err(|error| error.message)?;
+        return Ok(Some(format!(
+            "\n  Removed the account for {}.\n  Every device that was signed in has been signed out. The notes in {} were not touched.\n\n",
+            js_string_or_empty(account.get("email")),
+            js_string_or_empty(account.get("vault")),
+        )));
+    }
+
     Ok(None)
+}
+
+/// Whether a folder is at `path`: `None` when nothing can be found there.
+async fn look_at(path: &Path) -> Option<bool> {
+    let path = path.to_path_buf();
+    blocking(move || std::fs::metadata(path).ok().map(|info| info.is_dir())).await
+}
+
+/// The refusal of a path that is there and cannot hold notes.
+fn not_a_folder(path: &Path) -> String {
+    format!("{} is not a folder, so it cannot hold an account's notes.", path_text(path))
 }
 
 /// `options.password ?? await askPassword(question)`: `--password` answers
@@ -130,8 +183,8 @@ fn list_accounts(accounts_file: &str) -> Result<String, String> {
     }))
 }
 
-/// The `--list-accounts` text for a loaded store (cli.md §5.1, with §12 fixes 3
-/// and 4). `folder_exists` answers whether an account's `notes` folder is there
+/// The `--list-accounts` text for a loaded store (cli.md §5.1, with §12 fixes 1
+/// and 2). `folder_exists` answers whether an account's `notes` folder is there
 /// (stat, links followed, a folder). Pure, so it can be tested without a disk.
 pub fn format_listing(
     accounts_file: &str,
@@ -166,7 +219,7 @@ fn listing_with_problems(
         "  No accounts yet. Make one:\n\n    npm run server -- --vault <folder> --add-account you@example.com\n\n";
     if store.accounts.is_empty() {
         // A file whose every account is `null` still says what was left out
-        // (§12 fix 4); Node returned before the warning.
+        // (§12 fix 2); Node returned before the warning.
         return if store.unreadable > 0 {
             format!("\n{}{NO_ACCOUNTS}", left_out_warning(store.unreadable))
         } else {
@@ -258,7 +311,7 @@ fn created_at(session: &Record) -> Option<f64> {
 }
 
 /// `signedInAt(session)` (IX:1673-1675): `createdAt` if it is a finite number
-/// (and, per §12 fix 3, within `±8.64e15`), else 0.
+/// (and, per §12 fix 1, within `±8.64e15`), else 0.
 pub fn signed_in_at(session: &Record) -> f64 {
     created_at(session).unwrap_or(0.0)
 }
@@ -361,7 +414,6 @@ mod tests {
                 session("4", "C", "someone else's", json!(NOW), json!(NOW + DAY)),
             ],
             unreadable: 3,
-            malformed: false,
         };
         let mut problems = BTreeMap::new();
         problems.insert(1, "This account can never be signed in to.".to_string());
@@ -491,7 +543,7 @@ mod tests {
         assert_eq!(at(json!(-62_167_219_200_001_i64)), "-000001-12");
         assert_eq!(at(json!(8.64e15)), "+275760-09");
         assert_eq!(at(json!(-8.64e15)), "-271821-04");
-        // Past what a Date holds, Node threw and lost the whole listing (§12 fix 3).
+        // Past what a Date holds, Node threw and lost the whole listing (§12 fix 1).
         assert_eq!(at(json!(8.64e15 + 1.0)), "a date this file does not say");
         assert_eq!(at(json!(1e300)), "a date this file does not say");
         assert_eq!(at(json!("2025-12-21")), "a date this file does not say");
@@ -509,7 +561,14 @@ mod tests {
     #[tokio::test]
     async fn no_command_starts_the_server() {
         let mut prompt = PasswordPrompt::new();
-        for args in [&[][..], &["--add-account", ""], &["--set-password", ""], &["--password", "x"]] {
+        for args in [
+            &[][..],
+            &["--add-account", ""],
+            &["--set-password", ""],
+            &["--set-vault", ""],
+            &["--remove-account", ""],
+            &["--password", "x"],
+        ] {
             assert_eq!(run_account_command(&options(args), "/x/accounts.json", &mut prompt).await, Ok(None));
         }
     }
@@ -521,6 +580,10 @@ mod tests {
         assert_eq!(run_account_command(&add, "", &mut prompt).await, Err(ACCOUNTS_OFF.to_string()));
         let set = options(&["--set-password", "me@example.com"]);
         assert_eq!(run_account_command(&set, "", &mut prompt).await, Err(ACCOUNTS_OFF.to_string()));
+        for command in ["--set-vault", "--remove-account"] {
+            let refused = run_account_command(&options(&[command, "me@example.com"]), "", &mut prompt).await;
+            assert_eq!(refused, Err(ACCOUNTS_OFF.to_string()), "{command}");
+        }
         // Listing an accounts file that is off is the empty listing, as in Node.
         let listed = run_account_command(&options(&["--list-accounts"]), "", &mut prompt).await.unwrap().unwrap();
         assert!(listed.contains("No accounts yet"));
@@ -545,6 +608,104 @@ mod tests {
             Err(format!("{file_text} is not a folder, so it cannot hold an account's notes."))
         );
         assert!(!accounts.exists());
+    }
+
+    /// Runs one command line against `accounts`, as `main` does.
+    async fn run(accounts: &Path, args: &[&str]) -> Result<Option<String>, String> {
+        run_account_command(&options(args), &path_text(accounts), &mut PasswordPrompt::new()).await
+    }
+
+    #[tokio::test]
+    async fn adding_an_account_makes_its_folder_and_says_so() {
+        let scratch = tempfile::tempdir().unwrap();
+        let accounts = scratch.path().join("accounts.json");
+        let vault = scratch.path().join("deep").join("Notes");
+        let folder = path_text(&vault);
+        let add = |email: &'static str| {
+            let (accounts, folder) = (accounts.clone(), folder.clone());
+            async move {
+                run(&accounts, &["--vault", &folder, "--add-account", email, "--password", "a long password"]).await
+            }
+        };
+        assert_eq!(
+            add("me@example.com").await,
+            Ok(Some(format!(
+                "\n  Made an account for me@example.com\n    notes  {folder} (new folder)\n\n  Sign in from any device with that email and password.\n\n"
+            )))
+        );
+        assert!(vault.is_dir());
+        // There by now, so not new to the next one.
+        assert!(add("you@example.com").await.unwrap().unwrap().contains(&format!("notes  {folder}\n")));
+    }
+
+    #[tokio::test]
+    async fn set_vault_points_an_account_at_a_folder_that_is_there() {
+        let scratch = tempfile::tempdir().unwrap();
+        let accounts = scratch.path().join("accounts.json");
+        let stored = serde_json::json!({"accounts": [account("A", "me@example.com", "/old")], "sessions": []});
+        std::fs::write(&accounts, stored.to_string()).unwrap();
+        let moved = scratch.path().join("Moved");
+        let folder = path_text(&moved);
+
+        assert_eq!(
+            run(&accounts, &["--set-vault", "me@example.com"]).await,
+            Err("--set-vault needs --vault, so the account has a folder to move to.".to_string())
+        );
+        assert_eq!(
+            run(&accounts, &["--vault", &folder, "--set-vault", "me@example.com"]).await,
+            Err(format!("{folder} is not there. Move the notes there first, or make the folder, then run this again."))
+        );
+        assert!(!moved.exists());
+        let file = path_text(&accounts);
+        assert_eq!(
+            run(&accounts, &["--vault", &file, "--set-vault", "me@example.com"]).await,
+            Err(format!("{file} is not a folder, so it cannot hold an account's notes."))
+        );
+        std::fs::create_dir(&moved).unwrap();
+        assert_eq!(
+            run(&accounts, &["--vault", &folder, "--set-vault", "nobody@example.com"]).await,
+            Err("There is no account for nobody@example.com.".to_string())
+        );
+        assert_eq!(
+            run(&accounts, &["--vault", &folder, "--set-vault", "ME@example.com"]).await,
+            Ok(Some(format!(
+                "\n  me@example.com now uses\n    notes  {folder}\n\n  The password is unchanged. Devices that are signed in stay signed in and open the new folder.\n\n"
+            )))
+        );
+        let store = accounts::load_accounts(&accounts).unwrap();
+        assert_eq!(store.accounts, vec![account("A", "me@example.com", &folder)]);
+    }
+
+    #[tokio::test]
+    async fn remove_account_says_what_went_and_what_stayed() {
+        let scratch = tempfile::tempdir().unwrap();
+        let accounts = scratch.path().join("accounts.json");
+        let stored = serde_json::json!({
+            "accounts": [account("A", "me@example.com", "/home/me/Notes")],
+            "sessions": [session("1", "A", "a Mac", json!(NOW), json!(NOW + DAY))],
+        });
+        std::fs::write(&accounts, stored.to_string()).unwrap();
+        assert_eq!(
+            run(&accounts, &["--remove-account", "nobody@example.com"]).await,
+            Err("There is no account for nobody@example.com.".to_string())
+        );
+        assert_eq!(
+            run(&accounts, &["--remove-account", "ME@example.com"]).await,
+            Ok(Some(
+                "\n  Removed the account for me@example.com.\n  Every device that was signed in has been signed out. The notes in /home/me/Notes were not touched.\n\n"
+                    .to_string()
+            ))
+        );
+        assert_eq!(accounts::load_accounts(&accounts).unwrap(), AccountsFile::empty());
+    }
+
+    #[tokio::test]
+    async fn the_listing_does_not_call_a_damaged_file_empty() {
+        let scratch = tempfile::tempdir().unwrap();
+        let accounts = scratch.path().join("accounts.json");
+        std::fs::write(&accounts, r#"{"accounts":{"id":"A","email":"me@example.com"}}"#).unwrap();
+        let said = run(&accounts, &["--list-accounts"]).await.unwrap_err();
+        assert!(said.contains("is not valid JSON. Move it aside to start over"), "{said}");
     }
 
     #[tokio::test]

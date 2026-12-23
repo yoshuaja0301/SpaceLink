@@ -218,6 +218,61 @@ describe('Modal', () => {
     expect(document.body.style.overflow).toBe('scroll')
     expect(document.activeElement).toBe(opener)
   })
+
+  describe('with a field that takes the focus by itself', () => {
+    /** A dialog over the page, and a question over that dialog. */
+    function Harness({ dialog = false, question = false }: { dialog?: boolean; question?: boolean }): JSX.Element {
+      return (
+        <>
+          <button type="button">Opener</button>
+          <Modal open={dialog} title="Dialog" onClose={noop}>
+            <input aria-label="Name" autoFocus />
+            <button type="button">Ask</button>
+          </Modal>
+          {question && (
+            <Modal open title="Question" onClose={noop}>
+              <button type="button" autoFocus>
+                OK
+              </button>
+            </Modal>
+          )}
+        </>
+      )
+    }
+    const named = (name: string): HTMLElement => screen.getByRole('button', { name })
+
+    it('restores focus to the opener on close', () => {
+      const { rerender } = render(<Harness />)
+      named('Opener').focus()
+      rerender(<Harness dialog />)
+      expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
+      rerender(<Harness />)
+      expect(document.activeElement).toBe(named('Opener'))
+    })
+
+    it('restores it into the dialog it was opened from, and from there to the opener', () => {
+      const { rerender } = render(<Harness />)
+      named('Opener').focus()
+      rerender(<Harness dialog />)
+      named('Ask').focus()
+      rerender(<Harness dialog question />)
+      expect(screen.getByRole('dialog', { name: 'Question' }).contains(document.activeElement)).toBe(true)
+      rerender(<Harness dialog />)
+      expect(document.activeElement).toBe(named('Ask'))
+      rerender(<Harness />)
+      expect(document.activeElement).toBe(named('Opener'))
+    })
+
+    it('restores it to the opener of a dialog whose place it took', () => {
+      const { rerender } = render(<Harness />)
+      named('Opener').focus()
+      rerender(<Harness dialog />)
+      named('Ask').focus()
+      rerender(<Harness question />)
+      rerender(<Harness />)
+      expect(document.activeElement).toBe(named('Opener'))
+    })
+  })
 })
 
 /* ------------------------------------------------------------------ *
@@ -577,6 +632,64 @@ describe('SettingsModal', () => {
     expect(pushToast).toHaveBeenCalledWith('Imported 2 notes', 'success')
     // The input is cleared so the same file can be picked again.
     expect(input.value).toBe('')
+  })
+
+  it('stops when another vault is opened, puts nothing in that one, and says how far it came', async () => {
+    const adapter = createMemoryVault({ 'Home.md': '# Anna\n' }, { name: 'Anna' })
+    const next = createMemoryVault({ 'Home.md': '# Ben\n' }, { name: 'Ben' })
+    await act(() => useAppStore.getState().openVault(adapter))
+    // The third name is only answered once the other vault is open.
+    let answer = (): void => {}
+    const asked = new Promise<void>((resolve) => {
+      const { exists } = adapter
+      let count = 0
+      adapter.exists = async (path) => {
+        count += 1
+        if (count === 3) {
+          resolve()
+          await new Promise<void>((go) => {
+            answer = go
+          })
+        }
+        return exists(path)
+      }
+    })
+    open()
+    const notes = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`In/${n}.md`, `secret ${n}`]))
+    const file = new File([JSON.stringify({ notes, attachments: { 'In/a.png': 'eA==' } })], 'vault.json')
+    fireEvent.change(screen.getByLabelText('Import notes from JSON'), { target: { files: [file] } })
+    await act(() => asked)
+    await act(() => useAppStore.getState().openVault(next))
+    await act(async () => answer())
+
+    await vi.waitFor(() =>
+      expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual([
+        'Another vault was opened, so the import into "Anna" stopped: 2 of 5 notes imported, and none of the attachments.',
+      ]),
+    )
+    expect((await next.list()).map((entry) => entry.path)).toEqual(['Home.md'])
+    expect((await adapter.list()).map((entry) => entry.path)).toEqual(['Home.md', 'In/1.md', 'In/2.md'])
+  })
+
+  it('counts only the notes that were saved', async () => {
+    const adapter = createMemoryVault({ 'Home.md': '# Home\n' })
+    const { write } = adapter
+    adapter.write = (path, ...rest) => (path === 'In/2.md' ? Promise.reject(new Error('The disk is full.')) : write(path, ...rest))
+    await act(() => useAppStore.getState().openVault(adapter))
+    open()
+    const notes = Object.fromEntries([1, 2, 3].map((n) => [`In/${n}.md`, `note ${n}`]))
+    fireEvent.change(screen.getByLabelText('Import notes from JSON'), {
+      target: { files: [new File([JSON.stringify({ notes })], 'vault.json')] },
+    })
+
+    await vi.waitFor(() =>
+      expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual([
+        'Could not save In/2.md: The disk is full.',
+        'Imported 2 notes',
+        '1 note could not be saved',
+      ]),
+    )
+    expect([...useAppStore.getState().dirty]).toEqual(['In/2.md'])
   })
 
   it('surfaces a broken import file as an error toast', async () => {

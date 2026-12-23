@@ -1,4 +1,4 @@
-import { RemoteRefused } from './remoteVault'
+import { RemoteRefused, RemoteSaid } from './remoteVault'
 
 /**
  * The sync server this device is paired with.
@@ -43,6 +43,17 @@ export const REMOTE_KEY = 'spacelink.remote'
 export const HANDOFF_KEY = 'spacelink.handoff'
 
 /**
+ * Set, for the session, once the reader has opened another vault in a window
+ * the local host had opened with its own.
+ *
+ * The handoff is kept, since it is the way back to this PC's notes when the
+ * other vault cannot be opened. But it was asked before the last choice at
+ * every reload, so one that came back from another PC's notes landed in this
+ * PC's without a word, and what was typed next went into the wrong vault.
+ */
+export const HANDOFF_LEFT_KEY = 'spacelink.handoff.left'
+
+/**
  * What to tell the reader when a remembered server could not be reopened.
  *
  * There are two failures behind that one moment and the advice is opposite.
@@ -55,12 +66,19 @@ export const HANDOFF_KEY = 'spacelink.handoff'
  * told their server could not be reached and to reload until it was — advice
  * that could not work however long they followed it.
  *
+ * Between the two is a server that was reached and said why it cannot open the
+ * vault, a drive that is not mounted for one. It is quoted, since "could not
+ * reach your server" would send the reader to look at the wrong thing.
+ *
  * The pairing is kept either way: it is what pre-fills the address and the
  * email, so signing in again is one field rather than a fresh setup.
  */
 export function reconnectFailure(error: unknown): string {
   if (error instanceof RemoteRefused) {
     return `${error.message} Open “Connect to a server” from the status bar.`
+  }
+  if (error instanceof RemoteSaid) {
+    return `Your sync server could not open the vault. ${error.message} Your pairing is kept — reload once it is back.`
   }
   return 'Could not reach your sync server. Your pairing is kept — reload once it is back.'
 }
@@ -91,6 +109,16 @@ export function saveRemoteConnection(connection: RemoteConnection): void {
   } catch {
     // Private mode: the device simply asks for the address again next time.
   }
+}
+
+/**
+ * Keep the name the server gives the vault now. An account can be pointed at
+ * another folder, and the picker then went on offering the one from before.
+ * Only while `connection` is still the pairing: another tab may have replaced it.
+ */
+export function renameRemoteConnection(connection: RemoteConnection, name: string): void {
+  const stored = loadRemoteConnection()
+  if (stored?.token === connection.token && stored.name !== name) saveRemoteConnection({ ...stored, name })
 }
 
 export function forgetRemoteConnection(): void {
@@ -126,8 +154,26 @@ export function loadHandoffConnection(origin: string): RemoteConnection | null {
 export function forgetHandoffConnection(): void {
   try {
     sessionStorage.removeItem(HANDOFF_KEY)
+    sessionStorage.removeItem(HANDOFF_LEFT_KEY)
   } catch {
     /* nothing to forget */
+  }
+}
+
+/** The reader has opened another vault than the one handed over: a reload goes by their choice. */
+export function leaveHandoff(): void {
+  try {
+    sessionStorage.setItem(HANDOFF_LEFT_KEY, '1')
+  } catch {
+    // No session storage: then there is no handoff kept for a reload either.
+  }
+}
+
+export function handoffLeft(): boolean {
+  try {
+    return sessionStorage.getItem(HANDOFF_LEFT_KEY) !== null
+  } catch {
+    return false
   }
 }
 
@@ -194,6 +240,12 @@ export function takeHandoffConnection(location: Location, history: History): Rem
   }
 
   if (!isLoopbackOrigin(location.origin)) return null
+  // A new launch: whatever was chosen before it no longer goes first.
+  try {
+    sessionStorage.removeItem(HANDOFF_LEFT_KEY)
+  } catch {
+    /* no session storage, so nothing kept in it */
+  }
   return { url: location.origin, token }
 }
 

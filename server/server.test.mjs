@@ -15,17 +15,18 @@
  * name. Where what such a test checks can be seen from outside, a twin beside
  * it checks the same over HTTP or the command line, for both.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { createHash } from 'node:crypto'
-import { chmod, chown, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, chown, lstat, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { accountForSession, addAccount, loadAccounts, saveAccounts, sessionId, verifyLogin } from './accounts.mjs'
+import { accountForSession, addAccount, hashPassword, loadAccounts, saveAccounts, sessionId, verifyLogin } from './accounts.mjs'
 import { createSyncServer, takeKeys } from './index.mjs'
 import { VaultConflictError, VaultStore, hashOf } from './vaultStore.mjs'
 import { generateToken, parseArgs, tokensMatch } from './config.mjs'
@@ -3873,6 +3874,115 @@ describe('a page served from somewhere else', () => {
   })
 })
 
+describe('a vault folder that cannot be made', { timeout: 30_000 }, () => {
+  /** @type {string} */ let home
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-unmade-'))
+    await writeFile(join(home, 'a-file'), 'not a folder\n')
+  })
+  afterEach(() => rm(home, { recursive: true, force: true }))
+
+  /** Start a server on `vault` and wait for it to give up. @param {string} vault */
+  async function startOn(vault) {
+    const child = spawnServer(['--vault', vault, '--port', '0', '--token', TOKEN, '--accounts', '', '--print-ready'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let out = ''
+    let err = ''
+    child.stdout?.on('data', (chunk) => (out += String(chunk)))
+    child.stderr?.on('data', (chunk) => (err += String(chunk)))
+    return { code: await exitOf(child, 8_000), out, err }
+  }
+
+  /** What is said before the reason, which each build has in its own words. @param {string} vault */
+  const sentence = (vault) => `SpaceLink: could not make the vault folder ${vault} (`
+
+  it('is said at the start, in one line', async () => {
+    for (const vault of [join(home, 'a-file'), join(home, 'a-file', 'Notes')]) {
+      const { code, out, err } = await startOn(vault)
+      expect({ code, out }, err).toEqual({ code: 1, out: '' })
+      expect(err.startsWith(sentence(vault)), err).toBe(true)
+      expect(err.endsWith(').\n') && err.trimEnd().split('\n').length === 1, err).toBe(true)
+    }
+  })
+
+  // A folder that is there, and in which none can be made because there is
+  // no such thing: what an automounted folder without its drive answers too.
+  it.skipIf(process.platform !== 'linux')('comes to an end where no folder can ever be made', async () => {
+    const { code, out, err } = await startOn('/proc/nope/Notes')
+    expect({ code, out }, err).toEqual({ code: 1, out: '' })
+    expect(err.startsWith(sentence('/proc/nope/Notes')), err).toBe(true)
+  })
+
+  it.skipIf(process.platform !== 'linux' || EXTERNAL)('does so for the folder of a new note, too', async () => {
+    // In a process of its own, which can be ended if it goes round for ever.
+    const store = pathToFileURL(join(NODE_ENTRY, '..', 'vaultStore.mjs')).href
+    const child = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { VaultStore } from ${JSON.stringify(store)}
+await new VaultStore('/proc').makeFolderFor('/proc/nope/Sub/n.md', 'nope/Sub/n.md').catch((error) => process.stdout.write(error.code))`,
+      ],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    )
+    let out = ''
+    child.stdout?.on('data', (chunk) => (out += String(chunk)))
+    expect({ code: await exitOf(child, 8_000), out }).toEqual({ code: 0, out: 'ENOENT' })
+  })
+
+  itInProcess('it calls the store directly', 'is never the vault itself, gone just after a save or a rename had seen it', async () => {
+    const vault = join(home, 'Notes')
+    const store = new VaultStore(vault)
+    const gone = {
+      status: 503,
+      message: 'The folder this vault lives in is not there. It may have been moved or renamed, or its drive may not be mounted.',
+    }
+    for (const path of ['n.md', 'New/n.md', 'New/Sub/n.md']) {
+      await store.ensureRoot()
+      const { absolute, relative } = await store.resolveOnDisk(path)
+      await rename(vault, join(home, 'Moved'))
+      await expect(store.writeNow(absolute, relative, Buffer.from('x')), path).rejects.toMatchObject(gone)
+      if (path !== 'n.md') await expect(store.makeFolderFor(absolute, relative), path).rejects.toMatchObject(gone)
+      expect(existsSync(vault), `${path} made the vault anew`).toBe(false)
+      await rm(join(home, 'Moved'), { recursive: true })
+    }
+    // Later still, as the note is about to be moved into its place.
+    for (const change of [() => store.write('n.md', Buffer.from('new')), () => store.rename('n.md', 'm.md')]) {
+      await store.ensureRoot()
+      await writeFile(join(vault, 'n.md'), 'old\n')
+      store.beforeChange = () => existsSync(vault) && renameSync(vault, join(home, 'Moved'))
+      await expect(change()).rejects.toMatchObject(gone)
+      expect(existsSync(vault)).toBe(false)
+      await rm(join(home, 'Moved'), { recursive: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('is a mistake of the caller when a file, or a link to nothing, is in the way of a new note', async () => {
+    const vault = join(home, 'Notes')
+    await mkdir(vault)
+    await writeFile(join(vault, 'n.md'), 'a note\n')
+    await symlink(join(home, 'nowhere'), join(vault, 'Broken'))
+    const running = await startServer({ vault, token: TOKEN })
+    const save = async (path) => {
+      const response = await fetch(`${running.base}/api/file?path=${path}`, { method: 'PUT', headers: { authorization: `Bearer ${TOKEN}` }, body: 'x' })
+      return { status: response.status, ...(await response.json()) }
+    }
+    try {
+      for (const path of ['n.md/below.md', 'n.md/Sub/below.md', 'Broken/Sub/below.md', 'Broken/Sub/Sub/below.md']) {
+        expect(await save(path)).toEqual({ status: 400, error: `"${path}" cannot be created: a file sits where one of its folders would be.` })
+      }
+      // Many at once into folders that are not there yet: whoever comes second
+      // finds them made.
+      const names = Array.from({ length: 20 }, (_, index) => `New/A/B/C/${index}.md`)
+      expect((await Promise.all(names.map(save))).map(({ status }) => status)).toEqual(names.map(() => 200))
+    } finally {
+      await running.stop()
+    }
+  })
+})
+
 describe('a vault pointed at something that is not a folder', () => {
   itInProcess('calls VaultStore directly; the HTTP test below covers it', 'says so, rather than saying the folder is missing', async () => {
     // Two different sentences, because they call for two different things.
@@ -5390,6 +5500,1974 @@ describe.skipIf(process.platform === 'win32')('one folder reached by two account
       await server.stop()
       await rm(home, { recursive: true, force: true })
     }
+  })
+})
+
+/**
+ * What a sign-in answers: its status, its body, and the token when it worked.
+ *
+ * @param {string} at the server's origin
+ * @param {unknown} email
+ * @param {unknown} password
+ * @param {Record<string, unknown>} [more] further fields of the body
+ */
+async function signInTo(at, email, password, more = {}) {
+  const response = await fetch(`${at}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password, ...more }),
+  })
+  const body = await response.json()
+  return { status: response.status, body, token: body.token }
+}
+
+/** @param {number} ms */
+const pause = (ms) => new Promise((done) => setTimeout(done, ms))
+
+/**
+ * Wait until `holds` answers true, looking every tenth of a second.
+ * @param {() => unknown} holds
+ * @param {number} [ms]
+ */
+async function until(holds, ms = 15_000) {
+  const deadline = Date.now() + ms
+  while (!(await holds())) {
+    if (Date.now() > deadline) return false
+    await pause(100)
+  }
+  return true
+}
+
+/**
+ * Whether `work` settles soon: an answer that never comes is a failure of its
+ * own, told apart from the test running out of time.
+ * @template T
+ * @param {Promise<T>} work
+ * @param {number} ms
+ * @returns {Promise<T | 'no answer'>}
+ */
+const within = (work, ms) => Promise.race([work, pause(ms).then(() => /** @type {const} */ ('no answer'))])
+
+/**
+ * A request with a body, sent in two parts: the head and the first bytes now,
+ * the rest when `finish` is called, which returns the whole answer.
+ *
+ * @param {number} port
+ * @param {string} head the request line and the headers of its own
+ * @param {string} token
+ * @param {string} body
+ */
+async function halfSent(port, head, token, body) {
+  const socket = connect(port, '127.0.0.1')
+  await new Promise((done, fail) => socket.once('connect', done).once('error', fail))
+  let answer = ''
+  socket.on('data', (chunk) => (answer += String(chunk)))
+  socket.on('error', () => {})
+  const closed = new Promise((done) => socket.once('close', done))
+  socket.write(
+    `${head}\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n` +
+      `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body.slice(0, 5)}`,
+  )
+  await pause(300)
+  return {
+    finish: async () => {
+      socket.write(body.slice(5))
+      await within(closed, 10_000)
+      return answer
+    },
+    drop: () => socket.destroy(),
+  }
+}
+
+describe('the accounts file changed while a sign-in is under way', { timeout: 60_000 }, () => {
+  const OLD = 'the old long password'
+  /** @type {string} */ let home
+  /** @type {string} */ let file
+  /** @type {import('./testing/serverUnderTest.mjs').RunningServer} */ let server
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-overlap-'))
+    file = join(home, 'accounts.json')
+    await mkdir(join(home, 'Notes'))
+    await addAccount({ file, email: 'you@example.com', password: OLD, vault: join(home, 'Notes') })
+    server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+  })
+  afterEach(async () => {
+    await server.stop()
+    await rm(home, { recursive: true, force: true })
+  })
+
+  /**
+   * Sign in with the old password, and change the file after the password was
+   * found right and before the session is written. The lock is held here, as
+   * the command that makes the change holds it, so the order is certain.
+   * @param {(store: any) => void} change
+   */
+  async function signInAcross(change) {
+    await writeFile(`${file}.lock`, '')
+    const signingIn = signInTo(server.base, 'you@example.com', OLD)
+    await pause(1500)
+    const store = await loadAccounts(file)
+    change(store)
+    await saveAccounts(file, store)
+    await rm(`${file}.lock`)
+    return signingIn
+  }
+
+  it('refuses the old password when the new one was set meanwhile, and keeps no session of it', async () => {
+    const changed = await hashPassword('the new long password')
+    const answer = await signInAcross((store) => Object.assign(store.accounts[0], changed))
+    expect(answer.status, JSON.stringify(answer.body)).toBe(401)
+    expect(answer.body.error).toBe('That email and password do not match an account.')
+    expect((await loadAccounts(file)).sessions).toEqual([])
+    // Refused is not broken: the new password works at once.
+    expect((await signInTo(server.base, 'you@example.com', 'the new long password')).status).toBe(200)
+  })
+
+  it('refuses it when the account was removed meanwhile', async () => {
+    const answer = await signInAcross((store) => (store.accounts = []))
+    expect(answer.status, JSON.stringify(answer.body)).toBe(401)
+    expect((await loadAccounts(file)).sessions).toEqual([])
+  })
+
+  it('lets it through when only something else in the account changed', async () => {
+    const answer = await signInAcross((store) => (store.accounts[0].vault = join(home, 'Primary')))
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('an accounts file that is a link', { timeout: 60_000 }, () => {
+  const OLD = 'the old long password'
+  const NEW = 'the new long password'
+  /** @type {string} */ let home
+  /** @type {string} */ let real
+  /** @type {string} */ let link
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-linked-'))
+    await mkdir(join(home, 'Notes'))
+    await mkdir(join(home, 'sync'))
+    await mkdir(join(home, 'config'))
+    real = join(home, 'sync', 'accounts.json')
+    link = join(home, 'config', 'accounts.json')
+    // Relative, as `ln -s ../sync/accounts.json` makes it: it is read from the
+    // link's own folder, not from where the command was typed.
+    await symlink(join('..', 'sync', 'accounts.json'), link)
+  })
+  afterEach(() => rm(home, { recursive: true, force: true }))
+
+  it('is changed where it leads, so a password set through it reaches the running server', async () => {
+    await addAccount({ file: real, email: 'you@example.com', password: OLD, vault: join(home, 'Notes') })
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: real, distDir: join(home, '__no_dist__') })
+    try {
+      const { token } = await signInTo(server.base, 'you@example.com', OLD)
+      const changed = await runCli(['--accounts', link, '--set-password', 'you@example.com', '--password', NEW])
+      expect(changed.code, changed.err).toBe(0)
+
+      expect((await lstat(link)).isSymbolicLink(), 'the link was replaced by a file').toBe(true)
+      const after = await fetch(`${server.base}/api/files`, { headers: { authorization: `Bearer ${token}` } })
+      expect(after.status, 'the device is still signed in').toBe(401)
+      expect((await signInTo(server.base, 'you@example.com', OLD)).status).toBe(401)
+      expect((await signInTo(server.base, 'you@example.com', NEW)).status).toBe(200)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('stays a link when the server signs a device in, and takes turns with whoever uses the file itself', async () => {
+    await addAccount({ file: real, email: 'you@example.com', password: OLD, vault: join(home, 'Notes') })
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: link, distDir: join(home, '__no_dist__') })
+    try {
+      // Held beside the real file, which is where a command given that path
+      // holds it.
+      await writeFile(`${real}.lock`, '')
+      let answered = false
+      const signingIn = signInTo(server.base, 'you@example.com', OLD).finally(() => (answered = true))
+      await pause(1500)
+      expect(answered, 'the sign-in did not wait for the lock').toBe(false)
+      await rm(`${real}.lock`)
+      expect((await signingIn).status).toBe(200)
+      expect((await lstat(link)).isSymbolicLink(), 'the link was replaced by a file').toBe(true)
+      expect((await loadAccounts(real)).sessions).toHaveLength(1)
+      expect((await readdir(join(home, 'config'))).sort()).toEqual(['accounts.json'])
+      expect((await readdir(join(home, 'sync'))).sort()).toEqual(['accounts.json'])
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('makes the file a link points at when it is not there yet, through more than one link', async () => {
+    const first = join(home, 'first.json')
+    await symlink(link, first)
+    const made = await runCli(['--accounts', first, '--vault', join(home, 'Notes'), '--add-account', 'you@example.com', '--password', OLD])
+    expect(made.code, made.err).toBe(0)
+    expect((await lstat(first)).isSymbolicLink()).toBe(true)
+    expect((await lstat(link)).isSymbolicLink()).toBe(true)
+    expect((await lstat(real)).isFile()).toBe(true)
+    expect((await loadAccounts(real)).accounts).toHaveLength(1)
+  })
+})
+
+describe('moving and removing an account', { timeout: 60_000 }, () => {
+  const PASSWORD = 'a long enough password'
+  const ACCOUNTS_OFF = '\n  --accounts "" turns accounts off, so there is nowhere to keep an account.\n\n'
+  /** @type {string} */ let home
+  /** @type {string} */ let file
+  /** @type {string} */ let old
+  /** @type {string} */ let moved
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-move-'))
+    file = join(home, 'accounts.json')
+    old = join(home, 'Notes')
+    moved = join(home, 'Moved')
+    await mkdir(old)
+    await mkdir(moved)
+    await writeFile(join(old, 'Old.md'), '# Old\n')
+    await writeFile(join(moved, 'New.md'), '# New\n')
+    await addAccount({ file, email: 'You@example.com', password: PASSWORD, vault: old })
+    await addAccount({ file, email: 'them@example.com', password: PASSWORD, vault: old })
+  })
+  afterEach(() => rm(home, { recursive: true, force: true }))
+
+  it('--set-vault points it at another folder, and keeps the password and the devices', async () => {
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    try {
+      const { token } = await signInTo(server.base, 'you@example.com', PASSWORD)
+      const listed = async () => {
+        const response = await fetch(`${server.base}/api/files`, { headers: { authorization: `Bearer ${token}` } })
+        expect(response.status).toBe(200)
+        return (await response.json()).files.map((entry) => entry.path)
+      }
+      expect(await listed()).toEqual(['Old.md'])
+      const before = await loadAccounts(file)
+
+      const done = await runCli(['--accounts', file, '--set-vault', 'you@EXAMPLE.com', '--vault', moved])
+      expect(done.err).toBe('')
+      expect(done.code).toBe(0)
+      expect(done.out).toBe(
+        `\n  You@example.com now uses\n    notes  ${moved}\n\n` +
+          '  The password is unchanged. Devices that are signed in stay signed in and open the new folder.\n\n',
+      )
+      expect(await listed(), 'the signed-in device was not taken along').toEqual(['New.md'])
+      expect((await signInTo(server.base, 'you@example.com', PASSWORD)).status).toBe(200)
+
+      const after = await loadAccounts(file)
+      expect(after.accounts).toEqual([{ ...before.accounts[0], vault: moved }, before.accounts[1]])
+      expect(after.sessions[0]).toEqual(before.sessions[0])
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('--set-vault refuses what cannot work, saying why, and changes nothing', async () => {
+    const before = await readFile(file, 'utf8')
+    const missing = join(home, 'Nowhere')
+    const note = join(old, 'Old.md')
+    /** @type {[string[], string][]} */
+    const refusals = [
+      // In the order they are looked at: each of these is wrong further on, too.
+      [['--accounts', '', '--set-vault', 'nobody@example.com'], ACCOUNTS_OFF],
+      [['--accounts', file, '--set-vault', 'nobody@example.com'], '\n  --set-vault needs --vault, so the account has a folder to move to.\n\n'],
+      [
+        ['--accounts', file, '--set-vault', 'nobody@example.com', '--vault', missing],
+        `\n  ${missing} is not there. Move the notes there first, or make the folder, then run this again.\n\n`,
+      ],
+      [
+        ['--accounts', file, '--set-vault', 'nobody@example.com', '--vault', note],
+        `\n  ${note} is not a folder, so it cannot hold an account's notes.\n\n`,
+      ],
+      [['--accounts', file, '--set-vault', 'nobody@example.com', '--vault', moved], '\n  There is no account for nobody@example.com.\n\n'],
+    ]
+    for (const [args, said] of refusals) {
+      const refused = await runCli(args)
+      expect({ code: refused.code, err: refused.err, out: refused.out }).toEqual({ code: 1, err: said, out: '' })
+    }
+    expect(existsSync(missing), 'the missing folder was made').toBe(false)
+    expect(await readFile(file, 'utf8')).toBe(before)
+  })
+
+  it('--remove-account takes the account and its sessions away, and leaves the notes', async () => {
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    try {
+      const mine = await signInTo(server.base, 'you@example.com', PASSWORD)
+      const theirs = await signInTo(server.base, 'them@example.com', PASSWORD)
+
+      const done = await runCli(['--accounts', file, '--remove-account', 'YOU@example.com'])
+      expect(done.err).toBe('')
+      expect(done.code).toBe(0)
+      expect(done.out).toBe(
+        '\n  Removed the account for You@example.com.\n' +
+          `  Every device that was signed in has been signed out. The notes in ${old} were not touched.\n\n`,
+      )
+      const files = (token) => fetch(`${server.base}/api/files`, { headers: { authorization: `Bearer ${token}` } })
+      expect((await files(mine.token)).status).toBe(401)
+      expect((await files(theirs.token)).status, 'somebody else was signed out').toBe(200)
+      expect((await signInTo(server.base, 'you@example.com', PASSWORD)).status).toBe(401)
+      expect(existsSync(join(old, 'Old.md'))).toBe(true)
+      const store = await loadAccounts(file)
+      expect(store.accounts.map((account) => account.email)).toEqual(['them@example.com'])
+      expect(store.sessions).toHaveLength(1)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('--remove-account takes every record of that address, and says when there is none', async () => {
+    // Two merged backups. Taking only the first would leave the second one,
+    // which could not be signed in to before, working from now on.
+    const store = await loadAccounts(file)
+    store.accounts[1].email = 'YOU@example.com'
+    await saveAccounts(file, store)
+    const done = await runCli(['--accounts', file, '--remove-account', 'you@example.com'])
+    expect(done.code, done.err).toBe(0)
+    expect((await loadAccounts(file)).accounts).toEqual([])
+
+    const again = await runCli(['--accounts', file, '--remove-account', 'you@example.com'])
+    expect({ code: again.code, err: again.err }).toEqual({ code: 1, err: '\n  There is no account for you@example.com.\n\n' })
+    const off = await runCli(['--accounts', '', '--remove-account', 'you@example.com'])
+    expect({ code: off.code, err: off.err }).toEqual({ code: 1, err: ACCOUNTS_OFF })
+  })
+
+  /** The address as a web page gave it: with a mark behind it that nobody sees. */
+  const MARKED = 'anna@example.com\u200e'
+
+  /**
+   * Store accounts under addresses no command takes any more, as an earlier
+   * version did.
+   * @param {string[]} addresses
+   */
+  async function storedAs(...addresses) {
+    const store = await loadAccounts(file)
+    addresses.forEach((address, index) => (store.accounts[index].email = address))
+    await saveAccounts(file, store)
+  }
+
+  it('finds an account by its address as the listing shows it, when it holds a mark nobody sees', async () => {
+    await storedAs(MARKED)
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    try {
+      expect((await runCli(['--accounts', file, '--list-accounts'])).out).toContain('    anna@example.com\n')
+
+      const pointed = await runCli(['--accounts', file, '--set-vault', 'Anna@example.com', '--vault', moved])
+      expect(pointed.code, pointed.err).toBe(0)
+      expect((await loadAccounts(file)).accounts.map((account) => account.vault)).toEqual([moved, old])
+
+      const changed = await runCli(['--accounts', file, '--set-password', 'anna@example.com', '--password', 'another long password'])
+      expect(changed.code, changed.err).toBe(0)
+      expect((await signInTo(server.base, MARKED, 'another long password')).status).toBe(200)
+      // Only for whoever is at the machine: signing in takes the address as it is.
+      expect((await signInTo(server.base, 'anna@example.com', 'another long password')).status).toBe(401)
+
+      const removed = await runCli(['--accounts', file, '--remove-account', 'anna@example.com'])
+      expect(removed.code, removed.err).toBe(0)
+      const store = await loadAccounts(file)
+      expect(store.accounts.map((account) => account.email)).toEqual(['them@example.com'])
+      expect(store.sessions).toEqual([])
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('takes the account with exactly that address before one that only looks like it', async () => {
+    await storedAs(MARKED, 'anna@example.com')
+    const removed = await runCli(['--accounts', file, '--remove-account', 'anna@example.com'])
+    expect(removed.code, removed.err).toBe(0)
+    expect((await loadAccounts(file)).accounts.map((account) => account.email)).toEqual([MARKED])
+  })
+
+  it('does not guess between two accounts that look the same', async () => {
+    await storedAs(MARKED, '\u200fanna@example.com')
+    const before = await readFile(file, 'utf8')
+    for (const command of [
+      ['--set-password', 'anna@example.com', '--password', PASSWORD],
+      ['--set-vault', 'anna@example.com', '--vault', moved],
+      ['--remove-account', 'anna@example.com'],
+    ]) {
+      const refused = await runCli(['--accounts', file, ...command])
+      expect({ code: refused.code, err: refused.err, out: refused.out }).toEqual({
+        code: 1,
+        err: `\n  More than one account reads as anna@example.com. Change the address of one of them in ${file}, then run this again.\n\n`,
+        out: '',
+      })
+    }
+    expect(await readFile(file, 'utf8')).toBe(before)
+  })
+
+  it('runs one command when several are given, in a fixed order', async () => {
+    const both = await runCli(['--accounts', file, '--remove-account', 'you@example.com', '--set-vault', 'you@example.com', '--vault', moved])
+    expect(both.code, both.err).toBe(0)
+    expect(both.out).toContain('now uses')
+    const three = await runCli(['--accounts', file, '--set-vault', 'you@example.com', '--vault', old, '--set-password', 'you@example.com', '--password', PASSWORD])
+    expect(three.code, three.err).toBe(0)
+    expect(three.out).toContain('Changed the password')
+    const store = await loadAccounts(file)
+    expect(store.accounts.map((account) => account.vault)).toEqual([moved, old])
+  })
+
+  it('tells of both in the help, after --set-password', async () => {
+    const help = await runCli(['--help'])
+    expect(help.out).toContain(
+      `                          account is signed out.
+  --set-vault <email>     Point an account at another folder: the one named with
+                          --vault. The password and the signed-in devices stay.
+  --remove-account <email>
+                          Remove an account and sign its devices out. The notes
+                          stay where they are.
+  --list-accounts `,
+    )
+  })
+})
+
+describe('making an account for a folder that is not there yet', { timeout: 60_000 }, () => {
+  const PASSWORD = 'a long enough password'
+  /** @type {string} */ let home
+  /** @type {string} */ let file
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-fresh-'))
+    file = join(home, 'accounts.json')
+    await mkdir(join(home, 'Notes'))
+  })
+  afterEach(() => rm(home, { recursive: true, force: true }))
+
+  it('makes the folder, says so, and the first device can use it', async () => {
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    try {
+      const fresh = join(home, 'People', 'Fresh')
+      const made = await runCli(['--accounts', file, '--vault', fresh, '--add-account', 'fresh@example.com', '--password', PASSWORD])
+      expect(made.code, made.err).toBe(0)
+      expect(made.out).toBe(
+        `\n  Made an account for fresh@example.com\n    notes  ${fresh} (new folder)\n\n  Sign in from any device with that email and password.\n\n`,
+      )
+      const { token } = await signInTo(server.base, 'fresh@example.com', PASSWORD)
+      const listed = await fetch(`${server.base}/api/files`, { headers: { authorization: `Bearer ${token}` } })
+      expect(listed.status).toBe(200)
+
+      // One that is there is not called new.
+      const there = await runCli(['--accounts', file, '--vault', fresh, '--add-account', 'second@example.com', '--password', PASSWORD])
+      expect(there.out).toContain(`    notes  ${fresh}\n`)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('leaves no folder behind when it refuses', async () => {
+    await addAccount({ file, email: 'you@example.com', password: PASSWORD, vault: join(home, 'Notes') })
+    const fresh = join(home, 'Fresh')
+    for (const [email, password] of [['you@example.com', PASSWORD], ['not an address', PASSWORD], ['new@example.com', 'short']]) {
+      const refused = await runCli(['--accounts', file, '--vault', fresh, '--add-account', email, '--password', password])
+      expect(refused.code, email).toBe(1)
+      expect(existsSync(fresh), `a folder was made for ${email}`).toBe(false)
+    }
+  })
+
+  it('makes no account when the folder cannot be made, and says why', async () => {
+    const below = join(home, 'a-file', 'Fresh')
+    await writeFile(join(home, 'a-file'), 'not a folder\n')
+    const refused = await runCli(['--accounts', file, '--vault', below, '--add-account', 'you@example.com', '--password', PASSWORD])
+    expect({ code: refused.code, err: refused.err }).toEqual({ code: 1, err: `\n  ${below} could not be made (ENOTDIR).\n\n` })
+    expect((await loadAccounts(file)).accounts).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('says of a link that leads nowhere what is wrong with it', async () => {
+    const broken = join(home, 'Broken')
+    const looping = join(home, 'Looping')
+    await symlink(join(home, 'Drive', 'Notes'), broken)
+    await symlink(looping, looping)
+    for (const [folder, code] of [
+      [broken, 'ENOENT'],
+      [join(broken, 'Sub'), 'ENOENT'],
+      [join(broken, 'Sub', 'Below'), 'ENOENT'],
+      [looping, 'ELOOP'],
+      [join(looping, 'Sub'), 'ELOOP'],
+      [join(looping, 'Sub', 'Below'), 'ELOOP'],
+    ]) {
+      const refused = await runCli(['--accounts', file, '--vault', folder, '--add-account', 'you@example.com', '--password', PASSWORD])
+      expect({ code: refused.code, err: refused.err }).toEqual({ code: 1, err: `\n  ${folder} could not be made (${code}).\n\n` })
+    }
+    expect(existsSync(join(home, 'Drive'))).toBe(false)
+    expect((await loadAccounts(file)).accounts).toEqual([])
+  })
+
+  // A folder that is there, and in which none can be made because there is
+  // no such thing: what an automounted folder without its drive answers too.
+  it.skipIf(process.platform !== 'linux')('comes to an end where no folder can ever be made', async () => {
+    const child = spawnServer(['--accounts', file, '--vault', '/proc/nope/Notes', '--add-account', 'you@example.com', '--password', PASSWORD], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let err = ''
+    child.stderr?.on('data', (chunk) => (err += String(chunk)))
+    const code = await exitOf(child, 8_000)
+    expect({ code, err }).toEqual({ code: 1, err: '\n  /proc/nope/Notes could not be made (ENOENT).\n\n' })
+    expect(existsSync(`${file}.lock`)).toBe(false)
+  })
+
+  it.skipIf(process.platform !== 'linux').each(['/proc/nope', '/proc/nope/Sub'])('does so for the folder of the accounts file: %s', async (folder) => {
+    const child = spawnServer(['--accounts', `${folder}/accounts.json`, '--vault', home, '--add-account', 'you@example.com', '--password', PASSWORD], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let err = ''
+    child.stderr?.on('data', (chunk) => (err += String(chunk)))
+    const code = await exitOf(child, 8_000)
+    expect({ code, err }).toEqual({ code: 1, err: `\n  ENOENT: no such file or directory, mkdir '${folder}'\n\n` })
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps every folder made for the accounts file to its owner', async () => {
+    const above = join(home, 'Private')
+    const made = await runCli(['--accounts', join(above, 'Sub', 'accounts.json'), '--vault', home, '--add-account', 'you@example.com', '--password', PASSWORD])
+    expect(made.code, made.err).toBe(0)
+    for (const folder of [above, join(above, 'Sub')]) expect((await stat(folder)).mode & 0o777, folder).toBe(0o700)
+  })
+})
+
+describe('passwords and addresses, whatever system typed them', { timeout: 60_000 }, () => {
+  // One visible text, two spellings: é as one character, and as e with an
+  // accent after it, which is what some input methods and macOS file names give.
+  const COMPOSED = 'p\u00e4ssw\u00f6rter'
+  const DECOMPOSED = 'pa\u0308sswo\u0308rter'
+  /** @type {string} */ let home
+  /** @type {string} */ let file
+  /** @type {import('./testing/serverUnderTest.mjs').RunningServer | undefined} */ let server
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-spelling-'))
+    file = join(home, 'accounts.json')
+    await mkdir(join(home, 'Notes'))
+    server = undefined
+  })
+  afterEach(async () => {
+    await server?.stop()
+    await rm(home, { recursive: true, force: true })
+  })
+
+  const serve = async () => {
+    server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    return server.base
+  }
+  /** @param {string} email @param {string} password */
+  const add = (email, password) =>
+    runCli(['--accounts', file, '--vault', join(home, 'Notes'), '--add-account', email, '--password', password])
+
+  it('refuses a piped password that is not UTF-8, before anything is written', async () => {
+    const said = '\n  The password that was piped in is not UTF-8 text. Send it as UTF-8, or type it when asked.\n\n'
+    const latin = Buffer.from(`${COMPOSED}\n${COMPOSED}\n`, 'latin1')
+    const input = /** @type {any} */ (latin)
+    const made = await runCli(['--accounts', file, '--vault', join(home, 'Notes'), '--add-account', 'you@example.com'], { input })
+    expect({ code: made.code, err: made.err }).toEqual({ code: 1, err: said })
+    expect(existsSync(file)).toBe(false)
+
+    await add('you@example.com', 'a long enough password')
+    const before = await readFile(file, 'utf8')
+    const changed = await runCli(['--accounts', file, '--set-password', 'you@example.com'], { input })
+    expect({ code: changed.code, err: changed.err }).toEqual({ code: 1, err: said })
+    expect(await readFile(file, 'utf8')).toBe(before)
+
+    // The same text as UTF-8 is taken.
+    const fine = await runCli(['--accounts', file, '--set-password', 'you@example.com'], { input: `${COMPOSED}\n${COMPOSED}\n` })
+    expect(fine.code, fine.err).toBe(0)
+  })
+
+  it('takes an accented password in either spelling, whichever it was set in', async () => {
+    expect((await add('one@example.com', DECOMPOSED)).code).toBe(0)
+    expect((await add('two@example.com', COMPOSED)).code).toBe(0)
+    const at = await serve()
+    for (const email of ['one@example.com', 'two@example.com']) {
+      for (const password of [COMPOSED, DECOMPOSED]) {
+        expect((await signInTo(at, email, password)).status, `${email} ${[...password].length}`).toBe(200)
+      }
+      expect((await signInTo(at, email, 'passworter')).status).toBe(401)
+    }
+  })
+
+  it('still takes a password stored decomposed by an earlier version, typed the same way', async () => {
+    const account = await addAccount({ file, email: 'old@example.com', password: COMPOSED, vault: join(home, 'Notes') })
+    const { scryptSync } = await import('node:crypto')
+    const store = await loadAccounts(file)
+    const { N, r, p, keylen } = account.kdf
+    store.accounts[0].hash = scryptSync(DECOMPOSED, Buffer.from(account.salt, 'base64'), keylen, { N, r, p, maxmem: 96 * 1024 * 1024 }).toString('base64')
+    await saveAccounts(file, store)
+    expect((await signInTo(await serve(), 'old@example.com', DECOMPOSED)).status).toBe(200)
+  })
+
+  it('counts the length of a password by its composed form', async () => {
+    const short = await add('short@example.com', 'secrete\u0301') // seven characters, eight pieces
+    expect(short.code).toBe(1)
+    expect(short.err).toMatch(/at least \d+ characters/)
+  })
+
+  it('takes one address in either spelling for one address', async () => {
+    const [composed, decomposed] = ['jos\u00e9@example.com', 'jose\u0301@example.com']
+    expect((await add(composed, 'a long enough password')).code).toBe(0)
+    const twice = await add(decomposed, 'a long enough password')
+    expect(twice.code, 'a second account that looks the same was made').toBe(1)
+    expect(twice.err).toMatch(/already an account/i)
+    const at = await serve()
+    expect((await signInTo(at, decomposed, 'a long enough password')).status).toBe(200)
+
+    // One address, so one budget of guesses.
+    const statuses = []
+    for (let guess = 0; guess < 7; guess += 1) {
+      statuses.push((await signInTo(at, guess % 2 ? composed : decomposed, 'not the password')).status)
+    }
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 401, 429])
+
+    // Two such records, from before this was noticed, are said to be one.
+    const store = await loadAccounts(file)
+    store.accounts.push({ ...store.accounts[0], id: 'another', email: decomposed })
+    await saveAccounts(file, store)
+    const listed = await runCli(['--accounts', file, '--list-accounts'])
+    expect(listed.out).toMatch(/can never be signed in to/)
+  })
+
+  it('refuses an address holding a character nobody can see', async () => {
+    for (const email of ['you@example.com\u200b', '\u202emoc.elpmaxe@kcatta', 'y\u00adou@example.com', 'you@exam\ufeffple.com']) {
+      const refused = await add(email, 'a long enough password')
+      expect({ email, code: refused.code, err: refused.err }).toEqual({
+        email,
+        code: 1,
+        err: '\n  That email address contains an invisible character. Type it instead of pasting it.\n\n',
+      })
+    }
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('keeps characters that turn the text round out of the listing, and joined emoji whole', async () => {
+    await add('you@example.com', 'a long enough password')
+    const at = await serve()
+    const signedIn = await signInTo(at, 'you@example.com', 'a long enough password', {
+      device: 'Ana\u202e\u2066\u200f\u061c \u{1f469}\u200d\u{1f4bb}\u2069\u200e',
+    })
+    expect(signedIn.status).toBe(200)
+    expect((await loadAccounts(file)).sessions[0].device).toBe('Ana \u{1f469}\u200d\u{1f4bb}')
+
+    // And one stored by an earlier version is cleaned as it is printed.
+    const store = await loadAccounts(file)
+    store.sessions[0].device = 'x\u202ecaM a'
+    await saveAccounts(file, store)
+    const listed = await runCli(['--accounts', file, '--list-accounts'])
+    expect(listed.out).toContain('signed in  xcaM a')
+  })
+})
+
+describe('a lock on the accounts file that nobody holds', { timeout: 60_000 }, () => {
+  const PASSWORD = 'a long enough password'
+  /** @type {string} */ let home
+  /** @type {string} */ let file
+  /** @type {string} */ let lock
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-lock-'))
+    file = join(home, 'accounts.json')
+    lock = `${file}.lock`
+    await mkdir(join(home, 'Notes'))
+    await addAccount({ file, email: 'you@example.com', password: PASSWORD, vault: join(home, 'Notes') })
+  })
+  afterEach(() => rm(home, { recursive: true, force: true }))
+
+  const ahead = () => new Date(Date.now() + 2 * 60 * 60 * 1000)
+
+  it('is taken away after the wait when it is dated in the future, and the sign-in goes through', async () => {
+    // What is left when the server was killed at the wrong moment and the
+    // clock was set back afterwards. Every sign-in answered 500 until the
+    // clock had passed the lock's date.
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    try {
+      await writeFile(lock, '')
+      await utimes(lock, ahead(), ahead())
+      const started = Date.now()
+      const answer = await signInTo(server.base, 'you@example.com', PASSWORD)
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200)
+      // Waited for all the same: on a network drive whose clock runs ahead,
+      // a lock that is really held has such a date.
+      expect(Date.now() - started).toBeGreaterThan(4000)
+      expect(existsSync(lock)).toBe(false)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('is left alone when it changed during the wait, and the message says what can be done', async () => {
+    await writeFile(lock, '')
+    await utimes(lock, ahead(), ahead())
+    // Another holder of it, half-way: somebody is at work after all.
+    const touching = setInterval(() => void utimes(lock, ahead(), ahead()).catch(() => {}), 200)
+    try {
+      const refused = await runCli(['--accounts', file, '--set-password', 'you@example.com', '--password', PASSWORD])
+      expect(refused.code).toBe(1)
+      expect(refused.err).toContain(lock)
+      expect(refused.err).toMatch(/has been held for too long\. If no SpaceLink server or command is running, delete that file\.\n\n$/)
+      expect(existsSync(lock)).toBe(true)
+    } finally {
+      clearInterval(touching)
+    }
+  })
+})
+
+describe('an accounts file whose lists are not lists', { timeout: 60_000 }, () => {
+  const PASSWORD = 'a long enough password'
+  /** @type {string} */ let home
+  /** @type {string} */ let file
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-notalist-'))
+    file = join(home, 'accounts.json')
+    await mkdir(join(home, 'Notes'))
+    await addAccount({ file, email: 'you@example.com', password: PASSWORD, vault: join(home, 'Notes') })
+  })
+  afterEach(() => rm(home, { recursive: true, force: true }))
+
+  const said = () => `\n  ${file} is not valid JSON. Move it aside to start over, or repair it — it holds every account.\n\n`
+
+  it('is refused by every command and by the server, and never written over', async () => {
+    const store = JSON.parse(await readFile(file, 'utf8'))
+    for (const damaged of [
+      { accounts: store.accounts[0], sessions: [] },
+      { accounts: store.accounts, sessions: { one: 1 } },
+      { accounts: 'none' },
+    ]) {
+      const written = JSON.stringify(damaged)
+      await writeFile(file, written)
+      for (const command of [
+        ['--list-accounts'],
+        ['--vault', join(home, 'Notes'), '--add-account', 'b@example.com', '--password', PASSWORD],
+        ['--set-password', 'you@example.com', '--password', PASSWORD],
+        ['--vault', join(home, 'Notes'), '--port', '0'],
+      ]) {
+        const child = await runCli(['--accounts', file, ...command])
+        expect({ command: command[0], code: child.code, err: child.err }).toEqual({ command: command[0], code: 1, err: said() })
+      }
+      expect(await readFile(file, 'utf8')).toBe(written)
+    }
+  })
+
+  it('is fine without one of them, or with null in its place', async () => {
+    const store = JSON.parse(await readFile(file, 'utf8'))
+    for (const sparse of [{ accounts: store.accounts }, { accounts: store.accounts, sessions: null }]) {
+      await writeFile(file, JSON.stringify(sparse))
+      const listed = await runCli(['--accounts', file, '--list-accounts'])
+      expect(listed.code, listed.err).toBe(0)
+      expect(listed.out).toContain('you@example.com')
+    }
+  })
+
+  it('--accounts "" is refused by the commands that change an account, before a password is asked for', async () => {
+    for (const command of [['--vault', join(home, 'Notes'), '--add-account', 'you@example.com'], ['--set-password', 'you@example.com']]) {
+      const refused = await runCli(['--accounts', '', ...command])
+      expect(refused).toEqual({
+        code: 1,
+        out: '',
+        err: '\n  --accounts "" turns accounts off, so there is nowhere to keep an account.\n\n',
+      })
+    }
+  })
+})
+
+describe('a JSON value that has no text of its own', { timeout: 60_000 }, () => {
+  // `{"toString":1,"valueOf":1}` is an object JavaScript cannot turn into text.
+  // It was thrown before the sign-in was counted: a 500 and a line on stderr
+  // for each, for anyone on the network, without end.
+  const TEXTLESS = { toString: 1, valueOf: 1 }
+
+  it('is an ordinary wrong sign-in, counted like any other', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-textless-'))
+    const file = join(home, 'accounts.json')
+    await addAccount({ file, email: 'you@example.com', password: 'a long enough password', vault: join(home, 'Notes') })
+    const server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    try {
+      // A label like that is no reason to refuse the right password.
+      expect((await signInTo(server.base, 'you@example.com', 'a long enough password', { device: TEXTLESS })).status).toBe(200)
+      expect((await loadAccounts(file)).sessions[0].device).toBe('[object Object]')
+      expect((await signInTo(server.base, 'you@example.com', TEXTLESS)).status).toBe(401)
+      const statuses = []
+      for (let guess = 0; guess < 7; guess += 1) statuses.push((await signInTo(server.base, TEXTLESS, 'x')).status)
+      expect(statuses).toEqual([401, 401, 401, 401, 401, 401, 429])
+      expect(server.stderr()).not.toMatch(/failed/)
+    } finally {
+      await server.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('is a name like any other in a rename', async () => {
+    const missing = await call('/api/rename', { method: 'POST', body: JSON.stringify({ from: TEXTLESS, to: 'Moved.md' }) })
+    expect(missing.status).toBe(404)
+    expect((await missing.json()).error).toContain('[object Object]')
+    const named = await call('/api/rename', { method: 'POST', body: JSON.stringify({ from: 'Home.md', to: TEXTLESS }) })
+    expect(named.status).toBe(200)
+    expect((await named.json()).to).toBe('[object Object]')
+    await rm(join(vault, '[object Object]'), { force: true })
+  })
+})
+
+describe('a folder that goes while the server runs', { timeout: 60_000 }, () => {
+  it('is said by /api/vault in the words the listing uses, also after it was open', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-went-'))
+    const folder = join(home, 'Notes')
+    await mkdir(folder)
+    await writeFile(join(folder, 'Home.md'), '# Home\n')
+    const server = await startServer({ vault: folder, token: TOKEN, distDir: join(home, '__no_dist__') })
+    const ask = async (path) => {
+      const response = await fetch(`${server.base}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } })
+      return { status: response.status, body: await response.json() }
+    }
+    try {
+      expect((await ask('/api/vault')).status).toBe(200)
+      expect((await ask('/api/file?path=Nothing.md')).status).toBe(404)
+      await rename(folder, join(home, 'Away'))
+      const refused = await ask('/api/vault')
+      expect(refused.status).toBe(503)
+      expect(refused).toEqual(await ask('/api/files'))
+      await rename(join(home, 'Away'), folder)
+      expect((await ask('/api/vault')).status).toBe(200)
+    } finally {
+      await server.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('is said by both alike when a file has taken its place', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-filed-'))
+    const folder = join(home, 'Notes')
+    await mkdir(folder)
+    const server = await startServer({ vault: folder, token: TOKEN, distDir: join(home, '__no_dist__') })
+    const ask = async (path) => {
+      const response = await fetch(`${server.base}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } })
+      return { status: response.status, body: await response.json() }
+    }
+    try {
+      expect((await ask('/api/vault')).status).toBe(200)
+      await rm(folder, { recursive: true })
+      await writeFile(folder, 'not a folder\n')
+      const refused = await ask('/api/vault')
+      expect(refused).toEqual({ status: 503, body: { error: 'The path this vault points at is not a folder.' } })
+      expect(await ask('/api/files')).toEqual(refused)
+    } finally {
+      await server.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('goes on working when it was moved and a link left in its place', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-relinked-'))
+    const folder = join(home, 'Notes')
+    await mkdir(folder)
+    await writeFile(join(folder, 'Home.md'), '# Home\n')
+    const server = await startServer({ vault: folder, token: TOKEN, distDir: join(home, '__no_dist__') })
+    const ask = (path, init = {}) => fetch(`${server.base}${path}`, { ...init, headers: { authorization: `Bearer ${TOKEN}` } })
+    try {
+      expect((await ask('/api/file?path=Home.md')).status).toBe(200)
+      await rename(folder, join(home, 'Moved'))
+      await symlink(join(home, 'Moved'), folder)
+      expect((await ask('/api/file?path=Home.md')).status).toBe(200)
+      expect((await ask('/api/file?path=New.md', { method: 'PUT', body: 'new\n' })).status).toBe(200)
+      expect(await readFile(join(home, 'Moved', 'New.md'), 'utf8')).toBe('new\n')
+    } finally {
+      await server.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('two accounts whose folders meet, or part', { timeout: 90_000 }, () => {
+  const PASSWORD = 'a long enough password'
+  /** @type {string} */ let home
+  /** @type {string} */ let file
+  /** @type {string} */ let mine
+  /** @type {string} */ let theirs
+  /** @type {import('./testing/serverUnderTest.mjs').RunningServer} */ let server
+  /** @type {{ close: () => Promise<void> }[]} */ let streams
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-meet-'))
+    file = join(home, 'accounts.json')
+    mine = join(home, 'Notes')
+    theirs = join(home, 'Theirs')
+    streams = []
+    server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+  })
+  afterEach(async () => {
+    for (const stream of streams) await stream.close()
+    await server.stop()
+    await rm(home, { recursive: true, force: true })
+  })
+
+  /** An account on `folder`, signed in. @param {string} email @param {string} folder */
+  async function person(email, folder) {
+    await addAccount({ file, email, password: PASSWORD, vault: folder })
+    const { token } = await signInTo(server.base, email, PASSWORD)
+    return device(token)
+  }
+
+  /** What a device holding `token` can ask. @param {string} token */
+  function device(token) {
+    const ask = (path, init = {}) =>
+      fetch(`${server.base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...(init.headers ?? {}) } })
+    return {
+      ask,
+      files: async () => {
+        const response = await ask('/api/files')
+        if (response.status !== 200) return response.status
+        return (await response.json()).files.map((entry) => entry.path)
+      },
+      stream: async () => {
+        const stream = await openStream(server.base, token)
+        streams.push(stream)
+        return stream
+      },
+    }
+  }
+
+  /**
+   * Both save one note at the same moment, each on top of what is there: one
+   * of the two has to be refused, or its edit is gone without a word.
+   * @param {ReturnType<typeof device>} a @param {string} pathA
+   * @param {ReturnType<typeof device>} b @param {string} pathB
+   * @param {string} onDiskAt
+   */
+  async function saveTogether(a, pathA, b, pathB, onDiskAt) {
+    const both = []
+    for (let round = 0; round < 40; round += 1) {
+      await writeFile(onDiskAt, `round ${round}\n`)
+      const etag = `"${hashOf(await readFile(onDiskAt))}"`
+      const put = (who, path, name) =>
+        who.ask(`/api/file?path=${path}`, { method: 'PUT', headers: { 'if-match': etag }, body: `${name} ${round}\n`.repeat(2000) })
+      const statuses = (await Promise.all([put(a, pathA, 'a'), put(b, pathB, 'b')])).map((response) => response.status).sort()
+      if (statuses.join() !== '200,409') both.push({ round, statuses })
+    }
+    return both
+  }
+
+  it('gives each their own notes once the link between them is replaced by a folder', async () => {
+    await mkdir(mine)
+    await writeFile(join(mine, 'mine.md'), 'mine\n')
+    await symlink(mine, theirs)
+    const you = await person('you@example.com', mine)
+    const them = await person('them@example.com', theirs)
+    expect(await you.files()).toEqual(['mine.md'])
+    expect(await them.files()).toEqual(['mine.md'])
+    const stream = await them.stream()
+
+    await unlink(theirs)
+    await mkdir(theirs)
+    await writeFile(join(theirs, 'theirs.md'), 'theirs\n')
+    expect(await them.files()).toEqual(['theirs.md'])
+    expect(await you.files()).toEqual(['mine.md'])
+    expect((await them.ask('/api/file?path=saved.md', { method: 'PUT', body: 'x' })).status).toBe(200)
+    expect(existsSync(join(theirs, 'saved.md'))).toBe(true)
+    expect(existsSync(join(mine, 'saved.md')), 'the note landed in the other account').toBe(false)
+    // The stream was opened on the other person's folder, and must not go on
+    // telling about it.
+    expect(await until(() => stream.state.closed), 'the stream on the other folder stayed open').toBe(true)
+  })
+
+  it('does so too when the link was the first to be used', async () => {
+    await mkdir(mine)
+    await writeFile(join(mine, 'mine.md'), 'mine\n')
+    await symlink(mine, theirs)
+    const them = await person('them@example.com', theirs)
+    expect(await them.files()).toEqual(['mine.md'])
+    const you = await person('you@example.com', mine)
+    expect(await you.files()).toEqual(['mine.md'])
+
+    await unlink(theirs)
+    await mkdir(theirs)
+    await writeFile(join(theirs, 'theirs.md'), 'theirs\n')
+    expect(await you.files(), 'the owner of the folder was given the other one').toEqual(['mine.md'])
+    expect(await them.files()).toEqual(['theirs.md'])
+  })
+
+  it('refuses one of two saves of a note that two accounts reach through nested folders', async () => {
+    await mkdir(join(mine, 'Shared'), { recursive: true })
+    const you = await person('you@example.com', mine)
+    // Through a link as well: the folder it leads to is what counts.
+    await symlink(join(mine, 'Shared'), theirs)
+    const them = await person('them@example.com', theirs)
+    expect(await saveTogether(you, 'Shared/plan.md', them, 'plan.md', join(mine, 'Shared', 'plan.md'))).toEqual([])
+  })
+
+  it('refuses one of two saves after one folder was replaced by a link to the other', async () => {
+    await mkdir(mine)
+    await mkdir(theirs)
+    const you = await person('you@example.com', mine)
+    const them = await person('them@example.com', theirs)
+    expect(await you.files()).toEqual([])
+    expect(await them.files()).toEqual([])
+    await rm(theirs, { recursive: true })
+    await symlink(mine, theirs)
+    expect(await saveTogether(you, 'plan.md', them, 'plan.md', join(mine, 'plan.md'))).toEqual([])
+  })
+
+  it('takes two spellings for one folder also when it was missing at first', async () => {
+    // The drive was not mounted when both devices first asked, so nothing
+    // could tell that the two paths lead to one folder.
+    await symlink(mine, theirs)
+    const you = await person('you@example.com', mine)
+    const them = await person('them@example.com', theirs)
+    expect(await you.files()).toBe(503)
+    expect(await them.files()).toBe(503)
+    await mkdir(mine)
+    expect(await you.files()).toEqual([])
+    expect(await them.files()).toEqual([])
+    expect(await saveTogether(you, 'plan.md', them, 'plan.md', join(mine, 'plan.md'))).toEqual([])
+
+    // One folder, one change stream: each hears of the other's save as that
+    // device's, not as an edit made outside the app.
+    await pause(1500) // past the watch coming back, which ends the streams once
+    const [heardByYou, heardByThem] = [await you.stream(), await them.stream()]
+    await them.ask('/api/file?path=said.md', { method: 'PUT', body: 'x', headers: { 'x-spacelink-client': 'their-pc' } })
+    await you.ask('/api/file?path=answered.md', { method: 'PUT', body: 'y', headers: { 'x-spacelink-client': 'my-pc' } })
+    await pause(1500)
+    for (const { events } of [heardByYou, heardByThem]) {
+      expect(events.map(({ path, origin }) => ({ path, origin }))).toEqual([
+        { path: 'said.md', origin: 'their-pc' },
+        { path: 'answered.md', origin: 'my-pc' },
+      ])
+    }
+  })
+
+  it('does so for the folder the server was started on, too', async () => {
+    const primary = join(home, 'Primary')
+    await rm(primary, { recursive: true, force: true })
+    await symlink(primary, theirs)
+    const them = await person('them@example.com', theirs)
+    expect(await them.files()).toBe(503)
+    await mkdir(primary)
+    expect(await them.files()).toEqual([])
+    const owner = device(TOKEN)
+    expect(await owner.files()).toEqual([])
+    await pause(6500) // the watch on a missing folder looks every five seconds
+    const [heardByOwner, heardByThem] = [await owner.stream(), await them.stream()]
+    await owner.ask('/api/file?path=said.md', { method: 'PUT', body: 'x', headers: { 'x-spacelink-client': 'owner' } })
+    await pause(1500)
+    for (const { events } of [heardByOwner, heardByThem]) {
+      expect(events.map(({ path, origin }) => ({ path, origin }))).toEqual([{ path: 'said.md', origin: 'owner' }])
+    }
+  })
+
+  /**
+   * Several folders, each with accounts that reach it by different spellings,
+   * signed in without a password each: hashing sixty takes too long.
+   * @param {number} folders
+   * @param {number} spellings
+   */
+  async function crowd(folders, spellings) {
+    const store = await loadAccounts(file)
+    const { salt, hash, kdf } = await hashPassword(PASSWORD)
+    const crowds = []
+    for (let which = 0; which < folders; which += 1) {
+      const folder = join(home, `Shared ${which}`)
+      const devices = []
+      for (let spelling = 0; spelling < spellings; spelling += 1) {
+        const id = `${which}-${spelling}`
+        const vault = spelling === 0 ? folder : join(home, `Link ${id}`)
+        if (spelling > 0) await symlink(folder, vault)
+        store.accounts.push({ id, email: `${id}@example.com`, vault, salt, hash, kdf, createdAt: Date.now() })
+        const token = `a token for ${id}`
+        store.sessions.push({ id: sessionId(token), accountId: id, device: 'a device', createdAt: Date.now(), expiresAt: Date.now() + 3_600_000 })
+        devices.push(device(token))
+      }
+      crowds.push({ folder, devices })
+    }
+    await saveAccounts(file, store)
+    return crowds
+  }
+
+  /**
+   * One device of each crowd saves a note; everybody else in it must hear of
+   * it as that device's, once. Heard as nobody's, the folder is open twice.
+   * @param {Awaited<ReturnType<typeof crowd>>} crowds
+   */
+  async function hearOneAnother(crowds) {
+    const heard = await Promise.all(crowds.map(({ devices }) => Promise.all(devices.map((each) => each.stream()))))
+    await Promise.all(
+      crowds.map(({ devices }) =>
+        devices[0].ask('/api/file?path=said.md', { method: 'PUT', body: 'x', headers: { 'x-spacelink-client': 'the-writer' } }),
+      ),
+    )
+    await pause(1500)
+    for (const [which, listeners] of heard.entries()) {
+      for (const [spelling, { events }] of listeners.entries()) {
+        expect({ which, spelling, heard: events.map(({ path, origin }) => ({ path, origin })) }).toEqual({
+          which,
+          spelling,
+          heard: [{ path: 'said.md', origin: 'the-writer' }],
+        })
+      }
+    }
+  }
+
+  it('opens a folder once when its devices all arrive at the same moment, by different spellings', async () => {
+    const crowds = await crowd(10, 5)
+    for (const { folder } of crowds) await mkdir(folder)
+    const answers = await Promise.all(crowds.flatMap(({ devices }) => devices.map((each) => each.files())))
+    expect(answers).toEqual(answers.map(() => []))
+    // Whatever was opened twice may be put right by the next request, and is
+    // by the stream each device opens: that is soon enough.
+    await hearOneAnother(crowds)
+  })
+
+  it('does so too when the folders were all missing before', async () => {
+    const crowds = await crowd(10, 5)
+    const everybody = () => Promise.all(crowds.flatMap(({ devices }) => devices.map((each) => each.files())))
+    expect(new Set(await everybody())).toEqual(new Set([503]))
+    for (const { folder } of crowds) await mkdir(folder)
+    expect((await everybody()).every((answer) => Array.isArray(answer))).toBe(true)
+    await pause(6500) // the watch on a missing folder looks every five seconds
+    await hearOneAnother(crowds)
+  })
+
+  const FOLDER_CHANGED = '{"error":"This account\'s folder has just changed. Try again in a moment."}'
+
+  it('writes nothing when a save arrives as a link is pointed at a third folder', async () => {
+    // Theirs is a link to mine and is used first, so it is what the folder of
+    // both is known by. My save must not follow it to their new folder.
+    const elsewhere = join(home, 'Elsewhere')
+    await mkdir(mine)
+    await mkdir(elsewhere)
+    await writeFile(join(mine, 'n.md'), 'mine, before\n')
+    await writeFile(join(elsewhere, 'n.md'), 'theirs, private\n')
+    await symlink(mine, theirs)
+    const them = await person('them@example.com', theirs)
+    expect(await them.files()).toEqual(['n.md'])
+    await addAccount({ file, email: 'you@example.com', password: PASSWORD, vault: mine })
+    const { token } = await signInTo(server.base, 'you@example.com', PASSWORD)
+    const you = device(token)
+    expect(await you.files()).toEqual(['n.md'])
+
+    const save = await halfSent(server.ready.port, 'PUT /api/file?path=n.md HTTP/1.1', token, 'mine, new\n')
+    try {
+      await unlink(theirs)
+      await symlink(elsewhere, theirs)
+      const answer = await save.finish()
+      expect(await readFile(join(elsewhere, 'n.md'), 'utf8'), 'the note landed in the other account').toBe('theirs, private\n')
+      expect(await readFile(join(mine, 'n.md'), 'utf8')).toBe('mine, before\n')
+      expect(answer.split('\r\n')[0], answer).toBe('HTTP/1.1 503 Service Unavailable')
+      expect(answer).toContain(FOLDER_CHANGED)
+      // Sent again, it lands where it belongs.
+      expect((await you.ask('/api/file?path=n.md', { method: 'PUT', body: 'mine, new\n' })).status).toBe(200)
+      expect(await readFile(join(mine, 'n.md'), 'utf8')).toBe('mine, new\n')
+    } finally {
+      save.drop()
+    }
+  })
+
+  it('writes nothing when a save or a rename arrives as its account is pointed at another folder', async () => {
+    await mkdir(mine)
+    await mkdir(theirs)
+    await writeFile(join(mine, 'n.md'), 'before\n')
+    await addAccount({ file, email: 'you@example.com', password: PASSWORD, vault: mine })
+    const { token } = await signInTo(server.base, 'you@example.com', PASSWORD)
+    const save = await halfSent(server.ready.port, 'PUT /api/file?path=n.md HTTP/1.1', token, 'after the move\n')
+    const move = await halfSent(server.ready.port, 'POST /api/rename HTTP/1.1', token, '{"from":"n.md","to":"gone.md"}')
+    try {
+      const moved = await runCli(['--accounts', file, '--set-vault', 'you@example.com', '--vault', theirs])
+      expect(moved.code, moved.err).toBe(0)
+      for (const half of [save, move]) {
+        const answer = await half.finish()
+        expect(answer.split('\r\n')[0], answer).toBe('HTTP/1.1 503 Service Unavailable')
+        expect(answer).toContain(FOLDER_CHANGED)
+      }
+      expect(await readFile(join(mine, 'n.md'), 'utf8')).toBe('before\n')
+      expect(await readdir(mine)).toEqual(['n.md'])
+      expect(await readdir(theirs)).toEqual([])
+      const again = await device(token).ask('/api/file?path=n.md', { method: 'PUT', body: 'after the move\n' })
+      expect(again.status).toBe(200)
+      expect(await readdir(theirs)).toEqual(['n.md'])
+    } finally {
+      save.drop()
+      move.drop()
+    }
+  })
+
+  it('has an account share the folder the server was started on, though the owner comes later', async () => {
+    const primary = join(home, 'Primary')
+    await server.stop()
+    await mkdir(primary, { recursive: true })
+    server = await startServer({ vault: primary, token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    await symlink(primary, theirs)
+    const them = await person('them@example.com', theirs)
+    const heard = await them.stream()
+    const owner = device(TOKEN)
+    await owner.ask('/api/file?path=said.md', { method: 'PUT', body: 'x', headers: { 'x-spacelink-client': 'owner' } })
+    await pause(1500)
+    expect(heard.state.closed, 'the folder was open twice, and one of the two was given up').toBe(false)
+    expect(heard.events.map(({ path, origin }) => ({ path, origin }))).toEqual([{ path: 'said.md', origin: 'owner' }])
+  })
+
+  it('opens the folder once again when the link it was first known by was gone for a while', async () => {
+    await mkdir(mine)
+    await symlink(mine, theirs)
+    const them = await person('them@example.com', theirs)
+    expect(await them.files()).toEqual([])
+    const you = await person('you@example.com', mine)
+    expect(await you.files()).toEqual([])
+
+    await unlink(theirs)
+    expect(await you.files(), 'a folder that is there was lost with the link of somebody else').toEqual([])
+    expect(await them.files()).toBe(503)
+    await symlink(mine, theirs)
+    expect(await them.files()).toEqual([])
+    expect(await you.files()).toEqual([])
+    await pause(6500) // the watch looks every five seconds, and ends the streams once
+    const [heardByYou, heardByThem] = [await you.stream(), await them.stream()]
+    await you.ask('/api/file?path=said.md', { method: 'PUT', body: 'x', headers: { 'x-spacelink-client': 'my-pc' } })
+    await pause(1500)
+    for (const { events } of [heardByYou, heardByThem]) {
+      expect(events.map(({ path, origin }) => ({ path, origin }))).toEqual([{ path: 'said.md', origin: 'my-pc' }])
+    }
+  })
+
+  it('ends an open change stream when its account is pointed at another folder', async () => {
+    await mkdir(mine)
+    await mkdir(theirs)
+    const you = await person('you@example.com', mine)
+    const them = await person('them@example.com', mine)
+    const [ofYou, ofThem] = [await you.stream(), await them.stream()]
+    const moved = await runCli(['--accounts', file, '--set-vault', 'them@example.com', '--vault', theirs])
+    expect(moved.code, moved.err).toBe(0)
+    expect(await until(() => ofThem.state.closed), 'the stream stayed on the old folder').toBe(true)
+    await you.ask('/api/file?path=diary.md', { method: 'PUT', body: 'x' })
+    await pause(500)
+    expect(ofThem.events).toEqual([])
+    expect(ofYou.state.closed, 'a stream that had not moved was ended').toBe(false)
+    expect(ofYou.events.map((event) => event.path)).toEqual(['diary.md'])
+  })
+})
+
+describe('a request already open when its device is signed out', { timeout: 90_000 }, () => {
+  const PASSWORD = 'a long enough password'
+  /** @type {string} */ let home
+  /** @type {string} */ let file
+  /** @type {string} */ let folder
+  /** @type {import('./testing/serverUnderTest.mjs').RunningServer} */ let server
+  /** @type {string} */ let token
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-open-'))
+    file = join(home, 'accounts.json')
+    folder = join(home, 'Notes')
+    await mkdir(folder)
+    await mkdir(join(home, 'Primary'))
+    await writeFile(join(folder, 'Home.md'), 'before\n')
+    await addAccount({ file, email: 'you@example.com', password: PASSWORD, vault: folder })
+    server = await startServer({ vault: join(home, 'Primary'), token: TOKEN, accountsFile: file, distDir: join(home, '__no_dist__') })
+    token = (await signInTo(server.base, 'you@example.com', PASSWORD)).token
+  })
+  afterEach(async () => {
+    await server.stop()
+    await rm(home, { recursive: true, force: true })
+  })
+
+  const signOut = () => fetch(`${server.base}/api/auth/logout`, { method: 'POST', headers: { authorization: `Bearer ${token}` } })
+
+  it('is refused once its body has arrived, and writes nothing', async () => {
+    const save = await halfSent(server.ready.port, 'PUT /api/file?path=Home.md HTTP/1.1', token, 'text sent too late\n')
+    const move = await halfSent(server.ready.port, 'POST /api/rename HTTP/1.1', token, '{"from":"Home.md","to":"Gone.md"}')
+    try {
+      expect((await signOut()).status).toBe(200)
+      for (const half of [save, move]) {
+        const answer = await half.finish()
+        expect(answer.split('\r\n')[0], answer).toBe('HTTP/1.1 401 Unauthorized')
+        expect(answer).toContain('{"error":"A valid access token is required."}')
+      }
+      expect(await readFile(join(folder, 'Home.md'), 'utf8')).toBe('before\n')
+      expect(existsSync(join(folder, 'Gone.md'))).toBe(false)
+    } finally {
+      save.drop()
+      move.drop()
+    }
+  })
+
+  it('is an ordinary 500 when it cannot be told whether the sign-in still holds', async () => {
+    const save = await halfSent(server.ready.port, 'PUT /api/file?path=Home.md HTTP/1.1', token, 'text sent just now\n')
+    try {
+      await writeFile(file, '{ "accounts": [')
+      const answer = await save.finish()
+      expect(answer.split('\r\n')[0], answer).toBe('HTTP/1.1 500 Internal Server Error')
+      expect(await readFile(join(folder, 'Home.md'), 'utf8')).toBe('before\n')
+    } finally {
+      save.drop()
+    }
+  })
+
+  it('goes on when nothing happened to the sign-in, and always with the access token', async () => {
+    const save = await halfSent(server.ready.port, 'PUT /api/file?path=Home.md HTTP/1.1', token, 'text in two parts\n')
+    expect((await save.finish()).split('\r\n')[0]).toBe('HTTP/1.1 200 OK')
+    const owner = await halfSent(server.ready.port, 'PUT /api/file?path=Owner.md HTTP/1.1', TOKEN, 'text in two parts\n')
+    await writeFile(file, '{ "accounts": [')
+    expect((await owner.finish()).split('\r\n')[0]).toBe('HTTP/1.1 200 OK')
+  })
+
+  /** Every note at once, not read any further than its head until `read`. */
+  async function stalledBundle() {
+    const { get } = await import('node:http')
+    const response = await new Promise((done, fail) =>
+      get(`${server.base}/api/bundle`, { agent: false, headers: { authorization: `Bearer ${token}` } }, done).once('error', fail),
+    )
+    expect(response.statusCode).toBe(200)
+    return {
+      read: () =>
+        new Promise((done) => {
+          let text = ''
+          response.on('data', (chunk) => (text += String(chunk)))
+          response.on('error', () => {})
+          response.once('close', () => done({ text, whole: response.complete }))
+        }),
+    }
+  }
+  /** Enough text that no connection holds it all. @param {string} word */
+  const rewriteAll = async (word) => {
+    for (let index = 0; index < 100; index += 1) {
+      await writeFile(join(folder, `n${String(index).padStart(3, '0')}.md`), `${word} ${'x'.repeat(500_000)}\n`)
+    }
+  }
+
+  it('hands out no more notes, and does not look like a whole vault', async () => {
+    await rewriteAll('BEFORE')
+    const bundle = await stalledBundle()
+    await pause(1500) // until every buffer on the way is full
+    expect((await signOut()).status).toBe(200)
+    await rewriteAll('AFTER')
+    const { text, whole } = await bundle.read()
+    expect(text).toContain('BEFORE')
+    expect(text.includes('"text":"AFTER'), 'a note written after the sign-out was handed out').toBe(false)
+    expect(text).not.toContain('{"type":"end"}')
+    expect(whole, 'the bundle ended as if it were complete').toBe(false)
+  })
+
+  it('breaks the notes off as well when the account was pointed at another folder meanwhile', async () => {
+    await rewriteAll('BEFORE')
+    const bundle = await stalledBundle()
+    await pause(1500) // until every buffer on the way is full
+    const moved = await runCli(['--accounts', file, '--set-vault', 'you@example.com', '--vault', join(home, 'Primary')])
+    expect(moved.code, moved.err).toBe(0)
+    await rewriteAll('AFTER')
+    const { text, whole } = await bundle.read()
+    expect(text).toContain('BEFORE')
+    expect(text.includes('"text":"AFTER'), 'a note of the old folder was handed out').toBe(false)
+    expect(whole, 'the bundle ended as if it were complete').toBe(false)
+  })
+
+  it('goes on to the end when the sign-in holds, or cannot be looked at', async () => {
+    await rewriteAll('BEFORE')
+    const bundle = await stalledBundle()
+    await pause(500)
+    await writeFile(file, '{ "accounts": [')
+    const { text, whole } = await bundle.read()
+    expect(whole).toBe(true)
+    expect(text.endsWith('{"type":"end"}\n')).toBe(true)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('a server told to stop more than once', { timeout: 60_000 }, () => {
+  /** @type {string} */ let home
+  /** @type {import('node:child_process').ChildProcess} */ let child
+  /** @type {number} */ let port
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-stops-'))
+    child = spawnServer(['--vault', join(home, 'Notes'), '--port', '0', '--token', TOKEN, '--print-ready'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    port = (await readReady(child)).ready.port
+  })
+  afterEach(async () => {
+    child.kill('SIGKILL')
+    await exitOf(child)
+    await rm(home, { recursive: true, force: true })
+  })
+
+  it('still answers what is under way when a terminal closing says so twice', async () => {
+    // The hang-up, and the end of stdin as the program that started it goes.
+    const save = await halfSent(port, 'PUT /api/file?path=late.md HTTP/1.1', TOKEN, 'sent as it stopped\n')
+    try {
+      const exited = exitOf(child)
+      child.kill('SIGHUP')
+      await pause(50)
+      child.stdin?.end()
+      await pause(50)
+      child.kill('SIGHUP')
+      await pause(300)
+      const answer = await save.finish()
+      expect(answer.split('\r\n')[0], 'cut off without an answer').toBe('HTTP/1.1 503 Service Unavailable')
+      expect(answer).toContain('The server is stopping.')
+      expect(await exited).toBe(0)
+      expect(existsSync(join(home, 'Notes', 'late.md'))).toBe(false)
+    } finally {
+      save.drop()
+    }
+  })
+
+  it('goes at once on a second Ctrl-C, whatever is under way', async () => {
+    const save = await halfSent(port, 'PUT /api/file?path=late.md HTTP/1.1', TOKEN, 'never sent whole\n')
+    try {
+      const exited = exitOf(child)
+      child.kill('SIGINT')
+      await pause(300)
+      expect(child.exitCode, 'it did not wait for the save at all').toBe(null)
+      const again = performance.now()
+      child.kill('SIGINT')
+      expect(await exited).toBe(0)
+      expect(performance.now() - again).toBeLessThan(700)
+    } finally {
+      save.drop()
+    }
+  })
+})
+
+/**
+ * Not for another build of the server: how long a look at a folder takes can
+ * only be changed from inside Node here.
+ */
+describe.skipIf(EXTERNAL)('an account whose folder is on a drive that does not answer', { timeout: 60_000 }, () => {
+  const PASSWORD = 'a long enough password'
+
+  it('does not make the other accounts wait', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'spacelink-slow-'))
+    const file = join(home, 'accounts.json')
+    const away = join(home, 'Away')
+    // Each look at that one path takes this long, as an unreachable share's does.
+    const LOOK_MS = 1500
+    const slowly = join(home, 'slowly.mjs')
+    await writeFile(
+      slowly,
+      `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const slow = (path) => String(path).startsWith(${JSON.stringify(away)})
+const { statSync, realpathSync } = fs
+const { stat, realpath } = fs.promises
+const block = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${LOOK_MS})
+const wait = () => new Promise((done) => setTimeout(done, ${LOOK_MS}))
+fs.statSync = (path, ...rest) => (slow(path) && block(), statSync(path, ...rest))
+fs.promises.stat = async (path, ...rest) => (slow(path) && (await wait()), stat(path, ...rest))
+fs.promises.realpath = async (path, ...rest) => (slow(path) && (await wait()), realpath(path, ...rest))
+syncBuiltinESMExports()
+`,
+    )
+    await mkdir(join(home, 'Here'))
+    await addAccount({ file, email: 'away@example.com', password: PASSWORD, vault: away })
+    await addAccount({ file, email: 'here@example.com', password: PASSWORD, vault: join(home, 'Here') })
+    await addAccount({ file, email: 'late@example.com', password: PASSWORD, vault: join(home, 'Late') })
+    await mkdir(join(home, 'Late'))
+    const child = spawnServer(['--vault', join(home, 'Notes'), '--accounts', file, '--port', '0', '--print-ready', '--token', TOKEN], {
+      command: [process.execPath, '--import', pathToFileURL(slowly).href, NODE_ENTRY],
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    try {
+      const at = (await readReady(child)).ready.url.replace(/\/$/, '')
+      const files = async (token) => {
+        const response = await fetch(`${at}/api/files`, { headers: { authorization: `Bearer ${token}` } })
+        await response.text()
+        return response.status
+      }
+      const [slow, here, late] = [
+        (await signInTo(at, 'away@example.com', PASSWORD)).token,
+        (await signInTo(at, 'here@example.com', PASSWORD)).token,
+        (await signInTo(at, 'late@example.com', PASSWORD)).token,
+      ]
+      expect(await files(here)).toBe(200)
+      /** @type {number[]} */
+      const waited = []
+      for (let round = 0; round < 3; round += 1) {
+        const others = [files(slow), files(slow)]
+        // Over all of the time the looks at the other folder take.
+        for (let step = 0; step < 20; step += 1) {
+          await pause(100)
+          const asked = performance.now()
+          // The last account is opened while the other's folder is looked at.
+          expect(await files(round === 1 ? late : here)).toBe(200)
+          waited.push(Math.round(performance.now() - asked))
+        }
+        expect(await Promise.all(others)).toEqual([503, 503])
+      }
+      expect(Math.max(...waited), `waited ${waited.join(', ')} ms`).toBeLessThan(700)
+    } finally {
+      child.stdin?.end()
+      await exitOf(child)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+})
+
+/**
+ * Put before the system's own `statx`, with which both servers look at a
+ * folder: a look at anything in a folder named `Away` takes as many
+ * milliseconds as the file `$SLOW_LOOKS` says, or until that file is gone. It
+ * keeps the thread that asked, as a drive that does not answer does. While the
+ * file says "lost", a look never comes back, whatever becomes of the file. Closing a
+ * file there takes as long as `$SLOW_CLOSES` says, in the same way.
+ */
+const SLOW_LOOKS = `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+static void hold(const char *path, const char *how) {
+  const char *file = getenv(how);
+  if (!file || !path || !strstr(path, "/Away")) return;
+  struct timespec step = {0, 20000000};
+  for (long waited = 0;; waited += 20) {
+    char text[16] = {0};
+    int fd = open(file, O_RDONLY);
+    if (fd < 0) return;
+    ssize_t got = read(fd, text, 15);
+    close(fd);
+    if (!strcmp(text, "lost")) for (;;) pause();
+    if (got <= 0 || waited >= atol(text)) return;
+    nanosleep(&step, 0);
+  }
+}
+
+static void hold_close(int fd) {
+  char link[32], path[4096] = {0};
+  if (!getenv("SLOW_CLOSES")) return;
+  snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+  if (readlink(link, path, sizeof path - 1) > 0) hold(path, "SLOW_CLOSES");
+}
+
+int close(int fd) {
+  static int (*real)(int);
+  if (!real) real = dlsym(RTLD_NEXT, "close");
+  hold_close(fd);
+  return real(fd);
+}
+
+int statx(int dir, const char *path, int flags, unsigned mask, struct statx *out) {
+  static int (*real)(int, const char *, int, unsigned, struct statx *);
+  if (!real) real = dlsym(RTLD_NEXT, "statx");
+  hold(path, "SLOW_LOOKS");
+  return real(dir, path, flags, mask, out);
+}
+
+/* Node does not call statx, or close, by its name. */
+long syscall(long number, ...) {
+  static long (*real)(long, ...);
+  if (!real) real = dlsym(RTLD_NEXT, "syscall");
+  va_list rest;
+  long args[6];
+  va_start(rest, number);
+  for (int i = 0; i < 6; i++) args[i] = va_arg(rest, long);
+  va_end(rest);
+  if (number == SYS_statx) hold((const char *)args[1], "SLOW_LOOKS");
+  if (number == SYS_close) hold_close((int)args[0]);
+  return real(number, args[0], args[1], args[2], args[3], args[4], args[5]);
+}
+`
+
+const compiler = process.platform === 'linux' && spawnSync('cc', ['--version']).status === 0
+
+describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C compiler)', { timeout: 60_000 }, () => {
+  /** @type {string} */ let tools
+  /** @type {string} */ let home
+  /** @type {string} */ let away
+  /** @type {{ child: import('node:child_process').ChildProcess, base: string, port: number }} */ let server
+  /** @type {{ close: () => Promise<void> }[]} */ let streams
+
+  beforeAll(async () => {
+    tools = await mkdtemp(join(tmpdir(), 'spacelink-statx-'))
+    await writeFile(join(tools, 'slow.c'), SLOW_LOOKS)
+    const built = spawnSync('cc', ['-shared', '-fPIC', '-o', join(tools, 'slow.so'), join(tools, 'slow.c'), '-ldl'], { encoding: 'utf8' })
+    expect(built.status, built.stderr).toBe(0)
+  })
+  afterAll(() => rm(tools, { recursive: true, force: true }))
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-dead-'))
+    away = join(home, 'Away')
+    streams = []
+    await mkdir(away)
+  })
+  afterEach(async () => {
+    for (const stream of streams) await stream.close()
+    await answer()
+    server.child.kill('SIGKILL')
+    await exitOf(server.child)
+    await rm(home, { recursive: true, force: true })
+  })
+
+  /** From now on a look at that drive takes this long. @param {number} ms */
+  const slowDown = (ms) => writeFile(join(home, 'slow'), String(ms))
+  const stopAnswering = () => slowDown(3_600_000)
+  const stopClosing = () => writeFile(join(home, 'slow-closes'), '3600000')
+  const answer = () => Promise.all(['slow', 'slow-closes'].map((name) => rm(join(home, name), { force: true })))
+
+  /**
+   * A server with an account for each folder, all signed in: `name` holds the
+   * token "a token for name".
+   * @param {Record<string, string>} vaults
+   * @param {string} [primary] what the access token is given
+   */
+  async function serve(vaults, primary = join(home, 'Notes')) {
+    const file = join(home, 'accounts.json')
+    const { salt, hash, kdf } = await hashPassword('a long enough password')
+    const now = Date.now()
+    const names = Object.keys(vaults)
+    await saveAccounts(file, {
+      ...(await loadAccounts(file)),
+      accounts: names.map((id) => ({ id, email: `${id}@example.com`, vault: vaults[id], salt, hash, kdf, createdAt: now })),
+      sessions: names.map((id) => ({ id: sessionId(`a token for ${id}`), accountId: id, device: 'a device', createdAt: now, expiresAt: now + 3_600_000 })),
+    })
+    const child = spawnServer(['--vault', primary, '--accounts', file, '--port', '0', '--token', TOKEN, '--print-ready'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        LD_PRELOAD: join(tools, 'slow.so'),
+        SLOW_LOOKS: join(home, 'slow'),
+        SLOW_CLOSES: join(home, 'slow-closes'),
+        // Two file threads instead of four, so that Node runs out of them sooner.
+        UV_THREADPOOL_SIZE: '2',
+      },
+    })
+    const { ready } = await readReady(child)
+    server = { child, base: ready.url.replace(/\/$/, ''), port: ready.port }
+  }
+
+  /** @param {string} name @param {string} path @param {RequestInit} [init] */
+  const ask = (name, path, init = {}) =>
+    fetch(`${server.base}${path}`, { ...init, headers: { authorization: `Bearer a token for ${name}`, ...(init.headers ?? {}) } })
+  /** How long a listing takes; -1 when it is not answered in time. @param {string} name @param {number} [ms] */
+  async function listed(name, ms = 5_000) {
+    const asked = performance.now()
+    const status = await within(ask(name, '/api/files').then(async (response) => (await response.text(), response.status)), ms)
+    return status === 200 ? Math.round(performance.now() - asked) : -1
+  }
+  /** @param {string} name */
+  async function stream(name) {
+    const opened = await openStream(server.base, `a token for ${name}`)
+    streams.push(opened)
+    return opened
+  }
+  /** All hear of a save by the first as that device's: the folder is open once. @param {string} writer @param {string[]} others */
+  async function hearOneAnother(writer, ...others) {
+    const heard = await Promise.all([writer, ...others].map(stream))
+    await ask(writer, '/api/file?path=said.md', { method: 'PUT', body: 'x', headers: { 'x-spacelink-client': 'the-writer' } })
+    await pause(1500)
+    for (const { events } of heard) {
+      expect(events.map(({ path, origin }) => ({ path, origin }))).toEqual([{ path: 'said.md', origin: 'the-writer' }])
+    }
+  }
+
+  it('costs the accounts on other folders nothing, however long it goes on', async () => {
+    await mkdir(join(home, 'Here'))
+    await serve({ away, here: join(home, 'Here') })
+    expect(await listed('away')).toBeGreaterThanOrEqual(0)
+    expect(await listed('here')).toBeGreaterThanOrEqual(0)
+    await stopAnswering()
+    // Nobody asks for that folder. Its watch looks at it every five seconds.
+    /** @type {number[]} */
+    const waited = []
+    for (let step = 0; step < 26 && !waited.includes(-1); step += 1) {
+      await pause(500)
+      waited.push(await listed('here', 2_000))
+    }
+    expect(waited, `waited ${waited.join(', ')} ms`).not.toContain(-1)
+    expect(Math.max(...waited), `waited ${waited.join(', ')} ms`).toBeLessThan(700)
+  })
+
+  const FOLDER_GONE = {
+    error: 'The folder this vault lives in is not there. It may have been moved or renamed, or its drive may not be mounted.',
+  }
+
+  it.each([
+    { who: 'an account', asker: 'away' },
+    { who: 'a new account', asker: 'new' },
+    { who: 'the access token', asker: null },
+  ])('costs the others nothing however many requests $who has there, which are told in the end', async ({ asker }) => {
+    await mkdir(join(home, 'Here'))
+    await writeFile(join(away, 'n.md'), 'before\n')
+    // The drive is behind one open path only: each has a look of its own, and
+    // there are two threads.
+    await serve({ away, here: join(home, 'Here'), new: away }, asker ? undefined : away)
+    const there = (path, init = {}) =>
+      asker
+        ? ask(asker, path, init)
+        : fetch(`${server.base}${path}`, { ...init, headers: { authorization: `Bearer ${TOKEN}` } })
+    if (asker !== 'new') expect((await there('/api/files')).status).toBe(200)
+    expect(await listed('here')).toBeGreaterThanOrEqual(0)
+    await stopAnswering()
+    const asked = performance.now()
+    const requests = Array.from({ length: 4 }, (_, index) => [
+      there('/api/files'),
+      there(`/api/file?path=late${index}.md`, { method: 'PUT', body: 'x' }),
+    ]).flat()
+    const answers = Promise.all(requests.map(async (request) => [(await request).status, await (await request).json()]))
+    /** @type {number[]} */
+    const waited = []
+    for (let step = 0; step < 6 && !waited.includes(-1); step += 1) {
+      await pause(300)
+      waited.push(await listed('here', 2_000))
+    }
+    expect(waited, `waited ${waited.join(', ')} ms`).not.toContain(-1)
+    expect(Math.max(...waited), `waited ${waited.join(', ')} ms`).toBeLessThan(700)
+    expect(await within(answers, 20_000)).toEqual(requests.map(() => [503, FOLDER_GONE]))
+    // A disk may take ten seconds to spin up.
+    expect(performance.now() - asked).toBeGreaterThan(12_000)
+    await answer()
+    await pause(500)
+    expect(await readdir(away)).toEqual(['n.md'])
+    expect((await there('/api/file?path=late0.md', { method: 'PUT', body: 'x' })).status).toBe(200)
+  })
+
+  it('is waited for while a disk spins up', async () => {
+    await writeFile(join(away, 'n.md'), 'before\n')
+    await serve({ away })
+    expect(await listed('away')).toBeGreaterThanOrEqual(0)
+    await stopAnswering()
+    const listing = ask('away', '/api/files')
+    const save = ask('away', '/api/file?path=late.md', { method: 'PUT', body: 'x' })
+    await pause(8_000)
+    await answer()
+    expect((await listing).status).toBe(200)
+    expect((await save).status).toBe(200)
+    expect(await readdir(away)).toEqual(['late.md', 'n.md'])
+  })
+
+  it('is found again when it was mounted anew and the old look never comes back', { timeout: 90_000 }, async () => {
+    await serve({ away })
+    expect(await listed('away')).toBeGreaterThanOrEqual(0)
+    await writeFile(join(home, 'slow'), 'lost')
+    const first = ask('away', '/api/files')
+    await pause(1_000)
+    await answer()
+    expect((await first).status).toBe(503)
+    expect((await ask('away', '/api/files')).status, 'the look was not lost').toBe(503)
+    let status = 503
+    for (let tries = 0; tries < 60 && status !== 200; tries += 1) {
+      await pause(500)
+      status = (await ask('away', '/api/files')).status
+    }
+    expect(status, 'not there until the server is started again').toBe(200)
+    expect((await ask('away', '/api/file?path=n.md', { method: 'PUT', body: 'x' })).status).toBe(200)
+  })
+
+  it('is not written to by an account that memory alone still leads there', async () => {
+    // The folder `own` has is known by the link of the other account, which is
+    // pointed at a folder on a slow drive. Until that one has answered, a
+    // change must not follow it.
+    const [own, elsewhere, link] = [join(home, 'Own'), join(home, 'Elsewhere'), join(home, 'Away-link')]
+    for (const folder of [own, elsewhere]) {
+      await mkdir(folder)
+      await writeFile(join(folder, 'n.md'), `in ${folder}\n`)
+    }
+    await symlink(own, link)
+    await serve({ link, own })
+    expect(await listed('link')).toBeGreaterThanOrEqual(0)
+    expect(await listed('own')).toBeGreaterThanOrEqual(0)
+    await slowDown(6_000)
+    await symlink(elsewhere, join(home, 'pointed'))
+    await rename(join(home, 'pointed'), link)
+    const changes = [
+      ask('own', '/api/file?path=new.md', { method: 'PUT', body: 'mine' }),
+      ask('own', '/api/file?path=n.md', { method: 'PUT', body: 'mine' }),
+      ask('own', '/api/file?path=n.md', { method: 'DELETE' }),
+      ask('own', '/api/rename', { method: 'POST', body: '{"from":"n.md","to":"moved.md"}' }),
+    ]
+    const answers = await within(Promise.all(changes.map(async (change) => [(await change).status, await (await change).json()])), 25_000)
+    for (const folder of [elsewhere, own]) {
+      expect(await readdir(folder)).toEqual(['n.md'])
+      expect(await readFile(join(folder, 'n.md'), 'utf8')).toBe(`in ${folder}\n`)
+    }
+    const changed = { error: "This account's folder has just changed. Try again in a moment." }
+    expect(answers).toEqual(changes.map(() => [503, changed]))
+    // Once it has, the change sent again lands where it belongs.
+    await answer()
+    await pause(500)
+    expect((await ask('own', '/api/file?path=n.md', { method: 'PUT', body: 'mine' })).status).toBe(200)
+    expect(await readFile(join(own, 'n.md'), 'utf8')).toBe('mine')
+    expect(await readFile(join(elsewhere, 'n.md'), 'utf8')).toBe(`in ${elsewhere}\n`)
+  })
+
+  it('has no save make the folder of a vault anew that was moved away meanwhile', async () => {
+    const [folder, moved] = [join(home, 'Vault'), join(home, 'Moved')]
+    await mkdir(folder)
+    await serve({ mine: folder })
+    expect(await listed('mine')).toBeGreaterThanOrEqual(0)
+    // The look at where the note goes, after the one at the vault itself.
+    await slowDown(1_500)
+    const save = ask('mine', '/api/file?path=Away/Sub/n.md', { method: 'PUT', body: 'x' })
+    await pause(700)
+    await rename(folder, moved)
+    const answered = await save
+    expect([answered.status, await answered.json()]).toEqual([503, FOLDER_GONE])
+    expect(existsSync(folder), 'an empty vault took its place').toBe(false)
+    expect(await readdir(moved)).toEqual([])
+  })
+
+  it('does not hold up accounts that come for the first time', async () => {
+    const others = ['one', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+    for (const name of others) await mkdir(join(home, name))
+    await serve({ away, ...Object.fromEntries(others.map((name) => [name, join(home, name)])) })
+    expect(await listed('away')).toBeGreaterThanOrEqual(0)
+    await stopAnswering()
+    const waited = [await listed(others[0]), ...(await Promise.all(others.slice(1).map((name) => listed(name))))]
+    expect(waited, `waited ${waited.join(', ')} ms`).not.toContain(-1)
+    expect(Math.max(...waited), `waited ${waited.join(', ')} ms`).toBeLessThan(700)
+  })
+
+  it.each([
+    { how: 'with nothing else under way', signals: ['SIGTERM'], busy: false, ms: 3_000 },
+    { how: 'with a save under way', signals: ['SIGTERM'], busy: true, ms: 3_300 },
+    { how: 'at once when asked twice', signals: ['SIGINT', 'SIGINT'], busy: true, ms: 1_000 },
+    { how: 'stuck in a close', signals: ['SIGTERM'], busy: false, closing: true, ms: 3_300 },
+    { how: 'stuck in a close and asked twice', signals: ['SIGINT', 'SIGINT'], busy: false, closing: true, ms: 1_000 },
+  ])('does not keep the server from being stopped, $how', async ({ signals, busy, closing, ms }) => {
+    await serve({ away })
+    expect(await listed('away')).toBeGreaterThanOrEqual(0)
+    const runtime = join(home, '.spacelink', 'runtime.json')
+    expect(await until(() => existsSync(runtime), 5_000)).toBe(true)
+    if (closing) {
+      // Looks at the drive are still answered, so nothing else hangs there.
+      await stopClosing()
+      void ask('away', '/api/file?path=stuck.md', { method: 'PUT', body: 'x' }).catch(() => null)
+      await pause(500)
+    } else {
+      await stopAnswering()
+      await pause(5_500) // the watch has looked at it meanwhile
+    }
+    const save = busy ? await halfSent(server.port, 'PUT /api/file?path=late.md HTTP/1.1', TOKEN, 'never sent whole\n') : null
+    try {
+      const exited = exitOf(server.child, 8_000)
+      let asked = 0
+      for (const [index, signal] of signals.entries()) {
+        if (index > 0) await pause(300)
+        asked = performance.now()
+        server.child.kill(/** @type {NodeJS.Signals} */ (signal))
+      }
+      await exited
+      const took = Math.round(performance.now() - asked)
+      expect(took, 'it went on running').toBeLessThan(ms)
+      expect(existsSync(runtime), 'a tool is still told to find it there').toBe(false)
+    } finally {
+      save?.drop()
+    }
+  })
+
+  it('does not split a folder two accounts share', async () => {
+    const link = join(home, 'Link')
+    await symlink(away, link)
+    await serve({ first: away, second: link })
+    expect(await listed('first')).toBeGreaterThanOrEqual(0)
+    expect(await listed('second')).toBeGreaterThanOrEqual(0)
+    await stopAnswering()
+    // Whether the link still leads there cannot be told now. The listing
+    // itself may have to wait for the drive.
+    const during = ask('second', '/api/vault').catch(() => null)
+    await pause(5_000)
+    await answer()
+    await during
+    expect(await listed('second')).toBeGreaterThanOrEqual(0)
+    await hearOneAnother('first', 'second')
+  })
+
+  it('does not keep an account on it whose link leads to a folder of its own by now', async () => {
+    const link = join(home, 'Link')
+    await symlink(away, link)
+    await serve({ first: away, second: link })
+    expect(await listed('first')).toBeGreaterThanOrEqual(0)
+    expect(await listed('second')).toBeGreaterThanOrEqual(0)
+    await stopAnswering()
+    await unlink(link)
+    await mkdir(link)
+    const saved = await within(ask('second', '/api/file?path=own.md', { method: 'PUT', body: 'x' }), 8_000)
+    expect(saved === 'no answer' ? saved : saved.status).toBe(200)
+    expect(existsSync(join(link, 'own.md'))).toBe(true)
+    expect(existsSync(join(away, 'own.md')), 'the note landed in the other account').toBe(false)
+  })
+
+  it('has an account that comes meanwhile share the folder once it answers again', async () => {
+    const link = join(home, 'Link')
+    await symlink(away, link)
+    await serve({ first: away, second: link })
+    expect(await listed('first')).toBeGreaterThanOrEqual(0)
+    await slowDown(2_500) // each look comes back, too late to wait for
+    expect(await listed('second')).toBeGreaterThanOrEqual(0)
+    const waited = []
+    for (let step = 0; step < 8; step += 1) waited.push(await listed('second'))
+    expect(waited, `waited ${waited.join(', ')} ms`).not.toContain(-1)
+    expect(Math.max(...waited), `waited ${waited.join(', ')} ms`).toBeLessThan(700)
+    await answer()
+    await pause(500)
+    expect(await listed('second')).toBeGreaterThanOrEqual(0)
+    await pause(500)
+    await hearOneAnother('first', 'second')
+  })
+
+  it('is no reason to give an account a folder that was given up for another one just then', async () => {
+    // Four paths to one folder that is missing at first. Two of them are
+    // compared in the same moment, as the look at the slow one comes back.
+    const folder = join(home, 'Shared')
+    const links = ['one', 'two', 'three'].map((name) => join(home, name))
+    for (const link of links) await symlink(folder, link)
+    await rm(away, { recursive: true })
+    await symlink(folder, away)
+    await serve({ one: links[0], two: links[1], three: links[2], slow: away })
+    for (const name of ['one', 'two', 'three', 'slow']) expect((await ask(name, '/api/files')).status).toBe(503)
+    await pause(3_500) // between two tries of the watches on their missing folder
+    await mkdir(folder)
+    await slowDown(300)
+    expect((await ask('slow', '/api/vault')).status).toBe(200)
+    const first = ask('three', '/api/vault')
+    await pause(50)
+    for (const { status } of await Promise.all([first, ask('one', '/api/vault'), ask('two', '/api/vault')])) expect(status).toBe(200)
+    await answer()
+    await pause(6_500) // the watches are back, which ends the streams once
+    await hearOneAnother('slow', 'one', 'two', 'three')
+  })
+})
+
+describe('the file a local tool finds the server by', { timeout: 60_000 }, () => {
+  /** @type {string} */ let home
+  /** @type {import('node:child_process').ChildProcess[]} */ let children
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'spacelink-runtime-'))
+    children = []
+  })
+  afterEach(async () => {
+    for (const child of children) {
+      child.kill('SIGKILL')
+      await exitOf(child)
+    }
+    await rm(home, { recursive: true, force: true })
+  })
+
+  const runtime = () => join(home, '.spacelink', 'runtime.json')
+  const pidInFile = async () => JSON.parse(await readFile(runtime(), 'utf8').catch(() => 'null'))?.pid ?? null
+  async function launch() {
+    const child = spawnServer(['--vault', join(home, 'Notes'), '--port', '0', '--token', TOKEN, '--print-ready'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+    })
+    children.push(child)
+    await readReady(child)
+    expect(await until(async () => (await pidInFile()) === child.pid, 5000), 'the file never named this server').toBe(true)
+    return child
+  }
+
+  it('stays when an older server stops, and goes with the one it names', async () => {
+    const first = await launch()
+    const second = await launch()
+    if (process.platform !== 'win32') expect((await stat(runtime())).mode & 0o777).toBe(0o600)
+    first.stdin?.end()
+    expect(await exitOf(first)).toBe(0)
+    expect(await pidInFile(), 'the server still running cannot be found any more').toBe(second.pid)
+    second.stdin?.end()
+    expect(await exitOf(second)).toBe(0)
+    expect((await readdir(join(home, '.spacelink'))).filter((name) => name.startsWith('runtime')), 'a file was left behind').toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('goes on SIGHUP, which stops a launched server like SIGTERM does', async () => {
+    const child = await launch()
+    const exited = exitOf(child)
+    child.kill('SIGHUP')
+    expect(await exited).toBe(0)
+    expect(existsSync(runtime())).toBe(false)
   })
 })
 

@@ -53,19 +53,25 @@ await writeFile(join(vault, 'Ideas/Seed.md'), '# Seed\n\nBack to [[Home]].\n')
  */
 const ACCOUNT = { email: 'e2e@example.com', password: 'a long enough password' }
 const accountsFile = join(vault, '..', `spacelink-e2e-accounts-${process.pid}.json`)
+/** A second person on the same server, with a folder of their own. */
+const OTHER = { email: 'other@example.com', password: 'another long password' }
+const otherVault = await mkdtemp(join(tmpdir(), 'spacelink-sync-e2e-other-'))
+await writeFile(join(otherVault, 'Home.md'), '# Home of somebody else\n')
+/** The built app to serve; a run against another build names its folder. */
+const DIST = process.env.SPACELINK_E2E_DIST ?? join(HERE, '..', 'dist')
 
 /**
- * Make the account, as a person would: one command, on the machine that holds
+ * Make an account, as a person would: one command, on the machine that holds
  * the notes. There is no other way — the HTTP API cannot create one at all —
  * so this is also the check that the command works from a cold start.
  */
-await new Promise((resolveAccount, rejectAccount) => {
+const addAccount = ({ email, password }, folder) => new Promise((resolveAccount, rejectAccount) => {
   const made = spawnServer(
     [
-      '--vault', vault,
+      '--vault', folder,
       '--accounts', accountsFile,
-      '--add-account', ACCOUNT.email,
-      '--password', ACCOUNT.password,
+      '--add-account', email,
+      '--password', password,
     ],
     { stdio: ['ignore', 'ignore', 'pipe'] },
   )
@@ -77,6 +83,8 @@ await new Promise((resolveAccount, rejectAccount) => {
     code === 0 ? resolveAccount() : rejectAccount(new Error(`--add-account exited with ${code}: ${complaint.trim()}`)),
   )
 })
+await addAccount(ACCOUNT, vault)
+await addAccount(OTHER, otherVault)
 
 /**
  * Start the server and wait for its ready line. A function because one step
@@ -92,7 +100,7 @@ async function launch(port) {
       '--accounts', accountsFile,
       // Where the built app is. The Node server finds it beside itself
       // anyway; another build of the server is told.
-      '--dist', join(HERE, '..', 'dist'),
+      '--dist', DIST,
       '--print-ready',
     ],
     { stdio: ['pipe', 'pipe', 'pipe'] },
@@ -184,11 +192,11 @@ async function pair(page) {
 }
 
 /** Sign a device in with the account instead — email and password, no token. */
-async function signInDevice(page, password = ACCOUNT.password) {
+async function signInDevice(page, password = ACCOUNT.password, email = ACCOUNT.email) {
   await openConnectForm(page)
   await page.getByRole('radio', { name: 'Sign in' }).click()
   await page.waitForTimeout(200)
-  await page.getByLabel('Email').fill(ACCOUNT.email)
+  await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(password)
   await page.locator('.vault-connect').getByRole('button', { name: 'Connect' }).click()
   await page.waitForTimeout(2500)
@@ -498,6 +506,100 @@ try {
     }
   })
 
+  /** Open the picker's form, where "Sign out" is, and press it. */
+  const signOutOf = async (page, email) => {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('spacelink:open-vault-picker')))
+    await page.locator('.vault-picker-option[data-choice="remote"]').click()
+    await page.locator('.vault-connect').getByRole('button', { name: `Sign out of ${email}` }).click()
+  }
+  /** What the server makes of the sessions: 200 for one that works, 401 for one that has ended. */
+  const statusOf = (session) =>
+    fetch(`${ORIGIN}/api/files`, { headers: { authorization: `Bearer ${session}` } }).then((response) => response.status)
+  const pairing = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('spacelink.remote') ?? 'null'))
+
+  await step('signing out saves what was typed last, and says nothing in red', async () => {
+    const device = await openDevice(browser, `${ORIGIN}/`)
+    const { page } = device
+    try {
+      // The autosave would otherwise often be quicker than the clicks.
+      await page.evaluate(() => localStorage.setItem('spacelink.settings', JSON.stringify({ autosaveDelay: 60_000 })))
+      await page.reload({ waitUntil: 'networkidle' })
+      await signInDevice(page)
+      const { token } = await pairing(page)
+      await openNote(page, 'Seed')
+      await page.locator('[aria-label="Edit view"]').first().click()
+      await page.locator('.cm-content').first().click()
+      await page.keyboard.press('Control+End')
+      await page.keyboard.type('Typed right before signing out.')
+      must(!(await onDisk('Ideas/Seed.md')).includes('right before signing out'), 'it was saved before the sign-out')
+
+      await signOutOf(page, ACCOUNT.email)
+      await page.getByText(`Signed out of ${ACCOUNT.email}.`).waitFor()
+      // Long enough for the refused change stream to have been complained about.
+      await page.waitForTimeout(2500)
+      must((await onDisk('Ideas/Seed.md')).includes('Typed right before signing out.'), 'the last words were lost')
+      must((await statusOf(token)) === 401, 'the session goes on')
+      const shown = await page.evaluate(() => document.body.innerText)
+      must(!/no longer valid|could not save/i.test(shown), 'the sign-out was reported as a fault')
+      return 'saved, then signed out'
+    } finally {
+      await device.context.close().catch(() => {})
+    }
+  })
+
+  await step('"Try again" after a broken download signs in again, and leaves one session', async () => {
+    const device = await openDevice(browser, `${ORIGIN}/`)
+    const { page } = device
+    const sessions = []
+    page.on('response', async (response) => {
+      if (response.url().endsWith('/api/auth/login') && response.ok()) sessions.push((await response.json()).token)
+    })
+    try {
+      await page.route('**/api/bundle', (route) => route.abort('connectionreset'), { times: 1 })
+      await signInDevice(page)
+      const alert = await page.locator('.vault-picker [role="alert"]').innerText()
+      must(/could not reach/i.test(alert), 'the picker said: ' + alert)
+      must((await pairing(page)) === null, 'a vault that did not open was remembered')
+
+      await page.locator('.vault-picker').getByRole('button', { name: 'Try again' }).click()
+      await page.locator('.vault-picker').waitFor({ state: 'detached' })
+      must(sessions.length === 2, `${sessions.length} sign-ins`)
+      const statuses = await Promise.all(sessions.map(statusOf))
+      must(statuses.join() === '401,200', 'the two sessions answer ' + statuses.join())
+      return 'opened at the second try'
+    } finally {
+      await device.context.close().catch(() => {})
+    }
+  })
+
+  await step('with two people in two tabs, "Sign out" ends the session of the tab it is pressed in', async () => {
+    const device = await openDevice(browser, `${ORIGIN}/`)
+    const mine = device.page
+    const theirs = await device.context.newPage()
+    try {
+      await signInDevice(mine)
+      const { token: myToken } = await pairing(mine)
+      // Signs in over the first one's vault, which a new tab opens by itself.
+      await theirs.goto(`${ORIGIN}/`, { waitUntil: 'networkidle' })
+      await theirs.waitForTimeout(1400)
+      await signInDevice(theirs, OTHER.password, OTHER.email)
+      const { token: theirToken } = await pairing(theirs)
+      // Asked of the other tab first, which still uses the replaced session.
+      await theirs.waitForTimeout(1500)
+      must((await statusOf(myToken)) === 200, 'signing in in one tab signed the other out')
+
+      await signOutOf(mine, ACCOUNT.email)
+      await mine.getByText(`Signed out of ${ACCOUNT.email}.`).waitFor()
+      await mine.waitForTimeout(800)
+      const statuses = await Promise.all([myToken, theirToken].map(statusOf))
+      must(statuses.join() === '401,200', 'the two sessions answer ' + statuses.join())
+      must((await pairing(theirs))?.token === theirToken, 'the other tab lost its pairing')
+      return 'the other tab goes on'
+    } finally {
+      await device.context.close().catch(() => {})
+    }
+  })
+
   await step('a wrong password is refused, and says so in the app', async () => {
     const wrong = await openDevice(browser, `${ORIGIN}/`)
     try {
@@ -526,6 +628,7 @@ try {
   await browser.close()
   await rm(vault, { recursive: true, force: true })
   await rm(accountsFile, { force: true })
+  await rm(otherVault, { recursive: true, force: true })
 }
 
 // Two steps provoke a non-2xx on purpose — the conflict a 409, the wrong

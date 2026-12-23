@@ -7,6 +7,7 @@ import type { JSX } from 'react'
 import type { AppState } from '../state/store'
 import type { Note, NotePath, VaultFile } from '../types'
 import { buildIndex, emptyIndex } from '../core/graph/index'
+import { createMemoryVault } from '../core/vault/memoryVault'
 import { makeNote, useAppStore } from '../state/store'
 import type { ExplorerEntry } from './FileExplorer'
 import { FileExplorer, buildFileTree } from './FileExplorer'
@@ -1326,5 +1327,26 @@ describe('typing the extension into the rename box', () => {
     fireEvent.change(box, { target: { value: 'C.MD' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(renameNote).toHaveBeenCalledWith('A.md', 'C.md')
+  })
+})
+
+describe('FileExplorer — the open folders of each vault', () => {
+  it('another vault opened has its own, and does not write over the last one\'s', async () => {
+    const open = (name: string): Promise<unknown> =>
+      act(() =>
+        useAppStore.getState().openVault(createMemoryVault({ 'Home.md': name, 'Notes/A.md': '', 'Work/B.md': '' }, { name })),
+      )
+    await open('Anna')
+    render(<FileExplorer />)
+    fireEvent.click(row('Notes'))
+    expect(queryRow('Notes/A.md')).not.toBeNull()
+
+    await open('Ben')
+    expect(queryRow('Notes/A.md')).toBeNull()
+    fireEvent.click(row('Work'))
+
+    await open('Anna')
+    expect(queryRow('Notes/A.md')).not.toBeNull()
+    expect(queryRow('Work/B.md')).toBeNull()
   })
 })

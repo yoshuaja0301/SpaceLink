@@ -60,14 +60,30 @@ interface EditorMemory {
 const memories = new Map<NotePath, EditorMemory>()
 
 /**
- * How many notes' positions to keep. Nothing ever removes a path from the map —
- * not a delete, not a rename, not a vault switch — so without a cap a long
- * session in a big vault grows it without bound. Insertion order makes the map
- * its own LRU list.
+ * How many notes' positions to keep. Nothing removes a single path from the map
+ * — not a delete, not a rename — so without a cap a long session in a big vault
+ * grows it without bound. Insertion order makes the map its own LRU list.
  */
 const MAX_MEMORIES = 100
 
-function remember(view: EditorView, path: NotePath): void {
+/** The vault (`vaultEpoch`) the positions were noted in. */
+let memoriesOf = 0
+
+/**
+ * The positions noted in the vault that is open. A note of the same name in
+ * another vault is another note, so the switch to it empties the map.
+ */
+function memoriesHere(): Map<NotePath, EditorMemory> {
+  const { vaultEpoch } = useAppStore.getState()
+  if (memoriesOf !== vaultEpoch) memories.clear()
+  memoriesOf = vaultEpoch
+  return memories
+}
+
+/** `epoch` is the vault the text in `view` belongs to: nothing is kept of one that has gone. */
+function remember(view: EditorView, path: NotePath, epoch: number): void {
+  const memories = memoriesHere()
+  if (epoch !== memoriesOf) return
   const { anchor, head } = view.state.selection.main
   // Re-insert rather than overwrite, so the most recent note is always last.
   memories.delete(path)
@@ -80,7 +96,7 @@ function remember(view: EditorView, path: NotePath): void {
 }
 
 function restore(view: EditorView, path: NotePath): void {
-  const memory = memories.get(path)
+  const memory = memoriesHere().get(path)
   if (!memory) return
   const max = view.state.doc.length
   view.dispatch({ selection: { anchor: Math.min(memory.anchor, max), head: Math.min(memory.head, max) } })
@@ -136,6 +152,8 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
   const extensionsRef = useRef<Extension[] | null>(null)
   /** The path whose document is currently loaded into the view. */
   const loadedRef = useRef<NotePath>(path)
+  /** The vault that document came from, as the store counts them. */
+  const loadedEpochRef = useRef(useAppStore.getState().vaultEpoch)
   /** The path this render was asked for — read by effects that run after it. */
   const pathRef = useRef<NotePath>(path)
   pathRef.current = path
@@ -154,6 +172,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
   const readableLineLength = useAppStore((s) => s.settings.readableLineLength)
   const liveSyntaxHiding = useAppStore((s) => s.settings.liveSyntaxHiding)
   const isActivePane = useAppStore((s) => s.activePaneId === paneId)
+  const vaultEpoch = useAppStore((s) => s.vaultEpoch)
 
   const activeRef = useRef(isActivePane)
   activeRef.current = isActivePane
@@ -213,13 +232,14 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     })
     viewRef.current = view
     loadedRef.current = initial
+    loadedEpochRef.current = useAppStore.getState().vaultEpoch
     registerEditor(paneId, view)
     restore(view, initial)
     // Not if the reader is in the quick switcher: see ui/focus.ts.
     if (activeRef.current && mayTakeFocusOnMount()) view.focus()
 
     return () => {
-      remember(view, loadedRef.current)
+      remember(view, loadedRef.current, loadedEpochRef.current)
       registerEditor(paneId, null)
       // A queued emit would fire for a view that no longer exists.
       scrollFrameRef.current?.()
@@ -231,10 +251,15 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
   }, [paneId])
 
   /* ---- swap the document when the tab points at another note ---------- */
+  // Or at a note of the same name in another vault. Left in the same editor
+  // state, that note took the text of the one before it as an outside edit, and
+  // undo then put what somebody else had typed in their note into this one.
   useEffect(() => {
     const view = viewRef.current
     const extensions = extensionsRef.current
-    if (!view || !extensions || loadedRef.current === path) return
+    if (!view || !extensions) return
+    const sameVault = loadedEpochRef.current === vaultEpoch
+    if (sameVault && loadedRef.current === path) return
 
     // The same document under another name — renamed, here or on another
     // device, or the reader's own text moved to a conflict copy — goes on in
@@ -249,7 +274,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     }
     const followsRename = moved(renamed, seenRename)
     const followsCopy = moved(retargeted, seenRetarget)
-    if (followsRename || followsCopy) {
+    if (sameVault && (followsRename || followsCopy)) {
       loadedRef.current = path
       const shown = view.state.doc.toString()
       const content = notes.get(path)?.content
@@ -259,8 +284,9 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
       return
     }
 
-    remember(view, loadedRef.current)
+    remember(view, loadedRef.current, loadedEpochRef.current)
     loadedRef.current = path
+    loadedEpochRef.current = vaultEpoch
 
     // A fresh state rather than one enormous replace transaction: a different
     // note deserves its own undo history, and nothing from the previous note
@@ -279,7 +305,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
       ],
     })
     restore(view, path)
-  }, [path])
+  }, [path, vaultEpoch])
 
   /* ---- pull in edits made outside this editor ------------------------- */
   useEffect(
@@ -290,6 +316,8 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
         if (state.notes === previous.notes) return
         const view = viewRef.current
         if (!view) return
+        // Another vault's note of this name: the swap above starts it afresh.
+        if (state.vaultEpoch !== loadedEpochRef.current) return
         const content = state.notes.get(loadedRef.current)?.content
         if (content === undefined) return
         // The pane's tab has just moved off this note (a conflict moved the

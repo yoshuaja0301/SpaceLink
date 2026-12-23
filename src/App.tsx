@@ -7,23 +7,26 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 
-import type { VaultKind } from './types'
+import type { VaultAdapter, VaultKind } from './types'
 
-import { LAST_VAULT_KEY, useAppStore } from './state/store'
+import { LAST_VAULT_KEY, useAppStore, wouldLoseText } from './state/store'
 import { createBrowserVault } from './core/vault/browserVault'
 import { createDemoVault } from './core/vault/demoVault'
 import { createDirectoryVault, restoreVaultHandle } from './core/vault/directoryVault'
 import {
   forgetHandoffConnection,
   forgetRemoteConnection,
+  handoffLeft,
   loadHandoffConnection,
   loadRemoteConnection,
   reconnectFailure,
+  renameRemoteConnection,
   saveHandoffConnection,
   takeClientMarker,
   takeHandoffConnection,
 } from './core/vault/remoteConnection'
-import { createRemoteVault } from './core/vault/remoteVault'
+import type { RemoteConnection } from './core/vault/remoteConnection'
+import { createRemoteVault, letGo } from './core/vault/remoteVault'
 import { CommandPalette } from './ui/CommandPalette'
 import { DialogHost } from './ui/DialogHost'
 import { Ribbon } from './ui/Ribbon'
@@ -40,9 +43,10 @@ import { useTheme } from './ui/useTheme'
 import { usePrefetchHeavyViews } from './ui/lazy'
 import { useNarrowLayout } from './ui/useNarrowLayout'
 
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
 export function App(): React.JSX.Element {
   const adapter = useAppStore((s) => s.adapter)
-  const loading = useAppStore((s) => s.loading)
   const progress = useAppStore((s) => s.loadingProgress)
   const sidebarPanel = useAppStore((s) => s.sidebarPanel)
   const sidebarWidth = useAppStore((s) => s.sidebarWidth)
@@ -69,6 +73,31 @@ export function App(): React.JSX.Element {
   // the demo is only the fallback when there is nothing to restore.
   useEffect(() => {
     let cancelled = false
+    /**
+     * Open a vault, or throw why not. The store reports a vault it could not
+     * load rather than throwing it. Taken for opened, a server that went away
+     * between saying hello and sending the notes left an empty screen, as on a
+     * first run, with no word about it.
+     */
+    const opened = async (vault: VaultAdapter, options?: { remember?: boolean }): Promise<void> => {
+      const failure = await openVault(vault, options)
+      if (failure) throw failure
+    }
+    /**
+     * Open the vault this device is paired with, or throw why not.
+     *
+     * Asked for without the name in the pairing: that is what the vault was
+     * called when it was paired, and would go before what the server says now.
+     */
+    const openPaired = async (connection: RemoteConnection): Promise<void> => {
+      const { url, token, email } = connection
+      const vault = await createRemoteVault({ url, token, ...(email ? { email } : {}) })
+      if (cancelled) return letGo(vault)
+      await opened(vault)
+      renameRemoteConnection(connection, vault.name)
+    }
+    /** What could not be opened, and why. Said once something else is: the reader is then looking at it. */
+    const lost: string[] = []
     void (async () => {
       // Opened by the desktop app on this PC to use another PC's notes. Never
       // this PC's own vault, whatever this window showed before: the other
@@ -79,21 +108,17 @@ export function App(): React.JSX.Element {
         // place saved as the pairing.
         if (loadRemoteConnection()?.url === window.location.origin) forgetRemoteConnection()
         const connection = loadRemoteConnection()
-        let lostServer = ''
         if (connection) {
           try {
-            const vault = await createRemoteVault(connection)
-            if (cancelled) return
-            await openVault(vault)
+            await openPaired(connection)
             return
           } catch (error) {
-            lostServer = reconnectFailure(error)
+            lost.push(reconnectFailure(error))
           }
         }
         if (cancelled) return
         setConnectFirst(true)
         setPickerOpen(true)
-        if (lostServer) useAppStore.getState().pushToast(lostServer, 'error')
         return
       }
 
@@ -101,21 +126,34 @@ export function App(): React.JSX.Element {
       // token — the macOS app does exactly this. It wins over whatever was
       // remembered: the host just told us where the vault is. A reload finds
       // it again in this session, never in the pairing the reader chose,
-      // which it must neither replace nor stand in for.
+      // which it must neither replace nor stand in for. Nor does it go first
+      // any more once the reader has opened another vault in this window; it is
+      // then what to come back to when that one cannot be opened.
       const handoff =
         takeHandoffConnection(window.location, window.history) ?? loadHandoffConnection(window.location.origin)
-      if (handoff) {
+      const left = handoffLeft()
+      /** Resolves to whether there is nothing more to do. */
+      const openHandoff = async (options?: { remember?: boolean }): Promise<boolean> => {
+        if (!handoff) return false
         try {
           const vault = await createRemoteVault(handoff)
-          if (cancelled) return
+          if (cancelled) {
+            letGo(vault)
+            return true
+          }
           saveHandoffConnection(handoff)
-          await openVault(vault)
-          return
-        } catch {
+          await opened(vault, options)
+          return true
+        } catch (error) {
           // The host is gone or the token was refused. Fall through to whatever
-          // this device was doing before rather than showing an empty window.
+          // this device was doing before rather than showing an empty window,
+          // and say why it is not these notes that are shown.
+          lost.push(`Could not open the notes of this PC. ${messageOf(error)}`)
+          return false
         }
       }
+      if (!left && (await openHandoff())) return
+      if (cancelled) return
 
       let lastKind: VaultKind | null = null
       try {
@@ -127,39 +165,37 @@ export function App(): React.JSX.Element {
         /* unreadable storage — start from the demo */
       }
 
-      let lostFolder = false
+      const noGrant =
+        'Could not reopen your folder — the browser no longer has permission. Open it again from the status bar.'
       if (lastKind === 'directory' || lastKind === null) {
         try {
           const handle = await restoreVaultHandle()
           if (cancelled) return
           if (handle) {
-            await openVault(createDirectoryVault(handle))
-            return
+            const failure = await openVault(createDirectoryVault(handle))
+            if (!failure) return
+            lost.push(`Could not reopen your folder. ${failure.message}`)
           }
           // A folder was remembered but could not be reopened — the browser
           // drops directory grants after a while. Say so rather than quietly
           // presenting the demo vault as if nothing happened.
-          lostFolder = lastKind === 'directory'
+          else if (lastKind === 'directory') lost.push(noGrant)
         } catch {
-          lostFolder = lastKind === 'directory'
+          if (lastKind === 'directory') lost.push(noGrant)
         }
       }
 
-      /** The sentence to show if the remembered server could not be reopened. */
-      let lostServer = ''
       if (lastKind === 'remote') {
         const connection = loadRemoteConnection()
         if (connection) {
           try {
-            const vault = await createRemoteVault(connection)
-            if (cancelled) return
-            await openVault(vault)
+            await openPaired(connection)
             return
           } catch (error) {
             // Fall through to a usable vault and say what happened. Which
             // sentence that is depends on the failure: a server that is away
             // comes back, and a credential that was refused does not.
-            lostServer = reconnectFailure(error)
+            lost.push(reconnectFailure(error))
           }
         }
       }
@@ -168,25 +204,26 @@ export function App(): React.JSX.Element {
         try {
           const vault = await createBrowserVault()
           if (cancelled) return
-          await openVault(vault)
+          await opened(vault)
           return
-        } catch {
-          /* IndexedDB unavailable — fall through to the demo */
+        } catch (error) {
+          // IndexedDB unavailable — fall through to the demo.
+          lost.push(`Could not reopen the notes kept in this browser. ${messageOf(error)}`)
         }
       }
 
       if (cancelled) return
       // `remember: false`: this is a fallback, not a choice. The remembered
       // vault stays remembered, so restoring the grant is enough to get it back.
-      await openVault(createDemoVault(), { remember: false })
-      if (lostFolder) {
-        useAppStore
-          .getState()
-          .pushToast('Could not reopen your folder — the browser no longer has permission. Open it again from the status bar.', 'error')
+      // The demo is only a choice when the reader left the handoff for it.
+      if (!(left && lastKind !== 'demo' && (await openHandoff({ remember: false })))) {
+        if (cancelled) return
+        await openVault(createDemoVault(), { remember: false })
       }
-      if (lostServer) useAppStore.getState().pushToast(lostServer, 'error')
     })().finally(() => {
-      if (!cancelled) setBooting(false)
+      if (cancelled) return
+      for (const message of lost) useAppStore.getState().pushToast(message, 'error')
+      setBooting(false)
     })
     return () => {
       cancelled = true
@@ -209,7 +246,7 @@ export function App(): React.JSX.Element {
   // Never lose edits on unload: flush pending autosaves.
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent): void => {
-      if (useAppStore.getState().dirty.size === 0) return
+      if (!wouldLoseText()) return
       void useAppStore.getState().saveAll()
       event.preventDefault()
       event.returnValue = ''
@@ -218,7 +255,10 @@ export function App(): React.JSX.Element {
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [])
 
-  const closePicker = useCallback(() => setPickerOpen(false), [])
+  const closePicker = useCallback(() => {
+    setPickerOpen(false)
+    setConnectFirst(false)
+  }, [])
 
   if (booting && !adapter) {
     // A big vault takes a moment. Counting the notes as they land is the
@@ -285,7 +325,6 @@ export function App(): React.JSX.Element {
       <StatusBar />
 
       <CommandPalette />
-      <DialogHost />
       <Toasts />
       {/* Mounted only while it is open. It renders nothing when closed either
           way, but its hooks still ran — including one that walks every path in
@@ -293,11 +332,16 @@ export function App(): React.JSX.Element {
           proportional to the vault on every keystroke. */}
       {settingsOpen && <SettingsModal open onClose={() => setSettingsOpen(false)} />}
 
-      {(pickerOpen || (!adapter && !loading)) && (
-        <div className="vault-picker-layer">
-          <VaultPicker onReady={closePicker} connect={connectFirst} />
-        </div>
+      {/* Kept while it opens a vault, too: what was typed in its form, and why
+          the vault did not open, are in it. Closing it without choosing needs
+          a vault to go back to. */}
+      {(pickerOpen || !adapter) && (
+        <VaultPicker onReady={closePicker} onClose={adapter ? closePicker : undefined} connect={connectFirst} />
       )}
+
+      {/* Last, so that a question which comes up by itself, such as what to do
+          with text that could not be saved, is on top of whatever is open. */}
+      <DialogHost />
     </div>
   )
 }

@@ -1,0 +1,106 @@
+/**
+ * The lists of names this browser keeps about a vault: the starred notes and
+ * the order they were dragged into, the recent searches, and the folders left
+ * open in the explorer.
+ *
+ * Each vault has its own. They used to be one of each for the whole browser,
+ * so whoever signed in next was shown the names of the notes the person before
+ * them had starred, and the words they had searched for — on the very device
+ * they had signed out of so that it could be handed on.
+ *
+ * A vault can go by more than one name. A sync server gives its folder an id
+ * that is the same at every address it is reached by, but not on every disk;
+ * and an account keeps its address and email when its folder is replaced. A
+ * list is written under each name, and read from the first that has one.
+ */
+import type { VaultAdapter } from '../types'
+import { accountKey, connectionOf } from './vault/remoteVault'
+
+/** The lists there are, each the end of its storage key. */
+export type VaultList = 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
+
+const LISTS: readonly VaultList[] = ['starred', 'starredOrder', 'recentSearches', 'explorer.open']
+
+/**
+ * The names a vault's lists are kept under, most telling first. None while no
+ * vault has been opened: the lists are then the ones every vault shared before
+ * they were kept apart.
+ */
+export type VaultNames = readonly string[]
+
+export function namesOf(adapter: VaultAdapter): VaultNames {
+  const byName = `${adapter.kind}:${adapter.name}`
+  const connection = connectionOf(adapter)
+  if (!connection) return [byName]
+  const { url, email } = connection
+  // Two people can share a folder, and so its id. Their stars are their own.
+  if (email !== undefined) {
+    const who = accountKey(email)
+    return [...(adapter.id ? [`remote:${adapter.id}|${who}`] : []), `remote:${url}|${who}`]
+  }
+  // Without an account an address says little: the server there may be started
+  // on another folder tomorrow. Its name is all there is where it gives no id.
+  return [adapter.id ? `remote:${adapter.id}` : `remote:${url}|${adapter.name}`]
+}
+
+const sharedKey = (list: VaultList): string => `spacelink.${list}`
+
+function keysFor(list: VaultList, names: VaultNames): string[] {
+  return names.length === 0 ? [sharedKey(list)] : names.map((name) => `${sharedKey(list)}@${name}`)
+}
+
+/** What is stored under `key`, or null for nothing. A value that is no list of names is an empty one. */
+function read(key: string): string[] | null {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return null
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : []
+  } catch {
+    // Private mode, blocked storage or a hand-edited value: start afresh.
+    return []
+  }
+}
+
+/** Whether all of it was stored; without storage the list lasts as long as the page. */
+export function saveVaultList(list: VaultList, names: VaultNames, value: readonly string[]): boolean {
+  try {
+    for (const key of keysFor(list, names)) {
+      // A vault merely looked at leaves nothing behind. One that had a list
+      // keeps the empty one, which says that there is nothing to look for
+      // under its other names.
+      if (value.length === 0 && localStorage.getItem(key) === null) continue
+      localStorage.setItem(key, JSON.stringify(value))
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function loadVaultList(list: VaultList, names: VaultNames): string[] {
+  for (const key of keysFor(list, names)) {
+    const value = read(key)
+    if (value !== null) return value
+  }
+  return []
+}
+
+/**
+ * Give the lists every vault shared to the vault called `names`: the one open
+ * the first time this version runs, which is the likeliest to be the one they
+ * are about.
+ *
+ * Once. The shared lists are left empty rather than removed: the settings of
+ * the app's earlier name are copied across at every start where the new ones
+ * are missing (`renamedStorage.ts`), and would come back for the next vault.
+ */
+export function adoptSharedLists(names: VaultNames): void {
+  if (names.length === 0) return
+  for (const list of LISTS) {
+    const shared = loadVaultList(list, [])
+    if (shared.length === 0) continue
+    const own = loadVaultList(list, names)
+    if (saveVaultList(list, names, [...new Set([...own, ...shared])])) saveVaultList(list, [], [])
+  }
+}

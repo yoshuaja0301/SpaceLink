@@ -2,7 +2,7 @@
 //! §6.12): the head, `: connected\n\n` at once, `data: <json>\n\n` per event
 //! from the context's [`crate::feed::Subscription`], the `event: ping` heartbeat
 //! at once and every 25 s, and the 5 s credential re-check that ends the stream cleanly when the
-//! credential stops identifying anyone. The stream also ends cleanly when the
+//! credential stops identifying anyone, or leads to another folder. The stream also ends cleanly when the
 //! subscription ends (shutdown's `end_streams`, a full queue) and when the
 //! server shuts down; the timers stop in the same step (feed.md §8 fix 3).
 
@@ -73,7 +73,7 @@ fn open_with(
     let _ = sender.try_send(Ok(Bytes::from_static(CONNECTED)));
     let _ = sender.try_send(Ok(Bytes::from_static(PING)));
     let subscription = context.subscribe();
-    tokio::spawn(run(state, subscription, credential, sender, stop, timing));
+    tokio::spawn(run(state, Arc::clone(context), subscription, credential, sender, stop, timing));
     respond(
         200,
         &[
@@ -91,6 +91,7 @@ fn open_with(
 /// pings, the re-check and the registration all stop in that one step.
 async fn run(
     state: Arc<ServerState>,
+    context: Arc<VaultContext>,
     mut subscription: Subscription,
     credential: String,
     sender: mpsc::Sender<Result<Bytes, BoxError>>,
@@ -117,16 +118,19 @@ async fn run(
             _ = ping.tick() => Bytes::from_static(PING),
             _ = recheck.tick() => {
                 match identify(&state, &credential).await {
-                    Ok(Some(_)) => continue,
+                    Ok(Some(now)) if Arc::ptr_eq(now.context(), &context) => continue,
                     // No one any more: end the stream, and the client's
-                    // reconnect is answered 401.
-                    Ok(None) => return,
+                    // reconnect is answered 401. Or an account that has been
+                    // pointed at another folder: it is served that one from its
+                    // next request on, and must not go on hearing about the old
+                    // one, which can be somebody else's.
+                    Ok(_) => return,
                     // A check that could not be made is not a "no": keep the
                     // stream, and say why once.
                     Err(error) => {
                         if !complained {
                             complained = true;
-                            eprintln!("SpaceLink: could not re-check an open stream ({}).", error.message);
+                            eprintln!("SpaceLink: could not re-check an open stream ({}).", error.message());
                         }
                         continue;
                     }
@@ -193,6 +197,45 @@ mod tests {
         assert_eq!(next_chunk(&mut body).await, None);
         assert!(started.elapsed() >= FAST.recheck);
         assert_eq!(context.listener_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_account_pointed_at_another_folder_stops_hearing_about_the_old_one() {
+        use crate::accounts;
+        let home = tempfile::tempdir().unwrap();
+        let (file, old, new) = (home.path().join("accounts.json"), home.path().join("Old"), home.path().join("New"));
+        std::fs::create_dir(&old).unwrap();
+        std::fs::create_dir(&new).unwrap();
+        let state = ServerState::new(&ServerConfig {
+            vault: home.path().join("Primary"),
+            token: "t".repeat(43),
+            accounts_file: Some(file.clone()),
+            dist_dir: PathBuf::from("/nowhere/dist"),
+            host: "127.0.0.1".into(),
+            port: 0,
+            tls: None,
+            watch_mode: WatchMode::Folders,
+        });
+        let account = accounts::add_account(&file, "me@example.com", "correct horse", &old).await.unwrap();
+        let session = accounts::create_session(&file, &account, "a device", crate::common::util::now_ms());
+        let token = session.await.unwrap().unwrap().token;
+        let context = Arc::clone(identify(&state, &token).await.unwrap().unwrap().context());
+        assert_eq!(context.root(), old);
+        let mut body =
+            open_with(Arc::clone(&state), &context, token.clone(), CancellationToken::new(), FAST).into_body();
+        assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
+        assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
+        // Several re-checks pass while nothing changes.
+        assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
+        accounts::set_vault(&file, "me@example.com", &new).await.unwrap();
+        state.accounts.forget();
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(chunk) = next_chunk(&mut body).await {
+                assert_eq!(chunk, PING);
+            }
+        });
+        ended.await.expect("it is still told about the old folder");
+        assert_eq!(identify(&state, &token).await.unwrap().unwrap().context().root(), new);
     }
 
     #[tokio::test]

@@ -5,21 +5,23 @@
 //! `handleApi` catch layer (§2.3 item 1) turn a `VaultError` into its answer.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use hyper::header::HeaderMap;
 use hyper::{Method, Response};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio_util::sync::CancellationToken;
 
-use super::auth::{last_segment, parse_object};
+use super::auth::{identify, last_segment, parse_object, refuse_a_silent_drive};
 use super::body::{BodyError, read_body};
 use super::response::{ApiError, ChannelBody, content_type_for, error_body, extname, quote, respond, send_json};
 use super::router::Target;
-use super::{BoxError, MAX_BODY_BYTES, ResponseBody, headers};
+use super::{BoxError, MAX_BODY_BYTES, REVOCATION_CHECK_MS, ResponseBody, headers};
 use crate::common::js::js_string_or_empty;
 use crate::common::util::path_text;
-use crate::common::{ChangeEvent, VaultError};
+use crate::common::{ChangeEvent, ServerState, VaultError};
 use crate::feed::VaultContext;
 use crate::vault::VaultEntry;
 
@@ -32,13 +34,22 @@ pub(super) struct ApiRequest<'a> {
     pub method: &'a Method,
     pub target: &'a Target,
     pub headers: &'a HeaderMap,
-    /// The whole server's stop (`state.shutdown`): once it fires, a change to
-    /// the vault is refused ([`refuse_while_stopping`]).
-    pub stopping: &'a CancellationToken,
+    /// For asking again whose [`Self::credential`] is, and for the whole
+    /// server's stop: once it fires, a change to the vault is refused
+    /// ([`refuse_while_stopping`]).
+    pub state: &'a Arc<ServerState>,
+    pub credential: &'a str,
 }
+
+/// What a request without a credential that holds is told.
+pub(super) const NO_CREDENTIAL: &str = "A valid access token is required.";
 
 /// What a change to the vault is refused with once the server has begun to stop.
 pub(super) const STOPPING_MESSAGE: &str = "The server is stopping. The change was not made; try again in a moment.";
+
+/// What a change to the vault is refused with when its account leads to another
+/// folder than the one it began on.
+pub(super) const FOLDER_CHANGED: &str = "This account's folder has just changed. Try again in a moment.";
 
 /// `refuseWhileStopping()`: a 503 once the server has begun to stop.
 ///
@@ -54,6 +65,37 @@ fn refuse_while_stopping(stopping: &CancellationToken) -> Result<(), ApiError> {
         return Err(VaultError::Unreachable(STOPPING_MESSAGE.into()).into());
     }
     Ok(())
+}
+
+/// `refuseIfTooLate()`: refuses a change whose body has arrived after its device
+/// was signed out, after its account was given another folder than `context`, on
+/// which the request began, or after the server was told to stop. A body can
+/// take minutes, and a device whose password was changed meanwhile still
+/// replaced the note.
+///
+/// A change of folder is a 503 like the stop, never a 401: the device is still
+/// signed in, keeps the text, and its next try reaches the right folder. Carried
+/// on with, the save landed in the folder just left, or, through a link pointed
+/// elsewhere, in the one of another account. The same while nothing but memory
+/// says that the account still has this one: that link may lead elsewhere by now.
+async fn refuse_if_too_late(request: &ApiRequest<'_>, context: &Arc<VaultContext>) -> Result<(), ApiError> {
+    match identify(request.state, request.credential).await {
+        Ok(Some(now)) if now.is_remembered() || !Arc::ptr_eq(now.context(), context) => {
+            Err(VaultError::Unreachable(FOLDER_CHANGED.into()).into())
+        }
+        Ok(Some(_)) => {
+            wait_for_the_drive(request, context).await?;
+            refuse_while_stopping(&request.state.shutdown)
+        }
+        Ok(None) => Err(ApiError::Unauthorized(NO_CREDENTIAL)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Before anything is done with the vault's files: the 503 of a folder that is
+/// not there when its drive does not answer ([`crate::feed::Vaults::answers`]).
+async fn wait_for_the_drive(request: &ApiRequest<'_>, context: &VaultContext) -> Result<(), ApiError> {
+    refuse_a_silent_drive(request.state.vaults.answers(context.root()).await)
 }
 
 /// What `handleApi` decided.
@@ -98,21 +140,29 @@ where
 
     let response = match (pathname, method) {
         ("/api/vault", &Method::GET) => {
-            store.real_root().await?;
+            wait_for_the_drive(&request, context).await?;
+            store.check_root().await?;
             let name = last_segment(&path_text(store.root()));
             let id = store.id().await.map(|id| format!(",\"id\":\"{id}\"")).unwrap_or_default();
             send_json(200, format!("{{\"name\":{},\"writable\":true{id}}}", quote(&name)), &[])
         }
 
         ("/api/files", &Method::GET) => {
+            wait_for_the_drive(&request, context).await?;
             let files = store.list().await?;
             let files = serde_json::to_string(&files).map_err(|error| ApiError::Internal(error.to_string()))?;
             send_json(200, format!("{{\"files\":{files}}}"), &[])
         }
 
-        ("/api/bundle", &Method::GET) => bundle(context, store.list().await?),
+        ("/api/bundle", &Method::GET) => {
+            wait_for_the_drive(&request, context).await?;
+            let every = Duration::from_millis(REVOCATION_CHECK_MS);
+            let caller = Caller::new(request.state, request.credential, context, every);
+            bundle(store.list().await?, caller)
+        }
 
         ("/api/file", &Method::GET) => {
+            wait_for_the_drive(&request, context).await?;
             let file = store.read(&path).await?;
             respond(
                 200,
@@ -138,7 +188,7 @@ where
                 }
                 Err(BodyError::Failed(message)) => return Err(ApiError::Internal(message)),
             };
-            refuse_while_stopping(request.stopping)?;
+            refuse_if_too_late(&request, context).await?;
             let written = store.write(&path, body, if_match_of(request.headers).as_deref()).await?;
             // A save that changed nothing is not news to the other devices.
             if written.changed {
@@ -161,7 +211,7 @@ where
         }
 
         ("/api/file", &Method::DELETE) => {
-            refuse_while_stopping(request.stopping)?;
+            refuse_if_too_late(&request, context).await?;
             let removed = store.remove(&path, if_match_of(request.headers).as_deref()).await?;
             context.broadcast(&ChangeEvent::Remove { path: removed.path.clone(), origin: Some(client) });
             send_json(200, format!("{{\"path\":{},\"removed\":true}}", quote(&removed.path)), &[])
@@ -187,7 +237,7 @@ where
             };
             let from = js_string_or_empty(body.get("from"));
             let to = js_string_or_empty(body.get("to"));
-            refuse_while_stopping(request.stopping)?;
+            refuse_if_too_late(&request, context).await?;
             let renamed = store.rename(&from, &to).await?;
             context.broadcast(&ChangeEvent::Rename {
                 from: renamed.from.clone(),
@@ -236,39 +286,106 @@ fn attachment_line(file: &VaultEntry) -> String {
 
 const END_LINE: &str = "{\"type\":\"end\"}\n";
 
+/// Whose bundle it is and of which folder, and when that was last found to hold.
+struct Caller {
+    state: Arc<ServerState>,
+    credential: String,
+    context: Arc<VaultContext>,
+    asked: Instant,
+    every: Duration,
+}
+
+impl Caller {
+    fn new(state: &Arc<ServerState>, credential: &str, context: &Arc<VaultContext>, every: Duration) -> Self {
+        Caller {
+            state: Arc::clone(state),
+            credential: credential.to_string(),
+            context: Arc::clone(context),
+            asked: Instant::now(),
+            every,
+        }
+    }
+
+    /// Why the bundle must not go on: the credential has stopped being one, or
+    /// leads to another folder now. Not being able to look is not a no, as for
+    /// the change stream.
+    async fn refused(&mut self) -> Option<&'static str> {
+        self.asked = Instant::now();
+        match identify(&self.state, &self.credential).await {
+            Ok(None) => Some(NO_CREDENTIAL),
+            Ok(Some(now)) if !Arc::ptr_eq(now.context(), &self.context) => Some(FOLDER_CHANGED),
+            _ => None,
+        }
+    }
+}
+
+/// Where the bundle's lines go, each only while its device is signed in and its
+/// account has the folder they are from.
+///
+/// A device that stops reading holds a bundle open for as long as it likes.
+/// Asked only at the start, one signed out meanwhile was still handed notes
+/// written long after.
+struct BundleLines {
+    sender: mpsc::Sender<Result<Bytes, BoxError>>,
+    caller: Caller,
+}
+
+impl BundleLines {
+    /// Whether to go on. Asked after every wait for the client to read, and
+    /// now and then without one.
+    async fn send(&mut self, line: String) -> bool {
+        let (place, waited) = match self.sender.try_reserve() {
+            Ok(place) => (place, false),
+            Err(TrySendError::Closed(())) => return false,
+            Err(TrySendError::Full(())) => match self.sender.reserve().await {
+                Ok(place) => (place, true),
+                Err(_) => return false,
+            },
+        };
+        if (waited || self.caller.asked.elapsed() >= self.caller.every)
+            && let Some(why) = self.caller.refused().await
+        {
+            place.send(Err(why.into()));
+            return false;
+        }
+        place.send(Ok(Bytes::from(line)));
+        true
+    }
+}
+
 /// `GET /api/bundle` once the listing is in hand: the head goes out now, and a
 /// task streams the notes (read fresh) and then the attachments of that same
 /// listing, then the `end` record.
 ///
 /// When the client goes away hyper drops the body, every `send` fails, and the
-/// task stops reading files. A failure after the head would be sent as an
-/// `Err`, which makes hyper abort the connection with no terminating chunk, so
-/// the client's reader throws instead of loading a partial vault (http.md §14
-/// fix 3). Since a note that cannot be read is skipped, nothing fails there
-/// today.
-fn bundle(context: &Arc<VaultContext>, files: Vec<VaultEntry>) -> Response<ResponseBody> {
+/// task stops reading files. When its device is signed out meanwhile, or its
+/// account given another folder, an `Err` is sent, which makes hyper abort the connection with no terminating chunk,
+/// so the client's reader throws instead of loading a partial vault (http.md
+/// §14 fix 3).
+fn bundle(files: Vec<VaultEntry>, caller: Caller) -> Response<ResponseBody> {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, BoxError>>(BUNDLE_QUEUE);
-    let context = Arc::clone(context);
+    let context = Arc::clone(&caller.context);
+    let mut lines = BundleLines { sender, caller };
     tokio::spawn(async move {
-        if sender.send(Ok(Bytes::from(head_line(&files)))).await.is_err() {
+        if !lines.send(head_line(&files)).await {
             return;
         }
         for entry in files.iter().filter(|file| file.is_markdown) {
-            if sender.is_closed() {
+            if lines.sender.is_closed() {
                 return;
             }
             if let Some(note) = context.store().read_bundle_note(entry).await
-                && sender.send(Ok(Bytes::from(note_line(&note)))).await.is_err()
+                && !lines.send(note_line(&note)).await
             {
                 return;
             }
         }
         for entry in files.iter().filter(|file| !file.is_markdown) {
-            if sender.send(Ok(Bytes::from(attachment_line(entry)))).await.is_err() {
+            if !lines.send(attachment_line(entry)).await {
                 return;
             }
         }
-        let _ = sender.send(Ok(Bytes::from_static(END_LINE.as_bytes()))).await;
+        lines.send(END_LINE.to_string()).await;
     });
     respond(
         200,

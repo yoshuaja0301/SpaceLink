@@ -1,9 +1,9 @@
 /**
  * SpaceLink — starred notes and recent files.
  *
- * The store owns *which* notes are starred (`starred`, persisted with the rest
- * of the app state); it has no action for re-ordering them, so the order the
- * user drags into lives here, in its own localStorage key. Keeping it separate
+ * The store owns *which* notes are starred (`starred`, persisted for each
+ * vault); it has no action for re-ordering them, so the order the user drags
+ * into lives here, in a list of its own kept the same way. Keeping it separate
  * means a note starred from anywhere else in the app still shows up — it simply
  * lands at the end of the list until it is dragged somewhere.
  *
@@ -14,10 +14,11 @@ import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent as ReactKeyboardEv
 import { useCallback, useMemo, useState } from 'react'
 
 import type { NotePath } from '../types'
+import { loadVaultList, saveVaultList } from '../core/vaultLists'
+import type { VaultNames } from '../core/vaultLists'
 import { basename, useAppStore } from '../state/store'
 import { Icon } from './Icon'
 
-const ORDER_KEY = 'spacelink.starredOrder'
 /** How many entries the "Recent files" section shows. */
 export const RECENT_LIMIT = 15
 
@@ -25,24 +26,8 @@ export const RECENT_LIMIT = 15
  * Ordering
  * ------------------------------------------------------------------ */
 
-export function loadStarredOrder(): NotePath[] {
-  try {
-    const raw = localStorage.getItem(ORDER_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((entry): entry is string => typeof entry === 'string')
-  } catch {
-    return []
-  }
-}
-
-function saveStarredOrder(order: readonly NotePath[]): void {
-  try {
-    localStorage.setItem(ORDER_KEY, JSON.stringify(order))
-  } catch {
-    /* private mode / quota — the order just does not survive the reload */
-  }
+export function loadStarredOrder(vault: VaultNames = []): NotePath[] {
+  return loadVaultList('starredOrder', vault)
 }
 
 /**
@@ -97,7 +82,16 @@ export function StarredPanel(): JSX.Element {
   const toggleStar = useAppStore((s) => s.toggleStar)
   const setHoveredPath = useAppStore((s) => s.setHoveredPath)
 
-  const [order, setOrder] = useState<NotePath[]>(loadStarredOrder)
+  const listsOf = useAppStore((s) => s.listsOf)
+
+  const [order, setOrder] = useState<NotePath[]>(() => loadStarredOrder(listsOf))
+  // Another vault was opened with the panel on the screen: its order, not the
+  // last one's, which the next drag would have saved as its own.
+  const [orderOf, setOrderOf] = useState(listsOf)
+  if (orderOf !== listsOf) {
+    setOrderOf(listsOf)
+    if (orderOf[0] !== listsOf[0]) setOrder(loadStarredOrder(listsOf))
+  }
   const [dragPath, setDragPath] = useState<NotePath | null>(null)
   const [dropTarget, setDropTarget] = useState<NotePath | null>(null)
 
@@ -114,8 +108,8 @@ export function StarredPanel(): JSX.Element {
 
   const commitOrder = useCallback((next: NotePath[]): void => {
     setOrder(next)
-    saveStarredOrder(next)
-  }, [])
+    saveVaultList('starredOrder', listsOf, next)
+  }, [listsOf])
 
   const handleDragStart = useCallback((event: ReactDragEvent<HTMLDivElement>, path: NotePath): void => {
     event.dataTransfer?.setData('text/plain', path)

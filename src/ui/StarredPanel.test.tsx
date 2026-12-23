@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 
 import type { Note, NotePath } from '../types'
 import { buildIndex, emptyIndex } from '../core/graph/index'
+import { createMemoryVault } from '../core/vault/memoryVault'
 import { makeNote, useAppStore } from '../state/store'
 import { StarredPanel, loadStarredOrder, moveStarred, orderStarred } from './StarredPanel'
 
@@ -144,5 +145,36 @@ describe('StarredPanel keyboard', () => {
 
     expect(loadStarredOrder()).toEqual(['B.md', 'A.md'])
     expect(rows(container, '.nav-item-title').map((title) => title.textContent)).toEqual(['Beta', 'Alpha'])
+  })
+})
+
+describe('StarredPanel — the order of each vault', () => {
+  it('a vault opened with the panel on the screen shows its own order', async () => {
+    const open = (name: string): Promise<unknown> =>
+      act(() => useAppStore.getState().openVault(createMemoryVault({ 'a.md': 'a', 'b.md': 'b' }, { name })))
+    const star = (): void =>
+      act(() => {
+        for (const path of ['a.md', 'b.md']) useAppStore.getState().toggleStar(path)
+      })
+    const titles = (container: HTMLElement): (string | null)[] =>
+      rows(container, '.starred-item .nav-item-title').map((title) => title.textContent)
+
+    await open('Anna')
+    star()
+    const { container } = render(<StarredPanel />)
+    const [first, second] = rows(container, '.starred-item')
+    const drag = { dataTransfer: dataTransfer() }
+    fireEvent.dragStart(second!, drag)
+    fireEvent.dragOver(first!, drag)
+    fireEvent.drop(first!, drag)
+    expect(titles(container)).toEqual(['b', 'a'])
+
+    await open('Ben')
+    expect(titles(container)).toEqual([])
+    star()
+    expect(titles(container)).toEqual(['a', 'b'])
+
+    await open('Anna')
+    expect(titles(container)).toEqual(['b', 'a'])
   })
 })

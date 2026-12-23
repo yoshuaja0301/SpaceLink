@@ -1,4 +1,4 @@
-//! Password prompts for `--add-account` and `--set-password` (cli.md §5.4).
+//! Password prompts for `--add-account` and `--set-password` (cli.md §5.6).
 
 use std::io::{self, IsTerminal, Read, Write};
 
@@ -42,6 +42,11 @@ pub fn take_keys(typed: &mut String, chunk: &str) -> KeyOutcome {
 pub const INPUT_ENDED: &str =
     "The input ended before the password was confirmed. Pipe it in twice, once per prompt, or pass --password.";
 
+/// The message for a pipe that is not UTF-8 (a shell writing Latin-1, say).
+/// Read anyway, with the odd bytes replaced, it made an account whose password
+/// nobody could ever type.
+pub const NOT_UTF8: &str = "The password that was piped in is not UTF-8 text. Send it as UTF-8, or type it when asked.";
+
 /// The prompts of one run. Piped input is read whole at the first prompt and
 /// shared by every later one (`pipedLines`, IX:1611).
 #[derive(Debug, Default)]
@@ -57,24 +62,26 @@ impl PasswordPrompt {
 
     /// `askPassword(prompt)` (IX:1614-1659): writes `prompt` to stdout, then reads
     /// a line from a pipe, or keys in raw mode from a terminal (crossterm). Blocking.
-    /// `Err` is the message for an input that ended too soon. Ctrl-C at a terminal
+    /// `Err` is the message for an input that ended too soon or is not text. Ctrl-C at a terminal
     /// exits the process with 130.
     pub fn ask(&mut self, prompt: &str) -> Result<String, String> {
         write_stdout(prompt);
         if io::stdin().is_terminal() {
             return Ok(read_at_terminal());
         }
-        if self.piped.is_none() {
-            self.piped = Some(split_lines(&read_all_stdin()));
-        }
+        let piped = match self.piped.take() {
+            Some(lines) => Ok(lines),
+            None => split_lines(read_all_stdin()),
+        };
         write_stdout("\n");
+        self.piped = Some(piped?);
         self.take_line()
     }
 
     /// The prompts as they would run over `input` piped in, for the tests.
     #[cfg(test)]
     fn over_pipe(input: &str) -> Self {
-        PasswordPrompt { piped: Some(split_lines(input.as_bytes())), next: 0 }
+        PasswordPrompt { piped: Some(split_lines(input.into()).unwrap()), next: 0 }
     }
 
     /// The next piped line. None left, or only the empty tail after a final
@@ -112,9 +119,11 @@ fn read_all_stdin() -> Vec<u8> {
     bytes
 }
 
-/// `text.split(/\r?\n/)` over stdin read as UTF-8 (lossily, as Node's decoder does).
-fn split_lines(bytes: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(bytes).split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect()
+/// `text.split(/\r?\n/)` over stdin read as UTF-8. A byte order mark stays, as
+/// part of the first line.
+fn split_lines(bytes: Vec<u8>) -> Result<Vec<String>, String> {
+    let text = String::from_utf8(bytes).map_err(|_| NOT_UTF8.to_string())?;
+    Ok(text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect())
 }
 
 /// Reads one password at a terminal: raw mode, no echo, each chunk folded
@@ -302,9 +311,11 @@ mod tests {
 
     #[test]
     fn a_piped_password_is_read_as_utf8() {
-        let mut prompt = PasswordPrompt { piped: Some(split_lines(b"caf\xc3\xa9\n\xff\n")), next: 0 };
+        let mut prompt = PasswordPrompt::over_pipe("café\n\u{FEFF}x\n");
         assert_eq!(prompt.take_line(), Ok("café".to_string()));
-        assert_eq!(prompt.take_line(), Ok("\u{FFFD}".to_string()));
+        assert_eq!(prompt.take_line(), Ok("\u{FEFF}x".to_string()));
+        // Latin-1: refused, not guessed at.
+        assert_eq!(split_lines(b"caf\xe9 au lait\ncaf\xe9 au lait\n".to_vec()), Err(NOT_UTF8.to_string()));
     }
 
     #[test]

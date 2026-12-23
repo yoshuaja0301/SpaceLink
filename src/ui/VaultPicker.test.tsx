@@ -21,8 +21,10 @@ vi.mock('../core/vault/directoryVault', () => ({
   pickDirectoryVault: vi.fn(),
 }))
 // The sync client is stubbed for the same reason: it wants a server. What is
-// under test here is what the form does with the answer, not the HTTP.
-vi.mock('../core/vault/remoteVault', () => ({
+// under test here is what the form does with the answer, not the HTTP; what
+// it asks of a server is in `VaultPicker.server.test.tsx`.
+vi.mock('../core/vault/remoteVault', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../core/vault/remoteVault')>()),
   createRemoteVault: vi.fn(),
   openWithAccount: vi.fn(),
   signOut: vi.fn(),
@@ -120,6 +122,23 @@ describe('VaultPicker', () => {
     expect(screen.getByText('Try the demo vault')).toBeTruthy()
     // The recommendation, and the size of what you are about to open.
     expect(card('demo').textContent).toMatch(/Recommended — \d+ notes/)
+  })
+
+  it('leaves an Escape alone that something on top of it has taken', async () => {
+    const onClose = vi.fn()
+    await act(async () => {
+      render(<VaultPicker onClose={onClose} />)
+    })
+    // As the command palette does it (`useHotkeys`): on the window, before
+    // this is asked, and gone from the page by the time it is.
+    const palette = (event: KeyboardEvent): void => event.preventDefault()
+    window.addEventListener('keydown', palette, true)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    window.removeEventListener('keydown', palette, true)
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('asks for an address and a token before it will connect to a server', async () => {
@@ -282,6 +301,119 @@ describe('VaultPicker', () => {
 
     expect(onReady).not.toHaveBeenCalled()
     expect(screen.getByRole('alert').textContent).toContain('Vault is unreadable')
+  })
+
+  describe('closing it without choosing', () => {
+    async function showOver(onClose?: () => void): Promise<void> {
+      await act(async () => {
+        render(
+          <>
+            <button type="button">Behind</button>
+            <VaultPicker onClose={onClose} />
+          </>,
+        )
+      })
+    }
+    const layer = (): HTMLElement => document.querySelector<HTMLElement>('.vault-picker-layer')!
+    const press = (key: string, shiftKey = false): void => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key, shiftKey })
+    }
+
+    it('closes on its button, on Escape and on a click beside it', async () => {
+      const onClose = vi.fn()
+      await showOver(onClose)
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(onClose).toHaveBeenCalledTimes(1)
+      press('Escape')
+      expect(onClose).toHaveBeenCalledTimes(2)
+      fireEvent.mouseDown(layer())
+      fireEvent.click(layer())
+      expect(onClose).toHaveBeenCalledTimes(3)
+
+      // Neither a click in it, nor text selected in it and let go outside.
+      fireEvent.click(screen.getByRole('heading', { name: 'Open a vault' }))
+      fireEvent.mouseDown(screen.getByRole('heading', { name: 'Open a vault' }))
+      fireEvent.click(layer())
+      expect(onClose).toHaveBeenCalledTimes(3)
+    })
+
+    it('cannot be closed while there is no vault to go back to', async () => {
+      await showOver()
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+      press('Escape')
+      fireEvent.click(layer())
+      expect(screen.getByRole('dialog')).toBeTruthy()
+    })
+
+    it('leaves Escape to a dialog that lies over it', async () => {
+      const onClose = vi.fn()
+      await showOver(onClose)
+      const question = document.createElement('div')
+      question.setAttribute('aria-modal', 'true')
+      document.body.append(question)
+      try {
+        press('Escape')
+        expect(onClose).not.toHaveBeenCalled()
+      } finally {
+        question.remove()
+      }
+      press('Escape')
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('stays, with nothing to cancel, while a vault is being opened', async () => {
+      // "Cancel" took the form away, and seconds later the vault opened anyway.
+      let release = (): void => {}
+      vi.mocked(createRemoteVault).mockImplementation(
+        () =>
+          new Promise<VaultAdapter>((resolve) => {
+            release = () => resolve(browserAdapter())
+          }),
+      )
+      localStorage.setItem('spacelink.remote', JSON.stringify({ url: 'http://mac.local:4899', token: 'the-token' }))
+      const onClose = vi.fn()
+      await showOver(onClose)
+      await act(async () => {
+        fireEvent.click(card('remote'))
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+      })
+      expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+      expect((screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement).disabled).toBe(true)
+      press('Escape')
+      fireEvent.click(layer())
+      expect(onClose).not.toHaveBeenCalled()
+
+      await act(async () => {
+        release()
+      })
+      expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false)
+    })
+
+    it('takes the focus, keeps it, and gives it back', async () => {
+      const opener = document.createElement('button')
+      document.body.append(opener)
+      opener.focus()
+      try {
+        await showOver(vi.fn())
+        const dialog = screen.getByRole('dialog')
+        expect(document.activeElement).toBe(dialog)
+
+        const buttons = [...dialog.querySelectorAll<HTMLButtonElement>('button:not([disabled])')]
+        press('Tab')
+        expect(document.activeElement).toBe(buttons[0])
+        press('Tab', true)
+        expect(document.activeElement).toBe(buttons[buttons.length - 1])
+        press('Tab')
+        expect(document.activeElement).toBe(buttons[0])
+
+        cleanup()
+        expect(document.activeElement).toBe(opener)
+      } finally {
+        opener.remove()
+      }
+    })
   })
 
   it('locks the other cards while one is opening', async () => {
@@ -488,7 +620,7 @@ describe('VaultPicker', () => {
         fireEvent.click(card('remote'))
       })
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sign out of me@example.com' }))
       })
 
       expect(vi.mocked(signOut)).toHaveBeenCalledWith('http://mac.local:4899', 'session')
@@ -515,7 +647,7 @@ describe('VaultPicker', () => {
         fireEvent.click(card('remote'))
       })
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sign out of me@example.com' }))
       })
 
       expect(vi.mocked(signOut), 'the server was not asked at all').toHaveBeenCalledWith('http://mac.local:4899', 'session')
@@ -526,9 +658,10 @@ describe('VaultPicker', () => {
       )
     })
 
-    it('forgets a token pairing without pretending to sign anything out', async () => {
-      // There is no session to end: a token belongs to the server, not to a
-      // device, and asking it to revoke one would be a call that means nothing.
+    it('forgets a token pairing, and tells the server without pretending to sign anybody out', async () => {
+      // An access token has no session to end, and the server answers the same
+      // whether there was one. But a session could be kept as a token, and
+      // forgetting that one left it good for its thirty days.
       localStorage.setItem(
         'spacelink.remote',
         JSON.stringify({ url: 'http://mac.local:4899', token: 'the-token', name: 'Notes' }),
@@ -541,8 +674,9 @@ describe('VaultPicker', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Forget this server' }))
       })
 
-      expect(vi.mocked(signOut)).not.toHaveBeenCalled()
+      expect(vi.mocked(signOut)).toHaveBeenCalledWith('http://mac.local:4899', 'the-token')
       expect(localStorage.getItem('spacelink.remote')).toBeNull()
+      expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual(['This device is no longer paired.'])
     })
 
     it('offers nothing to disconnect on a device that never paired', async () => {
@@ -550,7 +684,7 @@ describe('VaultPicker', () => {
       await act(async () => {
         fireEvent.click(card('remote'))
       })
-      expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Sign out/ })).toBeNull()
       expect(screen.queryByRole('button', { name: 'Forget this server' })).toBeNull()
     })
 

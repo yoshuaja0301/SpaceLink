@@ -13,6 +13,7 @@ import { StrictMode, act } from 'react'
 import { afterEach, beforeEach, vi } from 'vitest'
 
 import { buildIndex, emptyIndex } from '../core/graph/index'
+import { createMemoryVault } from '../core/vault/memoryVault'
 import type { AppState } from '../state/store'
 import { makeNote, useAppStore } from '../state/store'
 import type { Note, NotePath, Tab, VaultAdapter } from '../types'
@@ -663,5 +664,55 @@ describe('Editor — the note it shows moves to another name', () => {
     expect(tab).toMatch(/^n \(conflict .+\)\.md$/)
     expect(view(container).state.doc.toString()).toBe('paraC one\npara two\n')
     expect(view(container).state.selection.main.head).toBe(5)
+  })
+})
+
+describe('Editor — another vault with a note of the same name', () => {
+  const open = (adapter: VaultAdapter): Promise<unknown> => act(() => useAppStore.getState().openVault(adapter))
+  const vault = (name: string, text: string): VaultAdapter => createMemoryVault({ 'Home.md': text }, { name })
+  const type = (target: EditorView, insert: string): void =>
+    act(() => target.dispatch({ changes: { from: target.state.doc.length, insert }, selection: { anchor: 4 }, userEvent: 'input' }))
+
+  it('undo does not bring back what was typed in the vault before', async () => {
+    await open(vault('Anna', '# Anna\n'))
+    const { container } = render(<Editor path="Home.md" paneId={PANE_ID} />)
+    type(view(container), 'my pin is 4711')
+    const bens = vault('Ben', '# Home of Ben\n')
+    await open(bens)
+
+    expect(view(container).state.doc.toString()).toBe('# Home of Ben\n')
+    act(() => void undo(view(container)))
+    await act(() => useAppStore.getState().saveAll())
+    expect(view(container).state.doc.toString()).toBe('# Home of Ben\n')
+    expect(await bens.read('Home.md')).toBe('# Home of Ben\n')
+    // Nor is the caret where the reader before had left it.
+    expect(view(container).state.selection.main.head).toBe(0)
+
+    // And what is typed now is undone as ever.
+    type(view(container), 'bread')
+    act(() => void undo(view(container)))
+    expect(view(container).state.doc.toString()).toBe('# Home of Ben\n')
+  })
+
+  it('a reload, or the same vault reached another way, leaves what can be undone', async () => {
+    const adapter = vault('Anna', '# Anna\n')
+    await open(adapter)
+    const { container } = render(<Editor path="Home.md" paneId={PANE_ID} />)
+    type(view(container), 'more')
+    await act(() => useAppStore.getState().reloadVault())
+    await open({ ...adapter, sameVault: async () => true })
+    expect(view(container).state.doc.toString()).toBe('# Anna\nmore')
+    act(() => void undo(view(container)))
+    expect(view(container).state.doc.toString()).toBe('# Anna\n')
+  })
+
+  it('forgets the caret of a note that was closed before the vault changed', async () => {
+    await open(vault('Anna', '# Anna\n'))
+    const first = render(<Editor path="Home.md" paneId={PANE_ID} />)
+    type(view(first.container), 'more')
+    first.unmount()
+    await open(vault('Ben', '# Home of Ben\n'))
+    const second = render(<Editor path="Home.md" paneId={PANE_ID} />)
+    expect(view(second.container).state.selection.main.head).toBe(0)
   })
 })

@@ -117,6 +117,8 @@ pub(super) fn quote(text: &str) -> String {
 pub(super) enum ApiError {
     /// The vault store's refusals, and its accidents (`VaultError::Internal`).
     Vault(VaultError),
+    /// A change whose device was signed out while its body was arriving: 401.
+    Unauthorized(&'static str),
     /// A body over its limit: 413 with the route's message and `connection: close`.
     TooLarge(&'static str),
     /// Anything else: 500 ‹Something went wrong.›, the message to stderr only.
@@ -134,7 +136,7 @@ impl ApiError {
     pub(super) fn is_deliberate(&self) -> bool {
         match self {
             ApiError::Vault(error) => error.is_deliberate(),
-            ApiError::TooLarge(_) => true,
+            ApiError::Unauthorized(_) | ApiError::TooLarge(_) => true,
             ApiError::Internal(_) => false,
         }
     }
@@ -142,7 +144,7 @@ impl ApiError {
     pub(super) fn message(&self) -> &str {
         match self {
             ApiError::Vault(error) => error.message(),
-            ApiError::TooLarge(message) => message,
+            ApiError::Unauthorized(message) | ApiError::TooLarge(message) => message,
             ApiError::Internal(message) => message,
         }
     }
@@ -153,6 +155,7 @@ impl ApiError {
     pub(super) fn to_response(&self) -> Response<ResponseBody> {
         match self {
             ApiError::Vault(error) => send_json(error.status(), error.body_json(), &[]),
+            ApiError::Unauthorized(message) => send_error(401, message),
             ApiError::TooLarge(message) => send_json(413, error_body(message), &[("connection", "close".to_string())]),
             ApiError::Internal(_) => send_error(500, SOMETHING_WENT_WRONG),
         }

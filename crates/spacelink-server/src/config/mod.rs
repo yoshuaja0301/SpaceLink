@@ -64,6 +64,11 @@ Accounts — sign in from any device instead of pasting a token
                           only here: the server has no sign-up page.
   --set-password <email>  Change a password. Every device signed in on that
                           account is signed out.
+  --set-vault <email>     Point an account at another folder: the one named with
+                          --vault. The password and the signed-in devices stay.
+  --remove-account <email>
+                          Remove an account and sign its devices out. The notes
+                          stay where they are.
   --list-accounts         Show the accounts, where their notes live, and which
                           devices are signed in.
   --password <value>      Supply the password instead of being asked, for a
@@ -92,6 +97,8 @@ pub struct Options {
     pub accounts: Option<String>,
     pub add_account: Option<String>,
     pub set_password: Option<String>,
+    pub set_vault: Option<String>,
+    pub remove_account: Option<String>,
     pub list_accounts: bool,
     pub password: Option<String>,
     /// Lexically resolved when given.
@@ -122,6 +129,8 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
     let mut accounts: Option<String> = None;
     let mut add_account: Option<String> = None;
     let mut set_password: Option<String> = None;
+    let mut set_vault: Option<String> = None;
+    let mut remove_account: Option<String> = None;
     let mut list_accounts = false;
     let mut password: Option<String> = None;
     let mut dist: Option<String> = None;
@@ -153,6 +162,8 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
             "--accounts" => accounts = Some(value()?),
             "--add-account" => add_account = Some(value()?),
             "--set-password" => set_password = Some(value()?),
+            "--set-vault" => set_vault = Some(value()?),
+            "--remove-account" => remove_account = Some(value()?),
             "--list-accounts" => list_accounts = true,
             "--password" => password = Some(value()?),
             "--dist" => dist = Some(value()?),
@@ -220,6 +231,8 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
         accounts,
         add_account,
         set_password,
+        set_vault,
+        remove_account,
         list_accounts,
         password,
         dist,
@@ -427,6 +440,8 @@ mod tests {
                 accounts: None,
                 add_account: None,
                 set_password: None,
+                set_vault: None,
+                remove_account: None,
                 list_accounts: false,
                 password: None,
                 dist: None,
@@ -455,6 +470,10 @@ mod tests {
             "me@example.com",
             "--set-password",
             "you@example.com",
+            "--set-vault",
+            "they@example.com",
+            "--remove-account",
+            "gone@example.com",
             "--list-accounts",
             "--password",
             "secret",
@@ -478,6 +497,8 @@ mod tests {
                 accounts: Some("a.json".into()),
                 add_account: Some("me@example.com".into()),
                 set_password: Some("you@example.com".into()),
+                set_vault: Some("they@example.com".into()),
+                remove_account: Some("gone@example.com".into()),
                 list_accounts: true,
                 password: Some("secret".into()),
                 dist: Some(PathBuf::from("/web")),
@@ -687,7 +708,16 @@ mod tests {
         assert!(HELP.starts_with("SpaceLink sync server — one vault, one owner, any number of devices.\n\n"));
         assert!(HELP.ends_with("running in the background on a Mac.\n"));
         assert!(!HELP.ends_with("\n\n"));
-        for flag in ["--add-account", "--set-password", "--list-accounts", "--accounts", "--dist", "--print-ready"] {
+        for flag in [
+            "--add-account",
+            "--set-password",
+            "--set-vault",
+            "--remove-account",
+            "--list-accounts",
+            "--accounts",
+            "--dist",
+            "--print-ready",
+        ] {
             assert!(HELP.contains(flag), "{flag}");
         }
         assert!(HELP.contains("no sign-up page"));

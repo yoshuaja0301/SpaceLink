@@ -134,6 +134,50 @@ function pathRefusal(error, rel) {
 }
 
 /**
+ * Make a folder, and the ones above it that are missing.
+ *
+ * Not `mkdir` with `recursive`, which goes round for ever in a folder that is
+ * there and answers that it is not when one is made in it: `/proc`, or a place
+ * where drives are mounted on demand and this one is away. A command then held
+ * the accounts file, and a server its launcher, for as long as it was left
+ * running.
+ * @param {string} path
+ * @param {{ mode?: number, below?: string }} [options] the mode of every
+ *   folder made, and a folder above `path` that is never made itself
+ * @returns {Promise<boolean>} whether there was anything to make
+ */
+export async function makeFolder(path, { mode, below } = {}) {
+  try {
+    return await makeOneFolder(path, mode)
+  } catch (error) {
+    const above = dirname(path)
+    if (error?.code !== 'ENOENT' || above === path || above === below) throw error
+    await makeFolder(above, { mode, below })
+    // Tried once more and no further: what fails now stays that way.
+    return makeOneFolder(path, mode)
+  }
+}
+
+/**
+ * @param {string} path
+ * @param {number} [mode]
+ * @returns {Promise<boolean>} false when it is there already, which two saves
+ *   into one new folder at the same moment both have to live with
+ */
+async function makeOneFolder(path, mode) {
+  try {
+    await mkdir(path, { mode })
+    return true
+  } catch (error) {
+    // Something has that name. For a link that leads nowhere, or round in a
+    // circle, `stat` says so; that it exists would help nobody. The root of a
+    // disk is not called there everywhere (EISDIR on macOS).
+    if ((error?.code === 'EEXIST' || error?.code === 'EISDIR') && (await stat(path)).isDirectory()) return false
+    throw error
+  }
+}
+
+/**
  * A file's bytes and its size and mtime, through one open handle.
  *
  * Reading and stat-ing by path are two lookups, and an atomic save that lands
@@ -196,6 +240,10 @@ export class VaultUnreachableError extends Error {
   }
 }
 
+const ROOT_NOT_A_FOLDER = 'The path this vault points at is not a folder.'
+export const ROOT_MISSING =
+  'The folder this vault lives in is not there. It may have been moved or renamed, or its drive may not be mounted.'
+
 export class VaultConflictError extends Error {
   /**
    * @param {string} message
@@ -237,6 +285,18 @@ export function tooBigToRead(rel, info) {
 }
 
 /**
+ * One promise per file, for whatever is running against it, under the file's
+ * real path (`VaultStore.serialized`).
+ *
+ * One table for the whole process, not one per store. Two accounts can have
+ * folders inside one another, or a folder and a link to it: that is two stores
+ * and one file, and with a table each, two devices saving it at the same
+ * moment were both let through.
+ * @type {Map<string, Promise<void>>}
+ */
+const locks = new Map()
+
+/**
  * A vault-relative path, normalised to POSIX and proven to stay inside the root.
  *
  * Rejecting `..` textually is not enough — on a case-insensitive filesystem, or
@@ -247,18 +307,6 @@ export class VaultStore {
   /** @param {string} root */
   constructor(root) {
     this.root = resolve(root)
-    /**
-     * The root with every link resolved, found once. `resolve` is lexical: a
-     * path that stays inside the root on paper can still lead anywhere on disk
-     * through a symlink, and only `realpath` can tell.
-     * @type {Promise<string> | null}
-     */
-    this.realRoot = null
-    /**
-     * One promise per absolute path, for whatever is running against it.
-     * @type {Map<string, Promise<void>>}
-     */
-    this.locks = new Map()
     /**
      * Content hashes, keyed by absolute path.
      *
@@ -381,26 +429,37 @@ export class VaultStore {
    * know whether the vault can be read: a device asking what it is about to
    * pair with deserves the same answer as one asking for a file.
    *
+   * `resolve` is lexical: a path that stays inside the root on paper can still
+   * lead anywhere on disk through a symlink, and only `realpath` can tell. It
+   * is asked every time, because the answer changes: remembered, a folder that
+   * had gone was still said to be there, and one moved away with a link left in
+   * its place refused every note as "through a link" until a restart.
+   *
    * @returns {Promise<string>}
    */
   async realRootPath() {
-    this.realRoot ??= realpath(this.root)
     try {
-      return await this.realRoot
+      return await realpath(this.root)
     } catch (error) {
-      // The vault's folder is not there. Said plainly, and not cached as a
-      // rejected promise: the drive may be mounted again a moment later, and a
-      // remembered failure would outlast the problem.
-      this.realRoot = null
+      // The vault's folder is not there. Said plainly: the drive may be
+      // mounted again a moment later.
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
-        throw new VaultUnreachableError(
-          error?.code === 'ENOTDIR'
-            ? 'The path this vault points at is not a folder.'
-            : 'The folder this vault lives in is not there. It may have been moved or renamed, or its drive may not be mounted.',
-        )
+        throw new VaultUnreachableError(error?.code === 'ENOTDIR' ? ROOT_NOT_A_FOLDER : ROOT_MISSING)
       }
       throw error
     }
+  }
+
+  /**
+   * Refuse a vault that cannot be listed, in the words the listing has for it.
+   *
+   * `realRootPath` is content with a file where the folder was, and a device
+   * asking whether to keep its pairing was told yes about a vault it could not
+   * open.
+   */
+  async checkRoot() {
+    const info = await stat(await this.realRootPath()).catch(() => null)
+    if (!info?.isDirectory()) throw new VaultUnreachableError(info ? ROOT_NOT_A_FOLDER : ROOT_MISSING)
   }
 
   /**
@@ -409,12 +468,15 @@ export class VaultStore {
    * followed — the listing skips them — so the file API must not quietly
    * read, write or delete through one. A path that does not exist yet is
    * judged by its deepest existing ancestor.
+   *
+   * `real` is where the file is, or would be, whatever path the vault goes by.
    * @param {string} inputPath
-   * @returns {Promise<{ relative: string, absolute: string }>}
+   * @returns {Promise<{ relative: string, absolute: string, real: string }>}
    */
   async resolveOnDisk(inputPath) {
-    const entry = this.resolvePath(inputPath)
+    const { relative: inside, absolute } = this.resolvePath(inputPath)
     const realRoot = await this.realRootPath()
+    const entry = { relative: inside, absolute, real: join(realRoot, inside) }
     let probe = entry.absolute
     for (;;) {
       /** @type {string | null} */
@@ -444,7 +506,7 @@ export class VaultStore {
    * the first device's edit is gone with no conflict to show for it. One
    * operation at a time per file is what makes the If-Match promise true.
    * @template T
-   * @param {string[]} keys
+   * @param {string[]} keys the files' real paths (`resolveOnDisk`)
    * @param {() => Promise<T>} operation
    * @returns {Promise<T>}
    */
@@ -454,22 +516,22 @@ export class VaultStore {
     // differ only so on a disk that tells them apart share a lock, which costs
     // nothing but a moment's wait.
     const sorted = [...new Set(keys.map((key) => key.normalize('NFC').toLowerCase()))].sort()
-    const earlier = Promise.all(sorted.map((key) => this.locks.get(key) ?? Promise.resolve()))
+    const earlier = Promise.all(sorted.map((key) => locks.get(key) ?? Promise.resolve()))
     const run = earlier.then(operation, operation)
     const settled = run.then(
       () => undefined,
       () => undefined,
     )
-    for (const key of sorted) this.locks.set(key, settled)
+    for (const key of sorted) locks.set(key, settled)
     void settled.then(() => {
-      for (const key of sorted) if (this.locks.get(key) === settled) this.locks.delete(key)
+      for (const key of sorted) if (locks.get(key) === settled) locks.delete(key)
     })
     return run
   }
 
   /** Create the vault directory if it is not there yet. */
   async ensureRoot() {
-    await mkdir(this.root, { recursive: true })
+    await makeFolder(this.root)
   }
 
   /**
@@ -504,11 +566,7 @@ export class VaultStore {
         // a folder — a vault pointed at a file. Telling that person their
         // folder has been moved or unmounted sends them looking for something
         // that never happened.
-        throw new VaultUnreachableError(
-          error?.code === 'ENOTDIR'
-            ? 'The path this vault points at is not a folder.'
-            : 'The folder this vault lives in is not there. It may have been moved or renamed, or its drive may not be mounted.',
-        )
+        throw new VaultUnreachableError(error?.code === 'ENOTDIR' ? ROOT_NOT_A_FOLDER : ROOT_MISSING)
       }
       for (const entry of contents) {
         if (entry.name.startsWith('.') || isSkippedDirectory(entry.name, isRoot)) continue
@@ -641,8 +699,8 @@ export class VaultStore {
    * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean }>}
    */
   async write(path, body, expectedHash) {
-    const { absolute, relative: rel } = await this.resolveOnDisk(path)
-    return this.serialized([absolute], () => this.writeNow(absolute, rel, body, expectedHash))
+    const { absolute, relative: rel, real } = await this.resolveOnDisk(path)
+    return this.serialized([real], () => this.writeNow(absolute, rel, body, expectedHash))
   }
 
   /**
@@ -712,6 +770,7 @@ export class VaultStore {
       await rename(temporary, absolute).finally(() => this.afterChange?.(rel, incoming))
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => {})
+      await this.checkRootAfter(error)
       // Another device turning this path into a folder, or one of its folders
       // into a file, between the check above and here.
       throw pathRefusal(error, rel) ?? error
@@ -722,17 +781,34 @@ export class VaultStore {
   }
 
   /**
+   * Say so when a change found something missing because the vault's own folder
+   * went away after `resolveOnDisk` had seen it.
+   * @param {any} error what the change failed with
+   */
+  async checkRootAfter(error) {
+    if (error?.code === 'ENOENT') await this.checkRoot()
+  }
+
+  /**
    * The folder `absolute` lives in, created as needed. A file sitting where a
    * folder is needed is the caller's mistake, not a server failure — and the
    * error Node raises for it names the whole path on disk.
+   *
+   * Never the vault's own folder. One that was moved away, or whose drive went,
+   * just before this was made anew, empty but for the one note, and every
+   * device was then told that the others were gone.
    * @param {string} absolute
    * @param {string} rel
    */
   async makeFolderFor(absolute, rel) {
+    if (dirname(absolute) === this.root) return
     try {
-      await mkdir(dirname(absolute), { recursive: true })
+      await makeFolder(dirname(absolute), { below: this.root })
     } catch (error) {
-      if (error?.code === 'EEXIST' || error?.code === 'ENOTDIR') {
+      await this.checkRootAfter(error)
+      // Further up, a link that leads nowhere is in the way just as a file is.
+      const linkInTheWay = error?.syscall === 'stat' && error.path !== dirname(absolute)
+      if (error?.code === 'EEXIST' || error?.code === 'ENOTDIR' || linkInTheWay) {
         throw new VaultPathError(`"${rel}" cannot be created: a file sits where one of its folders would be.`)
       }
       throw pathRefusal(error, rel) ?? error
@@ -754,8 +830,8 @@ export class VaultStore {
    * @returns {Promise<{ path: string }>} the file's vault-relative path
    */
   async remove(path, expectedHash) {
-    const { absolute, relative: rel } = await this.resolveOnDisk(path)
-    return this.serialized([absolute], async () => {
+    const { absolute, relative: rel, real } = await this.resolveOnDisk(path)
+    return this.serialized([real], async () => {
       const info = await stat(absolute).catch(() => null)
       if (!info) throw new VaultNotFoundError(`"${rel}" is not in the vault.`)
       if (!info.isFile()) throw new VaultPathError(`"${rel}" is a folder, not a file.`)
@@ -783,7 +859,7 @@ export class VaultStore {
   async rename(from, to) {
     const source = await this.resolveOnDisk(from)
     const target = await this.resolveOnDisk(to)
-    return this.serialized([source.absolute, target.absolute], async () => {
+    return this.serialized([source.real, target.real], async () => {
       const info = await stat(source.absolute).catch(() => null)
       if (!info) throw new VaultNotFoundError(`"${source.relative}" is not in the vault.`)
       if (!info.isFile()) throw new VaultPathError(`"${source.relative}" is a folder, not a file.`)
@@ -800,6 +876,7 @@ export class VaultStore {
       try {
         await rename(source.absolute, target.absolute)
       } catch (error) {
+        await this.checkRootAfter(error)
         throw pathRefusal(error, target.relative) ?? error
       } finally {
         this.afterChange?.(source.relative, '')

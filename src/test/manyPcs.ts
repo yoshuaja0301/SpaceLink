@@ -646,6 +646,8 @@ export async function run(plan: Plan, { settleMs = 25_000, saveAtEnd = false }: 
       case 'create': {
         say(who, `makes ${step.note}`)
         const path = await state().createNote(step.note, `# ${step.note}\n\n`)
+        // Only another vault being opened stops it, and these PCs keep to one.
+        if (path === null) throw new Error(`${who}could not make ${step.note}`)
         say(who, `made ${path}`)
         state().openPath(path)
         return
