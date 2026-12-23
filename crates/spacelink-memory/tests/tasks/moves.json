@@ -1,0 +1,230 @@
+[
+  {
+    "name": "an AI takes a task",
+    "who": "ai",
+    "does": "claim",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "until": "2026-12-30T18:05:00Z",
+    "claim": "c3fa21b9e",
+    "text": ["---","type: task","status: todo","x: 1 # stays","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: doing","x: 1 # stays","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Claimed.",""]
+  },
+  {
+    "name": "an AI takes over from another whose time ended",
+    "who": "ai",
+    "does": "claim",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "until": "2026-12-30T18:05:00Z",
+    "claim": "c3fa21b9e",
+    "ended": "2026-12-20 09:30",
+    "text": ["---","type: task","status: doing","claimed_by: Gemini","claimed_until: 2026-12-20T09:00:00Z","claim: c00000001","x: 1","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","x: 1","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Claimed. The claim of Gemini ended at 2026-12-20 09:30.",""]
+  },
+  {
+    "name": "an AI reports",
+    "who": "ai",
+    "does": "report",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "until": "2026-12-30T18:05:00Z",
+    "claim": "c3fa21b9e",
+    "says": "Half of it.",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-23T15:00:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Half of it.",""]
+  },
+  {
+    "name": "an AI finishes",
+    "who": "ai",
+    "does": "done",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "It is at [[B]].",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","x: 1","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: done","claimed_by: Claude Code","x: 1","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): It is at [[B]].",""]
+  },
+  {
+    "name": "an AI asks",
+    "who": "ai",
+    "does": "waiting",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "Blue or green?",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: waiting","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Question: Blue or green?",""]
+  },
+  {
+    "name": "an AI hands it back, for another",
+    "who": "ai",
+    "does": "todo",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "owner": "Codex",
+    "says": "The rest is for you.",
+    "text": ["---","type: task","status: doing","owner: Claude","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: todo","owner: Codex","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): The rest is for you.",""]
+  },
+  {
+    "name": "an AI hands it back without a word",
+    "who": "ai",
+    "does": "todo",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: todo","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Handed back.",""]
+  },
+  {
+    "name": "an AI cancels what it made",
+    "who": "ai",
+    "does": "cancelled",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "text": ["---","type: task","status: todo","by: Claude Code","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: cancelled","by: Claude Code","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Cancelled.",""]
+  },
+  {
+    "name": "a comment above a claim is not about the claim",
+    "who": "ai",
+    "does": "todo",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "text": ["---","type: task","status: doing","# Ask Ann first.","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","# the end","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: todo","# Ask Ann first.","# the end","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Handed back.",""]
+  },
+  {
+    "name": "a comment above a claim is not about the claim",
+    "who": "person",
+    "does": "release",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "text": ["---","type: task","status: doing","# Ask Ann first.","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","# the end","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: todo","# Ask Ann first.","# the end","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Taken back from Claude Code.",""]
+  },
+  {
+    "name": "the person takes it",
+    "who": "person",
+    "does": "take",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "text": ["---","type: task","status: todo","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: doing","claimed_by: User","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Claimed.",""]
+  },
+  {
+    "name": "the person takes it from an AI",
+    "who": "person",
+    "does": "take",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: doing","claimed_by: User","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Claimed.",""]
+  },
+  {
+    "name": "the person finishes it",
+    "who": "person",
+    "does": "finish",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "says": "Sold.",
+    "text": ["---","type: task","status: doing","claimed_by: User","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: done","claimed_by: User","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Sold.",""]
+  },
+  {
+    "name": "the person finishes it without a word",
+    "who": "person",
+    "does": "finish",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "says": "",
+    "text": ["---","type: task","status: todo","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: done","claimed_by: User","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Done.",""]
+  },
+  {
+    "name": "the person answers",
+    "who": "person",
+    "does": "answer",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "says": "Blue.\n\nDark blue.",
+    "text": ["---","type: task","status: waiting","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-22 11:00 (Claude Code): Question: Blue or green?",""],
+    "want": ["---","type: task","status: todo","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-22 11:00 (Claude Code): Question: Blue or green?","- 2026-12-23 14:05 (User): Answer: Blue.","","  Dark blue.",""]
+  },
+  {
+    "name": "the person opens it again",
+    "who": "person",
+    "does": "reopen",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "text": ["---","type: task","status: done","claimed_by: Claude Code","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: todo","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Reopened.",""]
+  },
+  {
+    "name": "the person hands it back",
+    "who": "person",
+    "does": "release",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "text": ["---","type: task","status: doing","claimed_by: User","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: todo","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Handed back.",""]
+  },
+  {
+    "name": "the person takes it back from an AI",
+    "who": "person",
+    "does": "release",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: todo","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Taken back from Claude Code.",""]
+  },
+  {
+    "name": "the person cancels it",
+    "who": "person",
+    "does": "cancel",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","x: 1","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: cancelled","x: 1","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Cancelled.",""]
+  },
+  {
+    "name": "what a claim left behind goes at the next change",
+    "who": "person",
+    "does": "cancel",
+    "at": "2026-12-23T14:05",
+    "by": "User",
+    "text": ["---","type: task","status: todo","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: cancelled","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (User): Cancelled.",""]
+  },
+  {
+    "name": "an AI hands it back, for anyone",
+    "who": "ai",
+    "does": "todo",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "owner": "anyone",
+    "says": "Half done.",
+    "text": ["---","type: task","status: doing","# Only she knows how.","owner: Claude","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: todo","# Only she knows how.","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Half done.",""]
+  },
+  {
+    "name": "a question that says it is one",
+    "who": "ai",
+    "does": "waiting",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "Question: Blue?",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: waiting","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Question: Blue?",""]
+  },
+  {
+    "name": "a report that begins as an answer is none",
+    "who": "ai",
+    "does": "report",
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "until": "2026-12-30T18:05:00Z",
+    "claim": "c3fa21b9e",
+    "says": "Answer: green.",
+    "text": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.",""],
+    "want": ["---","type: task","status: doing","claimed_by: Claude Code","claimed_until: 2026-12-30T18:05:00Z","claim: c3fa21b9e","---","# A","","## Log","","- 2026-12-22 10:00 (User): Made.","- 2026-12-23 14:05 (Claude Code): Note: Answer: green.",""]
+  }
+]

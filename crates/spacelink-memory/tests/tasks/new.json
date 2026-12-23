@@ -1,0 +1,67 @@
+[
+  {
+    "name": "only a title",
+    "on": "2026-12-23",
+    "by": "ChatGPT Codex",
+    "title": "Sort the photos",
+    "want": ["---","type: task","status: todo","created: 2026-12-23","by: ChatGPT Codex","---","# Sort the photos",""]
+  },
+  {
+    "name": "everything",
+    "on": "2026-12-23",
+    "by": "ChatGPT Codex",
+    "title": "Move the website",
+    "description": "Keep the old one.\n\n- [ ] Copy\n",
+    "owner": "Claude",
+    "project": "Website",
+    "priority": "high",
+    "due": "2026-12-30T14:00",
+    "needs": ["Buy the domain","He said \"hi\""],
+    "partOf": "Website launch",
+    "want": ["---","type: task","status: todo","owner: Claude","project: Website","priority: high","due: 2026-12-30T14:00","needs:","  - \"[[Buy the domain]]\"","  - '[[He said \"hi\"]]'","part_of: \"[[Website launch]]\"","created: 2026-12-23","by: ChatGPT Codex","---","# Move the website","","Keep the old one.","","- [ ] Copy",""]
+  },
+  {
+    "name": "one need is a list too, and values are quoted where they have to be",
+    "on": "2026-12-23",
+    "by": "ChatGPT Codex",
+    "title": "A: b",
+    "owner": "yes",
+    "project": "2024",
+    "needs": ["B"],
+    "want": ["---","type: task","status: todo","owner: \"yes\"","project: \"2024\"","needs:","  - \"[[B]]\"","created: 2026-12-23","by: ChatGPT Codex","---","# A: b",""]
+  },
+  {
+    "name": "me is the person, and usual is not written",
+    "on": "2026-12-23",
+    "by": "ChatGPT Codex",
+    "title": "A",
+    "owner": "Me",
+    "priority": "normal",
+    "description": "  \n",
+    "want": ["---","type: task","status: todo","owner: user","created: 2026-12-23","by: ChatGPT Codex","---","# A",""]
+  },
+  {
+    "name": "a code block that is left open is closed",
+    "on": "2026-12-23",
+    "by": "ChatGPT Codex",
+    "title": "A",
+    "description": "```\nls",
+    "want": ["---","type: task","status: todo","created: 2026-12-23","by: ChatGPT Codex","---","# A","","```","ls","```",""]
+  },
+  {
+    "name": "anyone is no owner",
+    "on": "2026-12-23",
+    "by": "ChatGPT Codex",
+    "title": "A",
+    "owner": "Anyone",
+    "want": ["---","type: task","status: todo","created: 2026-12-23","by: ChatGPT Codex","---","# A",""]
+  },
+  {
+    "name": "the user is the person",
+    "on": "2026-12-23",
+    "by": "ChatGPT Codex",
+    "title": "A",
+    "owner": "the user",
+    "want": ["---","type: task","status: todo","owner: user","created: 2026-12-23","by: ChatGPT Codex","---","# A",""]
+  }
+]

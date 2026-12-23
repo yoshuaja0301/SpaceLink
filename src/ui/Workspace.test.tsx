@@ -967,10 +967,7 @@ describe('files that are not notes', () => {
     expect(await screen.findByRole('button', { name: 'Download' })).toBeTruthy()
   })
 
-  it.each([
-    ['tasks', 'Tasks'],
-    ['review', 'Review'],
-  ] as const)('has a name for %s, and says so when nothing here can show it', (kind, title) => {
+  it.each([['review', 'Review']] as const)('has a name for %s, and says so when nothing here can show it', (kind, title) => {
     expect(tabTitle(tab('x', { kind }), new Map())).toBe(title)
     setPanes([pane(PANE_A, [tab('t1', { kind })])])
     render(<Workspace />)

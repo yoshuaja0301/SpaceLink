@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use spacelink_memory::access::{Access, Level};
-use spacelink_memory::{Memory, Place, Settings, turn};
+use spacelink_memory::{Memory, NewTask, Place, Settings, turn};
 use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode};
 
 const TOKEN: &str = "a-token-that-is-long-enough-0123456789";
@@ -638,6 +638,78 @@ fn no_answer_is_longer_than_ai_apps_pass_on() {
     let links = memory.links("Hub").unwrap();
     most(&links);
     assert!(links.contains("more than fit"), "{links}");
+
+    for n in 0..200 {
+        let text =
+            format!("---\ntype: task\nstatus: todo\n---\n# A task with quite a long name {n}\n\n- [ ] a step of it\n");
+        bench.put(&format!("Memory/Tasks/A task with quite a long name {n}.md"), text);
+        bench.put(&format!("Boxes/{n}.md"), "- [ ] A box with quite a long text beside it, to be ticked one day\n");
+    }
+    for show in ["", "all", "checkboxes"] {
+        for size in [None, Some(1_000_000)] {
+            most(&memory.tasks(show, None, size).unwrap());
+        }
+    }
+    bench.put("Memory/Tasks/Long.md", format!("---\ntype: task\n---\n# Long\n\n{long}"));
+    let claimed = memory.claim_task(Some("Long"), None, None).unwrap();
+    most(&claimed);
+    assert!(claimed.contains("read_note"), "the rest is there");
+}
+
+/// Else two could work at one task: the claim is what stands in its properties.
+#[test]
+fn a_tasks_status_is_changed_by_its_own_tools_alone() {
+    let bench = Bench::new(Level::Full);
+    let codex = bench.memory().asked_by("codex-mcp-client", || false);
+    let claude = bench.memory().asked_by("claude-code", || false);
+    codex.create_task(&NewTask { title: "Move", description: "To the new one.", ..NewTask::default() }).unwrap();
+    codex.claim_task(Some("Move"), None, None).unwrap();
+    let path = "Memory/Tasks/Move.md";
+    let claimed = bench.get(path);
+    let line = |key: &str| claimed.lines().find(|line| line.starts_with(key)).unwrap().to_string();
+    let why = "Use claim_task and update_task for a task's status. Nothing was saved; the text below the properties can be edited.";
+    let version = version(&claude.read_note(path, 0, None).unwrap());
+    for (old, new) in [
+        ("status: doing".to_string(), "status: todo".to_string()),
+        (line("claimed_by: "), "claimed_by: Claude Code".to_string()),
+        (line("claim: "), String::new()),
+        ("type: task".to_string(), "type: note".to_string()),
+        ("---\ntype".to_string(), "type".to_string()),
+    ] {
+        assert_eq!(claude.edit_note(path, &old, &new, false).unwrap_err(), why, "{old}");
+        let whole = claimed.replacen(&old, &new, 1);
+        assert_eq!(claude.write_note(path, &whole, Some(&version)).unwrap_err(), why, "{old}");
+        assert_eq!(bench.get(path), claimed);
+    }
+    claude.edit_note(path, "To the new one.", "To the newest one.", false).unwrap();
+    assert_eq!(bench.get(path), claimed.replace("the new one", "the newest one"));
+    // Whose it is, it still is.
+    codex.update_task("Move", Some("Moved."), Some("done"), None, None).unwrap();
+    // A note that is none has properties like any other.
+    bench.put("Plan.md", "---\nstatus: doing\n---\nx\n");
+    claude.edit_note("Plan.md", "doing", "done", false).unwrap();
+}
+
+#[test]
+fn the_overview_tells_of_tasks_in_a_line_and_not_as_topics() {
+    let bench = Bench::new(Level::Read);
+    let memory = bench.memory().asked_by("claude-code", || false);
+    let task = |title: &str| memory.create_task(&NewTask { title, ..NewTask::default() }).unwrap();
+    task("Alone");
+    let told = memory.overview(None).unwrap();
+    assert!(told.contains("Nothing is remembered yet.") && told.contains("Tasks: 1 open for you"), "{told}");
+    assert!(!told.contains("Memory/Tasks/"), "{told}");
+    memory.remember("Likes tea.", Some("About me")).unwrap();
+    for n in 0..40 {
+        task(&format!("Task {n}"));
+    }
+    let told = memory.overview(None).unwrap();
+    assert!(told.contains("\nTasks: 41 open for you. See them with tasks.\n"), "{told}");
+    assert!(told.contains("Likes tea.") && !told.contains("Memory/Tasks/"), "{told}");
+    // The first to go where there is little room.
+    bench.put("Memory/Conversations/2026-11-28 Work.md", format!("# Work\n\n{}\n", "And so on. ".repeat(300)));
+    let least = memory.overview(Some(200)).unwrap();
+    assert!(least.contains("2026-11-28 Work.md") && !least.contains("Tasks: "), "{least}");
 }
 
 #[test]

@@ -24,7 +24,8 @@ Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
 AI apps on the PC (Claude, ChatGPT with Codex, Gemini, OpenClaw, Cursor and
 others) can use the notes as one shared memory, and go on where another stopped:
 turn on **AI memory** in the app's settings, and see
-[docs/DESKTOP.md](docs/DESKTOP.md#ai-memory).
+[docs/DESKTOP.md](docs/DESKTOP.md#ai-memory). They also share a list of tasks with
+you and with each other: [docs/TASKS.md](docs/TASKS.md).
 
 ## Features
 
@@ -90,6 +91,15 @@ turn on **AI memory** in the app's settings, and see
 - An AI's change whose old text cannot be kept is refused. Your own saves always
   go through. Old versions stay in the notes folder for 90 days. See
   [docs/SERVER.md](docs/SERVER.md#history-what-was-changed-by-whom-and-how-to-undo-it)
+
+**Tasks, shared with your AI apps**
+- A board of what is to do, being done and done, and of what needs you: questions
+  the AI apps asked, answered on the card
+- An AI app takes a task before it starts, and no other one gets it meanwhile. A
+  task whose AI app went away is free again after some hours
+- Each task is a note with a log in it. Checkboxes in all other notes are listed
+  below the board, and what is due is told while the app is open. See
+  [docs/TASKS.md](docs/TASKS.md)
 
 **Your vault, your files**
 - **Open a folder** — reads and writes real `.md` files on disk through the
@@ -234,8 +244,8 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 196 real
-user flows — 153 of them in desktop Chromium, 27 on phone-sized screens (Pixel 7
+`npm run e2e` starts the preview server, opens a real browser and walks 222 real
+user flows — 165 of them in desktop Chromium, 41 on phone-sized screens (Pixel 7
 and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
@@ -282,6 +292,14 @@ A third starts the same server and plays an **AI app** beside the reader: it
 changes the note they have open, they type somewhere else in it, and undoing the
 AI's change has to keep what they typed. It deletes and renames notes, which come
 back byte for byte, and it does all of this again on a phone-sized screen.
+
+A fourth has **two AI apps want the same task**, each through a program of its
+own (`spacelink-desktop mcp`). One gets it, the other is told who has it; the one
+that has it asks something, the person answers on the board, and it finishes. A
+task taken back from an app is not written over by it, and half an answer is still
+there after a reload. It uses the program that was built last in `target/`, or the
+one `SPACELINK_MCP_CMD` names. Where there is none that knows tasks, as in the
+`e2e` job, it plays the two apps by requests and says so.
 
 They exist because a whole class of defect passes every unit test and still
 breaks the app: a keymap CodeMirror swallows before the app sees it, a panel
@@ -366,6 +384,7 @@ src/
     search/engine.ts    query parsing, ranking, quick switcher
     search/fuzzy.ts     fuzzy matcher + highlighter
     history/            comparing two texts, and taking a change back out of a third
+    tasks.ts            the tasks shared with AI apps: reading, sorting and changing them
     vault/              memory / IndexedDB / File System Access / sync-server adapters
   ui/                   editor, preview, graph, explorer, panels, palette, shell
   styles/               design tokens and theme, one dark-first system

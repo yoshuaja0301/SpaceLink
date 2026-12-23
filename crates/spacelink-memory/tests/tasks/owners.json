@@ -1,0 +1,101 @@
+[
+  {
+    "name": "Claude and Claude",
+    "owner": "Claude",
+    "app": "Claude",
+    "fits": true
+  },
+  {
+    "name": "claude and Claude Code",
+    "owner": "claude",
+    "app": "Claude Code",
+    "fits": true
+  },
+  {
+    "name": "Claude Code and Claude",
+    "owner": "Claude Code",
+    "app": "Claude",
+    "fits": false
+  },
+  {
+    "name": "Claude and Claudette",
+    "owner": "Claude",
+    "app": "Claudette",
+    "fits": false
+  },
+  {
+    "name": "Codex and ChatGPT Codex",
+    "owner": "Codex",
+    "app": "ChatGPT Codex",
+    "fits": true
+  },
+  {
+    "name": "ChatGPT and ChatGPT Codex",
+    "owner": "ChatGPT",
+    "app": "ChatGPT Codex",
+    "fits": true
+  },
+  {
+    "name": "Chat and ChatGPT Codex",
+    "owner": "Chat",
+    "app": "ChatGPT Codex",
+    "fits": false
+  },
+  {
+    "name": "codex chatgpt and ChatGPT Codex",
+    "owner": "codex chatgpt",
+    "app": "ChatGPT Codex",
+    "fits": false
+  },
+  {
+    "name": "Claude Desktop and Claude (claude-desktop)",
+    "owner": "Claude Desktop",
+    "app": "Claude",
+    "id": "claude-desktop",
+    "fits": true
+  },
+  {
+    "name": "Claude Desktop and Claude Code (claude-code)",
+    "owner": "Claude Desktop",
+    "app": "Claude Code",
+    "id": "claude-code",
+    "fits": false
+  },
+  {
+    "name": "gemini-cli and Gemini (gemini-cli)",
+    "owner": "gemini-cli",
+    "app": "Gemini",
+    "id": "gemini-cli",
+    "fits": true
+  },
+  {
+    "name": "user and User Agent",
+    "owner": "user",
+    "app": "User Agent",
+    "fits": false
+  },
+  {
+    "name": "Me and Me",
+    "owner": "Me",
+    "app": "Me",
+    "fits": false
+  },
+  {
+    "name": "human and Human",
+    "owner": "human",
+    "app": "Human",
+    "fits": false
+  },
+  {
+    "name": "?! and Claude",
+    "owner": "?!",
+    "app": "Claude",
+    "fits": false
+  },
+  {
+    "name": "The user and The User",
+    "owner": "The user",
+    "app": "The User",
+    "fits": false
+  }
+]

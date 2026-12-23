@@ -32,6 +32,8 @@ import { parseNote } from '../core/markdown/parse'
 import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget } from '../core/graph/index'
 import { extensionOf, mimeTypeOf, toVaultFile } from '../core/vault/paths'
 import { downloadFile } from '../core/download'
+import { memoryFolder, newTask, renameInTask, taskPath } from '../core/tasks'
+import type { NewTask, Resolve } from '../core/tasks'
 import { adoptSharedLists, loadVaultList, namesOf, saveVaultList } from '../core/vaultLists'
 import type { VaultNames } from '../core/vaultLists'
 import { reconnectFailure } from '../core/vault/remoteConnection'
@@ -43,6 +45,7 @@ import {
   letGo,
   nextAnswer,
   RemoteRefused,
+  serverSays,
   signedOutHere,
 } from '../core/vault/remoteVault'
 import {
@@ -106,6 +109,8 @@ export const DEFAULT_SETTINGS: Settings = {
   graphShowTags: false,
   graphLinkDistance: 70,
   graphChargeStrength: -180,
+  taskReminders: true,
+  taskNotifications: false,
 }
 
 const SETTINGS_KEY = 'spacelink.settings'
@@ -355,6 +360,23 @@ export type ViewKind = Exclude<TabKind, 'note' | 'table'>
  */
 export type TextEdit = (text: string) => string | null | { refused: string }
 
+/** What `boardOf` and the other rules for tasks ask about a link, answered from `index`. */
+export const linkResolver =
+  (index: VaultIndex): Resolve =>
+  (target, from) =>
+    resolveLinkTarget(target, from, index)
+
+/**
+ * What the person at this device is called in a task: who made it, who is at
+ * it, who answered. The address of an account is cut at the `@`, as notes are
+ * shared; without an account or a key of their own they are `User`.
+ */
+export function personName(adapter: VaultAdapter | null): string {
+  const { you } = serverSays(adapter)
+  if (you?.via !== 'account' && you?.via !== 'key') return 'User'
+  return you.name.split('@', 1)[0]!.trim() || 'User'
+}
+
 /** What the Changes tab is asked to show (`openChanges`). */
 export interface ChangesFocus {
   /** One change, opened. */
@@ -500,6 +522,12 @@ export interface AppState {
   deleteFile: (path: NotePath, base?: string) => Promise<boolean>
   /** Make a text file under the first free name; returns that, or null when it could not be made, which has been said. */
   createTextFile: (path: NotePath, text: string) => Promise<NotePath | null>
+  /**
+   * Make a task in the folder for them, under the first free name. It is on the
+   * board when this answers. Null when it was not made, which has been said:
+   * what was typed is then still to be kept.
+   */
+  createTask: (task: Omit<NewTask, 'by' | 'now'>) => Promise<NotePath | null>
   openDailyNote: () => Promise<void>
 
   /* actions: navigation ---------------------------------------------- */
@@ -1095,6 +1123,7 @@ function showWritten(path: NotePath, written: Pick<Note, 'content' | 'lineEnding
  */
 function undoRename(rename: { from: NotePath; target: NotePath; moved: string; original: string; wasDirty: boolean }): void {
   const { from, target, moved, original, wasDirty } = rename
+  owedLinksFollow(target, from)
   const { notes, saveNote } = useAppStore.getState()
   // The reader has made another note under the old name since, so this one
   // stays under the new one. That is somebody else's in the vault: saved on
@@ -1411,6 +1440,48 @@ async function makeChange(path: NotePath, edit: TextEdit): Promise<'saved' | 'un
   return failed('. It keeps changing. Try again in a moment.')
 }
 
+/** A task whose links are to follow a rename: the name it had before that, and the one it has by now. */
+interface OwedLinks {
+  readonly was: NotePath
+  path: NotePath
+}
+
+/** All of them, from when the rename is asked for: any may be renamed itself before its turn comes. */
+const owedLinks = new Set<OwedLinks>()
+
+function owedLinksFollow(from: NotePath, to: NotePath): void {
+  for (const owed of owedLinks) if (owed.path === from) owed.path = to
+}
+
+const isTaskNote = (note: Note): boolean => /^\s*task\s*$/i.test(String(note.parsed.frontmatter.type ?? ''))
+
+/**
+ * Have the links of a task follow a rename the vault has made. `relinked` gives
+ * a text of it with its links moved along.
+ *
+ * With `changeNote` and not as an edit of the text on the screen, which is how
+ * other notes follow: an AI app may take the task or report on it in the same
+ * moment. The save would then be refused, and leave a conflict copy for a link
+ * nobody typed, and a task that no longer waits for what it needs.
+ */
+async function followInTask(owed: OwedLinks, relinked: (text: string) => string): Promise<void> {
+  const { getState: get } = useAppStore
+  const { vaultEpoch } = get()
+  for (;;) {
+    const asked = owed.path
+    const answer = await get().changeNote(asked, relinked)
+    if (get().vaultEpoch !== vaultEpoch) return
+    if (answer === 'missing' && owed.path !== asked) continue
+    // The vault went away between the two. It waits here like what is typed,
+    // or the task would look as if what it needs had never been there.
+    const note = get().notes.get(asked)
+    if (answer === 'failed' && note && !get().dirty.has(asked)) {
+      get().editNotes(new Map([[asked, relinked(note.content)]]))
+    }
+    return
+  }
+}
+
 /** The work of `putBack`, once every small change to the file is done. */
 async function makePutBack(
   change: Exclude<FileChange, { kind: 'rename' }>,
@@ -1477,28 +1548,44 @@ async function makePutBack(
   }
 }
 
-/** The work of `createTextFile`, which counts all of it as one change under way. */
-async function makeNewFile(path: NotePath, text: string): Promise<NotePath | null> {
-  const { getState: get } = useAppStore
-  const { vaultEpoch } = get()
+/** The first of `X.md`, `X 1.md`, `X 2.md` … that is not taken. */
+function numbered(path: NotePath, taken: (candidate: NotePath) => boolean): NotePath {
   const extension = extensionOf(path) === '' ? '' : path.slice(path.lastIndexOf('.'))
   const stem = path.slice(0, path.length - extension.length)
+  let target = path
+  for (let n = 1; taken(target); n += 1) target = `${stem} ${n}${extension}`
+  return target
+}
+
+/**
+ * The work of `createTextFile` and `createTask`, which count all of it as one
+ * change under way. `freeName` gives the first name that is not taken, or null
+ * when it knows no other.
+ */
+async function makeNewFile(
+  path: NotePath,
+  text: string,
+  freeName: (taken: (candidate: NotePath) => boolean) => NotePath | null = (taken) => numbered(path, taken),
+): Promise<NotePath | null> {
+  const { getState: get } = useAppStore
+  const { vaultEpoch } = get()
+  const name = basename(path)
   // Names that looked free here, and that the vault said were taken.
   const refused = new Set<NotePath>()
   while (refused.size < ATTACH_ATTEMPTS) {
     // The one open now: the same vault may have been connected to anew.
     const { adapter, attachments, notes, vaultName, pushToast } = get()
     if (get().vaultEpoch !== vaultEpoch) {
-      sayNotMade(fileName(path))
+      sayNotMade(name)
       return null
     }
     if (!adapter?.writable) {
-      pushToast(`The ${vaultName || 'current'} vault is read-only, so "${fileName(path)}" was not made`, 'error')
+      pushToast(`The ${vaultName || 'current'} vault is read-only, so "${name}" was not made`, 'error')
       return null
     }
     const known = new Set([...notes.keys(), ...attachments.map((file) => file.path), ...refused].map((name) => name.toLowerCase()))
-    let target = path
-    for (let n = 1; known.has(target.toLowerCase()); n += 1) target = `${stem} ${n}${extension}`
+    const target = freeName((candidate) => known.has(candidate.toLowerCase()))
+    if (target === null) break
     // On a disk another program may have made it since the vault was listed.
     const there = await adapter.exists(target).catch(() => false)
     if (get().adapter !== adapter) continue
@@ -1508,16 +1595,18 @@ async function makeNewFile(path: NotePath, text: string): Promise<NotePath | nul
         continue
       }
     } catch (error) {
-      if (get().vaultEpoch !== vaultEpoch) sayNotMade(fileName(path))
+      if (get().vaultEpoch !== vaultEpoch) sayNotMade(name)
       else pushToast(`Could not write ${target}: ${reasonOf(error, adapter, 'save')}`, 'error')
       return null
     }
     // It is in the vault it was meant for, and not in the one open now.
     if (get().vaultEpoch !== vaultEpoch) {
-      sayNotMade(fileName(path))
+      sayNotMade(name)
       return null
     }
-    await get().applyVaultChange({ type: 'upsert', path: target })
+    // A note is shown as it was written, whether or not it can be read back.
+    if (isNotePath(target)) showWritten(target, makeNote(target, text, Date.now()))
+    else await get().applyVaultChange({ type: 'upsert', path: target })
     return target
   }
   get().pushToast(`Could not make ${path}: every name tried is taken`, 'error')
@@ -2778,7 +2867,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async renameNote(from, to, marks) {
     const state = get()
-    const { adapter, notes } = state
+    const { adapter, notes, vaultEpoch } = state
     const note = notes.get(from)
     if (!note) return false
     const target = to.toLowerCase().endsWith('.md') ? to : `${to}.md`
@@ -2810,29 +2899,47 @@ export const useAppStore = create<AppState>((set, get) => ({
     moved.set(target, makeNote(target, note.content, note.mtime, note.lineEnding))
     const after = buildIndex(moved)
 
+    const [was, is] = [linkResolver(before), linkResolver(after)]
+    /** The text of a note as it stood before, with its links following the rename. */
+    const relinked = (current: Note): string => {
+      let updated = rewriteLinksTo(current, from, target, before, after)
+      // The renamed note itself: its links to itself follow the rename like
+      // anyone else's, and a bare link it makes to a neighbour — which resolved
+      // against its old folder — is re-anchored so it still reaches that
+      // neighbour from the new one.
+      if (current.path === from) {
+        updated = reanchorLinks(makeNote(target, updated, current.mtime, current.lineEnding), from, before, after)
+      }
+      return isTaskNote(current) ? renameInTask(updated, current.path, from, target, was, is) : updated
+    }
+
     const newName = basename(target)
     const next = new Map<NotePath, Note>()
     const rewritten: NotePath[] = []
+    /** Those that follow once the vault has made the rename (`followInTask`). */
+    const tasks: OwedLinks[] = []
+    const follows = (current: Note): boolean => adapter?.writable === true && isTaskNote(current)
 
     for (const [path, current] of settled) {
       if (path === from) continue
-      const updated = rewriteLinksTo(current, from, target, before, after)
-      if (updated !== current.content) {
+      const updated = relinked(current)
+      if (updated !== current.content && follows(current)) {
+        next.set(path, current)
+        tasks.push({ was: path, path })
+      } else if (updated !== current.content) {
         next.set(path, makeNote(path, updated, current.mtime, current.lineEnding))
         rewritten.push(path)
       } else {
         next.set(path, current)
       }
     }
-    // The renamed note itself: its links to itself follow the rename like
-    // anyone else's, and a bare link it makes to a neighbour — which resolved
-    // against its old folder — is re-anchored so it still reaches that
-    // neighbour from the new one.
     const own = settled.get(from) ?? note
-    const selfRewritten = rewriteLinksTo(own, from, target, before, after)
-    const asMoved = makeNote(target, selfRewritten, note.mtime, note.lineEnding)
-    const reanchored = reanchorLinks(asMoved, from, before, after)
-    next.set(target, reanchored === asMoved.content ? asMoved : makeNote(target, reanchored, note.mtime, note.lineEnding))
+    let ownText = relinked(own)
+    if (ownText !== own.content && follows(own)) {
+      ownText = own.content
+      tasks.push({ was: from, path: target })
+    }
+    next.set(target, makeNote(target, ownText, note.mtime, note.lineEnding))
 
     const index = buildIndex(next)
     clearPendingIndex()
@@ -2869,6 +2976,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     })
 
+    owedLinksFollow(from, target)
+    for (const owed of tasks) owedLinks.add(owed)
+    const noneOwed = (): void => tasks.forEach((owed) => owedLinks.delete(owed))
+
+    /** Have every task follow, once the vault has made the rename. */
+    const tasksFollow = async (): Promise<void> => {
+      if (get().vaultEpoch === vaultEpoch) {
+        await Promise.all(tasks.map((owed) => followInTask(owed, (text) => relinked(makeNote(owed.was, text, 0)))))
+      }
+      noneOwed()
+    }
+
     if (adapter?.writable) {
       let answered = (): void => {}
       const answer = new Promise<void>((resolve) => {
@@ -2885,11 +3004,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (sent) await sent.catch(() => {})
         await moveFile(adapter, from, target, marks)
         settle()
-        if (get().adapter !== adapter) return true
+        if (get().adapter !== adapter) {
+          await tasksFollow()
+          return true
+        }
         // The file moved with whatever another device had put in it that this
         // one has not heard of, or could not find under the old name any more.
         passedOver.add(target)
       } catch (error) {
+        noneOwed()
         // Given up on after another vault was opened: the note of this name
         // on screen now is that vault's.
         if (get().adapter !== adapter) {
@@ -2902,7 +3025,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // somebody else's note, unsaved, with every link rewritten to it, and
         // the next save went to that other note.
         if (namedBy.get(target) === answer) {
-          undoRename({ from, target, moved: reanchored, original: note.content, wasDirty: state.dirty.has(from) })
+          undoRename({ from, target, moved: ownText, original: note.content, wasDirty: state.dirty.has(from) })
         }
         undoRewrites(rewritten, next, settled)
         settle()
@@ -2913,10 +3036,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         return false
       }
       await Promise.all([target, ...rewritten].map((p) => get().saveNote(p)))
+      await tasksFollow()
     }
-    if (rewritten.length > 0) {
-      get().pushToast(`Updated ${rewritten.length} link${rewritten.length === 1 ? '' : 's'} to ${newName}`, 'success')
-    }
+    const updated = rewritten.length + tasks.filter(({ was }) => was !== from).length
+    if (updated > 0) get().pushToast(`Updated ${updated} link${updated === 1 ? '' : 's'} to ${newName}`, 'success')
     return true
   },
 
@@ -3032,6 +3155,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     // A note is made the way notes are, with its place in the index.
     if (isNotePath(path)) return get().createNote(path, text)
     return asOneChange(get().adapter, makeNewFile(path, text))
+  },
+
+  createTask(task) {
+    const { adapter, notes } = get()
+    const folder = joinPath(memoryFolder(notes), 'Tasks')
+    const named = (taken: (candidate: NotePath) => boolean): NotePath | null => taskPath(folder, task.title, taken)
+    const text = newTask({ ...task, by: personName(adapter), now: Date.now() })
+    return asOneChange(adapter, makeNewFile(named(() => false)!, text, named))
   },
 
   async openDailyNote() {

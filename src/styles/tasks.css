@@ -1,1 +1,236 @@
-/* SpaceLink — the task board. */
+/* SpaceLink — the task board, the form of a task and the reminders. */
+
+/* ---- the board ---------------------------------------------------------- */
+
+.task-board {
+  height: 100%;
+  min-height: 0;
+  padding: 0 var(--space-4) var(--space-8);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  background: var(--bg-primary);
+  container: tasks / inline-size;
+}
+.task-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0 calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--divider);
+  background: var(--bg-primary);
+}
+.task-bar h1 { margin: 0 var(--space-2) 0 0; font-size: 18px; line-height: 30px; }
+.task-bar .input { flex: 0 1 220px; min-width: 0; }
+.task-bar label { display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-muted); font-size: var(--font-size-ui); }
+.task-bar .select { max-width: 180px; }
+.task-new { margin-left: auto; }
+/* Said by a screen reader; to the eye the card has moved. */
+.task-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.task-note, .task-none { margin: var(--space-3) 0 0; color: var(--text-muted); font-size: var(--font-size-ui); line-height: 1.5; }
+.task-none { margin: 0; padding: var(--space-2) 0; color: var(--text-faint); }
+
+.task-columns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; gap: var(--space-4); padding-top: var(--space-4); }
+@container tasks (max-width: 760px) { .task-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--space-6); } }
+.task-column { min-width: 0; }
+.task-column h2 { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); padding: 0; font-size: 14px; line-height: 24px; }
+.task-column ul { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.task-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+/* The one number that asks for something. */
+.is-needsYou .task-count { background: var(--accent); color: var(--text-on-accent); }
+.task-older { display: flex; margin: var(--space-3) auto 0; }
+
+/* ---- a card ------------------------------------------------------------- */
+
+.task-card {
+  padding: var(--space-2) var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  font-size: var(--font-size-ui);
+  line-height: 1.5;
+}
+.is-needsYou .task-card, .task-card.is-waiting { border-left-color: var(--accent); }
+.task-card.is-doing { border-left-color: var(--text-success); }
+.task-card:focus-within { border-color: var(--accent); }
+.task-top { display: flex; align-items: flex-start; gap: var(--space-1); }
+.task-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-normal);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.task-title:hover { color: var(--accent-text); }
+.task-title:focus-visible, .task-project:focus-visible, .task-box-text:focus-visible, .task-boxes summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.task-more { flex: none; width: 28px; height: 28px; padding: 0; }
+.task-card.is-done .task-title, .task-card.is-cancelled .task-title { color: var(--text-muted); font-weight: 500; }
+.task-card.is-cancelled .task-title { text-decoration: line-through; }
+
+.task-line { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); margin: 2px 0 0; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.task-line:empty { display: none; }
+.task-line > * { min-width: 0; }
+.task-line > *:not(:last-child)::after { margin-left: var(--space-2); color: var(--text-faint); content: '·' / ''; font-weight: 400; }
+.task-project { padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--link); font-size: inherit; text-align: left; cursor: pointer; }
+.task-project:hover { text-decoration: underline; }
+.task-overdue, .task-stopped { color: var(--callout-warning); }
+.task-high { color: var(--text-normal); font-weight: 600; }
+.task-at-it b { color: var(--text-success); }
+
+.task-question { margin: var(--space-2) var(--space-1) 0 0; }
+.task-asks { margin: 0; color: var(--accent-text); font-size: 12px; font-weight: 600; }
+.task-asked { max-height: 240px; margin: 2px 0 0; overflow: auto; color: var(--text-normal); white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-say { margin: var(--space-2) var(--space-1) 0 0; }
+.task-say label { display: block; margin-bottom: 2px; color: var(--text-muted); font-size: 12px; }
+.task-say .input { display: block; width: 100%; min-height: 56px; field-sizing: content; max-height: 40vh; }
+.task-say-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+
+.task-lost { margin: var(--space-3) 0 0; padding: var(--space-3); border: 1px solid var(--callout-warning); border-radius: var(--radius-md); font-size: var(--font-size-ui); }
+.task-lost p { margin: 0; }
+.task-lost blockquote { margin: var(--space-2) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- checkboxes of the notes -------------------------------------------- */
+
+.task-boxes { margin-top: var(--space-6); padding-top: var(--space-3); border-top: 1px solid var(--divider); }
+.task-boxes summary { width: fit-content; padding: var(--space-1) 0; border-radius: var(--radius-sm); font-size: 14px; font-weight: 600; cursor: pointer; }
+.task-boxes ul { margin: var(--space-2) 0 0; padding: 0; list-style: none; }
+.task-boxes li { display: flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-md); content-visibility: auto; contain-intrinsic-size: auto 44px; }
+.task-boxes li:hover { background: var(--bg-hover); }
+.task-tick { display: flex; flex: none; align-items: center; justify-content: center; width: 32px; min-height: 40px; }
+.task-tick input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.task-box-text { flex: 1 1 auto; min-width: 0; padding: 4px 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-normal); font-size: var(--font-size-ui); line-height: 1.4; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.task-boxes li .btn { flex: none; }
+.task-boxes > .btn { display: flex; margin: var(--space-3) auto 0; }
+
+/* ---- the form ------------------------------------------------------------ */
+
+.task-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-4); }
+.task-field { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.task-field.is-wide, .task-wrong { grid-column: 1 / -1; }
+.task-field label { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.task-field .input, .task-field .select { width: 100%; min-width: 0; }
+.task-field textarea { field-sizing: content; min-height: 90px; max-height: 40vh; }
+.task-when { display: flex; gap: var(--space-2); }
+.task-when .input[type='date'] { flex: 3 1 0; }
+.task-when .input[type='time'] { flex: 2 1 0; }
+.task-needs { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.task-needs li { display: flex; align-items: center; min-width: 0; padding-left: var(--space-2); border-radius: var(--radius-md); background: var(--bg-tertiary); font-size: var(--font-size-ui); overflow-wrap: anywhere; }
+.task-needs .btn { flex: none; width: 28px; height: 28px; padding: 0; }
+.task-wrong { min-height: 1.5em; margin: 0; color: var(--text-error); font-size: var(--font-size-ui); line-height: 1.5; }
+
+/* ---- reminders ----------------------------------------------------------- */
+
+/* In the middle, beside the toasts and not over a bar with buttons. On a phone
+ * a toast lies over it for the few seconds it is there. */
+.task-reminders {
+  position: fixed;
+  bottom: calc(var(--statusbar-height) + var(--space-4));
+  left: 50%;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(360px, calc(100vw - var(--space-3) * 2));
+  transform: translateX(-50%);
+}
+.task-reminder {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--callout-warning);
+  border-radius: var(--radius-md);
+  background: var(--bg-modal);
+  box-shadow: var(--shadow-md);
+  color: var(--text-normal);
+  font-size: var(--font-size-ui);
+}
+.task-reminder > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.task-reminder > svg { flex: none; color: var(--callout-warning); }
+.task-reminder .btn { flex: none; }
+.task-reminder .btn-ghost { width: 30px; padding: 0; }
+
+/* ---- tabs in place of columns: a phone, or a narrow pane ------------------ */
+
+.has-tabs .task-bar { position: static; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-bottom: 0; }
+.has-tabs .task-new { order: 1; justify-self: end; }
+.has-tabs .task-bar .input, .has-tabs .task-bar label { order: 2; }
+.has-tabs .task-bar .select { flex: 1 1 auto; min-width: 0; max-width: none; }
+.task-tabs { display: flex; margin: 0 calc(-1 * var(--space-4)) var(--space-3); border-bottom: 1px solid var(--border); }
+.task-tabs button {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-size-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.task-tabs button[aria-selected='true'] { border-bottom-color: var(--accent); color: var(--text-normal); font-weight: 600; }
+.task-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+@media (max-width: 800px) {
+  .task-board { padding-inline: var(--space-3); }
+  .task-bar { margin-inline: calc(-1 * var(--space-3)); padding-inline: var(--space-3); }
+  .task-bar h1 { line-height: 44px; }
+  .task-tabs { margin-inline: calc(-1 * var(--space-3)); }
+  .task-board .btn, .task-reminder .btn { min-height: 44px; }
+  /* Below 16px a phone zooms in on the field, and out of the board. */
+  .task-board .input, .task-board .select, .task-form .input, .task-form .select { min-height: 44px; font-size: 16px; }
+  .task-title { min-height: 44px; padding: 10px 0; font-size: 15px; }
+  .task-more { width: 44px; height: 44px; }
+  .task-project { min-height: 44px; }
+  .task-line { align-items: center; font-size: 13px; }
+  .task-boxes summary { min-height: 44px; line-height: 36px; }
+  .task-boxes li { display: grid; grid-template-columns: 44px minmax(0, 1fr); }
+  .task-boxes li .btn { grid-column: 2; justify-self: start; padding-inline: 0; }
+  .task-tick, .task-tick input { min-width: 44px; min-height: 44px; }
+  .task-tick input { width: 44px; height: 44px; padding: 0; transform: scale(0.5); }
+  .task-box-text { min-height: 44px; }
+  .task-form { grid-template-columns: minmax(0, 1fr); }
+  .task-needs .btn { width: 44px; height: 44px; }
+}

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { adoptRenamedStorage } from './renamedStorage'
-import { adoptSharedLists, loadVaultList, namesOf, saveVaultList } from './vaultLists'
+import { adoptSharedLists, firstTime, loadVaultList, namesOf, saveVaultList } from './vaultLists'
 import { createMemoryVault } from './vault/memoryVault'
 import { createRemoteVault } from './vault/remoteVault'
 
@@ -95,4 +95,37 @@ it('the review, the reminders and the weekly note have a list of their own, neve
   expect(loadVaultList('reviewSeen', ['anna'])).toEqual([])
   expect(loadVaultList('tasksReminded', ['anna'])).toEqual(['Plan.md#1'])
   expect(loadVaultList('weekWritten', ['ben'])).toEqual([])
+})
+
+describe('what is done once on a device', () => {
+  it('is new the first time only, for each vault by itself', () => {
+    expect(firstTime('tasksReminded', ['anna'], ['A', 'B', 'A'], 500)).toEqual(['A', 'B'])
+    expect(firstTime('tasksReminded', ['anna'], ['B', 'C'], 500)).toEqual(['C'])
+    expect(firstTime('tasksReminded', ['anna'], ['A', 'B', 'C'], 500)).toEqual([])
+    expect(firstTime('tasksReminded', ['ben'], ['A'], 500)).toEqual(['A'])
+  })
+
+  it('counts what another tab has done meanwhile', () => {
+    firstTime('tasksReminded', ['anna'], ['A'], 500)
+    localStorage.setItem('spacelink.tasksReminded@anna', '["A","B"]')
+    expect(firstTime('tasksReminded', ['anna'], ['B', 'C'], 500)).toEqual(['C'])
+    expect(loadVaultList('tasksReminded', ['anna'])).toEqual(['A', 'B', 'C'])
+  })
+
+  it('keeps the newest, and one still asked for is not old', () => {
+    firstTime('tasksReminded', ['anna'], ['A', 'B', 'C'], 3)
+    expect(firstTime('tasksReminded', ['anna'], ['A', 'D'], 3)).toEqual(['D'])
+    expect(loadVaultList('tasksReminded', ['anna'])).toEqual(['C', 'A', 'D'])
+  })
+
+  it('lasts as long as the page when the browser stores nothing', () => {
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    expect(firstTime('tasksReminded', ['private'], ['A'], 500)).toEqual(['A'])
+    expect(firstTime('tasksReminded', ['private'], ['A', 'B'], 500)).toEqual(['B'])
+    full.mockRestore()
+    expect(firstTime('tasksReminded', ['private'], ['A', 'B', 'C'], 500)).toEqual(['C'])
+    expect(loadVaultList('tasksReminded', ['private'])).toEqual(['A', 'B', 'C'])
+  })
 })

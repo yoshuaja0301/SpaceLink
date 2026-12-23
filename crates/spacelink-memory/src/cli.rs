@@ -19,14 +19,26 @@ pub const USAGE: &str = r#"SpaceLink's memory for AI apps, from the command line
   memory links "Memory/About me.md"        the notes it links to, and those that link to it
   memory edit "Memory/About me.md" --old "text there" --new "text instead" [--replace-all]
 
+  memory tasks [--show mine]               the tasks the user and their AI apps share
+  memory task-add "Title" "all that someone needs to know" --owner "Codex" --due 2026-12-30
+  memory task-claim ["Title"]              take it, or the next free one, before starting on it
+  memory task-update "Title" "what was done" --status done --claim c3fa21b9e
+
 Options:
   --as "OpenBot"      the AI app that asks; it is written beside what it saves
   --app openbot       its id, when that is not its name in small letters
-  --max-tokens 1500   the size of an answer (overview, recall, read)
+  --max-tokens 1500   the size of an answer (overview, recall, read, tasks)
   --offset 0          where to go on (read, list)
   --folder "Work"     look only there (recall)
+  --show waiting      open, mine, waiting, done, all, or checkboxes (tasks)
+  --project "Shop"    only its tasks (tasks, task-claim), or what it belongs to (task-add)
+  --owner, --due, --priority high, --needs "Title", --part-of "Title"   (task-add)
+  --hours 8           how long it may take, 1 to 72, 4 when left out (task-claim)
+  --status waiting    doing, done, waiting, todo or cancelled (task-update)
+  --claim             what task-claim gave; --owner is for whom it is now (task-update)
 
-The text of `remember` and `save` is read from standard input when it is `-`.
+The text of `remember`, `save`, `task-add` and `task-update` is read from standard
+input when it is `-`.
 Errors go to standard error, with exit code 1."#;
 
 /// A command's tool, what its words are in turn, and its options.
@@ -35,6 +47,8 @@ type Command = (&'static str, &'static [&'static str], &'static [(&'static str, 
 fn command(name: &str) -> Option<Command> {
     const SIZE: (&str, &str) = ("--max-tokens", "max_tokens");
     const FROM: (&str, &str) = ("--offset", "offset");
+    const PROJECT: (&str, &str) = ("--project", "project");
+    const OWNER: (&str, &str) = ("--owner", "owner");
     Some(match name {
         "overview" => ("memory_overview", &[], &[SIZE]),
         "recall" => ("recall", &["query"], &[SIZE, ("--folder", "folder")]),
@@ -44,7 +58,39 @@ fn command(name: &str) -> Option<Command> {
         "list" => ("list_notes", &["folder"], &[FROM, ("--limit", "limit")]),
         "links" => ("links", &["path"], &[]),
         "edit" => ("edit_note", &["path"], &[("--old", "old_text"), ("--new", "new_text")]),
+        "tasks" => ("tasks", &[], &[SIZE, PROJECT, ("--show", "show")]),
+        "task-add" => (
+            "create_task",
+            &["title", "description"],
+            &[
+                PROJECT,
+                OWNER,
+                ("--due", "due"),
+                ("--priority", "priority"),
+                ("--needs", "needs"),
+                ("--part-of", "part_of"),
+            ],
+        ),
+        "task-claim" => ("claim_task", &["task"], &[PROJECT, ("--hours", "hours")]),
+        "task-update" => ("update_task", &["task", "text"], &[OWNER, ("--status", "status"), ("--claim", "claim")]),
         _ => return None,
+    })
+}
+
+/// What a tool says, for one who runs commands: each is a program of its own,
+/// that knows nothing of a claim the one before it made.
+fn by_command(name: &str, answer: Answer) -> Answer {
+    // The tools name their argument, and here it is an option.
+    let answer = answer.map_err(|error| error.replace("set `replace_all`", "add `--replace-all`"))?;
+    let claim = answer.split_once("Your claim is ").and_then(|(_, rest)| rest.split_once('.')).map(|(claim, _)| claim);
+    Ok(match (name, claim) {
+        ("task-claim", Some(claim)) => {
+            let (head, rest) = answer.split_once('\n').unwrap_or((&answer, ""));
+            format!(
+                "{head}\nBy command: memory task-update \"Title\" \"what was done\" --claim {claim} --status done\n{rest}"
+            )
+        }
+        _ => answer,
     })
 }
 
@@ -95,7 +141,7 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
     for (nth, argument) in takes.iter().enumerate() {
         let last = nth + 1 == takes.len();
         let mut text = words.drain(..if last { words.len() } else { words.len().min(1) }).collect::<Vec<_>>().join(" ");
-        if text == "-" && matches!(*argument, "text" | "summary") {
+        if text == "-" && matches!(*argument, "text" | "summary" | "description") {
             let mut read = Vec::new();
             input.read_to_end(&mut read).map_err(|error| format!("Could not read the text: {error}."))?;
             text = String::from_utf8_lossy(&read).into_owned();
@@ -108,10 +154,7 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
         return Err(format!("`memory {name}` takes no \"{word}\"."));
     }
     let memory = Memory::new(source).set_up_as(&id).asked_by(&app, || false);
-    // The tools name their argument, and here it is an option.
-    call(&memory, tool, given)
-        .expect("each command has its tool")
-        .map_err(|error| error.replace("set `replace_all`", "add `--replace-all`"))
+    by_command(name, call(&memory, tool, given).expect("each command has its tool"))
 }
 
 #[cfg(test)]
@@ -142,6 +185,14 @@ mod tests {
             &["edit", "A.md", "--replace-all", "--old", "a", "--new", "b"],
             &["remember", "--", "-h"],
             &["remember", "df", "-h", "shows the space"],
+            &["tasks"],
+            &["tasks", "--show", "mine", "--project=Shop", "--max-tokens", "500"],
+            &["task-add", "Paint", "the", "shed", "--owner", "Codex", "--due", "2026-12-30", "--needs", "Buy paint"],
+            &["task-add", "Paint", "-", "--priority", "high", "--part-of", "Spring", "--project", "Home"],
+            &["task-claim"],
+            &["task-claim", "Paint", "the", "shed", "--hours", "8", "--project", "Home"],
+            &["task-update", "Paint", "Painted", "it.", "--status", "done", "--claim", "c3fa21b9e"],
+            &["task-update", "Paint", "-", "--status", "todo", "--owner", "Codex"],
         ] {
             assert_eq!(told(words).unwrap_err(), "off", "{words:?}");
         }
@@ -157,11 +208,22 @@ mod tests {
             (&["read", "A.md", "--offset", "far"], "`offset` must be a whole number"),
             (&["remember"], "text"),
             (&["save", "Title"], "summary"),
+            (&["task-add"], "title"),
+            (&["task-update"], "task"),
+            (&["task-claim", "x", "--hours", "a few"], "`hours` must be a whole number"),
+            (&["task-claim", "x", "--status", "done"], "no option --status"),
+            (&["tasks", "mine"], "takes no \"mine\""),
             (&[], "memory overview"),
         ] {
             let said = told(words).unwrap_err();
             assert!(said.contains(why), "{words:?}: {said}");
         }
+        let claimed = "You have \"A. B\" until 18:05 (4 hours). Your claim is c3fa21b9e.\nThe rest.\n\n# A. B";
+        assert_eq!(
+            by_command("task-claim", Ok(claimed.into())).unwrap(),
+            "You have \"A. B\" until 18:05 (4 hours). Your claim is c3fa21b9e.\nBy command: memory task-update \"Title\" \"what was done\" --claim c3fa21b9e --status done\nThe rest.\n\n# A. B"
+        );
+        assert_eq!(by_command("read", Ok(claimed.into())).unwrap(), claimed);
         assert!(told(&["--help"]).is_ok() && told(&["remember", "-h"]).is_ok() && told(&["recall", "--help"]).is_ok());
     }
 }

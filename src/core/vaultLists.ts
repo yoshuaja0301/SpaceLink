@@ -98,6 +98,27 @@ export function loadVaultList(list: VaultList, names: VaultNames): string[] {
   return []
 }
 
+/** What `firstTime` could not store, by key: remembered for as long as the page is open. */
+const notStored = new Map<string, readonly string[]>()
+
+/**
+ * Which of `entries` were not in the list yet. They are from now on, so what is
+ * done for each is done once on this device, in whichever tab asks first. The
+ * list keeps its newest `keep`; an entry asked for again counts as new there.
+ */
+export function firstTime(list: VaultList, names: VaultNames, entries: readonly string[], keep: number): string[] {
+  const [key] = keysFor(list, names)
+  // Read each time, as another tab of the browser may have added some.
+  const known = [...loadVaultList(list, names), ...(notStored.get(key!) ?? [])]
+  const asked = new Set(entries)
+  const fresh = [...asked].filter((entry) => !known.includes(entry))
+  if (fresh.length === 0) return []
+  const newest = [...known.filter((entry) => !asked.has(entry)), ...asked].slice(-keep)
+  if (saveVaultList(list, names, newest)) notStored.delete(key!)
+  else notStored.set(key!, newest)
+  return fresh
+}
+
 /**
  * Give the lists every vault shared to the vault called `names`: the one open
  * the first time this version runs, which is the likeliest to be the one they

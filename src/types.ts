@@ -621,6 +621,10 @@ export interface Settings {
   graphShowTags: boolean
   graphLinkDistance: number
   graphChargeStrength: number
+  /** Say it when a task for the reader is due, and once a day which are overdue. */
+  taskReminders: boolean
+  /** The same as a notification of the system, where the browser may show one. */
+  taskNotifications: boolean
 }
 
 /**

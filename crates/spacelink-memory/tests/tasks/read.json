@@ -1,0 +1,267 @@
+[
+  {
+    "name": "a task as a tool writes it",
+    "path": "Memory/Tasks/Move the website to the new server.md",
+    "note": "website.md",
+    "task": {"title":"Move the website to the new server","status":"doing","owner":"Claude","project":"Website","priority":"high","due":{"date":"2026-12-30","time":null},"needs":["Buy the domain"],"partOf":"Website launch","created":"2026-12-23","by":"ChatGPT Codex","claimedBy":"Claude Code","claimedUntil":"2026-12-23T18:05:00Z","steps":{"done":1,"all":2},"question":null,"done":null}
+  },
+  {
+    "name": "a task written by hand",
+    "path": "Home/Photos.md",
+    "note": "odd.md",
+    "task": {"title":"Sort the photos","status":"waiting","owner":"2024","project":null,"priority":"normal","due":null,"needs":["Buy a disk"],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":1,"all":2},"question":{"by":"Gemini","text":"Which of these?\n\n- the big one\n- the small one"},"done":null}
+  },
+  {
+    "name": "nothing but its type",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "values without case and with spaces around them",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: \" DONE \"","priority: HIGH","---",""],
+    "task": {"title":"A","status":"done","owner":null,"project":null,"priority":"high","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "values that are none of those there are",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: soon","priority: urgent","due: tomorrow","created: 2026","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "empty values",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status:","owner: \"\"","project: \" \"","needs:","part_of:","due:","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a number and a yes are their words",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","owner: true","project: 2024","by: 7","---",""],
+    "task": {"title":"A","status":"todo","owner":"true","project":"2024","priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":"7","claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a list or a map is no text",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","owner: [Ann, Bob]","project:","  a: 1","by: [Ann]","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a due time",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","due: 2026-12-30T14:00","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":{"date":"2026-12-30","time":"14:00"},"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a due time as other apps write it",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","due: 2026-12-30T14:00:59","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":{"date":"2026-12-30","time":"14:00"},"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a due time with a space",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","due: 2026-12-30 09:05","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":{"date":"2026-12-30","time":"09:05"},"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a day that does not exist",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","due: 2026-02-30","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a time that does not exist",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","due: 2026-02-03T24:00","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a due day with more behind it",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","due: 2026-12-30 or so","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "one need",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","needs: \"[[Buy a disk]]\"","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":["Buy a disk"],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "needs with an alias, a heading, a folder, and without brackets",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","needs:","  - \"[[Work/Buy a disk|the disk]]\"","  - \"[[B#Log]]\"","  - Plain name","  - \"\"","part_of: Big thing","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":["Work/Buy a disk","B","Plain name"],"partOf":"Big thing","created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "needs without quotes are lists in a list",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","needs:","  - [[Buy a disk]]","  - [[B]]","part_of: [[Big thing]]","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":["Buy a disk","B"],"partOf":"Big thing","created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a comma in a link without quotes parts nothing",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","needs:","  - [[Buy, then sell]]","  - [[B]]","part_of: [[Big, bigger]]","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":["Buy, then sell","B"],"partOf":"Big, bigger","created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a project may be a link",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","project: \"[[Work/Website|the site]]\"","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":"Work/Website","priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a claim",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: doing","claimed_by: Gemini","claimed_until: 2026-12-23T18:05:00Z","claim: c00000001","---",""],
+    "task": {"title":"A","status":"doing","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":"Gemini","claimedUntil":"2026-12-23T18:05:00Z","steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a claim whose end cannot be read ended long ago",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: doing","claimed_by: Gemini","claimed_until: later","claim: c00000001","---",""],
+    "task": {"title":"A","status":"doing","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":"Gemini","claimedUntil":"1970-01-01T00:00:00Z","steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "the person is doing it",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: doing","---",""],
+    "task": {"title":"A","status":"doing","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "the person is doing it, whoever did so before",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: doing","claimed_by: Gemini","claimed_until: 2026-12-23T18:05:00Z","---",""],
+    "task": {"title":"A","status":"doing","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":"Gemini","claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "what a claim left behind does not count",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: todo","claimed_by: Gemini","claimed_until: 2026-12-23T18:05:00Z","claim: c00000001","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "who did it, and when",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: done","claimed_by: Gemini","---","# A","","## Log","","- 2026-12-21 10:00 (Gemini): Claimed.","- 2026-12-22 23:59 (Gemini): Done.",""],
+    "task": {"title":"A","status":"done","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":"Gemini","claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":"2026-12-22"}
+  },
+  {
+    "name": "cancelled, and when",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: cancelled","---","## Log","- 2026-12-22 23:59 (User): Cancelled."],
+    "task": {"title":"A","status":"cancelled","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":"2026-12-22"}
+  },
+  {
+    "name": "done with no word of when",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: done","---",""],
+    "task": {"title":"A","status":"done","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a question that was answered",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: todo","---","## Log","","- 2026-12-22 10:00 (Gemini): Question: Blue?","- 2026-12-22 11:00 (User): Answer: Yes",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "the last question of several",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: waiting","---","## Log","","- 2026-12-22 10:00 (Gemini): Question: One?","- 2026-12-22 11:00 (Claude): Question: Two?","- 2026-12-22 12:00 (Gemini): Still at it.",""],
+    "task": {"title":"A","status":"waiting","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":{"by":"Claude","text":"Two?"},"done":null}
+  },
+  {
+    "name": "a log in capitals, a question that begins with a code block",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: waiting","---","## LOG ##","","- 2026-12-22 10:00 (Gemini): Question:","  ```sh","  ls # this?","  ```",""],
+    "task": {"title":"A","status":"waiting","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":{"by":"Gemini","text":"```sh\nls # this?\n```"},"done":null}
+  },
+  {
+    "name": "the log is the last one, and a heading within an entry does not end it",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: waiting","---","## Log","","- 2026-12-22 10:00 (Gemini): Question: One?","","## Log","","- 2026-12-23 10:00 (Claude): Found:","","  ## Colours","","- 2026-12-23 10:05 (Gemini): Question: Two?","","### Still in it","# Not any more","- 2026-12-23 11:00 (User): Answer: no"],
+    "task": {"title":"Not any more","status":"waiting","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":{"by":"Gemini","text":"Two?"},"done":null}
+  },
+  {
+    "name": "the marks of a comment before and after it hide nothing in the log",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","status: waiting","---","100 %% sure $$","","## Log","","- 2026-12-22 10:00 (Gemini): Question: One?","- 2026-12-22 11:00 (Claude): Is it 50 %% or $$?",""],
+    "task": {"title":"A","status":"waiting","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":{"by":"Gemini","text":"One?"},"done":null}
+  },
+  {
+    "name": "Windows line ends and a byte order mark",
+    "path": "Memory/Tasks/A.md",
+    "text": ["\ufeff---","type: task","status: waiting","needs:","  - \"[[B]]\"","---","# Big job","- [ ] step","","## Log","","- 2026-12-22 10:00 (Gemini): Question: One?","  Two?",""],
+    "crlf": true,
+    "task": {"title":"Big job","status":"waiting","owner":null,"project":null,"priority":"normal","due":null,"needs":["B"],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":1},"question":{"by":"Gemini","text":"One?\nTwo?"},"done":null}
+  },
+  {
+    "name": "no title but the name of its file",
+    "path": "Tasks/Sort. the photos.md",
+    "text": ["---","type: task","---","## Only a part",""],
+    "task": {"title":"Sort. the photos","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a copy made because two wrote at once is none",
+    "path": "Memory/Tasks/A (conflict 2026-12-23 14-05-11 3f9a).md",
+    "text": ["---","type: task","---",""],
+    "task": null
+  },
+  {
+    "name": "nor its second copy",
+    "path": "Memory/Tasks/A (conflict 2026-12-23 14-05-11 3f9a 2).md",
+    "text": ["---","type: task","---",""],
+    "task": null
+  },
+  {
+    "name": "the word conflict alone makes no copy",
+    "path": "A (conflict of interest).md",
+    "text": ["---","type: task","---",""],
+    "task": {"title":"A (conflict of interest)","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "a template is none",
+    "path": "Templates/Task.md",
+    "text": ["---","type: task","---",""],
+    "task": null
+  },
+  {
+    "name": "a folder of that name elsewhere is no matter",
+    "path": "Work/Templates/A.md",
+    "text": ["---","type: task","---",""],
+    "task": {"title":"A","status":"todo","owner":null,"project":null,"priority":"normal","due":null,"needs":[],"partOf":null,"created":null,"by":null,"claimedBy":null,"claimedUntil":null,"steps":{"done":0,"all":0},"question":null,"done":null}
+  },
+  {
+    "name": "another type is none",
+    "path": "A.md",
+    "text": ["---","type: note","---","# A"],
+    "task": null
+  },
+  {
+    "name": "a type of several is none",
+    "path": "A.md",
+    "text": ["---","type: [task]","---","# A"],
+    "task": null
+  },
+  {
+    "name": "no properties at all",
+    "path": "A.md",
+    "text": ["# type: task",""],
+    "task": null
+  },
+  {
+    "name": "properties that never end",
+    "path": "A.md",
+    "text": ["---","type: task","status: todo","# A"],
+    "task": null
+  },
+  {
+    "name": "anyone is no owner",
+    "path": "Memory/Tasks/A.md",
+    "text": ["---","type: task","owner: Any AI","---",""],
+    "task": {"title": "A", "status": "todo", "owner": null, "project": null, "priority": "normal", "due": null, "needs": [], "partOf": null, "created": null, "by": null, "claimedBy": null, "claimedUntil": null, "steps": {"done": 0, "all": 0}, "question": null, "done": null}
+  }
+]

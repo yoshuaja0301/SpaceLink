@@ -24,3 +24,4 @@ pub mod turn;
 
 pub use memory::{Memory, Place, Settings, Source};
 pub use server::serve;
+pub use tasks::NewTask;

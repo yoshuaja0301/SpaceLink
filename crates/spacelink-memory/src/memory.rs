@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use chrono::{Local as Zone, NaiveDate};
+use chrono::{DateTime, Local as Zone, NaiveDate, Utc};
 use spacelink_server::common::util::random_base64url;
 use spacelink_server::vault::windows_refuses;
 
@@ -18,6 +18,7 @@ use crate::app::App;
 use crate::client::{Over, Text, Vault, VaultError, too_large};
 use crate::index::{Index, Note, answers, asked, day_of, strip_md, title};
 use crate::local::Local;
+use crate::tasks::{Claims, NewTask, is_task, touches_a_claim};
 use crate::{text, turn};
 
 /// Where the notes are.
@@ -55,7 +56,8 @@ const CONVERSATIONS: &str = "Conversations";
 /// count as read, and a note could be replaced that nobody has seen.
 const RECALL: usize = 2000;
 const OVERVIEW: usize = 2000;
-const READ: usize = 4000;
+pub(crate) const READ: usize = 4000;
+const TASKS: usize = 2000;
 const LARGEST: usize = 4200;
 const SMALLEST: usize = 200;
 /// The most notes recall shows only the properties of: fifty meetings with the
@@ -65,6 +67,10 @@ const PROPERTIES: usize = 8;
 /// How long a change waits for the others: AI apps give up a call after a
 /// minute, and would not hear that nothing was saved.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Or two could work at one task: a claim is worth something only while nothing
+/// else can write one.
+const OF_A_TASK: &str = "Use claim_task and update_task for a task's status. Nothing was saved; the text below the properties can be edited.";
 
 const STOPPED: &str = "Stopped. Nothing was saved.";
 
@@ -94,7 +100,7 @@ struct State {
     local: Option<Local>,
     index: Index,
     shown: RefCell<HashMap<String, Shown>>,
-    claims: RefCell<HashMap<String, String>>,
+    claims: RefCell<Claims>,
 }
 
 /// What this assistant has read of a note: the version, and how far from the
@@ -110,11 +116,12 @@ pub(crate) struct View<'a> {
     pub(crate) access: Access,
     pub(crate) index: &'a Index,
     shown: &'a RefCell<HashMap<String, Shown>>,
-    /// The tasks this assistant has taken: the note's path, and the id that
-    /// stands in it for as long as it is theirs.
-    #[expect(dead_code, reason = "read by the tools of `tasks`, which are still to come")]
-    pub(crate) claims: &'a RefCell<HashMap<String, String>>,
+    /// The tasks this assistant has taken: the note's path, and what says that
+    /// it is theirs.
+    pub(crate) claims: &'a RefCell<Claims>,
+    /// The app's name, empty when it says none, and its id.
     pub(crate) by: &'a str,
+    pub(crate) id: &'a str,
     stopped: &'a dyn Fn() -> bool,
     /// The notes' folder, when it is on this PC.
     root: Option<PathBuf>,
@@ -180,7 +187,8 @@ impl Memory {
             Place::Elsewhere { .. } => None,
         };
         let (access, index, shown, claims) = (settings.access, &state.index, &state.shown, &state.claims);
-        act(&View { vault, access, index, shown, claims, by: &self.app.name, stopped, root })
+        let (by, id) = (self.app.name.as_str(), self.app.told().0);
+        act(&View { vault, access, index, shown, claims, by, id, stopped, root })
     }
 
     pub fn overview(&self, max_tokens: Option<usize>) -> Answer {
@@ -242,6 +250,34 @@ impl Memory {
         self.changing(|view| view.save_conversation(&name, text_start(&whole, 300), summary))
     }
 
+    /// `show` is one of `open`, `mine`, `waiting`, `done`, `all` and `checkboxes`;
+    /// empty is `open`.
+    pub fn tasks(&self, show: &str, project: Option<&str>, max_tokens: Option<usize>) -> Answer {
+        let budget = budget(max_tokens, TASKS);
+        self.reading(|view| view.tasks(show, project, budget))
+    }
+
+    pub fn create_task(&self, new: &NewTask<'_>) -> Answer {
+        self.changing(|view| view.create_task(new))
+    }
+
+    /// Without `task` the next one that is free for this app.
+    pub fn claim_task(&self, task: Option<&str>, project: Option<&str>, hours: Option<usize>) -> Answer {
+        self.changing(|view| view.claim_task(task, project, hours))
+    }
+
+    /// `claim` is the id `claim_task` gave, for who took the task in another run.
+    pub fn update_task(
+        &self,
+        task: &str,
+        text: Option<&str>,
+        status: Option<&str>,
+        owner: Option<&str>,
+        claim: Option<&str>,
+    ) -> Answer {
+        self.changing(|view| view.update_task(task, text, status, owner, claim))
+    }
+
     /// The running app when there is one, else a server of our own. Ours stops as
     /// soon as the app is back: two would each keep their own order of writes.
     fn connect(&self, place: &Place, local: &mut Option<Local>) -> Result<Vault, String> {
@@ -277,6 +313,12 @@ impl Memory {
 }
 
 impl View<'_> {
+    /// The time by the server's clock. How long a task is somebody's is told by
+    /// that one, for the clocks of two PCs may be hours apart.
+    pub(crate) fn now(&self) -> DateTime<Utc> {
+        Utc::now() + chrono::Duration::milliseconds(self.vault.ahead.get())
+    }
+
     fn overview(&self, budget: usize) -> Answer {
         let access = &self.access;
         let folder = access.folder();
@@ -292,11 +334,15 @@ impl View<'_> {
         if about.is_some_and(|about| !about.keeps_history()) {
             let _ = writeln!(out, "This server keeps no history, so changes made here cannot be undone in SpaceLink.");
         }
-        let notes = self.index.by_date();
+        // Tasks are told of in one line: forty of them would leave no room.
+        let (tasks, notes): (Vec<&Note>, Vec<&Note>) =
+            self.index.by_date().into_iter().partition(|note| is_task(&note.path, &note.text));
+        let tasks_line = if tasks.is_empty() { None } else { self.tasks_line() };
         let (mut talks, topics): (Vec<&Note>, Vec<&Note>) =
             notes.into_iter().filter(|note| access.in_memory(&note.path)).partition(|note| self.is_talk(&note.path));
         if topics.is_empty() && talks.is_empty() {
-            let empty = if self.index.notes().next().is_none() {
+            let has_tasks = tasks.iter().any(|note| access.in_memory(&note.path));
+            let empty = if self.index.notes().next().is_none() || has_tasks {
                 "Nothing is remembered yet.".to_string()
             } else {
                 format!("Nothing is in the memory folder `{folder}/` yet.")
@@ -305,8 +351,12 @@ impl View<'_> {
                 out,
                 "\n{empty} Use `remember` and `save_conversation` for what should outlast this conversation."
             );
+            if let Some(line) = &tasks_line {
+                let _ = writeln!(out, "\n{line}");
+            }
             // What is known may be in the notes themselves.
-            for (nth, note) in self.index.by_date().into_iter().take(5).enumerate() {
+            let others = self.index.by_date().into_iter().filter(|note| !is_task(&note.path, &note.text));
+            for (nth, note) in others.take(5).enumerate() {
                 if nth == 0 {
                     let _ = writeln!(out, "\n# Notes changed last (recall searches all of them)");
                 }
@@ -355,6 +405,10 @@ impl View<'_> {
                 let more = rest.len() - named;
                 let _ = writeln!(out, "- and {more} more: see list_notes, folder `{folder}/{CONVERSATIONS}`");
             }
+        }
+        // The first to go when there is little room.
+        if let Some(line) = tasks_line.filter(|line| text::tokens(line) * 10 <= left(&out)) {
+            let _ = writeln!(out, "\n{line}");
         }
         if !topics.is_empty() {
             let _ = writeln!(out, "\n# Topics, newest first");
@@ -719,7 +773,7 @@ impl View<'_> {
     }
 
     /// Notes down that the assistant has read this part.
-    fn show(&self, note: &Note, start: usize, end: usize) {
+    pub(crate) fn show(&self, note: &Note, start: usize, end: usize) {
         let mut shown = self.shown.borrow_mut();
         let known = shown.entry(note.path.clone()).or_insert(Shown { hash: String::new(), to: 0 });
         if known.hash != note.hash {
@@ -771,6 +825,11 @@ impl View<'_> {
             }
             (Some(_), Some(_)) => return Err(changed(&path)),
         };
+        if let Some(there) = there.as_ref().filter(|there| is_task(&path, &there.text))
+            && touches_a_claim(&there.text, content)
+        {
+            return Err(OF_A_TASK.into());
+        }
         match self.save(&path, content, over) {
             Ok(hash) => {
                 let done = if there.is_some() { "Replaced" } else { "Created" };
@@ -793,6 +852,9 @@ impl View<'_> {
         let hash = self.change(&path, |now| {
             let Some(now) = now else { return Err(format!("{path} is not there any more.")) };
             let (text, n) = replace(&now.text, old, new, every).map_err(|why| format!("{path}: {why}"))?;
+            if is_task(&path, &now.text) && touches_a_claim(&now.text, &text) {
+                return Err(OF_A_TASK.into());
+            }
             times = n;
             read = self.read_to(&path, &now.hash).filter(|to| *to >= now.text.len()).map(|_| text.len());
             Ok(Some(text))
@@ -1041,11 +1103,11 @@ impl View<'_> {
     }
 }
 
-fn budget(asked: Option<usize>, usual: usize) -> usize {
+pub(crate) fn budget(asked: Option<usize>, usual: usize) -> usize {
     asked.unwrap_or(usual).clamp(SMALLEST, LARGEST)
 }
 
-fn many(n: usize, what: &str) -> String {
+pub(crate) fn many(n: usize, what: &str) -> String {
     let plural = if what.ends_with("ch") { "es" } else { "s" };
     if n == 1 { format!("1 {what}") } else { format!("{n} {what}{plural}") }
 }
@@ -1056,7 +1118,7 @@ fn unreadable(path: &str) -> String {
     )
 }
 
-fn failed(path: &str, error: &VaultError) -> String {
+pub(crate) fn failed(path: &str, error: &VaultError) -> String {
     match error {
         VaultError::NotDone(why) => return why.clone(),
         VaultError::Unsure(_) => {
@@ -1082,7 +1144,7 @@ fn changed(path: &str) -> String {
 }
 
 /// A note's day, in this PC's time zone.
-fn day(mtime: i64) -> String {
+pub(crate) fn day(mtime: i64) -> String {
     day_of(mtime).map(|day| day.to_string()).unwrap_or_default()
 }
 
@@ -1251,7 +1313,7 @@ fn is_version(version: &str, hash: &str) -> bool {
     version.len() >= 8 && hash.starts_with(version)
 }
 
-fn with_md(path: &str) -> String {
+pub(crate) fn with_md(path: &str) -> String {
     let path = path.trim();
     if strip_md(path).len() < path.len() { path.to_string() } else { format!("{path}.md") }
 }
@@ -1260,17 +1322,22 @@ fn with_md(path: &str) -> String {
 const FORBIDDEN: &str = r#"\/:*?"<>|#^[]"#;
 
 /// A name a file can have everywhere, and a `[[link]]` can hold.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let name: String =
         strip_md(name.trim()).chars().map(|c| if c.is_control() || FORBIDDEN.contains(c) { ' ' } else { c }).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = name.trim_start_matches(['.', ' ']);
     let name = text_start(name, 80).trim_end_matches(['.', ' ']).to_string();
-    // `con` and the like are devices on Windows, whatever follows the dot.
-    if !name.is_empty() && windows_refuses(&name) { format!("{name}_") } else { name }
+    // `con` and the like are devices on Windows, whatever follows the dot: the mark
+    // goes before it.
+    if name.is_empty() || !windows_refuses(&name) {
+        return name;
+    }
+    let device = name.split('.').next().unwrap_or_default().trim_end().len();
+    format!("{}_{}", &name[..device], &name[device..])
 }
 
-fn text_start(text: &str, chars: usize) -> &str {
+pub(crate) fn text_start(text: &str, chars: usize) -> &str {
     text.char_indices().nth(chars).map_or(text, |(at, _)| &text[..at])
 }
 
@@ -1284,7 +1351,7 @@ fn entry(what: &str, date: &str, by: &str) -> String {
 }
 
 /// What is remembered, as it stands after the date.
-fn item(what: &str) -> String {
+pub(crate) fn item(what: &str) -> String {
     let what = text::closed(&what.strip_prefix("- ").unwrap_or(what).replace("\r\n", "\n"));
     let mut out = String::new();
     let code = text::Fence::default().holds(what.lines().next().unwrap_or_default());
@@ -1323,7 +1390,7 @@ fn holds(note: &str, what: &str, today: &str) -> bool {
 }
 
 /// `more` as lines of its own at the end, with the line breaks the note uses.
-fn append(note: &str, more: &str) -> String {
+pub(crate) fn append(note: &str, more: &str) -> String {
     let line = if note.contains("\r\n") { "\r\n" } else { "\n" };
     let gap = if note.is_empty() || note.ends_with('\n') { "" } else { line };
     let more = more.replace("\r\n", "\n").replace('\n', line);
@@ -1525,6 +1592,13 @@ mod tests {
         assert_eq!(file_name(" ../Work: a/b? "), "Work a b");
         assert_eq!(file_name("Tea.md"), "Tea");
         assert_eq!(file_name("..."), "");
+        // The dot does not end the name of a device: `aux. cable_` is one still.
+        for (name, safe) in
+            [("con", "con_"), ("Aux. cable", "Aux_. cable"), ("COM1 .x", "COM1_ .x"), ("Con air", "Con air")]
+        {
+            assert_eq!(file_name(name), safe);
+            assert!(!windows_refuses(&file_name(name)), "{name}");
+        }
         assert_eq!(file_name(&"é".repeat(200)).chars().count(), 80);
     }
 

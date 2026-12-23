@@ -1,0 +1,64 @@
+{
+  "now": "2026-12-23T14:05",
+  "notes": {
+    "Tasks/Late.md": ["---", "type: task", "due: 2026-12-22", "priority: low", "---", ""],
+    "Tasks/Late today.md": ["---", "type: task", "due: 2026-12-23T14:00", "priority: low", "---", ""],
+    "Tasks/Today.md": ["---", "type: task", "due: 2026-12-23", "---", ""],
+    "Tasks/Later today.md": ["---", "type: task", "due: 2026-12-23T14:10", "---", ""],
+    "Tasks/High.md": ["---", "type: task", "priority: high", "---", ""],
+    "Tasks/High and due.md": ["---", "type: task", "priority: high", "due: 2027-01-01", "---", ""],
+    "Tasks/Old.md": ["---", "type: task", "created: 2026-12-01", "---", ""],
+    "Tasks/New.md": ["---", "type: task", "created: 2026-12-20", "---", ""],
+    "Tasks/beta.md": ["---", "type: task", "---", ""],
+    "Tasks/Alpha.md": ["---", "type: task", "---", ""],
+    "Tasks/Low.md": ["---", "type: task", "priority: low", "created: 2020-01-01", "---", ""],
+    "Tasks/Bought.md": ["---", "type: task", "status: done", "---", ""],
+    "Tasks/Dropped.md": ["---", "type: task", "status: cancelled", "---", ""],
+    "Tasks/Free.md": ["---", "type: task", "priority: low", "needs:", "  - \"[[Bought]]\"", "  - \"[[No such task]]\"", "  - \"[[Just a note]]\"", "---", ""],
+    "Tasks/Blocked.md": ["---", "type: task", "priority: low", "needs:", "  - \"[[Late]]\"", "  - \"[[Dropped]]\"", "  - \"[[Bought]]\"", "---", ""],
+    "Tasks/Whole.md": ["---", "type: task", "priority: low", "---", ""],
+    "Tasks/Part one.md": ["---", "type: task", "priority: low", "status: waiting", "part_of: \"[[Whole]]\"", "---", ""],
+    "Tasks/Part two.md": ["---", "type: task", "priority: low", "status: done", "part_of: \"[[Whole]]\"", "---", ""],
+    "Tasks/Round A.md": ["---", "type: task", "priority: low", "needs: \"[[Round B]]\"", "---", ""],
+    "Tasks/Round B.md": ["---", "type: task", "priority: low", "needs: \"[[Round A]]\"", "---", ""],
+    "Tasks/Big.md": ["---", "type: task", "priority: low", "needs: \"[[Small]]\"", "---", ""],
+    "Tasks/Small.md": ["---", "type: task", "priority: low", "part_of: \"[[Big]]\"", "---", ""],
+    "Tasks/Self.md": ["---", "type: task", "priority: low", "needs: \"[[Self]]\"", "---", ""],
+    "Tasks/Knot A.md": ["---", "type: task", "priority: low", "part_of: \"[[Knot B]]\"", "---", ""],
+    "Tasks/Knot B.md": ["---", "type: task", "priority: low", "part_of: \"[[Knot A]]\"", "---", ""],
+    "Tasks/Before the round.md": ["---", "type: task", "priority: low", "needs: \"[[Round A]]\"", "---", ""],
+    "Tasks/Waits for the part.md": ["---", "type: task", "priority: low", "part_of: \"[[Its whole]]\"", "needs: \"[[Its whole]]\"", "---", ""],
+    "Tasks/Its whole.md": ["---", "type: task", "priority: low", "---", ""],
+    "Just a note.md": ["# Just a note", ""]
+  },
+  "order": ["Late", "Late today", "High and due", "High", "Later today", "Today", "Old", "New", "Alpha", "beta", "Low", "Before the round", "Big", "Blocked", "Free", "Its whole", "Knot A", "Knot B", "Part one", "Round A", "Round B", "Self", "Small", "Waits for the part", "Whole"],
+  "overdue": ["Late", "Late today"],
+  "blockedBy": {
+    "Blocked": ["Late", "Dropped"],
+    "Before the round": ["Round A"],
+    "Round A": ["Round B"],
+    "Round B": ["Round A"],
+    "Big": ["Small"],
+    "Self": ["Self"],
+    "Waits for the part": ["Its whole"]
+  },
+  "lostNeeds": {
+    "Free": ["No such task", "Just a note"]
+  },
+  "openParts": {
+    "Whole": ["Part one"],
+    "Big": ["Small"],
+    "Knot A": ["Knot B"],
+    "Knot B": ["Knot A"],
+    "Its whole": ["Waits for the part"]
+  },
+  "cycles": {
+    "Round A": ["Round A", "Round B", "Round A"],
+    "Round B": ["Round B", "Round A", "Round B"],
+    "Self": ["Self", "Self"],
+    "Knot A": ["Knot A", "Knot B", "Knot A"],
+    "Knot B": ["Knot B", "Knot A", "Knot B"],
+    "Waits for the part": ["Waits for the part", "Its whole", "Waits for the part"],
+    "Its whole": ["Its whole", "Waits for the part", "Its whole"]
+  }
+}

@@ -4,11 +4,12 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
-use spacelink_desktop::config::{self, Config};
+use spacelink_desktop::config::{self, Config, Role};
+use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode};
 
 struct Program {
     child: Child,
@@ -43,6 +44,37 @@ impl Program {
 
     fn ask(&mut self, id: u32, method: &str, params: Value) -> Value {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        self.answer(id)
+    }
+
+    /// Of an AI app that calls itself `client`, and has said hello.
+    fn of(home: &Path, client: &str) -> Program {
+        let mut program = Program::start(home);
+        let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1" } });
+        program.ask(1, "initialize", hello);
+        program.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        program
+    }
+
+    /// Asks for a tool and does not wait: others can be asked meanwhile.
+    fn call(&mut self, name: &str, arguments: Value) {
+        let params = json!({ "name": name, "arguments": arguments });
+        self.send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params }));
+    }
+
+    /// What the tool said, or why not.
+    fn said(&mut self) -> Result<String, String> {
+        let answer = self.answer(2);
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{answer}")).to_string();
+        if answer["result"]["isError"] == true { Err(text) } else { Ok(text) }
+    }
+
+    fn does(&mut self, name: &str, arguments: Value) -> Result<String, String> {
+        self.call(name, arguments);
+        self.said()
+    }
+
+    fn answer(&mut self, id: u32) -> Value {
         let mut line = String::new();
         self.output.read_line(&mut line).unwrap();
         let answer: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("not a message: {line:?}"));
@@ -82,7 +114,7 @@ fn an_app_of_the_older_protocol_remembers_and_recalls() {
     assert!(hello["result"]["instructions"].as_str().unwrap().contains("memory_overview"));
     program.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let tools = program.ask(2, "tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
     let call = |name: &str, arguments: Value| json!({ "name": name, "arguments": arguments });
     let done = program.ask(3, "tools/call", call("remember", json!({ "text": "Likes tea." })));
     assert_eq!(done["result"]["isError"], false, "{done}");
@@ -94,7 +126,7 @@ fn an_app_of_the_older_protocol_remembers_and_recalls() {
     let unknown = program.ask(6, "tools/call", call("nothing", json!({})));
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     let prompts = program.ask(7, "prompts/list", json!({}));
-    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 2);
+    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 3);
     program.finish();
 }
 
@@ -167,4 +199,217 @@ fn what_an_app_changes_is_in_the_history_under_its_name() {
     }
     sessions.dedup();
     assert!(sessions.len() == 3 && !sessions.contains(&json!("none").to_string()), "{sessions:?}");
+}
+
+/// Where the notes are for those who share a task.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum With {
+    /// On this PC, each program with a server of its own for the moment.
+    AppClosed,
+    AppOpen,
+    /// On another PC, each program on one of its own: no lock file is shared.
+    OtherPcs,
+}
+
+/// A notes folder and as many programs, each of an AI app, as asked for.
+struct Office {
+    home: tempfile::TempDir,
+    notes: PathBuf,
+    app: Option<(tokio::runtime::Runtime, RunningServer)>,
+    programs: Vec<Program>,
+}
+
+impl Office {
+    fn new(with: With, clients: &[&str]) -> Office {
+        let home = tempfile::tempdir().unwrap();
+        let notes = set_up(home.path(), true);
+        let file = |home: &Path| home.join("md.spacelink.desktop").join(config::FILE_NAME);
+        let mut config = config::peek(&file(home.path())).unwrap();
+        let app = (with != With::AppClosed).then(|| {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let server = ServerConfig {
+                vault: notes.clone(),
+                token: config.token.clone(),
+                accounts_file: None,
+                dist_dir: PathBuf::new(),
+                host: "127.0.0.1".into(),
+                port: 0,
+                tls: None,
+                watch_mode: WatchMode::platform_default(),
+                keys_file: None,
+                device: None,
+                history: HistoryOptions::default(),
+                record_outside: true,
+                meaning_dir: None,
+            };
+            let server = runtime.block_on(spacelink_server::start(server)).map_err(|error| error.message).unwrap();
+            (runtime, server)
+        });
+        if let Some((_, server)) = &app {
+            config.port = server.local_addr().port();
+        }
+        if with == With::OtherPcs {
+            config.role = Role::Client;
+            config.assistant.address = format!("http://127.0.0.1:{}", config.port);
+            config.assistant.token = config.token.clone();
+        }
+        config::save(&file(home.path()), &config).unwrap();
+        let programs = clients.iter().enumerate().map(|(nth, client)| {
+            if with != With::OtherPcs {
+                return Program::of(home.path(), client);
+            }
+            let pc = home.path().join(format!("pc{nth}"));
+            config::save(&file(&pc), &config).unwrap();
+            Program::of(&pc, client)
+        });
+        let programs = programs.collect();
+        Office { home, notes, app, programs }
+    }
+
+    fn task(&self, title: &str) -> String {
+        fs::read_to_string(self.notes.join(format!("Memory/Tasks/{title}.md"))).unwrap()
+    }
+
+    fn close(self) {
+        self.programs.into_iter().for_each(Program::finish);
+        if let Some((runtime, server)) = self.app {
+            runtime.block_on(server.shutdown());
+        }
+        drop(self.home);
+    }
+}
+
+/// The hardest case: eight of the same app, so that but for the id all of them
+/// would write the same text in the same second.
+const EIGHT: [&str; 8] = ["codex-mcp-client"; 8];
+
+#[test]
+fn of_eight_programs_that_claim_a_task_at_once_one_has_it() {
+    for with in [With::AppClosed, With::AppOpen, With::OtherPcs] {
+        let mut office = Office::new(with, &EIGHT);
+        for round in 0..rounds() {
+            let title = format!("Task {round}");
+            office.programs[round % 8].does("create_task", json!({ "title": title })).unwrap();
+            for program in &mut office.programs {
+                program.call("claim_task", json!({ "task": title }));
+            }
+            let said: Vec<_> = office.programs.iter_mut().map(Program::said).collect();
+            let won: Vec<&String> = said.iter().filter_map(|said| said.as_ref().ok()).collect();
+            assert_eq!(won.len(), 1, "{with:?}, {title}: {said:#?}");
+            for why in said.iter().filter_map(|said| said.as_ref().err()) {
+                assert!(why.contains("is being done by ChatGPT Codex until"), "{with:?}, {title}: {why}");
+            }
+            // The one that was told so is the one the note names.
+            let note = office.task(&title);
+            let claim = won[0].split("Your claim is ").nth(1).and_then(|rest| rest.split('.').next()).unwrap();
+            assert!(note.contains(&format!("\nclaim: {claim}\n")), "{with:?}: {claim}\n{note}");
+            assert_eq!(note.matches("): Claimed.").count(), 1, "{with:?}: {note}");
+        }
+        office.close();
+    }
+}
+
+/// How often what must never happen is tried; `SPACELINK_ROUNDS` for more.
+fn rounds() -> usize {
+    std::env::var("SPACELINK_ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(10)
+}
+
+#[test]
+fn eight_programs_that_ask_for_the_next_task_do_none_twice() {
+    for with in [With::AppClosed, With::AppOpen, With::OtherPcs] {
+        let mut office = Office::new(with, &EIGHT);
+        for nth in 0..40 {
+            let done = office.programs[0].does("create_task", json!({ "title": format!("Task {nth}") }));
+            done.unwrap();
+        }
+        let mut done: Vec<String> = std::thread::scope(|scope| {
+            let work = office.programs.iter_mut().enumerate().map(|(who, program)| {
+                scope.spawn(move || {
+                    let mut done = Vec::new();
+                    loop {
+                        let said = match program.does("claim_task", json!({})) {
+                            Ok(said) => said,
+                            Err(why) if why.starts_with("No task is free for you right now.") => return done,
+                            // Told that nothing was saved: tried again.
+                            Err(why) => panic!("{with:?}, {who}: {why}"),
+                        };
+                        let title = said.split('"').nth(1).unwrap().to_string();
+                        let result = json!({ "task": title, "text": format!("Done by {who}."), "status": "done" });
+                        let said = program.does("update_task", result).unwrap();
+                        assert_eq!(said, format!("Saved. \"{title}\" is done."));
+                        done.push(title);
+                    }
+                })
+            });
+            let work: Vec<_> = work.collect();
+            work.into_iter().flat_map(|work| work.join().unwrap()).collect()
+        });
+        done.sort();
+        let mut all: Vec<String> = (0..40).map(|nth| format!("Task {nth}")).collect();
+        all.sort();
+        assert_eq!(done, all, "{with:?}");
+        for title in &all {
+            let note = office.task(title);
+            assert!(note.contains("\nstatus: done\n") && !note.contains("\nclaim: "), "{with:?}: {note}");
+            assert_eq!((note.matches("): Claimed.").count(), note.matches("): Done by ").count()), (1, 1), "{note}");
+        }
+        office.close();
+    }
+}
+
+/// Killed at its work, an AI keeps its task no longer than it said it would.
+#[test]
+fn the_task_of_a_program_that_died_is_free_when_its_time_is_over() {
+    for with in [With::AppClosed, With::AppOpen] {
+        let mut office = Office::new(with, &["claude-code", "codex-mcp-client"]);
+        office.programs[0].does("create_task", json!({ "title": "Move" })).unwrap();
+        office.programs[0].does("claim_task", json!({ "task": "Move", "hours": 1 })).unwrap();
+        let mut first = office.programs.remove(0);
+        first.child.kill().unwrap();
+        first.child.wait().unwrap();
+        let codex = &mut office.programs[0];
+        let why = codex.does("claim_task", json!({ "task": "Move" })).unwrap_err();
+        assert!(why.starts_with("\"Move\" is being done by Claude Code until "), "{why}");
+        // An hour goes by.
+        let path = office.notes.join("Memory/Tasks/Move.md");
+        let note = fs::read_to_string(&path).unwrap();
+        let line = note.lines().find(|line| line.starts_with("claimed_until: ")).unwrap();
+        fs::write(&path, note.replace(line, "claimed_until: 2026-01-01T00:00:00Z")).unwrap();
+        let codex = &mut office.programs[0];
+        let said = codex.does("claim_task", json!({})).unwrap();
+        assert!(said.starts_with("You have \"Move\" until "), "{with:?}: {said}");
+        assert!(office.task("Move").contains("): Claimed. The claim of Claude Code ended at "), "{with:?}");
+        assert_eq!(
+            office.programs[0]
+                .does("update_task", json!({ "task": "Move", "text": "Moved.", "status": "done" }))
+                .unwrap(),
+            "Saved. \"Move\" is done."
+        );
+        office.close();
+    }
+}
+
+/// Each command is a program of its own: what one took, the next reports on.
+#[test]
+fn a_task_is_made_taken_and_finished_by_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let notes = set_up(home.path(), true);
+    let memory = |words: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spacelink-desktop"));
+        let ran = command.arg("memory").args(words).env("XDG_CONFIG_HOME", home.path()).output().unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim_end().to_string();
+        if ran.status.success() { Ok(text(ran.stdout)) } else { Err(text(ran.stderr)) }
+    };
+    memory(&["task-add", "Paint the shed", "Green.", "--owner", "OpenBot", "--as", "Codex"]).unwrap();
+    let listed = memory(&["tasks", "--as", "OpenBot"]).unwrap();
+    assert!(listed.contains("Paint the shed") && listed.contains("You are OpenBot."), "{listed}");
+    let taken = memory(&["task-claim", "--as", "OpenBot"]).unwrap();
+    let claim = taken.split(" --claim ").nth(1).and_then(|rest| rest.split(' ').next()).unwrap();
+    let done = ["task-update", "Paint the shed", "Painted.", "--status", "done", "--as", "OpenBot"];
+    let why = memory(&done).unwrap_err();
+    assert!(why.contains("You have not claimed \"Paint the shed\"."), "{why}");
+    let done = [&done[..], &["--claim", claim]].concat();
+    assert_eq!(memory(&done).unwrap(), "Saved. \"Paint the shed\" is done.");
+    let note = fs::read_to_string(notes.join("Memory/Tasks/Paint the shed.md")).unwrap();
+    assert!(note.contains("\nstatus: done\n") && note.contains(" (OpenBot): Painted."), "{note}");
 }

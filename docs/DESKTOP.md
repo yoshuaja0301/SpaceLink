@@ -476,6 +476,23 @@ you are and the latest work, and `recall` understands "yesterday", "today" and
 A conversation that was never saved is not there: an AI app sees the notes, not
 the chats of another app.
 
+### Sharing work between AI apps
+
+What is still to be done can wait in a list that you and all your AI apps share:
+the **Tasks** board in SpaceLink. You, or an AI app, write a task down; ask any
+connected app to "do the next task in SpaceLink", and it takes one, reports in it,
+and puts it to you when there is something to decide. An app that takes a task
+holds it, for four hours unless it asks for more, and no other app gets it
+meanwhile. [TASKS.md](TASKS.md) has the board, and how a task is written.
+
+**No task goes to two AI apps, as long as all of them use the same SpaceLink**:
+those on this PC, with SpaceLink open or closed, and those on the PCs that connect
+to it. It cannot be promised for a notes folder that OneDrive, Syncthing, Dropbox
+or another program copies between PCs, each with a SpaceLink of its own that keeps
+the notes. There is nobody there to say who was first, so two AI apps can both take
+the same task. Let one PC keep the notes and [connect the
+others](#connecting-five-or-more-pcs).
+
 ### What it can do
 
 | Tool | What it does |
@@ -486,11 +503,20 @@ the chats of another app.
 | `save_conversation` | Saves a summary in `Memory/Conversations/` |
 | `read_note`, `list_notes`, `links` | Read a note, list notes, follow `[[links]]` both ways |
 | `edit_note`, `write_note` | Change a piece of a note; create a note, or replace one |
+| `tasks` | Lists the [tasks](TASKS.md) that are open, taken, waiting for you or done, and the open checkboxes in the notes |
+| `create_task` | Leaves a task for another AI app, for you or for anyone |
+| `claim_task` | Takes a task before starting on it, or the next one that is free |
+| `update_task` | Reports on a task: progress, the result, a question to you, or hands it back |
 
 It has no tool for deleting a note. It replaces a note only when it has read all
 of the version that is there: when you, or another PC, changed the note
 meanwhile, it has to read it again first. Changing a piece of a note, or adding
-to it, leaves the rest as it is.
+to it, leaves the rest as it is. Whose a task is, and whether it is done, it can
+change with the tools for tasks only.
+
+Apps that offer the prompts of an MCP server in a menu have three of them there:
+*Start with what SpaceLink remembers*, *Save this conversation in SpaceLink* and
+*Do the next task*.
 
 ### Seeing and undoing what an AI did
 
@@ -529,10 +555,16 @@ spacelink-desktop memory overview --as "OpenBot"
 spacelink-desktop memory recall "shop login" --as "OpenBot"
 spacelink-desktop memory remember "Pays by card" --topic "About me" --as "OpenBot"
 spacelink-desktop memory save "Shop" "Login works. Open: payment." --as "OpenBot"
+spacelink-desktop memory tasks --show mine --as "OpenBot"
+spacelink-desktop memory task-add "Test the payment" "With a real card." --owner "Codex" --due 2026-12-30 --as "OpenBot"
+spacelink-desktop memory task-claim "Test the payment" --as "OpenBot"
+spacelink-desktop memory task-update "Test the payment" "Works." --status done --claim c3fa21b9e --as "OpenBot"
 spacelink-desktop memory help
 ```
 
-`--as` is the name the app goes by in what it saves and in the history.
+`--as` is the name the app goes by in what it saves and in the history. Each
+command is a program of its own and remembers nothing of the one before it, so
+`task-update` needs the claim that `task-claim` gave.
 
 The switches and hidden folders of the settings count here too. Answers go to
 standard output; errors go to standard error, with exit code 1. In PowerShell on
@@ -804,6 +836,16 @@ apa yang sudah kita kerjakan ke SpaceLink". Ia mencatat apa yang selesai, apa ya
 diputuskan, dan apa yang belum, lengkap dengan jam dan nama AI-nya. Di aplikasi AI
 lain, tanyakan "Apa yang sudah dikerjakan?" atau "Apa yang dikerjakan kemarin?".
 Percakapan yang tidak disimpan tidak bisa dibaca AI lain.
+
+**Membagi pekerjaan antar-AI.** Pekerjaan yang belum selesai bisa ditaruh di papan
+**Tasks** di SpaceLink. Tulis tugasnya, lalu minta AI mana pun yang tersambung:
+"Kerjakan tugas berikutnya di SpaceLink". AI itu mengambil satu tugas, bertanya
+lewat papan jika ada yang harus Anda putuskan, dan menulis hasilnya di sana. Tugas
+yang sudah diambil tidak diberikan ke AI lain. Ini hanya berlaku jika semuanya
+memakai SpaceLink yang sama. Jika folder catatan disalin antar-PC oleh OneDrive,
+Syncthing atau Dropbox, dan tiap PC menyimpan catatannya sendiri, dua AI bisa
+mengambil tugas yang sama. Panduan lengkapnya ada di
+[TASKS.md](TASKS.md#panduan-singkat-bahasa-indonesia).
 
 Di PC yang memakai catatan PC lain, isi juga alamat dan token PC itu di bagian
 yang sama. Ingatannya berupa file Markdown biasa di folder `Memory`, bisa Anda

@@ -1,0 +1,147 @@
+[
+  {
+    "name": "a note without a log gets one at its end",
+    "text": ["---","type: task","---","# A","","Text",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "Claimed.",
+    "want": ["---","type: task","---","# A","","Text","","## Log","","- 2026-12-23 14:05 (Claude Code): Claimed.",""]
+  },
+  {
+    "name": "a note whose last line has no end",
+    "text": ["---","type: task","---","# A","","Text"],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "Claimed.",
+    "want": ["---","type: task","---","# A","","Text","","## Log","","- 2026-12-23 14:05 (Claude Code): Claimed.",""]
+  },
+  {
+    "name": "blank lines at the end of the note are enough",
+    "text": ["---","type: task","---","# A","","Text","","",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "x",
+    "want": ["---","type: task","---","# A","","Text","","","## Log","","- 2026-12-23 14:05 (Claude Code): x",""]
+  },
+  {
+    "name": "a line goes after the last of the log",
+    "text": ["---","type: task","---","# A","","## Log","","- 2026-12-22 10:00 (User): one",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "two",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-22 10:00 (User): one","- 2026-12-23 14:05 (Claude Code): two",""]
+  },
+  {
+    "name": "and after its further lines",
+    "text": ["---","type: task","---","# A","","## Log","","- 2026-12-22 10:00 (User): one","","  more","",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "two",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-22 10:00 (User): one","","  more","- 2026-12-23 14:05 (Claude Code): two","",""]
+  },
+  {
+    "name": "what is below the log stays below it",
+    "text": ["---","type: task","---","# A","","## Log","","- 2026-12-22 10:00 (User): one","","## Links","","[[B]]",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "two",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-22 10:00 (User): one","- 2026-12-23 14:05 (Claude Code): two","","## Links","","[[B]]",""]
+  },
+  {
+    "name": "an empty log",
+    "text": ["---","type: task","---","# A","","## Log",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "one",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-23 14:05 (Claude Code): one",""]
+  },
+  {
+    "name": "an empty log with something below",
+    "text": ["---","type: task","---","# A","","## Log","","## Links",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "one",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-23 14:05 (Claude Code): one","","## Links",""]
+  },
+  {
+    "name": "an empty log on the last line",
+    "text": ["---","type: task","---","# A","","## Log"],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "one",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-23 14:05 (Claude Code): one",""]
+  },
+  {
+    "name": "the last log of two",
+    "text": ["---","type: task","---","# A","","## Log","old","## log","new",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "one",
+    "want": ["---","type: task","---","# A","","## Log","old","## log","new","- 2026-12-23 14:05 (Claude Code): one",""]
+  },
+  {
+    "name": "a log in a code block is none",
+    "text": ["---","type: task","---","# A","","```","## Log","```",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "one",
+    "want": ["---","type: task","---","# A","","```","## Log","```","","## Log","","- 2026-12-23 14:05 (Claude Code): one",""]
+  },
+  {
+    "name": "a code block that is never closed is closed first",
+    "text": ["---","type: task","---","# A","","~~~~ sh","ls",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "one",
+    "want": ["---","type: task","---","# A","","~~~~ sh","ls","~~~~","","## Log","","- 2026-12-23 14:05 (Claude Code): one",""]
+  },
+  {
+    "name": "a text of several lines is indented",
+    "text": ["---","type: task","---","# A","","## Log",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "  Done:\n\n- a\n  - b   \n\n## Not a log\n\n",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-23 14:05 (Claude Code): Done:","","  - a","    - b","","  ## Not a log",""]
+  },
+  {
+    "name": "a text that begins with a code block",
+    "text": ["---","type: task","---","# A","","## Log",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "```sh\nls",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-23 14:05 (Claude Code):","  ```sh","  ls","  ```",""]
+  },
+  {
+    "name": "a question that begins with a code block",
+    "text": ["---","type: task","---","# A","","## Log",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "Question:\n```sh\nls\n```",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-23 14:05 (Claude Code): Question:","  ```sh","  ls","  ```",""]
+  },
+  {
+    "name": "a text that begins as a list",
+    "text": ["---","type: task","---","# A","","## Log",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "- one\n- two",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-23 14:05 (Claude Code): one","  - two",""]
+  },
+  {
+    "name": "Windows line ends",
+    "crlf": true,
+    "text": ["---","type: task","---","# A","","## Log","","- 2026-12-22 10:00 (User): one",""],
+    "at": "2026-12-23T14:05",
+    "by": "Claude Code",
+    "says": "two\nthree",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-22 10:00 (User): one","- 2026-12-23 14:05 (Claude Code): two","  three",""]
+  },
+  {
+    "name": "a name without what would end it",
+    "by": " Ann\n(Lee):  the [first] ",
+    "text": ["---","type: task","---","# A","","## Log",""],
+    "at": "2026-12-23T14:05",
+    "says": "x",
+    "want": ["---","type: task","---","# A","","## Log","","- 2026-12-23 14:05 (Ann Lee the first): x",""]
+  }
+]

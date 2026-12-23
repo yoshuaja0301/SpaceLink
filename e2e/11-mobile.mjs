@@ -120,6 +120,31 @@ for (const [phone, engine] of PHONES) {
       )
       return bar.text.join(' · ')
     })
+
+    await step(`${phone}: the board of tasks fits, whatever a task is called`, async () => {
+      await page.locator('.ribbon').getByRole('button', { name: /^Tasks/ }).tap()
+      const board = page.locator('.task-board')
+      await board.getByRole('button', { name: 'New task' }).tap()
+      const form = page.getByRole('dialog')
+      // Nothing to break the line at, as in an address somebody pasted.
+      const title = `Read example.org/${'a-very-long-way'.repeat(8)}`
+      await form.getByLabel('Title').fill(title)
+      const formWide = await form.evaluate((element) => element.scrollWidth - element.clientWidth)
+      must(formWide <= 0, `the form is ${formWide}px wider than its place`)
+      await form.getByRole('button', { name: 'Create task' }).tap()
+      await form.waitFor({ state: 'detached' })
+      await board.getByRole('tab', { name: /^To do/ }).tap()
+      await board.getByRole('listitem').filter({ hasText: 'Read example.org' }).waitFor()
+      // One tab after the other, as each shows other cards.
+      for (const tab of await board.getByRole('tab').all()) {
+        await tab.tap()
+        const wide = await page.evaluate(() => {
+          const of = (element) => element.scrollWidth - element.clientWidth
+          return Math.max(of(document.documentElement), of(document.querySelector('.task-board')))
+        })
+        must(wide <= 0, `${await tab.innerText()} is ${wide}px too wide`)
+      }
+    })
   } finally {
     problems = [...problems, ...found.map((entry) => `[${phone}] ${entry}`)]
     await browser.close()

@@ -1,0 +1,880 @@
+[
+  {
+    "name": "a value changes, and nothing beside it",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "status",
+    "value": "done",
+    "want": ["---","# a comment","status:   done   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a value that is there already is no change",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "status",
+    "value": "doing",
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a new property goes last",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "claimed_by",
+    "value": "Claude Code",
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","claimed_by: Claude Code","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a time needs no quotes",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "claimed_until",
+    "value": "2026-12-23T18:05:00Z",
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","claimed_until: 2026-12-23T18:05:00Z","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a property goes, and no other",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "claim",
+    "value": null,
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a property goes with the comment about it",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "status",
+    "value": null,
+    "want": ["---","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a property that is not there cannot go",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "owner",
+    "value": null,
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a list keeps the items it had, as they were written",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "needs",
+    "value": ["[[A]]","[[C]]","[[D]]"],
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- \"[[C]]\"","- \"[[D]]\"","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a list gets its items in another order",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "needs",
+    "value": ["[[B]]","[[A]]"],
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- '[[B]]'","- \"[[A]]\"   # first","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a list in brackets stays in brackets",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "people",
+    "value": ["Ann","Cy, \"the\" one","Bob"],
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, 'Cy, \"the\" one', \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a list becomes one value",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "needs",
+    "value": "[[A]]",
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs: \"[[A]]\"","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "one value becomes a list",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "isbn",
+    "value": ["[[A]]"],
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn:","  - \"[[A]]\"","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a list without items",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "needs",
+    "value": [],
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs: []","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a text of several lines becomes one value",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "summary",
+    "value": "short",
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: short","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "several levels are not touched",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "geo",
+    "value": "x",
+    "refused": "This property has several levels. Edit it in the text of the note."
+  },
+  {
+    "name": "several levels can go",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "geo",
+    "value": null,
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a key with a space",
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "Due date",
+    "value": "2026-02-01",
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-02-01","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "a note without properties gets them",
+    "text": ["# Body",""],
+    "key": "type",
+    "value": "task",
+    "want": ["---","type: task","---","","# Body",""]
+  },
+  {
+    "name": "an empty note gets them",
+    "text": [""],
+    "key": "type",
+    "value": "task",
+    "want": ["---","type: task","---",""]
+  },
+  {
+    "name": "a blank line at the top is the one after them",
+    "text": ["","# Body",""],
+    "key": "type",
+    "value": "task",
+    "want": ["---","type: task","---","","# Body",""]
+  },
+  {
+    "name": "the last property takes the block with it",
+    "text": ["---","a: 1","---","","# Body",""],
+    "key": "a",
+    "value": null,
+    "want": ["# Body",""]
+  },
+  {
+    "name": "the text below does not become the properties",
+    "text": ["---","a: 1","---","---","b: 2","---",""],
+    "key": "a",
+    "value": null,
+    "want": ["---","---","---","b: 2","---",""]
+  },
+  {
+    "name": "a line across the page is no block",
+    "text": ["---","a: 1",""],
+    "key": "a",
+    "value": "x",
+    "want": ["---","a: x","---","","---","a: 1",""]
+  },
+  {
+    "name": "a block may end with dots",
+    "text": ["---","a: 1","...","Body"],
+    "key": "a",
+    "value": "x",
+    "want": ["---","a: x","...","Body"]
+  },
+  {
+    "name": "Windows line ends stay, and a new line gets them",
+    "crlf": true,
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "claimed_by",
+    "value": "Claude",
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","claimed_by: Claude","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "Windows line ends stay in a list",
+    "crlf": true,
+    "text": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""],
+    "key": "needs",
+    "value": ["[[A]]","[[B]]","[[C]]"],
+    "want": ["---","# a comment","status:   doing   # beside","","Due date: 2026-01-02","geo:","  lat: 1.5","  # inside","  lon: 2","needs:","- \"[[A]]\"   # first","- '[[B]]'","- \"[[C]]\"","summary: |","  two","","    lines: \"x","isbn: 0012","people: [Ann, \"Bob\"]","claim: c3fa21b9e","# at the end","---","# Body","---","status: not this",""]
+  },
+  {
+    "name": "Windows line ends for a first block",
+    "crlf": true,
+    "text": ["Body",""],
+    "key": "type",
+    "value": "task",
+    "want": ["---","type: task","---","","Body",""]
+  },
+  {
+    "name": "a byte order mark stays first",
+    "text": ["\ufeff---","status: todo","---","Body",""],
+    "key": "status",
+    "value": "done",
+    "want": ["\ufeff---","status: done","---","Body",""]
+  },
+  {
+    "name": "a byte order mark stays before a new block",
+    "text": ["\ufeffBody",""],
+    "key": "type",
+    "value": "task",
+    "want": ["\ufeff---","type: task","---","","Body",""]
+  },
+  {
+    "name": "the value \"\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "",
+    "want": ["---","owner: \"\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \" padded\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": " padded",
+    "want": ["---","owner: \" padded\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"padded \"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "padded ",
+    "want": ["---","owner: \"padded \"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"0012\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "0012",
+    "want": ["---","owner: \"0012\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"2024\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "2024",
+    "want": ["---","owner: \"2024\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"1.10\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "1.10",
+    "want": ["---","owner: \"1.10\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"true\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "true",
+    "want": ["---","owner: \"true\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"No\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "No",
+    "want": ["---","owner: \"No\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"null\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "null",
+    "want": ["---","owner: \"null\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"~\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "~",
+    "want": ["---","owner: \"~\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"a: b\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "a: b",
+    "want": ["---","owner: \"a: b\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"a # b\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "a # b",
+    "want": ["---","owner: \"a # b\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"about #this\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "about #this",
+    "want": ["---","owner: \"about #this\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"#tag\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "#tag",
+    "want": ["---","owner: \"#tag\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"- item\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "- item",
+    "want": ["---","owner: \"- item\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"-5 degrees\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "-5 degrees",
+    "want": ["---","owner: \"-5 degrees\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"?\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "?",
+    "want": ["---","owner: \"?\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"? x\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "? x",
+    "want": ["---","owner: \"? x\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"[x]\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "[x]",
+    "want": ["---","owner: \"[x]\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"[[A]]\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "[[A]]",
+    "want": ["---","owner: \"[[A]]\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"[[He said \\\"hi\\\"]]\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "[[He said \"hi\"]]",
+    "want": ["---","owner: '[[He said \"hi\"]]'","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"[[It's]]\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "[[It's]]",
+    "want": ["---","owner: \"[[It's]]\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"it's\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "it's",
+    "want": ["---","owner: it's","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"say \\\"x: y\\\" # z\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "say \"x: y\" # z",
+    "want": ["---","owner: 'say \"x: y\" # z'","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"C:\\\\dir\\\\\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "C:\\dir\\",
+    "want": ["---","owner: C:\\dir\\","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"one\\ntwo\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "one\ntwo",
+    "want": ["---","owner: \"one\\ntwo\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"a\\tb\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "a\tb",
+    "want": ["---","owner: \"a\\tb\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"\\ttab\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "\ttab",
+    "want": ["---","owner: \"\\ttab\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"ends:\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "ends:",
+    "want": ["---","owner: \"ends:\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"@home\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "@home",
+    "want": ["---","owner: \"@home\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"`x`\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "`x`",
+    "want": ["---","owner: \"`x`\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"%\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "%",
+    "want": ["---","owner: \"%\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"*\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "*",
+    "want": ["---","owner: \"*\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"&\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "&",
+    "want": ["---","owner: \"&\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"!\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "!",
+    "want": ["---","owner: \"!\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \">\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": ">",
+    "want": ["---","owner: \">\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"|\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "|",
+    "want": ["---","owner: \"|\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \", then\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": ", then",
+    "want": ["---","owner: \", then\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"}\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "}",
+    "want": ["---","owner: \"}\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"1e5\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "1e5",
+    "want": ["---","owner: \"1e5\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"0x1F\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "0x1F",
+    "want": ["---","owner: \"0x1F\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \".5\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": ".5",
+    "want": ["---","owner: \".5\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"+1\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "+1",
+    "want": ["---","owner: \"+1\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"🧠 ideas\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "🧠 ideas",
+    "want": ["---","owner: 🧠 ideas","x: 1 # one","---",""]
+  },
+  {
+    "name": "the value \"\u00a0nbsp\"",
+    "text": ["---","owner: a","x: 1 # one","---",""],
+    "key": "owner",
+    "value": "\u00a0nbsp",
+    "want": ["---","owner: \"\u00a0nbsp\"","x: 1 # one","---",""]
+  },
+  {
+    "name": "beside a comment, quotes are quoted",
+    "text": ["---","owner: a # why","---",""],
+    "key": "owner",
+    "value": "it's [x]",
+    "want": ["---","owner: \"it's [x]\" # why","---",""]
+  },
+  {
+    "name": "a value where there was none",
+    "text": ["---","owner: # nobody","status:","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","owner: Ann # nobody","status:","---",""]
+  },
+  {
+    "name": "a comment at once after the colon is one",
+    "text": ["---","owner:   # nobody","---",""],
+    "key": "owner",
+    "value": ["a"],
+    "want": ["---","owner:   # nobody","  - a","---",""]
+  },
+  {
+    "name": "comments in a list stay with their items",
+    "text": ["---","needs: # mine","    # first","    - a","    # second","    - b # why","    # last","z: 1","---",""],
+    "key": "needs",
+    "value": ["b","c","d"],
+    "want": ["---","needs: # mine","    # second","    - b # why","    - c","    - d","    # last","z: 1","---",""]
+  },
+  {
+    "name": "a list goes with the comments in it",
+    "text": ["---","needs: # mine","    # first","    - a","z: 1","---",""],
+    "key": "needs",
+    "value": [],
+    "want": ["---","needs: [] # mine","z: 1","---",""]
+  },
+  {
+    "name": "a heading comment stays when what it is not about goes",
+    "text": ["---","# People","","# the owner","owner: a","b: 2","---",""],
+    "key": "owner",
+    "value": null,
+    "want": ["---","# People","b: 2","---",""]
+  },
+  {
+    "name": "tags in the note are left alone",
+    "text": ["---","tags: [a, a]","tag: x","title: 2024","aliases: b, c","status: todo","---",""],
+    "key": "status",
+    "value": "done",
+    "want": ["---","tags: [a, a]","tag: x","title: 2024","aliases: b, c","status: done","---",""]
+  },
+  {
+    "name": "an escaped quote does not end the text",
+    "text": ["---","owner: \"5\\\" pipe #2\" # inches","b: [\"say \\\"a\", c]","\"k\\\": x\": 1","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","owner: Ann # inches","b: [\"say \\\"a\", c]","\"k\\\": x\": 1","---",""]
+  },
+  {
+    "name": "the property beside a text with an escaped quote",
+    "text": ["---","b: \"5\\\" pipe #2\" # inches","owner: x","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","b: \"5\\\" pipe #2\" # inches","owner: Ann","---",""]
+  },
+  {
+    "name": "blank lines that are part of a text above stay",
+    "text": ["---","a:","  b: |+","    one","","claim: 1","---",""],
+    "key": "claim",
+    "value": null,
+    "want": ["---","a:","  b: |+","    one","","---",""]
+  },
+  {
+    "name": "blank lines after another text go with what is below",
+    "text": ["---","a: |","  one","","claim: 1","---",""],
+    "key": "claim",
+    "value": null,
+    "want": ["---","a: |","  one","---",""]
+  },
+  {
+    "name": "beside \"b: \\\"one\\n  owner: two\\\"\"",
+    "text": ["---","b: \"one","  owner: two\"","owner: a","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","b: \"one","  owner: two\"","owner: Ann","---",""]
+  },
+  {
+    "name": "beside \"b: [\\n  1\\n]\"",
+    "text": ["---","b: [","  1","]","owner: a","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","b: [","  1","]","owner: Ann","---",""]
+  },
+  {
+    "name": "beside \"b: \\\"caf\\\\u00e9\\\"\"",
+    "text": ["---","b: \"caf\\u00e9\"","owner: a","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","b: \"caf\\u00e9\"","owner: Ann","---",""]
+  },
+  {
+    "name": "beside \"b: |+\\n  # x\\n\\n\"",
+    "text": ["---","b: |+","  # x","","","owner: a","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","b: |+","  # x","","","owner: Ann","---",""]
+  },
+  {
+    "name": "beside \"b: it's\"",
+    "text": ["---","b: it's","owner: a","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","b: it's","owner: Ann","---",""]
+  },
+  {
+    "name": "beside \"b:\\n  - \\\"one\\n    # two\\\"\"",
+    "text": ["---","b:","  - \"one","    # two\"","owner: a","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","b:","  - \"one","    # two\"","owner: Ann","---",""]
+  },
+  {
+    "name": "beside \"b: &x 1\"",
+    "text": ["---","b: &x 1","owner: a","---",""],
+    "key": "owner",
+    "value": "Ann",
+    "want": ["---","b: &x 1","owner: Ann","---",""]
+  },
+  {
+    "name": "a block in braces",
+    "text": ["---","{owner: a}","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a block that is a list",
+    "text": ["---","- owner","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a block that is all indented",
+    "text": ["---","  owner: a","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a line that is no property",
+    "text": ["---","owner: a","just text","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a tab as indent",
+    "text": ["---","a:","\tb: 1","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a key with a question mark",
+    "text": ["---","? owner",": a","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a line end of an old Mac",
+    "text": ["---","owner: a\rb: 2","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a list item that belongs to nothing",
+    "text": ["---","owner: a","- b","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "text left under a key that was made a comment",
+    "text": ["---","b:","# owner: |","  the text of owner","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a quote that is never closed above",
+    "text": ["---","b: \"open","owner: a","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a single quote that is never closed above",
+    "text": ["---","b: 'open","owner: a","c: it's'","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a bracket that is never closed above",
+    "text": ["---","b: [1,","owner: a","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a quote never closed in a list item",
+    "text": ["---","b:","  - \"open","owner: a","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a brace never closed one level down",
+    "text": ["---","b:","  c: {d: 1","owner: a","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "an alias",
+    "text": ["---","owner: *other","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a tag of YAML",
+    "text": ["---","owner: !!str 1","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "an escape the app does not read",
+    "text": ["---","owner: \"caf\\u00e9\"","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "an apostrophe in a list in brackets",
+    "text": ["---","owner: [it's, b]","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "an apostrophe before a comment",
+    "text": ["---","owner: it's # a comment","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "text after the closing quote",
+    "text": ["---","owner: \"x\" y","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "quotes over two lines",
+    "text": ["---","owner: \"one","  two\"","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "This property has several lines. Edit it in the text of the note."
+  },
+  {
+    "name": "quotes over two lines, the second like a comment",
+    "text": ["---","owner: \"one","  # two\"","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "brackets over two lines",
+    "text": ["---","owner: [1,","  2]","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "This property has several lines. Edit it in the text of the note."
+  },
+  {
+    "name": "brackets that close at the margin",
+    "text": ["---","owner: [","  1","]","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "This property has several lines. Edit it in the text of the note."
+  },
+  {
+    "name": "text below its key",
+    "text": ["---","owner:","  one","  two","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "This property has several lines. Edit it in the text of the note."
+  },
+  {
+    "name": "a list item of two lines",
+    "text": ["---","owner:","  - one","    two","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "This property has several lines. Edit it in the text of the note."
+  },
+  {
+    "name": "a list item that is a text below",
+    "text": ["---","owner:","  - one","  - |","    # two","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "This property has several lines. Edit it in the text of the note."
+  },
+  {
+    "name": "a list of maps",
+    "text": ["---","owner:","  - b: 1","    c: 2","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "This property has several levels. Edit it in the text of the note."
+  },
+  {
+    "name": "a list in a list",
+    "text": ["---","owner: [[Home]]","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "This property has several levels. Edit it in the text of the note."
+  },
+  {
+    "name": "a key that is there twice",
+    "text": ["---","owner: a","b: 1","owner: c","---","Body",""],
+    "key": "owner",
+    "value": "new",
+    "refused": "\"owner\" is there twice. Edit the properties in the text of the note."
+  },
+  {
+    "name": "an anchor that others may use cannot go",
+    "text": ["---","owner: &x 1","b: *x","---",""],
+    "key": "owner",
+    "value": null,
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a character that no file may hold",
+    "text": ["---","owner: a","---",""],
+    "key": "owner",
+    "value": "bell \u0007",
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  },
+  {
+    "name": "a list with such a character",
+    "text": ["---","needs: a","---",""],
+    "key": "needs",
+    "value": ["ok","bell \u0007"],
+    "refused": "These properties are written in a way SpaceLink cannot change safely. Edit them in the text of the note."
+  }
+]

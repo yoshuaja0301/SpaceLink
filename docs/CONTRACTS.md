@@ -231,12 +231,63 @@ export function loadVaultList(list: VaultList, names: VaultNames): string[]
 /** Whether it was stored. */
 export function saveVaultList(list: VaultList, names: VaultNames, value: readonly string[]): boolean
 export function adoptSharedLists(names: VaultNames): void
+/** Which of `entries` were not in the list yet. They are from now on; the newest `keep` stay. */
+export function firstTime(list: VaultList, names: VaultNames, entries: readonly string[], keep: number): string[]
 ```
 
 Lists of names this browser keeps for each vault. `names` is `listsOf` of the
 store. The last three lists are for the review, the reminders and the weekly note;
 they start empty, and only the first four are taken over from the time when all
 vaults shared them.
+
+## `src/core/tasks.ts`
+
+```ts
+// Reading
+export function readTask(note: Note): Task | null
+export function readTasks(notes: ReadonlyMap<NotePath, Note>): Task[]
+export function boardOf(tasks: readonly Task[], now: number, resolve: Resolve, me?: string): Board
+export function checkboxes(notes: ReadonlyMap<NotePath, Note>): Checkbox[]
+export function dueIn(text: string): Due | null
+export function isForPerson(owner: string | null, me?: string): boolean
+export function isMeantFor(owner: string, name: string): boolean
+export function descriptionOf(content: string): string
+export type Resolve = (target: string, from: NotePath) => NotePath | null
+
+// Asked before an edit, as an edit sees one note only
+export function finishRefusal(card: Card): string | null
+export function waitsForItself(tasks: readonly Task[], path: NotePath | null,
+  wanted: { title: string; needs?: readonly string[]; partOf?: string | null }, resolve: Resolve): string | null
+
+// Making
+export function newTask(input: NewTask): string
+export function memoryFolder(notes: ReadonlyMap<NotePath, Note>): string
+export function taskPath(folder: string, title: string, taken: (path: NotePath) => boolean): NotePath | null
+
+// Changing: each gives a TextEdit for `changeNote`
+export const edits: { take, finish, answer, reopen, release, cancel, addLog, setField, setTitle, setDescription,
+  together, tick, linkBox }
+export function renameInTask(content: string, path: NotePath, from: NotePath, to: NotePath,
+  before: Resolve, after: Resolve): string
+```
+
+What a task is and how it is written stands in [TASKS.md](TASKS.md). The AI apps
+read and write the same notes in Rust (`crates/spacelink-memory/src/tasks.rs`), so
+a rule changes in both, and with it the cases in
+`crates/spacelink-memory/tests/tasks/`, which the tests of both read.
+
+- Pure: no clock of its own (`now` is `Date.now()`), no store, no file.
+- A task is read once for each `Note` object, and `boardOf` is quick enough to ask
+  at every change of the notes.
+- An edit looks at the text it is given, which may be newer than what the person
+  saw, and answers `refused` with the sentence to show when it no longer fits. It
+  changes the lines of its properties and adds to the log; every other byte stays.
+- `take` and `release` get `seen`, the holder on the card the person clicked. A
+  claim an AI app made in the meantime is then refused and not ended. Without
+  `seen` it is ended.
+- What a person typed as an answer or a result is kept in the log even when the
+  task has moved on meanwhile. When `changeNote` does not say `saved`, the screen
+  keeps it in its field.
 
 ## `src/ui/editor/blockRange.ts`
 
@@ -913,8 +964,11 @@ renameNote(from: NotePath, to: NotePath, marks?: ChangeMarks): Promise<void>
 renameFile(from: NotePath, to: NotePath): Promise<boolean>
 deleteFile(path: NotePath, base?: string): Promise<boolean>
 createTextFile(path: NotePath, text: string): Promise<NotePath | null>
+createTask(task: Omit<NewTask, 'by' | 'now'>): Promise<NotePath | null>
 
 // Functions
+export function personName(adapter: VaultAdapter | null): string  // the reader in a task: `User`, or the name of their account
+export const linkResolver: (index: VaultIndex) => Resolve         // for `boardOf` and the other rules of core/tasks.ts
 export function resolveFileTarget(target: string, fromPath: NotePath, files: readonly { path: NotePath }[]): NotePath | null
 export function plainName(path: NotePath): string  // the name a tab shows: `Plan`, `Report.pdf`
 export function nameSettled(path: NotePath): Promise<void> | undefined
@@ -972,6 +1026,14 @@ Changes:
   was made on; when the vault has another by then, it stays and the reader is told.
 - `createTextFile` takes the first free name (`Plan 1.canvas`, `Plan 2.canvas`) and
   never writes over a file. It opens nothing.
+- `createTask` makes a task in `Tasks` of the memory folder (`memoryFolder`), also
+  only under a free name. The task is in `notes` when it answers. With `null`
+  nothing was made and why has been said: the form keeps what was typed. Ask
+  `waitsForItself` before it.
+- `personName` cuts an address at its `@`, as notes are shared.
+- `renameNote` also moves `needs` and `part_of` of tasks along, which are no links
+  to the index. It does so with `changeNote`, after the vault has made the rename,
+  as an AI app may be reporting on such a task at that moment.
 - `openVault`, `saveAll`, `wouldLoseText` and a sign-out count the unsaved text of
   documents as they do that of notes.
 
@@ -1149,6 +1211,7 @@ rather than by threading props through the workspace. Both sides are binding.
 | `spacelink:preview-scroll` | `{ path: NotePath; slug: string }` | Preview, as a heading crosses the top of the viewport | **OutlinePanel** — highlights the current heading. |
 | `spacelink:open-vault-picker` | — | StatusBar, SettingsModal, commands | **App** |
 | `spacelink:open-settings` | — | commands | **App** |
+| `spacelink:task-form` | `TaskFormRequest` (`path` of the task to edit, none for a new one; `done(path)` once it is saved) | `askForTask` in `src/ui/useBoard.ts`: the board, commands | **packs/tasks** — opens the form, unless one is open already. |
 
 Rules: emit with `window.dispatchEvent(new CustomEvent(name, { detail }))`;
 every listener must ignore events for a different `path`/`paneId`, and must be

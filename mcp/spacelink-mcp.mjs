@@ -11,10 +11,14 @@
  * It speaks the Model Context Protocol over stdio (newline-delimited JSON-RPC
  * 2.0) and has no dependencies, so it runs with a bare `node` and nothing to
  * install. The desktop app has a fuller one built in, `spacelink-desktop mcp`
- * (docs/DESKTOP.md, "AI memory"); this one is for a server run by hand. It
- * finds the running server through the discovery file the server writes when it
- * is started with `--print-ready` — `~/.spacelink/runtime.json` — so nobody has
- * to hand it a port or a token.
+ * (docs/DESKTOP.md, "AI memory"); this one is for a server run by hand.
+ *
+ * For shared tasks, use the memory built into the SpaceLink desktop app. To this
+ * one a task is a note like any other: it knows nothing of who has taken it.
+ *
+ * It finds the running server through the discovery file the server writes when
+ * it is started with `--print-ready` — `~/.spacelink/runtime.json` — so nobody
+ * has to hand it a port or a token.
  *
  * What it changes is in the history of the notes under the name of the app that
  * runs it. `--app my-app` gives that app an id of your own choice; without it

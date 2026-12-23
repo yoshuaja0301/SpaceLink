@@ -703,7 +703,9 @@ the log names.
 - **What a crash can lose** is the entry of what was typed in the last minute.
   The note itself was saved with every save.
 - **Run one server on one folder.** Two at a time, on one PC or through a shared
-  drive, do not know of each other's saves, and never have.
+  drive, do not know of each other's saves, and never have. The same goes for two
+  copies of a folder that a sync service keeps alike: AI apps on both sides can
+  then take [the same task](TASKS.md#where-the-promise-ends).
 
 ### An older app, or an older server
 

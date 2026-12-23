@@ -3,8 +3,8 @@
  * built it: `node build/mcp-smoke.mjs <program>…`. Checks what only the real
  * thing shows, above all on Windows, where a program without a console still
  * has to talk over pipes: that it starts, remembers into a real folder, and
- * recalls it again; that the history says which app did it; and that the
- * `memory` command tells the same.
+ * recalls it again; that it takes a task and finishes it; that the history says
+ * which app did it; and that the `memory` command tells the same.
  *
  * It writes SpaceLink's settings file for the test, so it is for CI and stops
  * when there is one already.
@@ -86,19 +86,26 @@ for (const given of process.argv.slice(2)) {
   writeFileSync(settings, JSON.stringify({ version: 1, vault: notes, port: 9, token, role: 'host', assistant }))
   try {
     const hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } }
-    const [opened, tools, saved, found] = await talk(program, [
+    const task = { task: 'Sort the photos' }
+    const [opened, tools, saved, found, ...done] = await talk(program, [
       ['initialize', hello],
       ['notifications/initialized', undefined],
       ['tools/list', {}],
       ['tools/call', { name: 'remember', arguments: { text: 'Likes green tea.', topic: 'About me' } }],
       ['tools/call', { name: 'recall', arguments: { query: 'tea' } }],
+      ['tools/call', { name: 'create_task', arguments: { title: task.task, description: 'By year.' } }],
+      ['tools/call', { name: 'claim_task', arguments: {} }],
+      ['tools/call', { name: 'update_task', arguments: { ...task, text: 'Sorted.', status: 'done' } }],
     ])
     const names = tools.result.tools.map((tool) => tool.name)
     if (opened.result.serverInfo.name !== 'spacelink' || !names.includes('recall')) throw new Error(JSON.stringify(tools))
     if (!found.result.content[0].text.includes('Likes green tea.')) throw new Error(JSON.stringify([saved, found]))
     if (!readFileSync(join(notes, 'Memory', 'About me.md'), 'utf8').includes('Likes green tea.')) throw new Error('not on disk')
+    if (done.some((answer) => answer.result.isError !== false)) throw new Error(JSON.stringify(done))
+    const finished = readFileSync(join(notes, 'Memory', 'Tasks', 'Sort the photos.md'), 'utf8')
+    if (!/^status: done$/m.test(finished) || !finished.includes('Sorted.')) throw new Error(finished)
     memory(program, ['remember', 'Built the login.', '--topic', 'Shop', '--as', 'Smoke'])
-    const changes = history(notes)
+    const changes = history(notes).filter((change) => !change.includes('/Tasks/'))
     // The command was run more than once, in each shell of this system.
     if (changes[0] !== 'ai smoke-test: Memory/About me.md' || changes[1] !== 'ai smoke: Memory/Shop.md') {
       throw new Error(`the history has ${JSON.stringify(changes)}`)
@@ -106,7 +113,10 @@ for (const given of process.argv.slice(2)) {
     for (const answer of memory(program, ['recall', 'login'])) {
       if (!/\(Smoke\): Built the login\./.test(answer)) throw new Error(`recall said ${JSON.stringify(answer)}`)
     }
-    console.log(`${program}: ${names.length} tools; remembered and recalled, by commands too.`)
+    for (const answer of memory(program, ['tasks', '--show', 'done'])) {
+      if (!answer.includes('Sort the photos')) throw new Error(`tasks said ${JSON.stringify(answer)}`)
+    }
+    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, by commands too.`)
   } finally {
     rmSync(join(settings, '..'), { recursive: true, force: true })
     rmSync(notes, { recursive: true, force: true })
