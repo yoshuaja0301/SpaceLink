@@ -161,6 +161,8 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await page.locator('.file-view h2', { hasText: file }).waitFor()
     }
     const showsPdfs = await page.evaluate(() => navigator.pdfViewerEnabled)
+    // Without a viewer of its own the browser is not given the file, so nobody has looked into it.
+    const notPdf = showsPdfs ? 'This file says it is a PDF, but it is not one.' : 'This browser cannot show PDFs here.'
     const view = page.locator('.file-view')
     const reading = page.locator('.markdown-preview')
 
@@ -215,7 +217,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await shot('note-film')
       const fake = reading.locator('.live-embed[data-path="fake.pdf"]')
       await fake.scrollIntoViewIfNeeded()
-      await fake.getByText('This file says it is a PDF, but it is not one.').waitFor()
+      await fake.getByText(notPdf).waitFor()
       must((await fake.boundingBox()).height < 300, 'a sentence takes as much room as a PDF')
       must((await reading.locator('.embed-missing').count()) === 1, 'gone.pdf is not shown as missing')
       must((await reading.locator('.live-embed[data-path="page.html"]').count()) === 0, 'an HTML file has a place')
@@ -320,7 +322,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await shot('tab-html')
       await openFile('cat.png')
       await openFile('fake.pdf')
-      await view.getByText('This file says it is a PDF, but it is not one.').waitFor()
+      await view.getByText(notPdf).waitFor()
       must((await view.locator('iframe').count()) === 0, 'it is in a frame')
       await page.waitForTimeout(500)
     })
@@ -368,7 +370,8 @@ async function walk(browser, { name, width, height, touch, theme }) {
 }
 
 if (SHOTS) await mkdir(SHOTS, { recursive: true })
-const browser = await chromium.launch({ ...(CHROME ? { executablePath: CHROME } : {}), args: ARGS })
+// The whole browser and not the small one Playwright takes for tests: only that one can show a PDF.
+const browser = await chromium.launch({ ...(CHROME ? { executablePath: CHROME } : { channel: 'chromium' }), args: ARGS })
 try {
   await walk(browser, { name: 'desktop', width: 1280, height: 900, touch: false, theme: 'dark' })
   await walk(browser, { name: 'phone', width: 390, height: 844, touch: true, theme: 'light' })
