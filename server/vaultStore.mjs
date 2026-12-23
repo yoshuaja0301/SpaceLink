@@ -10,7 +10,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 /** Prefix for the scratch file an atomic write moves into place. */
@@ -679,7 +679,12 @@ export class VaultStore {
     // change feed; otherwise every save announces a phantom `.tmp` note.
     const temporary = join(dirname(absolute), `${TEMP_PREFIX}${randomUUID()}`)
     try {
-      await writeFile(temporary, body)
+      // Open to nobody the old file is closed to: a note its owner alone could
+      // read must not become everyone's with the next save.
+      const mode = target ? target.mode & 0o777 : 0o666
+      await writeFile(temporary, body, { mode })
+      // The umask may have taken something off. Some disks know no modes.
+      if (target && process.platform !== 'win32') await chmod(temporary, mode).catch(() => {})
       this.beforeChange?.(rel, incoming)
       await rename(temporary, absolute).finally(() => this.afterChange?.(rel, incoming))
     } catch (error) {

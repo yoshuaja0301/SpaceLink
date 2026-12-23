@@ -2484,6 +2484,40 @@ describe.skipIf(process.platform !== 'linux')('a folder in the vault that the se
   })
 })
 
+describe.skipIf(process.platform === 'win32')('a note with permissions of its own', { timeout: 30_000 }, () => {
+  it('keeps them when it is saved', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'spacelink-modes-'))
+    const child = spawnServer(['--vault', folder, '--port', '0', '--print-ready', '--token', TOKEN], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    try {
+      const { ready } = await readReady(child)
+      const saved = async (/** @type {string} */ name) => {
+        const answer = await fetch(`${ready.url}api/file?path=${name}`, {
+          method: 'PUT',
+          headers: { authorization: `Bearer ${TOKEN}` },
+          body: 'new text',
+        })
+        expect(answer.status).toBe(200)
+        expect(await readFile(join(folder, name), 'utf8')).toBe('new text')
+        return (await stat(join(folder, name))).mode & 0o777
+      }
+      // Its owner's alone, shared with a group past the usual umask, and closed to changes.
+      for (const mode of [0o600, 0o664, 0o444]) {
+        await writeFile(join(folder, 'Own.md'), 'old text')
+        await chmod(join(folder, 'Own.md'), mode)
+        expect((await saved('Own.md')).toString(8)).toBe(mode.toString(8))
+        await rm(join(folder, 'Own.md'))
+      }
+      await writeFile(join(folder, 'Usual.md'), 'x')
+      expect(await saved('New.md')).toBe((await stat(join(folder, 'Usual.md'))).mode & 0o777)
+    } finally {
+      child.kill('SIGKILL')
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+})
+
 describe.skipIf(process.platform !== 'linux')('a note that the server is not allowed to read', { timeout: 30_000 }, () => {
   // As above: root reads a mode-000 file anyway, so a server running as root
   // is started without the capabilities that let it.

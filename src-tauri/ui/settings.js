@@ -124,8 +124,11 @@ function render(next) {
   )
   show('assistant-unchecked', role === 'client')
   say('assistant-warning', assistant.warning)
-  $('assistant-command').textContent = assistant.command
-  $('assistant-json').textContent = assistant.json
+  const choice = $('assistant-app')
+  if (choice.options.length === 0) {
+    for (const app of assistant.apps) choice.append(new Option(app.name, app.id))
+  }
+  showApp()
 
   show('startup', !first)
   $('start-at-login').checked = state.startAtLogin
@@ -139,6 +142,31 @@ function render(next) {
   show('finish', first)
   show('open-main', !first && !state.serverError)
   setBusy(false)
+}
+
+/** How the chosen AI app is connected. */
+function showApp() {
+  const app = state.assistant.apps.find((one) => one.id === $('assistant-app').value)
+  if (!app) return
+  $('assistant-how').replaceChildren(...withCode(app.how))
+  $('assistant-text').textContent = app.text
+  $('assistant-more').replaceChildren(
+    ...app.more.map((part) => {
+      const line = document.createElement('p')
+      line.append(...withCode(part))
+      return line
+    }),
+  )
+}
+
+/** A sentence, with what stands between backticks shown as code. */
+function withCode(text) {
+  return text.split('`').map((part, nth) => {
+    if (nth % 2 === 0) return part
+    const code = document.createElement('code')
+    code.textContent = part
+    return code
+  })
 }
 
 /** Shows a saved value, unless the reader is typing another one there, or has
@@ -359,8 +387,8 @@ for (const id of Object.keys(typed)) {
   )
 }
 
-$('copy-command').addEventListener('click', () => copyText($('assistant-command').textContent, $('copy-command')))
-$('copy-json').addEventListener('click', () => copyText($('assistant-json').textContent, $('copy-json')))
+$('assistant-app').addEventListener('change', showApp)
+$('copy-text').addEventListener('click', () => copyText($('assistant-text').textContent, $('copy-text')))
 
 $('start-at-login').addEventListener('change', () => act('set_start_at_login', { enabled: $('start-at-login').checked }))
 

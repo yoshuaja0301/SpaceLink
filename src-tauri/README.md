@@ -54,7 +54,9 @@ Tailscale. Never forward the share port on a router.
 - **AI memory.** `spacelink-desktop mcp` is the same program without a window: a
   Model Context Protocol server over standard input and output, which AI apps
   start by themselves (`src/assistant.rs`, and `crates/spacelink-memory` for what
-  it does). It reads `settings.json` for every call and never writes it. While
+  it does). `spacelink-desktop memory …` answers one question and ends, for AI
+  apps without that protocol. Both read `settings.json` for every call and never
+  write it. While
   the app runs it goes through the app's loopback server; while the app is closed
   it runs one of its own. `assistant.lock` beside the settings keeps all of them
   in turn: an AI app holds it for each change, and the app while its server

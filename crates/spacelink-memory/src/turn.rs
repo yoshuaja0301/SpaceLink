@@ -11,6 +11,11 @@ use std::time::{Duration, Instant};
 /// Waits for the others, at most `patience`: `None` when that was not enough.
 /// The turn ends when the file is dropped, and with the program that holds it.
 pub fn take(lock: &Path, patience: Duration) -> io::Result<Option<File>> {
+    take_unless(lock, patience, &|| false)
+}
+
+/// [`take`], given up as soon as `stopped`.
+pub fn take_unless(lock: &Path, patience: Duration, stopped: &dyn Fn() -> bool) -> io::Result<Option<File>> {
     if let Some(folder) = lock.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -20,7 +25,7 @@ pub fn take(lock: &Path, patience: Duration) -> io::Result<Option<File>> {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
             Err(TryLockError::Error(error)) => return Err(error),
-            Err(TryLockError::WouldBlock) if Instant::now() >= until => return Ok(None),
+            Err(TryLockError::WouldBlock) if Instant::now() >= until || stopped() => return Ok(None),
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
         }
     }

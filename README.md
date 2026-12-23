@@ -21,8 +21,9 @@ Bahasa Indonesia. The installers are built by the desktop workflow in GitHub
 Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
 [src-tauri](src-tauri/README.md).
 
-AI apps such as Claude Desktop, Claude Code and Cursor can use the notes as
-their memory: turn on **AI memory** in the app's settings, and see
+AI apps on the PC (Claude, ChatGPT with Codex, Gemini, OpenClaw, Cursor and
+others) can use the notes as one shared memory, and go on where another stopped:
+turn on **AI memory** in the app's settings, and see
 [docs/DESKTOP.md](docs/DESKTOP.md#ai-memory).
 
 ## Features
@@ -183,7 +184,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 2298 unit and component tests
+npm test         # vitest — 2300 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 

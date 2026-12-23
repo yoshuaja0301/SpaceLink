@@ -101,8 +101,8 @@
           <span>Let AI apps on this PC use the notes as their memory</span>
         </label>
         <p class="muted">
-          Claude Desktop, Claude Code, Cursor and other apps with MCP can then look things up in your notes, and write
-          down what to remember for the next conversation. It works while SpaceLink is closed too.
+          Claude, ChatGPT (Codex), Gemini, OpenClaw and other AI apps on this PC can then look things up in your notes,
+          and write down what to remember for the next conversation. It works while SpaceLink is closed too.
           What such an app reads goes to the company that runs its AI.
         </p>
         <p id="assistant-error" class="banner error" role="alert" hidden></p>
@@ -133,24 +133,20 @@
           </div>
           <h3>Connect an AI app</h3>
           <p id="assistant-warning" class="banner warning" hidden></p>
-          <p class="muted">Claude Code: run this once in a terminal.</p>
-          <div class="row">
-            <code id="assistant-command" class="path"></code>
-            <button type="button" id="copy-command">Copy</button>
+          <div class="fields">
+            <label for="assistant-app">The app</label>
+            <select id="assistant-app"></select>
           </div>
-          <p class="muted">
-            Connecting again, after SpaceLink moved or an AppImage got a new name? Run
-            <code>claude mcp remove --scope user spacelink</code> first.
-          </p>
-          <p class="muted">
-            Claude Desktop: open Settings, Developer, <em>Edit Config</em>, add this to the file, then quit Claude and
-            open it again. Cursor: the same, in the file <code>.cursor/mcp.json</code> in your home folder. If the file
-            has <code>mcpServers</code> already, add only the <code>spacelink</code> part to it.
-          </p>
+          <p id="assistant-how" class="muted"></p>
           <div class="row">
-            <code id="assistant-json" class="path block"></code>
-            <button type="button" id="copy-json">Copy</button>
+            <code id="assistant-text" class="path block"></code>
+            <button type="button" id="copy-text">Copy</button>
           </div>
+          <div id="assistant-more" class="muted"></div>
+          <p class="muted">
+            Connect as many as you like: they share one memory, and each notes its name beside what it saves. So one
+            can go on where another stopped. Ask it: &ldquo;What was done last?&rdquo;
+          </p>
         </div>
       </section>
 

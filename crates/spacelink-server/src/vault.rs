@@ -329,8 +329,9 @@ pub(crate) fn is_markdown_name(name: &str) -> bool {
 /// too: the system would refuse them anyway, with an error that would otherwise
 /// read as "too long".
 ///
-/// Compiled everywhere so its tests run on every platform; only Windows calls it.
-pub(crate) fn windows_refuses(segment: &str) -> bool {
+/// Compiled everywhere: the tests run on every platform, and the AI memory gives
+/// no note such a name on any.
+pub fn windows_refuses(segment: &str) -> bool {
     if segment.ends_with('.') || segment.ends_with(' ') {
         return true;
     }
@@ -447,6 +448,25 @@ fn sync_folder(folder: &Path) {
     {
         let _ = folder;
     }
+}
+
+/// A file to take the place of `old`, open to nobody `old` is closed to: a note
+/// its owner alone could read must not become everyone's with the next save.
+fn create_as(path: &Path, old: Option<&Metadata>) -> io::Result<File> {
+    #[cfg(unix)]
+    if let Some(old) = old {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = old.permissions().mode() & 0o777;
+        let file = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(path)?;
+        // The umask may have taken something off. Some disks know no modes.
+        if file.metadata()?.permissions().mode() & 0o777 != mode {
+            let _ = file.set_permissions(fs::Permissions::from_mode(mode));
+        }
+        return Ok(file);
+    }
+    #[cfg(not(unix))]
+    let _ = old;
+    File::create(path)
 }
 
 /// Whether two paths name one file: the same `(dev, ino)`, or on Windows the
@@ -923,7 +943,7 @@ impl Disk {
         let folder = absolute.parent().unwrap_or(&self.root);
         let temporary = folder.join(format!("{TEMP_PREFIX}{}", uuid_v4()));
         let replaced = (|| {
-            let mut file = File::create(&temporary)?;
+            let mut file = create_as(&temporary, target.as_ref())?;
             file.write_all(body)?;
             // Node does not sync, and a power cut can then leave an empty note under
             // the real name (vault.md §13 item 1). The bytes reach the disk first.

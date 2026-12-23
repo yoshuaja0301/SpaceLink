@@ -392,10 +392,11 @@ token once.
 
 ## AI memory
 
-An AI app on your PC can use your notes as its memory: Claude Desktop, Claude
-Code, Cursor, and any other app that can start a local
-[MCP](https://modelcontextprotocol.io) server. It looks things up in your notes,
-and writes down what the next conversation should know. What it remembers is
+AI apps on your PC can use your notes as their memory: Claude, ChatGPT (Codex),
+Gemini, OpenClaw, Cursor, and any other app that can start a local
+[MCP](https://modelcontextprotocol.io) server or run a command. They look things
+up in your notes, and write down what the next conversation should know. All of
+them share one memory, so one can go on where another stopped. What is remembered is
 ordinary Markdown in a `Memory` folder in your vault, so you can read it, correct
 it or delete it, and it syncs to your other PCs like every other note.
 
@@ -414,14 +415,24 @@ outside it, and hands over only the passages that fit the question.
    searches, lists or links. On the PC that keeps the notes, the settings
    window tells you when a line hides nothing, for example because it is
    misspelled. A PC that uses another PC's notes cannot check this.
-4. Connect the app. The settings window has the text to copy:
-   - **Claude Code:** run the `claude mcp add …` line once in a terminal.
-   - **Claude Desktop:** Settings → Developer → *Edit Config*, add the JSON, quit
-     Claude completely and open it again.
-   - **Cursor:** the same JSON in `.cursor/mcp.json` in your home folder.
+4. Connect each AI app. Choose it under *Connect an AI app* in the settings
+   window, which shows the text to copy and where it goes:
 
-Then ask it: "What do you remember about me?" or "Remember that I prefer short
-answers".
+   | App | How |
+   |---|---|
+   | Claude Code | `claude mcp add …`, once in a terminal |
+   | Claude Desktop | Settings → Developer → *Edit Config*, add the JSON, quit Claude completely and open it again |
+   | ChatGPT desktop app, Codex in a terminal or editor | `codex mcp add …`, or in the app Settings → MCP servers → Add server → STDIO. Used in Codex chats |
+   | Gemini in Antigravity | `agy mcp add …` |
+   | Gemini CLI | `gemini mcp add …`, then trust the folder you work in |
+   | OpenClaw | `openclaw mcp add …` |
+   | Cursor | the JSON in `.cursor/mcp.json` in your home folder |
+   | GitHub Copilot CLI | `copilot mcp add …` |
+   | Cline, Windsurf, LM Studio and others | the JSON in their MCP settings |
+   | OpenBot, scripts, anything without MCP | [commands](#without-mcp) |
+
+Then ask it: "What was done last?", "What do you remember about me?" or "Remember
+that I prefer short answers".
 
 On a PC that uses another PC's notes, also enter that PC's address and access
 token in the same section. The connection you made in the SpaceLink window is
@@ -431,11 +442,23 @@ Changes to these settings count at the next thing the AI app asks for. SpaceLink
 itself may be closed: the AI app then opens the notes folder on its own, for as
 long as the AI app runs.
 
+### Going on where another AI stopped
+
+At the end of a piece of work, ask the AI to save it: "Save what we did to
+SpaceLink". It writes what was done, what was decided and what is still open to
+`Memory/Conversations/`, under the time and its own name. In any other AI app,
+"Go on with the shop project" then finds it: `memory_overview` begins with who
+you are and the latest work, and `recall` understands "yesterday", "today" and
+"last session".
+
+A conversation that was never saved is not there: an AI app sees the notes, not
+the chats of another app.
+
 ### What it can do
 
 | Tool | What it does |
 |---|---|
-| `memory_overview` | What is remembered, for the start of a conversation |
+| `memory_overview` | Who you are, the latest work by any AI app, and the topics, for the start of a conversation |
 | `recall` | Searches the notes and returns the best passages within a size limit, and the notes linked to them |
 | `remember` | Adds one dated line to a topic, such as *About me* |
 | `save_conversation` | Saves a summary in `Memory/Conversations/` |
@@ -447,12 +470,34 @@ of the version that is there: when you, or another PC, changed the note
 meanwhile, it has to read it again first. Changing a piece of a note, or adding
 to it, leaves the rest as it is.
 
+### Without MCP
+
+An AI app that can run commands on your PC reaches the same memory with
+`spacelink-desktop memory`. The settings window writes the instructions for it,
+with the right path (*An app without MCP*):
+
+```
+spacelink-desktop memory overview
+spacelink-desktop memory recall "shop login"
+spacelink-desktop memory remember "Pays by card" --topic "About me" --as "OpenBot"
+spacelink-desktop memory save "Shop" "Login works. Open: payment." --as "OpenBot"
+spacelink-desktop memory help
+```
+
+The switches and hidden folders of the settings count here too. Answers go to
+standard output; errors go to standard error, with exit code 1. In PowerShell on
+Windows, add `| Out-String`, or nothing is shown.
+
 ### What to know first
 
 - **What an AI app reads goes to the company that runs its AI.** Hide the folders
   that should not, or choose *only the memory folder*.
-- AI in a browser tab (claude.ai, ChatGPT on the web) cannot start a program on
-  your PC, so this does not reach it.
+- AI in a browser tab or on a phone (claude.ai, chatgpt.com, gemini.google.com)
+  cannot start a program on your PC, so this does not reach it. Such a site can
+  only call a server that is open to the internet, which SpaceLink does not offer
+  for your notes.
+- Every connected AI app can read what the others wrote, passwords included if
+  you let one write them down. The apps are told not to.
 - An AI app decides by itself when to remember and when to look something up. If
   it does not, ask it to; adding "use SpaceLink as your memory" to its own
   instructions helps.
@@ -663,8 +708,10 @@ History, Time Machine, `rsync`, `git`, atau layanan sinkronisasi apa pun).
 
 ### Memori AI
 
-Aplikasi AI di PC (Claude Desktop, Claude Code, Cursor, dan lainnya yang
-mendukung MCP) bisa memakai catatan Anda sebagai ingatannya.
+Aplikasi AI di PC (Claude, ChatGPT/Codex, Gemini, OpenClaw, Cursor, dan lainnya
+yang mendukung MCP atau bisa menjalankan perintah) bisa memakai catatan Anda
+sebagai ingatannya. Semuanya berbagi satu ingatan, jadi AI yang satu bisa
+melanjutkan pekerjaan AI yang lain.
 
 1. Di pengaturan, nyalakan **AI memory**.
 2. Pilih seberapa jauh aksesnya. Awalnya AI boleh membaca semua catatan, tetapi
@@ -673,11 +720,23 @@ mendukung MCP) bisa memakai catatan Anda sebagai ingatannya.
    catatan (`Private`, `Work/Salaries`). Di PC yang menyimpan catatan, pengaturan
    memberi tahu jika ada nama yang salah. PC yang memakai catatan dari PC lain
    tidak bisa memeriksanya, jadi tulis dengan teliti.
-4. Sambungkan aplikasinya dengan teks yang tersedia di situ:
-   - **Claude Code:** jalankan perintah `claude mcp add …` sekali di terminal.
+4. Sambungkan tiap aplikasi AI: pilih namanya di bagian *Connect an AI app*, lalu
+   salin teks yang muncul.
+   - **Claude Code, ChatGPT/Codex, Gemini, OpenClaw, Copilot CLI:** jalankan
+     perintahnya sekali di terminal.
+   - **ChatGPT desktop tanpa perintah `codex`:** Settings → MCP servers → Add
+     server → STDIO. Yang memakainya adalah chat Codex.
    - **Claude Desktop:** Settings → Developer → *Edit Config*, tempel JSON-nya,
      tutup Claude sepenuhnya, lalu buka lagi.
-   - **Cursor:** JSON yang sama di `.cursor/mcp.json` di folder home.
+   - **Cursor, Cline, Windsurf, LM Studio:** tempel JSON-nya di pengaturan MCP.
+   - **OpenBot atau aplikasi tanpa MCP:** pilih *An app without MCP*, lalu tempel
+     teksnya ke instruksi aplikasi itu.
+
+**Melanjutkan pekerjaan AI lain.** Setelah selesai bekerja, minta AI-nya: "Simpan
+apa yang sudah kita kerjakan ke SpaceLink". Ia mencatat apa yang selesai, apa yang
+diputuskan, dan apa yang belum, lengkap dengan jam dan nama AI-nya. Di aplikasi AI
+lain, tanyakan "Apa yang sudah dikerjakan?" atau "Apa yang dikerjakan kemarin?".
+Percakapan yang tidak disimpan tidak bisa dibaca AI lain.
 
 Di PC yang memakai catatan PC lain, isi juga alamat dan token PC itu di bagian
 yang sama. Ingatannya berupa file Markdown biasa di folder `Memory`, bisa Anda
@@ -688,4 +747,6 @@ pengaturan. Untuk Claude Code, jalankan dulu
 `claude mcp remove --scope user spacelink`.
 
 Isi catatan yang dibaca AI dikirim ke perusahaan penyedia AI tersebut, jadi
-sembunyikan folder yang bersifat pribadi. AI di browser belum bisa memakainya.
+sembunyikan folder yang bersifat pribadi. AI di browser atau HP (chatgpt.com,
+claude.ai, gemini.google.com) tidak bisa memakainya, karena tidak dapat menjalankan
+program di PC Anda.

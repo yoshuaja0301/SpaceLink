@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use chrono::NaiveDate;
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 
 /// The longest passage, in bytes, before it is split at a line.
@@ -52,7 +53,7 @@ pub fn front_matter(text: &str) -> FrontMatter {
     let mut list = "";
     for (start, line) in all {
         let bare = line.trim();
-        if bare == "---" {
+        if bare == "---" || line.trim_end() == "..." {
             found.inside.end = start;
             found.end = start + line.len();
             return found;
@@ -64,7 +65,11 @@ pub fn front_matter(text: &str) -> FrontMatter {
                     list = name.trim();
                     (list, value)
                 }
-                None => continue,
+                // A sentence between two lines across the page, or more of a value.
+                None => {
+                    found.tells |= !bare.is_empty() && !bare.starts_with('#');
+                    continue;
+                }
             },
         };
         let values = values.trim().trim_start_matches('[').trim_end_matches(']').split(',');
@@ -94,13 +99,40 @@ pub fn heading(line: &str) -> Option<(usize, &str)> {
     Some((level, if closed.len() < rest.len() && closed.ends_with(' ') { closed.trim_end() } else { rest }))
 }
 
+/// What follows a list marker at the start of `line`: `- `, `* `, `+ `, `1. `, `1) `.
+fn list_item(line: &str) -> Option<&str> {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let after = match digits {
+        0 => line.strip_prefix(['-', '*', '+'])?,
+        1..=9 => line[digits..].strip_prefix(['.', ')'])?,
+        _ => return None,
+    };
+    after.starts_with([' ', '\t']).then(|| after.trim_start())
+}
+
+/// The day a text starts with, `2026-12-23`, and what follows it.
+pub fn dated(text: &str) -> Option<(NaiveDate, &str)> {
+    let day = NaiveDate::parse_from_str(text.get(..10)?, "%Y-%m-%d").ok()?;
+    let rest = &text[10..];
+    (!rest.starts_with(|c: char| c.is_alphanumeric())).then_some((day, rest))
+}
+
 /// Tells the lines inside a fenced code block, fences included.
 #[derive(Default)]
 pub struct Fence(Option<(char, usize)>);
 
 impl Fence {
+    /// The line that would end the block it is in.
+    pub fn open(&self) -> Option<String> {
+        self.0.map(|(mark, length)| mark.to_string().repeat(length))
+    }
+
     pub fn holds(&mut self, line: &str) -> bool {
-        let bare = line.trim_start();
+        let mut bare = line.trim_start();
+        // A block may start on the line of a list item, as in the app's parser.
+        if self.0.is_none() {
+            bare = list_item(bare).unwrap_or(bare);
+        }
         let mark = bare.chars().next().unwrap_or(' ');
         let run = bare.chars().take_while(|c| *c == mark).count();
         let is_mark = matches!(mark, '`' | '~') && run >= 3;
@@ -264,7 +296,7 @@ pub fn words(text: &str) -> Vec<String> {
 pub fn links(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut add = |target: &str| {
-        let target = target.split('#').next().unwrap_or_default().trim();
+        let target = target.split(['#', '^']).next().unwrap_or_default().trim();
         if !target.is_empty() && !found.iter().any(|known| known == target) {
             found.push(target.to_string());
         }
@@ -284,16 +316,36 @@ pub fn links(text: &str) -> Vec<String> {
         let mut rest = line;
         while let Some(at) = rest.find("](") {
             rest = &rest[at + 2..];
-            let Some(end) = rest.find(')') else { break };
-            let target = rest[..end].trim().trim_matches(['<', '>']);
+            let (target, after) = destination(rest);
             let target = target.split('#').next().unwrap_or_default();
             if target.to_ascii_lowercase().ends_with(".md") && !target.contains("://") {
                 add(&percent_encoding::percent_decode_str(target).decode_utf8_lossy());
             }
-            rest = &rest[end + 1..];
+            rest = after;
         }
     }
     found
+}
+
+/// The target of `[shown](target "title")`, from after its `(`, and the rest of
+/// the line. It may hold spaces, and brackets in pairs.
+fn destination(rest: &str) -> (&str, &str) {
+    let start = rest.trim_start();
+    if let Some((target, after)) = start.strip_prefix('<').and_then(|inside| inside.split_once('>')) {
+        return (target.trim(), after);
+    }
+    let mut depth = 0;
+    let end = start.find(|c| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        depth < 0
+    });
+    let Some(end) = end else { return ("", rest) };
+    let (target, after) = start.split_at(end);
+    // A title is in quotes, after a space.
+    let titled = target.trim_end();
+    let quote = titled.chars().next_back().filter(|c| matches!(c, '"' | '\''));
+    let title = quote.and_then(|quote| titled[..titled.len() - 1].rfind(&format!(" {quote}")));
+    (title.map_or(target, |at| &target[..at]).trim(), after)
 }
 
 /// The `#tags` written in the text, without the `#`.
@@ -431,6 +483,48 @@ mod tests {
         let text = "[[Tea]] and [[People/Ana#Work|her]], [[Tea|x]] [p](Work/My%20Plan.md#a) [w](https://x.md) ![[a.png]]\n```\n[[code]] #code\n```\n\\| [[In table\\|t]] #green-tea (#x/y) #12 a#b";
         assert_eq!(links(text), ["Tea", "People/Ana", "a.png", "Work/My Plan.md", "In table"]);
         assert_eq!(tags(text), ["green-tea", "x/y"]);
+    }
+
+    #[test]
+    fn a_link_may_have_a_title_and_brackets() {
+        let text =
+            "[a](Log.md \"The (log)\") [b](A (1).md) [c](<My plan.md> 'x') [d](../B.md) [[C^b1]] [e](no [f](D.md)";
+        assert_eq!(links(text), ["C", "Log.md", "A (1).md", "My plan.md", "../B.md", "D.md"]);
+    }
+
+    #[test]
+    fn a_code_block_may_start_on_a_list_line() {
+        for (open, close) in [("- ```sh", "  ```"), ("2. ~~~", "   ~~~"), ("* ```", "```"), ("1) ```", "```")] {
+            let text = format!("{open}\n[[code]] #code\n# code\n{close}\n[[Ana]] #vip\n# Later\ntext\n");
+            assert_eq!((links(&text), tags(&text)), (vec!["Ana".into()], vec!["vip".into()]), "{open}");
+            assert_eq!(shown(&text)[1], ("Later".into(), "text".into()));
+        }
+        assert_eq!(links("-```\n[[Ana]]"), ["Ana"]);
+        assert_eq!(links("> ```\n[[Ana]]"), ["Ana"]);
+    }
+
+    #[test]
+    fn what_stands_between_two_lines_is_not_lost() {
+        for text in [
+            "---\nThe passport is in the drawer.\n---\nMore.\n",
+            "---\nnote:\n  the passport\n---\nMore.\n",
+            "---\nplace: passport\n...\nMore.\n\n---\nEnd.\n",
+        ] {
+            assert!(shown(text).iter().any(|(_, part)| part.contains("passport")), "{text}");
+        }
+        assert_eq!(front_matter("---\ntags: [a]\n...\nText.\n\n---\n").tags, ["a"]);
+        assert_eq!(shown("---\n# a remark\ntags: [a]\n---\nText.").len(), 1);
+    }
+
+    #[test]
+    fn a_day_is_read() {
+        assert_eq!(
+            dated("2026-12-23 Trip").map(|(day, rest)| (day.to_string(), rest)),
+            Some(("2026-12-23".into(), " Trip"))
+        );
+        for text in ["2026-13-01", "2026-12-233", "20é6-12-23", "x"] {
+            assert_eq!(dated(text), None, "{text}");
+        }
     }
 
     #[test]

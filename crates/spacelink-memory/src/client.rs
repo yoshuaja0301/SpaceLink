@@ -24,7 +24,12 @@ pub struct Entry {
     pub hash: String,
     #[serde(rename = "isMarkdown")]
     pub is_markdown: bool,
+    #[serde(default)]
+    pub size: u64,
 }
+
+/// The largest note that is read, in bytes. The server takes none larger.
+pub const LARGEST: u64 = 32 << 20;
 
 /// A note as it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +59,8 @@ pub enum VaultError {
     Refused(String),
     /// No answer.
     Unreachable(String),
+    /// No answer to a save, which may have been done or not.
+    Unsure(String),
 }
 
 impl fmt::Display for VaultError {
@@ -64,6 +71,7 @@ impl fmt::Display for VaultError {
             VaultError::Denied => write!(f, "SpaceLink did not accept the access token"),
             VaultError::Refused(why) => write!(f, "{why}"),
             VaultError::Unreachable(why) => write!(f, "SpaceLink could not be reached ({why})"),
+            VaultError::Unsure(why) => write!(f, "the connection broke while it was being saved ({why})"),
         }
     }
 }
@@ -119,7 +127,8 @@ impl Vault {
             .max_redirects(0)
             .max_redirects_will_error(false)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(60)))
+            // Less than the minute after which AI apps give up a call.
+            .timeout_global(Some(Duration::from_secs(30)))
             .tls_config(tls)
             .user_agent("SpaceLink")
             .build()
@@ -127,15 +136,16 @@ impl Vault {
         Vault { agent, base: base.trim().trim_end_matches('/').to_string(), token: token.trim().to_string() }
     }
 
-    /// Whether a SpaceLink server answers there, within a moment. Asked without
-    /// the token, which is not for whatever else may be listening.
-    pub fn is_there(&self) -> bool {
+    /// Whether a SpaceLink server answers there. `connecting` is the time for
+    /// that, encryption included: a moment on this PC, longer for another one.
+    /// Asked without the token, which is not for whatever else may be listening.
+    pub fn is_there(&self, connecting: Duration) -> bool {
         let asked = self
             .agent
             .get(format!("{}/api/health", self.base))
             .config()
-            .timeout_connect(Some(Duration::from_millis(500)))
-            .timeout_global(Some(Duration::from_secs(5)))
+            .timeout_connect(Some(connecting))
+            .timeout_global(Some(connecting + Duration::from_secs(5)))
             .build()
             .call();
         let Ok(mut answer) = asked else { return false };
@@ -163,7 +173,19 @@ impl Vault {
 
     /// Every note's text, in one answer, as `each(path, text)`.
     pub fn every_note(&self, mut each: impl FnMut(String, Text)) -> Result<(), VaultError> {
-        let answer = self.get("/api/bundle")?;
+        // As long as it takes while something still comes: cut off at a time, a
+        // slow connection would begin anew at every call and never be done.
+        let answer = self
+            .agent
+            .get(format!("{}/api/bundle", self.base))
+            .header("authorization", format!("Bearer {}", self.token))
+            .config()
+            .timeout_global(None)
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .build()
+            .call()
+            .map_err(unreachable)?;
+        let answer = accept(answer)?;
         let mut ended = false;
         for line in BufReader::new(answer.into_body().into_reader()).lines() {
             let line = line.map_err(unreachable)?;
@@ -184,7 +206,10 @@ impl Vault {
         };
         let hash = header("etag").trim_matches('"').to_string();
         let mtime = header("x-spacelink-mtime").parse().unwrap_or_default();
-        let bytes = answer.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(unreachable)?;
+        let bytes = answer.body_mut().with_config().limit(LARGEST).read_to_vec().map_err(|error| match error {
+            ureq::Error::BodyExceedsLimit(_) => VaultError::Refused(too_large(path)),
+            error => unreachable(error),
+        })?;
         // Never lossy: text put back with its odd bytes replaced would be damage.
         let text = String::from_utf8(bytes)
             .map_err(|_| VaultError::Refused(format!("\"{path}\" is not text in UTF-8, so it cannot be read here")))?;
@@ -234,6 +259,10 @@ impl Vault {
     }
 }
 
+pub fn too_large(path: &str) -> String {
+    format!("\"{path}\" is too large to be read here")
+}
+
 fn file(path: &str) -> String {
     format!("/api/file?path={}", utf8_percent_encode(path, NON_ALPHANUMERIC))
 }
@@ -250,8 +279,16 @@ fn accept(mut answer: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Re
         409 => Err(VaultError::Conflict),
         status => {
             let text = answer.body_mut().with_config().limit(64 << 10).read_to_string().unwrap_or_default();
-            let why = serde_json::from_str::<Refusal>(&text).map(|refusal| refusal.error);
-            Err(VaultError::Refused(why.unwrap_or_else(|_| format!("the server answered {status}"))))
+            match serde_json::from_str::<Refusal>(&text) {
+                Ok(refusal) if status == 429 => Err(VaultError::Unreachable(refusal.error)),
+                Ok(refusal) => Err(VaultError::Refused(refusal.error)),
+                // Something on the way, such as a proxy, answers for a server
+                // that is away: that a note is not there is not known.
+                Err(_) if status == 429 || status >= 500 => {
+                    Err(VaultError::Unreachable(format!("the server answered {status}")))
+                }
+                Err(_) => Err(VaultError::Refused(format!("the server answered {status}"))),
+            }
         }
     }
 }

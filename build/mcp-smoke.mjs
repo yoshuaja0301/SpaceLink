@@ -3,15 +3,15 @@
  * built it: `node build/mcp-smoke.mjs <program>…`. Checks what only the real
  * thing shows, above all on Windows, where a program without a console still
  * has to talk over pipes: that it starts, remembers into a real folder, and
- * recalls it again.
+ * recalls it again; and that the `memory` command tells the same.
  *
  * It writes SpaceLink's settings file for the test, so it is for CI and stops
  * when there is one already.
  */
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const PATIENCE = 60_000
@@ -50,7 +50,25 @@ async function talk(program, requests) {
   return answers
 }
 
-for (const program of process.argv.slice(2)) {
+/** Runs `memory …` straight, and as the shells of this system run it. */
+function memory(program, words) {
+  const options = { encoding: 'utf8', timeout: PATIENCE, windowsHide: true }
+  const answers = [execFileSync(program, ['memory', ...words], options)]
+  const line = words.map((word) => `"${word}"`).join(' ')
+  if (process.platform === 'win32') {
+    // As the settings window writes it, for PowerShell; and as Node's `exec` does.
+    const powershell = `& "${program}" memory ${line} | Out-String`
+    answers.push(execFileSync('powershell', ['-NoProfile', '-Command', powershell], options))
+    const cmd = { ...options, windowsVerbatimArguments: true }
+    answers.push(execFileSync('cmd.exe', ['/d', '/s', '/c', `""${program}" memory ${line}"`], cmd))
+  } else {
+    answers.push(execFileSync('sh', ['-c', `'${program}' memory ${line}`], options))
+  }
+  return answers
+}
+
+for (const given of process.argv.slice(2)) {
+  const program = resolve(given)
   const notes = mkdtempSync(join(tmpdir(), 'spacelink-smoke-'))
   mkdirSync(join(settings, '..'), { recursive: true })
   const assistant = { enabled: true, access: 'read', folder: 'Memory' }
@@ -70,7 +88,11 @@ for (const program of process.argv.slice(2)) {
     if (opened.result.serverInfo.name !== 'spacelink' || !names.includes('recall')) throw new Error(JSON.stringify(tools))
     if (!found.result.content[0].text.includes('Likes green tea.')) throw new Error(JSON.stringify([saved, found]))
     if (!readFileSync(join(notes, 'Memory', 'About me.md'), 'utf8').includes('Likes green tea.')) throw new Error('not on disk')
-    console.log(`${program}: ${names.length} tools; remembered and recalled.`)
+    memory(program, ['remember', 'Built the login.', '--topic', 'Shop', '--as', 'Smoke'])
+    for (const answer of memory(program, ['recall', 'login'])) {
+      if (!/\(Smoke\): Built the login\./.test(answer)) throw new Error(`recall said ${JSON.stringify(answer)}`)
+    }
+    console.log(`${program}: ${names.length} tools; remembered and recalled, by commands too.`)
   } finally {
     rmSync(join(settings, '..'), { recursive: true, force: true })
     rmSync(notes, { recursive: true, force: true })

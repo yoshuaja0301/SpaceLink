@@ -387,7 +387,7 @@ Concurrency: two PUTs with the same `If-Match` and different bodies give exactly
 
 ```
 tmp = dirname(absolute) / (".spacelink-tmp-" + uuid_v4_lowercase_hyphenated)
-write_all(tmp, body)            // mode 0o666 & ~umask, no fsync
+write_all(tmp, body)            // mode of the file it replaces, else 0o666 & ~umask; no fsync
 beforeChange(rel, incoming)
 rename(tmp, absolute)           // atomic replace; MoveFileExW(REPLACE_EXISTING) on Windows
 on any error in these three steps: remove tmp (ignore errors), then throw pathRefusal(error, rel) ?? error
@@ -400,7 +400,9 @@ on any error in these three steps: remove tmp (ignore errors), then throw pathRe
 - `afterChange` is called with the same path and hash once the rename (or the `rm`) is over, whether
   it worked or not; both servers do so for all three operations.
 - `beforeChange` throwing would also land in this catch. The server's hook does not throw.
-- The target gets a new inode: mode, owner, xattrs, ACLs, hard links and birth time are not kept.
+- The target keeps its mode (Unix): the temp file is created with it, and never has a wider one.
+  A mode that cannot be set does not fail the save.
+- The target gets a new inode: owner, xattrs, ACLs, hard links and birth time are not kept.
 - Orphaned temp files from a crash are never cleaned up. They are invisible.
 
 ---

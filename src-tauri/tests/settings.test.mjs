@@ -74,7 +74,11 @@ async function open(assistant = {}, role = 'host') {
     share: { enabled: false, port: 4899, active: false, addresses: [] },
     assistant: {
       enabled: true, access: 'read', folder: 'Memory', hidden: [], unmatched: [], address: '', hasToken: false,
-      command: 'claude mcp add', json: '{}', warning: null, ...assistant,
+      apps: [
+        { id: 'one', name: 'One', how: 'Run this.', text: 'one add', more: [] },
+        { id: 'two', name: 'Two', how: 'Open `two.json`.', text: '{\n}', more: ['First.', 'Then `two` <b>.'] },
+      ],
+      warning: null, ...assistant,
     },
     saves: [],
     token: assistant.hasToken ? 'saved token' : '',
@@ -238,4 +242,23 @@ it('says beside the field why a change was refused, and keeps the text to correc
   await leave('assistant-hidden', 'assistant-access')
   expect($('assistant-error').hidden).toBe(true)
   expect($('assistant-unmatched').textContent).toContain('There is no "Privat" in your notes now')
+})
+
+it('shows how the chosen AI app is connected, and keeps the choice', async () => {
+  await open()
+  expect($('assistant-text').textContent).toBe('one add')
+  $('assistant-app').value = 'two'
+  $('assistant-app').dispatchEvent(new Event('change', { bubbles: true }))
+  type('assistant-hidden', 'Private')
+  await settle()
+  expect($('assistant-app').options.length).toBe(2)
+  expect($('assistant-how').innerHTML).toBe('Open <code>two.json</code>.')
+  expect($('assistant-text').textContent).toBe('{\n}')
+  expect($('assistant-more').innerHTML).toBe('<p>First.</p><p>Then <code>two</code> &lt;b&gt;.</p>')
+  const writeText = vi.fn().mockResolvedValue()
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  $('copy-text').click()
+  await settle()
+  expect(writeText).toHaveBeenCalledWith('{\n}')
+  vi.unstubAllGlobals()
 })

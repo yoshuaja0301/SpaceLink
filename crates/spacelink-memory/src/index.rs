@@ -1,10 +1,12 @@
 //! The notes an assistant may see, held in memory and searched. Kept fresh by
 //! hash: a call lists the vault, and only what changed is read again.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use chrono::{DateTime, Local as Zone, NaiveDate};
 
 use crate::access::{Access, fold, key};
-use crate::client::{Entry, Text, Vault, VaultError};
+use crate::client::{Entry, LARGEST, Text, Vault, VaultError};
 use crate::text::{self, Passage};
 
 /// More notes to read than this, and they are fetched in one answer.
@@ -19,6 +21,10 @@ pub struct Note {
     pub passages: Vec<Passage>,
     pub links: Vec<String>,
     pub tags: Vec<String>,
+    /// The day its name starts with.
+    pub day: Option<NaiveDate>,
+    /// Per passage, the day of its last memory: `- 2026-12-23: …`.
+    days: Vec<Option<NaiveDate>>,
     aliases: Vec<String>,
     /// Per passage, each word's number and how often it is there.
     counts: Vec<HashMap<u32, f32>>,
@@ -47,6 +53,15 @@ pub struct Index {
     words: HashMap<String, u32>,
     /// The notes of each name and alias, folded: what a link is looked up in.
     named: HashMap<String, Vec<String>>,
+    /// Every folder something the assistant may see is in.
+    folders: BTreeSet<String>,
+    /// Notes that are there and too large to be read.
+    large: Vec<String>,
+}
+
+/// The day of a moment, on this PC.
+pub fn day_of(mtime: i64) -> Option<NaiveDate> {
+    DateTime::from_timestamp_millis(mtime).map(|time| time.with_timezone(&Zone).date_naive())
 }
 
 /// One passage that matched.
@@ -54,6 +69,8 @@ pub struct Hit<'a> {
     pub note: &'a Note,
     pub passage: usize,
     pub score: f32,
+    /// The day it is from, as far as it says; else that of the note's last change.
+    pub day: Option<NaiveDate>,
 }
 
 impl Hit<'_> {
@@ -77,8 +94,18 @@ impl Index {
     /// Brings the index up to date with the vault, as far as `access` lets it
     /// see. A note that cannot be read is left out, not a failure.
     pub fn refresh(&mut self, vault: &Vault, access: &Access) -> Result<(), VaultError> {
-        let listed: Vec<Entry> =
-            vault.list()?.into_iter().filter(|e| e.is_markdown && access.can_read(&e.path)).collect();
+        let mut listed: Vec<Entry> = vault.list()?.into_iter().filter(|e| access.can_read(&e.path)).collect();
+        self.folders.clear();
+        for entry in &listed {
+            for (at, _) in entry.path.match_indices('/') {
+                if !self.folders.contains(&entry.path[..at]) {
+                    self.folders.insert(entry.path[..at].to_string());
+                }
+            }
+        }
+        listed.retain(|e| e.is_markdown);
+        self.large = listed.iter().filter(|e| e.size > LARGEST).map(|e| e.path.clone()).collect();
+        listed.retain(|e| e.size <= LARGEST);
         let wanted: HashMap<&str, &str> = listed.iter().map(|e| (e.path.as_str(), e.hash.as_str())).collect();
         let before = self.notes.len();
         self.notes.retain(|path, note| wanted.get(path.as_str()) == Some(&note.hash.as_str()));
@@ -91,11 +118,16 @@ impl Index {
                 self.words.clear();
             }
             let missing: HashSet<String> = missing.iter().map(|e| e.path.clone()).collect();
-            vault.every_note(|path, text| {
+            let done = vault.every_note(|path, text| {
                 if missing.contains(&path) {
                     self.put(path, text);
                 }
-            })?;
+            });
+            if done.is_err() {
+                // What did come is not missing the next time.
+                self.name();
+                done?;
+            }
         } else {
             for entry in missing {
                 match vault.read(&entry.path) {
@@ -153,7 +185,10 @@ impl Index {
         let named: Vec<String> = named.flat_map(text::words).collect();
         let about = named.into_iter().map(|word| self.number(word)).collect();
         let links = text::links(&text);
+        let days = passages.iter().map(|passage| last_day(&text[passage.range.clone()])).collect();
         let note = Note {
+            day: text::dated(title(&path)).map(|(day, _)| day),
+            days,
             path: path.clone(),
             text,
             hash,
@@ -187,6 +222,16 @@ impl Index {
         self.notes.values()
     }
 
+    pub fn folders(&self) -> &BTreeSet<String> {
+        &self.folders
+    }
+
+    /// Whether this is a note that is too large to be read.
+    pub fn is_large(&self, path: &str) -> bool {
+        let wanted = key(strip_md(path));
+        wanted.is_some() && self.large.iter().any(|large| key(strip_md(large)) == wanted)
+    }
+
     /// Every note, the one changed last first.
     pub fn by_date(&self) -> Vec<&Note> {
         let mut notes: Vec<&Note> = self.notes.values().collect();
@@ -194,47 +239,114 @@ impl Index {
         notes
     }
 
-    /// The note `name` means: its path, with or without `.md`, or, as in a
-    /// `[[link]]`, its name or alias alone (the shortest path if several have it).
+    /// The note at this path, with or without `.md`, as it is spelled.
+    pub fn at(&self, path: &str) -> Option<&Note> {
+        self.notes.get(path).or_else(|| self.notes.get(&format!("{path}.md")))
+    }
+
+    /// The note an assistant means with `name`: its path, with or without
+    /// `.md`, or its name or alias alone, also as a `[[link]]`.
     pub fn find(&self, name: &str) -> Option<&Note> {
-        let name = name.trim();
-        let name = name.strip_prefix("[[").and_then(|n| n.strip_suffix("]]")).unwrap_or(name);
-        let name = name.split('|').next().unwrap_or_default();
         // As it is spelled, for another may differ only in its capitals.
-        if let Some(note) = self.notes.get(name).or_else(|| self.notes.get(&format!("{name}.md"))) {
+        if let Some(note) = self.at(name) {
             return Some(note);
         }
-        let wanted: Vec<String> = key(strip_md(name))?;
-        let mut best: Option<(usize, usize, &Note)> = None;
-        let named = self.named.get(wanted.last()?).into_iter().flatten();
-        for note in named.filter_map(|path| self.notes.get(path)) {
-            let Some(path) = key(strip_md(&note.path)) else { continue };
-            let rank = if path == wanted {
-                0
-            } else if path.ends_with(&wanted) {
-                1
-            } else if wanted.len() == 1 && note.aliases.iter().any(|alias| fold(alias) == wanted[0]) {
-                2
-            } else {
-                continue;
-            };
-            if best.is_none_or(|(r, length, _)| (rank, path.len()) < (r, length)) {
-                best = Some((rank, path.len(), note));
-            }
+        let name = name.trim();
+        if let Some(link) = name.strip_prefix("[[").and_then(|link| link.strip_suffix("]]")) {
+            return self.resolve(link, "");
         }
-        best.map(|(.., note)| note)
+        let short = name.split('|').next().unwrap_or_default();
+        self.at(name).or_else(|| self.nearest(name, None)).or_else(|| {
+            (short.len() < name.len()).then(|| self.at(short).or_else(|| self.nearest(short, None))).flatten()
+        })
+    }
+
+    /// The note a link leads to that stands in the note `from`, as the app
+    /// follows it (`resolveLinkTarget` in src/core/graph/index.ts), but for
+    /// `../`, which it does not know.
+    pub fn resolve(&self, link: &str, from: &str) -> Option<&Note> {
+        let link = link.split(['|', '#', '^']).next().unwrap_or_default().trim().replace('\\', "/");
+        let folder = from.rsplit_once('/').map_or("", |(folder, _)| folder);
+        if link.starts_with("./") || link.starts_with("../") {
+            let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+            let mut outside = false;
+            for part in link.split('/') {
+                match part {
+                    "" | "." => {}
+                    ".." => outside |= parts.pop().is_none(),
+                    name => parts.push(name),
+                }
+            }
+            let path = parts.join("/");
+            if !outside && let Some(note) = self.at(&path).or_else(|| self.same(&path)) {
+                return Some(note);
+            }
+            // Moved since: its name says which one it was.
+            return self.nearest(link.rsplit('/').next().unwrap_or_default(), Some(folder));
+        }
+        let link = link.trim_start_matches('/');
+        // A name alone means the note next door before one elsewhere.
+        let whole = link.contains('/').then(|| self.at(link)).flatten();
+        whole.or_else(|| self.nearest(link, Some(folder)))
+    }
+
+    /// The note at this path in other capitals.
+    fn same(&self, path: &str) -> Option<&Note> {
+        let wanted = key(strip_md(path))?;
+        let named = self.named.get(wanted.last()?)?;
+        named.iter().filter(|path| key(strip_md(path)).as_ref() == Some(&wanted)).find_map(|path| self.notes.get(path))
+    }
+
+    /// Of the notes `name` can mean, the one it means for a link in the folder
+    /// `from`; or, without one, for an assistant, who may be about to change it:
+    /// a folder it names has to be there.
+    fn nearest(&self, name: &str, from: Option<&str>) -> Option<&Note> {
+        let wanted: Vec<String> = key(strip_md(name))?;
+        let folder: Vec<String> = from.and_then(key).unwrap_or_default();
+        let last = wanted.last()?;
+        let alone = wanted.len() == 1;
+        let spelled = title(name);
+        let named = self.named.get(last)?.iter().filter_map(|path| self.notes.get(path));
+        named
+            .filter_map(|note| {
+                let path = key(strip_md(&note.path))?;
+                let by_alias = path.last() != Some(last);
+                let next_door = path[..path.len() - 1] == folder[..];
+                let exact = path == wanted;
+                // Written with a folder: there, else in one of that name
+                // further down, else wherever a note of the name is now.
+                let end = !path.ends_with(&wanted);
+                if end && !alone && from.is_none() {
+                    return None;
+                }
+                let order =
+                    if alone { (by_alias, !next_door, !exact, false) } else { (by_alias, !exact, end, !next_door) };
+                let otherwise = title(&note.path) != spelled;
+                Some(((order, otherwise, note.path.chars().count(), &note.path), note))
+            })
+            .min_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, note)| note)
     }
 
     /// The notes that link to `note`.
     pub fn backlinks(&self, note: &Note) -> Vec<&Note> {
-        let links_here =
-            |other: &&Note| other.links.iter().any(|link| self.find(link).is_some_and(|n| n.path == note.path));
+        let links_here = |other: &&Note| {
+            other.links.iter().any(|link| self.resolve(link, &other.path).is_some_and(|n| n.path == note.path))
+        };
         self.notes.values().filter(|other| other.path != note.path).filter(links_here).collect()
+    }
+
+    /// The day a passage is from: that of the last memory in it, in the memory
+    /// folder; that the note is named after; that of its last change. Not one
+    /// that is still to come, which is what the passage is about.
+    fn day(&self, note: &Note, passage: usize, access: &Access, today: Option<NaiveDate>) -> Option<NaiveDate> {
+        let said = note.days[passage].filter(|_| access.in_memory(&note.path));
+        said.or(note.day).filter(|day| today.is_none_or(|today| *day <= today)).or_else(|| day_of(note.mtime))
     }
 
     /// The passages that answer `query`, best first (BM25, with the note's name,
     /// tags and headings counting for more, and the memory folder and recent
-    /// notes for a little more). A word also finds longer words that start with
+    /// passages for a little more). A word also finds longer words that start with
     /// it and, from five letters on, words that hold it, so `simpan` finds
     /// `disimpan`. Words every sentence has are not looked for, except as a
     /// note's name.
@@ -316,6 +428,7 @@ impl Index {
                 }
             }
         }
+        let today = day_of(now);
         let average = (length / passages.max(1) as f32).max(1.0);
         let mut rare: Vec<f32> = holding
             .iter()
@@ -347,9 +460,10 @@ impl Index {
                 if access.in_memory(&f.note.path) {
                     score *= 1.15;
                 }
-                let days = ((now - f.note.mtime).max(0) as f32) / 86_400_000.0;
-                score *= 1.0 + 0.15 * (-days / 90.0).exp();
-                Hit { note: f.note, passage: f.passage, score }
+                let day = self.day(f.note, f.passage, access, today);
+                let days = today.zip(day).map_or(0, |(today, day)| (today - day).num_days().max(0)) as f32;
+                score *= 1.0 + 0.15 * (-days / 30.0).exp();
+                Hit { note: f.note, passage: f.passage, score, day }
             })
             .collect();
         hits.sort_by(|a, b| {
@@ -357,6 +471,14 @@ impl Index {
         });
         hits
     }
+}
+
+/// The day of the last line of `text` that is a memory: `- 2026-12-23: …`.
+fn last_day(text: &str) -> Option<NaiveDate> {
+    text.lines().rev().find_map(|line| {
+        let (day, rest) = text::dated(line.strip_prefix("- ")?)?;
+        rest.starts_with([':', ' ']).then_some(day)
+    })
 }
 
 /// Words that say how something is asked, not what about, in English and
@@ -527,6 +649,10 @@ fn alike(want: &str, word: &str) -> f32 {
     if want == word {
         return 1.0;
     }
+    // What people call one app.
+    if matches!((want, word), ("gpt", "chatgpt") | ("chatgpt", "gpt")) {
+        return 0.8;
+    }
     let (asked, there) = (want.chars().count(), word.chars().count());
     if want.chars().all(char::is_numeric) {
         return 0.0;
@@ -690,6 +816,88 @@ mod tests {
         }
         for query in ["Maya", "what did Maya propose"] {
             assert!(first(query).1.contains("Meilisearch"), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_link_leads_where_the_app_takes_it() {
+        let index = index(&[
+            ("Budget.md", "household"),
+            ("Kitchen/Budget.md", "4000"),
+            ("Kitchen/Plan.md", "[[Budget]] [[/Budget]] [[Budget^b1]] ../People/Ana.md"),
+            ("Car/Budget.md", "900"),
+            ("Car/Plan.md", "[[budget#Costs|it]] [x](../Kitchen/Budget.md) [y](./plan.md) [z](../../Budget.md)"),
+            ("Car/Own.md", "---\naliases: [Ana]\n---\n"),
+            ("People/Ana.md", "[[Old/Budget]] [[Car/Ana]] [[Sub/N]]"),
+            ("People/Sub/N.md", ""),
+            ("Sub/N.md", ""),
+        ]);
+        for (from, link, to) in [
+            ("Kitchen/Plan.md", "Budget", "Kitchen/Budget.md"),
+            ("Kitchen/Plan.md", "Kitchen/Budget", "Kitchen/Budget.md"),
+            ("Kitchen/Plan.md", "Budget^b1", "Kitchen/Budget.md"),
+            ("Car/Plan.md", "budget#Costs|it", "Car/Budget.md"),
+            ("People/Ana.md", "Budget", "Budget.md"),
+            ("People/Ana.md", "Old/Budget", "Budget.md"),
+            // A name of its own comes before an alias next door.
+            ("Car/Plan.md", "Ana", "People/Ana.md"),
+            ("People/Ana.md", "Sub/N", "Sub/N.md"),
+            ("Car/Plan.md", "../Kitchen/budget.md", "Kitchen/Budget.md"),
+            ("Kitchen/Plan.md", "../Budget", "Budget.md"),
+            ("Kitchen/Plan.md", "./Budget.md", "Kitchen/Budget.md"),
+            ("Budget.md", "./Kitchen/../Car/Plan", "Car/Plan.md"),
+        ] {
+            let found = index.resolve(link, from).map(|note| note.path.as_str());
+            assert_eq!(found, Some(to), "{link} in {from}");
+        }
+        assert!(index.resolve("Nobody", "Budget.md").is_none() && index.resolve("", "Budget.md").is_none());
+        let to = |path: &str| {
+            index.backlinks(index.get(path).unwrap()).iter().map(|note| note.path.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(to("Kitchen/Budget.md"), ["Car/Plan.md", "Kitchen/Plan.md"]);
+        assert_eq!(to("Car/Budget.md"), ["Car/Plan.md"]);
+    }
+
+    #[test]
+    fn a_name_is_taken_as_it_is_given() {
+        let index = index(&[("A|B.md", ""), ("A.md", ""), (" Lead.md", ""), ("Lead.md", ""), ("C.md", "")]);
+        let path = |name: &str| index.find(name).map(|note| note.path.as_str());
+        assert_eq!(path("A|B.md"), Some("A|B.md"));
+        assert_eq!(path("a|b"), Some("A|B.md"));
+        assert_eq!(path("[[A|B]]"), Some("A.md"));
+        assert_eq!(path("C|shown"), Some("C.md"));
+        assert_eq!((path("Old/C.md"), path("[[Old/C]]")), (None, Some("C.md")));
+        assert_eq!((path(" Lead.md"), path("Lead.md")), (Some(" Lead.md"), Some("Lead.md")));
+    }
+
+    #[test]
+    fn the_newest_of_much_alike_comes_first() {
+        let day = |nth: i64| NaiveDate::from_ymd_opt(2026, 12, 23).unwrap() - chrono::Duration::days(nth);
+        let lines: String =
+            (0..120).rev().map(|n| format!("- {}: TokoKita progress, step {}.\n", day(n), 120 - n)).collect();
+        let index = index(&[("Memory/TokoKita.md", &format!("# TokoKita\n\n{lines}"))]);
+        let access = Access::new(Level::Read, "Memory", &[]);
+        let now = day(0).and_hms_opt(12, 0, 0).unwrap().and_local_timezone(Zone).unwrap().timestamp_millis();
+        let hits = index.search("TokoKita progress", &access, now, &|_| true);
+        let text = &hits[0].note.text[hits[0].note.passages[hits[0].passage].range.clone()];
+        assert!(text.contains("step 120."), "{text}");
+        assert_eq!(hits[0].day, Some(day(0)));
+    }
+
+    #[test]
+    fn a_day_to_come_is_what_a_note_is_about() {
+        let index = index(&[
+            ("Memory/Plans.md", "- 2026-12-30: the zoo"),
+            ("2026-12-30 zoo.md", "tickets"),
+            ("2026-12-20 zoo.md", "map"),
+            ("Diary.md", "- 2026-12-01: the zoo"),
+        ]);
+        let access = Access::new(Level::Read, "Memory", &[]);
+        let now = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        let now = now.and_local_timezone(Zone).unwrap().timestamp_millis();
+        for hit in index.search("zoo", &access, now, &|_| true) {
+            let said = hit.day.unwrap() == NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+            assert_eq!(said, hit.note.path == "2026-12-20 zoo.md", "{} {:?}", hit.note.path, hit.day);
         }
     }
 
