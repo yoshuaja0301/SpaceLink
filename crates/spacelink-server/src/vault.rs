@@ -37,6 +37,7 @@ use icu_collator::{Collator, CollatorBorrowed};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+use crate::access::Access;
 use crate::accounts::errno_name;
 use crate::common::js::{js_trim, math_round};
 use crate::common::rules::{TEMP_PREFIX, is_hidden, is_skipped};
@@ -156,7 +157,7 @@ fn locale_compare(a: &str, b: &str) -> std::cmp::Ordering {
     COLLATOR.compare(a, b).then_with(|| a.cmp(b))
 }
 
-fn not_in_vault(rel: &str) -> VaultError {
+pub(crate) fn not_in_vault(rel: &str) -> VaultError {
     VaultError::NotFound(format!("\"{rel}\" is not in the vault."))
 }
 
@@ -930,7 +931,7 @@ impl Disk {
     }
 
     /// `list` (VS:402-478), blocking.
-    fn list(&self) -> Result<Vec<VaultEntry>, VaultError> {
+    fn list(&self, sees: &dyn Fn(&str, bool) -> bool) -> Result<Vec<VaultEntry>, VaultError> {
         #[cfg(test)]
         crate::feed::tests::wait_for_the_drive(&self.root);
         // The root is read directly, so a symlinked root is followed. Any failure
@@ -960,6 +961,9 @@ impl Disk {
                 let child_path = if prefix.is_empty() { name.to_string() } else { format!("{prefix}/{name}") };
                 // The entry's own type: a link is neither a folder nor a file here.
                 let Ok(kind) = item.file_type() else { continue };
+                if !sees(&child_path, kind.is_dir()) {
+                    continue;
+                }
                 if kind.is_dir() {
                     // A folder that went away or cannot be read is silently left out.
                     if let Ok(contents) = fs::read_dir(&child) {
@@ -1408,7 +1412,18 @@ impl VaultStore {
     /// be read.
     pub async fn list(&self) -> Result<Vec<VaultEntry>, VaultError> {
         let disk = Arc::clone(&self.disk);
-        blocking(move || disk.list()).await
+        blocking(move || disk.list(&|_, _| true)).await
+    }
+
+    /// [`Self::list`] for somebody from whom something is hidden. `sees` is asked
+    /// of every file, and of every folder before it is looked into: what is in
+    /// there is not to be noticed by how long this takes.
+    pub(crate) async fn list_for(
+        &self,
+        sees: impl Fn(&str, bool) -> bool + Send + 'static,
+    ) -> Result<Vec<VaultEntry>, VaultError> {
+        let disk = Arc::clone(&self.disk);
+        blocking(move || disk.list(&sees)).await
     }
 
     /// `read`: `GET /api/file` (vault.md §5). Updates the hash cache.
@@ -1520,7 +1535,7 @@ impl VaultStore {
 
     /// Asks something of the history. `None` when none is kept, and the 503 of a
     /// folder that is not there when it does not answer.
-    pub(crate) async fn ask_history<T: Send + 'static>(
+    pub async fn ask_history<T: Send + 'static>(
         &self,
         ask: impl FnOnce(&History) -> Result<T, VaultError> + Send + 'static,
     ) -> Result<Option<T>, VaultError> {
@@ -1562,8 +1577,14 @@ impl VaultStore {
     }
 
     /// Erases what is known of a file, which need not be there any more. Gives
-    /// its path as a listing has it, and how many changes that were.
-    pub async fn forget(&self, input: &str, by: &By) -> Result<(String, usize), VaultError> {
+    /// its path as a listing has it, and how many changes that were. `can` is what
+    /// they may do with a file.
+    pub async fn forget(
+        &self,
+        input: &str,
+        by: &By,
+        can: impl Fn(&str, Access) -> bool + Send + 'static,
+    ) -> Result<(String, usize), VaultError> {
         let (entry, real) = self.resolve_to_change(input).await?;
         let locks = lock_files(&[&real]).await;
         let (disk, by) = (Arc::clone(&self.disk), by.clone());
@@ -1571,7 +1592,7 @@ impl VaultStore {
             let _locks = locks;
             let Some(history) = &disk.history else { return Ok((entry.relative, 0)) };
             let path = entry.relative.clone();
-            let forgotten = history.ask(patient::OTHERS_WAIT, move |history| history.forget(&path, &by));
+            let forgotten = history.ask(patient::OTHERS_WAIT, move |history| history.forget(&path, &by, &can));
             match forgotten {
                 Ok(forgotten) => Ok((entry.relative, forgotten?)),
                 Err(unanswered) => {

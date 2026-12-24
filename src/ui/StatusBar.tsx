@@ -9,6 +9,7 @@ import type { JSX } from 'react'
 import { useMemo } from 'react'
 
 import type { ViewMode } from '../types'
+import { isDenied } from '../core/vault/access'
 import { useDocument } from '../state/documents'
 import { useAppStore } from '../state/store'
 import { Icon } from './Icon'
@@ -78,6 +79,8 @@ export function StatusBar(): JSX.Element {
 
   const isSaving = isText ? doc.saving : path !== null && saving.has(path)
   const isDirty = isText ? doc.dirty : path !== null && dirty.has(path)
+  // One that may only be read is shown as a preview, whatever its tab says (`Workspace.tsx`).
+  const denied = useAppStore((s) => path !== null && isDenied(s.adapter, path))
   const saveLabel = isSaving ? 'Saving…' : isDirty ? 'Unsaved changes' : 'Saved'
 
   return (
@@ -108,7 +111,7 @@ export function StatusBar(): JSX.Element {
               phone the bar cannot hold it all, and what must survive is
               whether the note is saved. See the media query in app.css. */}
           <span className="statusbar-item is-secondary" title="Current view mode">
-            {MODE_LABELS[tab.mode]}
+            {MODE_LABELS[denied && !isDirty ? 'preview' : tab.mode]}
           </span>
           <span className="statusbar-item is-secondary">{plural(note.parsed.wordCount, 'word')}</span>
           <span className="statusbar-item is-secondary">{plural(note.content.length, 'character')}</span>

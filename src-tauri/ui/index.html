@@ -6,6 +6,7 @@
     <meta name="color-scheme" content="light dark" />
     <title>SpaceLink settings</title>
     <link rel="stylesheet" href="settings.css" />
+    <script src="rules.js" defer></script>
     <script src="settings.js" defer></script>
   </head>
   <body>
@@ -84,7 +85,8 @@
             <button type="button" id="copy-token">Copy</button>
           </div>
           <p class="muted">
-            Anyone with this token can read and change your notes. Give it only to your own PCs.
+            Anyone with this token can read and change all your notes. Give it only to your own PCs. For another
+            person, or an AI elsewhere, make a key below.
           </p>
           <button type="button" id="new-token" class="danger">Make a new token</button>
         </div>
@@ -110,7 +112,7 @@
           <p id="assistant-missing" class="banner warning" hidden></p>
           <label for="assistant-address">Address of the PC that keeps the notes</label>
           <input type="text" id="assistant-address" placeholder="http://192.168.1.20:4899" spellcheck="false" autocomplete="off" />
-          <label for="assistant-token">Its access token</label>
+          <label for="assistant-token">Its access token, or a key made for this AI there</label>
           <input type="password" id="assistant-token" spellcheck="false" autocomplete="off" />
         </div>
         <div id="assistant-details" hidden>
@@ -147,7 +149,87 @@
             Connect as many as you like: they share one memory, and each notes its name beside what it saves. So one
             can go on where another stopped. Ask it: &ldquo;What was done last?&rdquo;
           </p>
+          <h3>What each AI app may do</h3>
+          <p id="apps-elsewhere" class="muted" hidden>This is set on the PC that keeps the notes, in the settings there.</p>
+          <div id="app-rules">
+            <p id="apps-limit" class="muted"></p>
+            <p id="apps-problem" class="banner error" role="alert" hidden></p>
+            <p id="apps-error" class="banner error" role="alert" hidden></p>
+            <p class="muted">
+              An app that is not in this list goes by the first row. One with a choice of its own does not follow it.
+            </p>
+            <ul id="apps" class="who" aria-label="AI apps" aria-live="off"></ul>
+            <div id="apps-add" class="row">
+              <label for="other-app">Another app</label>
+              <select id="other-app"></select>
+              <button type="button" id="add-app">Add</button>
+            </div>
+            <p class="muted">
+              AI apps on this PC run as you, so these rules hold only while they use SpaceLink. An AI on another PC with
+              its own key cannot get around them.
+            </p>
+            <p class="muted">
+              An AI app set up before this version has to be started anew before &ldquo;No access&rdquo; hides notes from
+              it.
+            </p>
+          </div>
         </div>
+      </section>
+
+      <section id="people" aria-labelledby="people-heading" hidden>
+        <h2 id="people-heading">People and AIs on other PCs</h2>
+        <p class="muted">
+          Give each of them a key of its own. It opens these notes only as far as you choose here, and you can change
+          that or take the key away at any time.
+        </p>
+        <p id="keys-unshared" class="banner warning" hidden>
+          Sharing is off, so nobody can use these keys now. Turn on &ldquo;Share with other PCs&rdquo; above.
+        </p>
+        <p id="keys-problem" class="banner error" role="alert" hidden></p>
+        <p id="keys-error" class="banner error" role="alert" hidden></p>
+        <p id="no-keys" class="muted">Nobody has a key yet.</p>
+        <ul id="keys" class="who" aria-label="Keys" aria-live="off"></ul>
+        <div id="made" class="made" role="group" aria-labelledby="made-heading" aria-live="off" hidden>
+          <h3 id="made-heading"></h3>
+          <div class="row">
+            <code id="made-token" class="path secret"></code>
+            <button type="button" id="copy-made" aria-describedby="made-once">Copy</button>
+          </div>
+          <p id="made-once"><strong>This key is shown only now.</strong> Copy it before you go on.</p>
+          <p id="made-how" class="muted"></p>
+          <button type="button" id="made-done">Done</button>
+        </div>
+        <div id="key-form" aria-live="off"></div>
+        <div id="keys-add" class="row">
+          <button type="button" id="add-ai">Add an AI…</button>
+          <button type="button" id="add-person">Add a person…</button>
+        </div>
+        <p id="token-warning" class="muted">
+          PCs connected with the access token can see and change everything. Give each person a key, then make a new
+          token.
+        </p>
+      </section>
+
+      <section id="history" aria-labelledby="history-heading" hidden>
+        <h2 id="history-heading">Old versions</h2>
+        <p class="muted">
+          SpaceLink keeps the text from before each change, by you, by others and by AI apps, so it can be undone. Old
+          versions are kept in the notes folder, out of sight.
+        </p>
+        <div class="row limits">
+          <span>
+            <label for="history-days">Keep old versions for</label>
+            <input type="number" id="history-days" min="1" max="3650" inputmode="numeric" aria-describedby="days-unit" />
+            <span id="days-unit">days</span>
+          </span>
+          <span>
+            <label for="history-size">using at most</label>
+            <input type="number" id="history-size" min="10" max="100000" inputmode="numeric" aria-describedby="size-unit" />
+            <span id="size-unit">MB</span>
+          </span>
+        </div>
+        <p id="history-error" class="banner error" role="alert" hidden></p>
+        <div id="history-ask"></div>
       </section>
 
       <section id="startup" aria-labelledby="startup-heading" hidden>
@@ -158,6 +240,8 @@
         </label>
         <p id="tray-help" class="muted small"></p>
       </section>
+
+      <datalist id="vault-folders"></datalist>
 
       <footer>
         <button type="button" id="finish" class="primary" hidden>Start SpaceLink</button>

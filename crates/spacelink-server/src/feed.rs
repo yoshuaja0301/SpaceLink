@@ -2491,7 +2491,7 @@ pub(crate) mod tests {
         assert_eq!((&entry["action"], &entry["path"]), (&"edit".into(), &"Plan.md".into()), "{entry}");
         assert_eq!(entry["actor"]["kind"], "outside");
         let history = context.store().history().unwrap().history();
-        let text = history.text(entry["id"].as_str().unwrap(), Side::Before).unwrap().unwrap();
+        let text = history.text(entry["id"].as_str().unwrap(), Side::Before, &|_| true).unwrap().unwrap();
         assert_eq!(text.body.as_deref(), Some(b"one".as_slice()));
 
         // One made here is announced once, and has one entry.

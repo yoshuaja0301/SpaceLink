@@ -29,6 +29,8 @@ interface TaskCardProps {
   /** Midnight of today: the words for days are about it. */
   today: number
   writable: boolean
+  /** The rules keep the person from changing this one, in a vault that can be changed. */
+  locked: boolean
   /** The one card the Tab key stops at. */
   active: boolean
   /** Whether the project leads to a note. */
@@ -119,7 +121,7 @@ function Who({ card, me, today }: Pick<TaskCardProps, 'card' | 'me' | 'today'>):
 }
 
 function View(props: TaskCardProps): JSX.Element {
-  const { card, me, today, writable, active, projectNote, finishing, answer, result, actions } = props
+  const { card, me, today, writable, locked, active, projectNote, finishing, answer, result, actions } = props
   const { task } = card
   const { path, title, status, question } = task
   const tabIndex = active ? 0 : -1
@@ -212,6 +214,13 @@ function View(props: TaskCardProps): JSX.Element {
           />
         </>
       )}
+      {locked && (waiting || answer !== '' || result !== '') && <p className="task-line">You can read this task but not change it.</p>}
+      {locked && answer !== '' && (
+        <Kept label="Your answer" says="This is what you typed as your answer:" text={answer} tabIndex={tabIndex} onDiscard={() => type('answer')('')} />
+      )}
+      {locked && result !== '' && (
+        <Kept label="What came of it" says="This is what you typed as the result:" text={result} tabIndex={tabIndex} onDiscard={() => type('result')('')} />
+      )}
       {writable && finishing && open && (
         <Say
           label="What came of it?"
@@ -241,8 +250,9 @@ export const TaskCard = memo(View, (a, b) => {
   )
 })
 
-/** What was typed about a task that is gone: nothing can be done with it here, but it is not thrown away. */
-export function LostDraft({ title, text, onDiscard }: { title: string; text: string; onDiscard(): void }): JSX.Element {
+/** What was typed and can be sent nowhere: nothing can be done with it here, but it is not thrown away. */
+function Kept(props: { label: string; says: string; text: string; tabIndex?: number; onDiscard(): void }): JSX.Element {
+  const { label, says, text, tabIndex, onDiscard } = props
   const copy = (): void => {
     const { pushToast } = useAppStore.getState()
     const failed = (): void => pushToast('Could not copy it. Select the text and copy it yourself.', 'error')
@@ -250,15 +260,21 @@ export function LostDraft({ title, text, onDiscard }: { title: string; text: str
     void navigator.clipboard.writeText(text).then(() => pushToast('Copied.', 'success'), failed)
   }
   return (
-    <section className="task-lost" aria-label={`What you typed for "${title}"`}>
-      <p>"{title}" is not there any more. This is what you typed for it:</p>
+    <section className="task-lost" aria-label={label}>
+      <p>{says}</p>
       <blockquote>{text}</blockquote>
-      <button type="button" className="btn" onClick={copy}>
+      <button type="button" className="btn" tabIndex={tabIndex} onClick={copy}>
         Copy
       </button>
-      <button type="button" className="btn btn-ghost" onClick={onDiscard}>
+      <button type="button" className="btn btn-ghost" tabIndex={tabIndex} onClick={onDiscard}>
         Discard
       </button>
     </section>
   )
+}
+
+/** What was typed about a task that is gone. */
+export function LostDraft({ title, text, onDiscard }: { title: string; text: string; onDiscard(): void }): JSX.Element {
+  const says = `"${title}" is not there any more. This is what you typed for it:`
+  return <Kept label={`What you typed for "${title}"`} says={says} text={text} onDiscard={onDiscard} />
 }

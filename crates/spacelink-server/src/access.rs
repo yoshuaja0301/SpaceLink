@@ -10,7 +10,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::common::{Actor, ActorKind};
+use crate::common::{AccountsError, Actor, ActorKind};
 
 /// What may be done with a file, from the least to the most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -33,6 +33,15 @@ impl Access {
             "write" => Access::Write,
             _ => return None,
         })
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Access::None => "none",
+            Access::Read => "read",
+            Access::Propose => "propose",
+            Access::Write => "write",
+        }
     }
 }
 
@@ -67,8 +76,12 @@ impl Rules {
 
     /// A list as it stands in the keys or the accounts file. A word from a newer
     /// version may mean less than any known here, and a rule that does not say
-    /// which folder it is about is one for a folder that cannot be.
-    pub fn read(list: &Value) -> Rules {
+    /// which folder it is about is one for a folder that cannot be. `None` for
+    /// `null`, which is no list.
+    pub fn read(list: &Value) -> Option<Rules> {
+        if list.is_null() {
+            return None;
+        }
         let rule = |rule: &Value| {
             let word = |name| rule.get(name).and_then(Value::as_str);
             Some(Rule {
@@ -77,10 +90,44 @@ impl Rules {
             })
         };
         let nothing = || Rule { folder: String::new(), access: Access::None };
-        Rules::new(match list.as_array() {
+        Some(Rules::new(match list.as_array() {
             Some(list) => list.iter().map(|one| rule(one).unwrap_or_else(nothing)).collect(),
             None => vec![nothing()],
-        })
+        }))
+    }
+
+    /// The one list of somebody held to several, each asked as the kind of actor
+    /// it was made for: at every folder one of them names, the least that all of
+    /// them allow. `""` is always in it, and first, so it means the same whoever
+    /// reads it. `None` when there is no list at all.
+    pub(crate) fn lower_of(lists: &[(Option<&Rules>, ActorKind)]) -> Option<Rules> {
+        let rules = || lists.iter().filter_map(|(rules, _)| *rules);
+        rules().next()?;
+        let least = |key: &Key| lists.iter().map(|(rules, kind)| access_at(*rules, *kind, key)).min();
+        let everywhere = (Rule { folder: String::new(), access: Access::None }, Key::default());
+        let mut named = vec![everywhere];
+        for (rule, key) in rules().flat_map(|rules| rules.list.iter().zip(&rules.keys)) {
+            if !named.iter().any(|(_, known)| known == key) {
+                named.push((rule.clone(), key.clone()));
+            }
+        }
+        for (rule, key) in &mut named {
+            rule.access = least(key).unwrap_or(Access::None);
+        }
+        let (list, keys) = named.into_iter().unzip();
+        Some(Rules { list, keys })
+    }
+
+    /// The list as whoever is held to it is told of it: without the folders that
+    /// are hidden from them, whose names would tell of them.
+    pub(crate) fn told(&self) -> impl Iterator<Item = &Rule> {
+        self.list.iter().filter(|rule| rule.access > Access::None || rule.folder.is_empty())
+    }
+
+    /// Whether some place is held to less than `level`. Only of a list that says
+    /// what counts for `""`, as [`Rules::lower_of`] gives it.
+    pub(crate) fn hold_below(&self, level: Access) -> bool {
+        self.list.iter().any(|rule| rule.access < level)
     }
 
     /// The rules, as they were given.
@@ -93,6 +140,7 @@ impl Rules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub actor: Actor,
+    /// Of everything they are held to, as [`Rules::lower_of`] gives it.
     pub rules: Option<Rules>,
 }
 
@@ -103,15 +151,25 @@ pub struct Caller {
 /// name as many the one that allows less. Anybody but a person is held to what
 /// an AI is.
 pub fn access_for(rules: Option<&Rules>, kind: ActorKind, path: &str) -> Access {
+    if rules.is_none() {
+        return Access::Write;
+    }
+    match key_of(path) {
+        Some(path) if path.depth > 0 => access_at(rules, kind, &path),
+        _ => Access::None,
+    }
+}
+
+/// [`access_for`] a path ready to compare. `""` is what no other rule names.
+fn access_at(rules: Option<&Rules>, kind: ActorKind, path: &Key) -> Access {
     let Some(rules) = rules else { return Access::Write };
-    let Some(path) = key_of(path).filter(|path| path.depth > 0) else { return Access::None };
     let (mut depth, mut access) = (0, not_named(kind));
     let mut named = false;
     for (rule, folder) in rules.list.iter().zip(&rules.keys) {
-        if (named && folder.depth < depth) || !folder.covers(&path) {
+        if (named && folder.depth < depth) || !folder.covers(path) {
             continue;
         }
-        let allowed = held_to(rule.access, kind);
+        let allowed = held_to(rule.access);
         access = if named && folder.depth == depth { access.min(allowed) } else { allowed };
         (named, depth) = (true, folder.depth);
     }
@@ -123,6 +181,17 @@ pub fn can(rules: Option<&Rules>, kind: ActorKind, path: &str, level: Access) ->
     access_for(rules, kind, path) >= level
 }
 
+/// Whether they may see anything in this folder: itself, or what a rule for a
+/// folder in it opens.
+pub(crate) fn may_look_into(rules: Option<&Rules>, kind: ActorKind, folder: &str) -> bool {
+    if can(rules, kind, folder, Access::Read) {
+        return true;
+    }
+    let (Some(rules), Some(folder)) = (rules, key_of(folder)) else { return false };
+    let is_in = |key: &Key| key.text.strip_prefix(folder.text.as_str()).is_some_and(|rest| rest.starts_with('/'));
+    rules.list.iter().zip(&rules.keys).any(|(rule, key)| held_to(rule.access) >= Access::Read && is_in(key))
+}
+
 /// Whether anything may be hidden from somebody with these rules. A count of all
 /// the notes would tell them of it.
 pub fn is_restricted(rules: Option<&Rules>, kind: ActorKind) -> bool {
@@ -132,14 +201,45 @@ pub fn is_restricted(rules: Option<&Rules>, kind: ActorKind) -> bool {
     })
 }
 
+/// A list somebody gives by hand, as it is kept: the word for everything not
+/// named stands in it, so that it reads the same whoever has it, and folders are
+/// written one way. Refuses what is no rule, which kept would hide everything.
+pub(crate) fn with_the_rest(given: &[Rule], kind: ActorKind) -> Result<Vec<Rule>, AccountsError> {
+    let mut list = Vec::with_capacity(given.len() + 1);
+    for rule in given {
+        if key_of(&rule.folder).is_none() || rule.access == Access::Propose {
+            let named = if rule.folder.is_empty() { String::new() } else { format!("{}=", rule.folder) };
+            return Err(not_a_rule(&format!("{named}{}", rule.access.word())));
+        }
+        let names: Vec<&str> = rule.folder.split(['/', '\\']).filter(|name| !name.is_empty()).collect();
+        list.push(Rule { folder: names.join("/"), access: rule.access });
+    }
+    if !list.iter().any(|rule| rule.folder.is_empty()) {
+        list.insert(0, Rule { folder: String::new(), access: not_named(kind) });
+    }
+    Ok(list)
+}
+
+/// The refusal of a rule as it was typed.
+pub(crate) fn not_a_rule(typed: &str) -> AccountsError {
+    AccountsError::new(format!("\"{typed}\" is not a rule. Use none, read or write, for example Private=none."))
+}
+
 /// What a list that says nothing about the rest means for it.
 fn not_named(kind: ActorKind) -> Access {
     if kind == ActorKind::Person { Access::Write } else { Access::None }
 }
 
-/// Suggesting is for AIs. A person who may not write may still read.
-fn held_to(access: Access, kind: ActorKind) -> Access {
-    if access == Access::Propose && kind == ActorKind::Person { Access::Read } else { access }
+/// Nobody can suggest a change yet, so whoever may do no more than that reads.
+fn held_to(access: Access) -> Access {
+    if access == Access::Propose { Access::Read } else { access }
+}
+
+/// Whether Windows may know something else by this path: `PRIVAT~1` is `Private`
+/// there, and `x.md::$DATA` is `x.md`. No rule sees through that.
+pub fn may_be_second_name(path: &str) -> bool {
+    let short = |name: &str| name.split('~').skip(1).any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    path.split(['/', '\\']).any(|name| name.contains(':') || short(name))
 }
 
 /// A path to compare, its names joined by `/`, and how many they are. One text
@@ -153,13 +253,14 @@ struct Key {
 impl Key {
     /// Whether a rule for this folder counts for `path`: the folder itself, what
     /// is in it, and the note beside it with its name (`Private` is `Private.md`
-    /// too).
+    /// too). And what would be in a folder with the name of that note: a save
+    /// there goes wrong when the note is there, which would tell.
     fn covers(&self, path: &Key) -> bool {
         self.depth == 0
-            || path
-                .text
-                .strip_prefix(self.text.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest == ".md")
+            || path.text.strip_prefix(self.text.as_str()).is_some_and(|rest| {
+                let rest = rest.strip_prefix(".md").unwrap_or(rest);
+                rest.is_empty() || rest.starts_with('/')
+            })
     }
 }
 
@@ -171,43 +272,51 @@ fn key_of(path: &str) -> Option<Key> {
     if path.contains('\0') {
         return None;
     }
-    let mut key = Key::default();
+    let mut key = Key { text: String::with_capacity(path.len()), depth: 0 };
     for name in path.split(['/', '\\']).filter(|name| !name.is_empty()) {
-        let name = name.trim_end_matches(['.', ' ']);
-        if name.is_empty() {
-            return None;
-        }
         if key.depth > 0 {
             key.text.push('/');
         }
-        key.text.push_str(name);
+        let at = key.text.len();
+        // Most names are plain letters.
+        if name.is_ascii() {
+            key.text.push_str(name);
+            key.text[at..].make_ascii_lowercase();
+        } else {
+            key.text.push_str(&fold(name));
+        }
+        key.text.truncate(at + key.text[at..].trim_end_matches(['.', ' ']).len());
+        if key.text.len() == at {
+            return None;
+        }
         key.depth += 1;
-    }
-    // Most names are plain letters.
-    if key.text.is_ascii() {
-        key.text.make_ascii_lowercase();
-    } else {
-        key.text = fold(&key.text);
     }
     Some(key)
 }
 
 /// A name as a disk that ignores letter case compares it, whatever way its
-/// accents are composed. Small letters that share a capital are one (`σ` and
-/// `ς`, `s` and `ſ`), which `fold_name` tells apart outside ASCII. An accented
-/// letter whose capital takes two characters (`ΐ`) comes apart in capitals, so
-/// composing it once more is what makes both spellings one.
+/// accents are composed. Every letter is the small one of its capital, so those
+/// that share one are the same (`σ` and `ς`, `s` and `ſ`), and one whose capital
+/// is two is two (`ß` is `ss`, as a Mac has it); small first, or `ẞ` stays itself.
+/// `fold_name` tells those apart. An accented letter may come apart in capitals
+/// (`ΐ`), so composing it once more is what makes both spellings one.
 fn fold(name: &str) -> String {
+    let seen: String = name.chars().filter(|c| !is_unseen(*c)).collect();
     let nfc = ComposingNormalizerBorrowed::new_nfc();
-    let mut folded = String::with_capacity(name.len());
-    for c in nfc.normalize(name).chars() {
-        let mut upper = c.to_uppercase();
-        match (upper.next(), upper.next()) {
-            (Some(single), None) => folded.extend(single.to_lowercase()),
-            _ => folded.extend(c.to_lowercase()),
-        }
-    }
+    let folded: String = nfc
+        .normalize(&seen)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect();
     nfc.normalize(&folded).into_owned()
+}
+
+/// Characters nobody sees, which the disks of older Macs do not see either:
+/// `Priv\u{200c}ate` opens `Private` there.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
 }
 
 #[cfg(test)]
@@ -235,13 +344,19 @@ mod tests {
         assert!(cases.len() > 50, "only {} cases", cases.len());
         for Case { about, rules, kind, path, expect, restricted } in cases {
             let said = format!("{about}: {kind:?} {path:?}, {rules}");
-            let rules = (!rules.is_null()).then(|| Rules::read(&rules));
+            let rules = Rules::read(&rules);
             let access = access_for(rules.as_ref(), kind, &path);
             assert_eq!(Some(access), Access::from_word(&expect), "{said}");
             for level in LEVELS {
                 assert_eq!(can(rules.as_ref(), kind, &path, level), access >= level, "{said}, {level:?}");
             }
             assert_eq!(is_restricted(rules.as_ref(), kind), restricted, "{said}");
+            // Read as the one list that counts, it says the same to everybody.
+            let one = Rules::lower_of(&[(rules.as_ref(), kind), (None, ActorKind::Person)]);
+            for reader in [ActorKind::Person, ActorKind::Ai] {
+                assert_eq!(access_for(one.as_ref(), reader, &path), access, "{said}, as one list");
+                assert_eq!(is_restricted(one.as_ref(), reader), restricted, "{said}, as one list");
+            }
         }
     }
 
@@ -258,7 +373,7 @@ mod tests {
             json!([{ "folder": "" }]),
             json!([{ "folder": "", "access": 3 }]),
         ] {
-            let read = Rules::read(&rules);
+            let read = Rules::read(&rules).unwrap();
             for kind in [ActorKind::Person, ActorKind::Ai] {
                 assert_eq!(access_for(Some(&read), kind, "Private/Diary.md"), Access::None, "{rules}");
                 assert!(is_restricted(Some(&read), kind), "{rules}");
@@ -269,6 +384,64 @@ mod tests {
     #[test]
     fn a_list_is_written_as_it_was_read() {
         let list = json!([{ "folder": "", "access": "propose" }, { "folder": "Work/Pay", "access": "none" }]);
-        assert_eq!(serde_json::to_value(Rules::read(&list).list()).unwrap(), list);
+        assert_eq!(serde_json::to_value(Rules::read(&list).unwrap().list()).unwrap(), list);
+    }
+
+    #[test]
+    fn a_name_windows_may_know_something_else_by() {
+        #[derive(Deserialize)]
+        struct Case {
+            path: String,
+            second: bool,
+        }
+        let cases = include_str!("../../../server/testing/fixtures/windows-names.json");
+        for Case { path, second } in serde_json::from_str::<Vec<Case>>(cases).unwrap() {
+            assert_eq!(may_be_second_name(&path), second, "{path:?}");
+        }
+    }
+
+    fn list(rules: Value) -> Option<Rules> {
+        Rules::read(&rules)
+    }
+
+    #[test]
+    fn of_two_lists_the_lower_counts_everywhere() {
+        let person = list(json!([{ "folder": "Private", "access": "none" }, { "folder": "Work", "access": "read" }]));
+        let app = list(json!([
+            { "folder": "", "access": "read" },
+            { "folder": "work/", "access": "write" },
+            { "folder": "Private/Shared", "access": "write" },
+            { "folder": "Memory", "access": "write" },
+            { "folder": "Old", "access": "none" },
+        ]));
+        let both = [(person.as_ref(), ActorKind::Person), (app.as_ref(), ActorKind::Ai)];
+        let one = Rules::lower_of(&both).unwrap();
+        for path in
+            ["Home.md", "Private/x.md", "Private.md", "Private/Shared/x.md", "Work/x.md", "WORK/y.md", "Memory/a.md"]
+        {
+            let least = both.iter().map(|(rules, kind)| access_for(*rules, *kind, path)).min().unwrap();
+            assert_eq!(access_for(Some(&one), ActorKind::Ai, path), least, "{path}");
+        }
+        assert_eq!(
+            serde_json::to_value(one.list()).unwrap(),
+            json!([
+                { "folder": "", "access": "read" },
+                { "folder": "Private", "access": "none" },
+                { "folder": "Work", "access": "read" },
+                { "folder": "Private/Shared", "access": "none" },
+                { "folder": "Memory", "access": "write" },
+                { "folder": "Old", "access": "none" },
+            ])
+        );
+        let told: Vec<&str> = one.told().map(|rule| rule.folder.as_str()).collect();
+        assert_eq!(told, ["", "Work", "Memory"], "a folder that is hidden is not named to whom it is hidden from");
+        assert!(one.hold_below(Access::Read) && Rules::lower_of(&[(None, ActorKind::Person)]).is_none());
+    }
+
+    #[test]
+    fn a_list_of_nothing_is_told_as_nothing() {
+        let one = Rules::lower_of(&[(list(json!([])).as_ref(), ActorKind::Ai)]).unwrap();
+        let told = serde_json::to_value(one.told().collect::<Vec<_>>()).unwrap();
+        assert_eq!(told, json!([{ "folder": "", "access": "none" }]));
     }
 }

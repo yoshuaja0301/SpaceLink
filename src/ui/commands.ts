@@ -24,6 +24,7 @@ import { useEffect, useMemo } from 'react'
 
 import type { Command, NotePath, ThemeName } from '../types'
 import type { AppState } from '../state/store'
+import { isDenied, mayMakeIn } from '../core/vault/access'
 import { buildExport } from '../core/vault/transfer'
 import { downloadFile } from '../core/download'
 import { documentAt, saveDocument, unsavedDocuments } from '../state/documents'
@@ -201,7 +202,8 @@ function emit(type: 'spacelink:open-settings' | 'spacelink:open-vault-picker'): 
  * ------------------------------------------------------------------ */
 
 function hasEditor(): boolean {
-  return getActiveEditor() !== null
+  const view = getActiveEditor()
+  return view !== null && !view.state.readOnly
 }
 
 /**
@@ -242,6 +244,24 @@ function runInEditor(name: EditorCommandName): void {
     commands[name](view)
     view.focus()
   })
+}
+
+/** The folder of the active note, or else the one for new notes. */
+function folderHere(): string {
+  const path = selectActivePath(store())
+  return path ? dirname(path) : store().settings.newNoteFolder
+}
+
+/** Whether the rules let the active note or file be changed. */
+function mayChange(): boolean {
+  const path = selectActivePath(store()) ?? activeFile()
+  return path === null || !isDenied(store().adapter, path)
+}
+
+/** Whether there is a note to type in: one that is only to be read is shown as that, unless it has unsaved text. */
+function hasModes(): boolean {
+  const { kind, path } = store().activeTab() ?? {}
+  return kind === 'note' && (mayChange() || (path != null && store().dirty.has(path)))
 }
 
 function cycleTab(delta: number): void {
@@ -319,11 +339,8 @@ export function buildCommands(context: CommandContext): Command[] {
       id: 'file:new-note-here',
       title: 'New note in current folder',
       section: 'File',
-      run: () => {
-        const state = store()
-        const path = selectActivePath(state)
-        void state.createNoteFromTitle('Untitled', path ? dirname(path) : state.settings.newNoteFolder)
-      },
+      enabled: () => mayMakeIn(store().adapter, folderHere()),
+      run: () => void store().createNoteFromTitle('Untitled', folderHere()),
     },
     {
       id: 'file:quick-switcher',
@@ -368,7 +385,7 @@ export function buildCommands(context: CommandContext): Command[] {
       title: `Rename current ${kind}`,
       section: 'File',
       shortcut: 'F2',
-      enabled: () => store().activeNote() !== null || activeFile() !== null,
+      enabled: () => (store().activeNote() !== null || activeFile() !== null) && mayChange(),
       run: async () => {
         const state = store()
         const file = activeFile()
@@ -393,7 +410,7 @@ export function buildCommands(context: CommandContext): Command[] {
       id: 'file:delete',
       title: `Delete current ${kind}`,
       section: 'File',
-      enabled: () => store().activeNote() !== null || activeFile() !== null,
+      enabled: () => (store().activeNote() !== null || activeFile() !== null) && mayChange(),
       run: async () => {
         const state = store()
         const file = activeFile()
@@ -637,7 +654,7 @@ export function buildCommands(context: CommandContext): Command[] {
       title: 'Toggle edit / preview',
       section: 'View',
       shortcut: 'Mod+E',
-      enabled: () => store().activeTab()?.kind === 'note',
+      enabled: hasModes,
       run: () => {
         const state = store()
         state.setViewMode(state.activeTab()?.mode === 'preview' ? 'edit' : 'preview')
@@ -647,7 +664,7 @@ export function buildCommands(context: CommandContext): Command[] {
       id: 'view:cycle-mode',
       title: 'Cycle edit → split → preview',
       section: 'View',
-      enabled: () => store().activeTab()?.kind === 'note',
+      enabled: hasModes,
       run: () => store().cycleViewMode(),
     },
     {

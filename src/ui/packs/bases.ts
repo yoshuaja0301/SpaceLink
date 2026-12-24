@@ -5,6 +5,7 @@
  */
 import { lazy } from 'react'
 
+import { mayMakeIn, whyNotMake } from '../../core/vault/access'
 import { joinPath, plainName, useAppStore } from '../../state/store'
 import { askBase } from '../bases/baseEvents'
 import type { CommandSpec } from '../commands'
@@ -34,7 +35,7 @@ const commands = (): CommandSpec[] => [
     id: 'bases:new',
     title: 'New base',
     section: 'File',
-    enabled: () => store().adapter?.writable === true,
+    enabled: () => store().adapter?.writable === true && mayMakeIn(store().adapter, store().settings.newNoteFolder),
     run: () => newBaseIn(store().settings.newNoteFolder, false),
   },
   { id: 'bases:add-view', title: 'Add a view to this base', section: 'File', enabled: baseHere, run: () => askBase('add-view') },
@@ -43,10 +44,21 @@ const commands = (): CommandSpec[] => [
 
 export const bases: Pack = {
   commands,
-  folderMenu: (node) =>
-    store().adapter?.writable === true
-      ? [{ id: 'new-base', label: 'New base here', icon: 'base', onSelect: () => void newBaseIn(node.path ?? '', true) }]
-      : [],
+  folderMenu(node) {
+    const { adapter } = store()
+    if (adapter?.writable !== true) return []
+    const folder = node.path ?? ''
+    const refusal = whyNotMake(adapter, joinPath(folder, 'Untitled.base'), 'files')
+    return [
+      {
+        id: 'new-base',
+        label: 'New base here',
+        icon: 'base',
+        ...(refusal === null ? {} : { disabled: true, title: refusal }),
+        onSelect: () => void newBaseIn(folder, true),
+      },
+    ]
+  },
   tabs: {
     base: {
       title: (tab) => plainName(tab.path ?? ''),

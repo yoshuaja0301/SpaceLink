@@ -10,6 +10,7 @@ use url::Url;
 
 use super::api::{ApiOutcome, ApiRequest, NO_CREDENTIAL, handle_api};
 use super::auth::{self, bearer_token, identify};
+use super::caller::Opened;
 use super::response::{ApiError, SOMETHING_WENT_WRONG, cors_headers, empty, respond, send_error};
 use super::server::ConnectionHints;
 use super::{BoxError, ResponseBody, events, headers, statics};
@@ -38,9 +39,11 @@ where
     let cors = headers::joined_raw(request.headers(), "origin").map(|origin| cors_headers(&origin));
     let mut response = match route(state, request, peer).await {
         Ok(response) => response,
-        // `handle`'s catch (layer 3): the raw target, query string and all.
+        // `handle`'s catch (layer 3): the target as it came, without what is asked. The
+        // change stream has its token there, and a log is read by others.
         Err(message) => {
-            eprintln!("SpaceLink: {} {raw_target} failed ({message}).", method.as_str());
+            let address = raw_target.split('?').next().unwrap_or_default();
+            eprintln!("SpaceLink: {} {address} failed ({message}).", method.as_str());
             send_error(500, SOMETHING_WENT_WRONG)
         }
     };
@@ -116,6 +119,10 @@ where
         Ok(Some(identity)) => identity,
         Ok(None) => return Ok(send_error(401, NO_CREDENTIAL)),
         Err(error) if error.is_deliberate() => return Ok(error.to_response()),
+        Err(error @ ApiError::KeysUnread(_)) => {
+            eprintln!("SpaceLink: {} {} failed ({}).", method.as_str(), target.pathname, error.message());
+            return Ok(error.to_response());
+        }
         Err(error) => return Err(error.message().to_string()),
     };
 
@@ -136,7 +143,8 @@ where
         Ok(ApiOutcome::Response(response)) => Ok(response),
         Ok(ApiOutcome::Events(caller)) => {
             let stop = hints.as_ref().map_or_else(|| state.shutdown.clone(), |hints| hints.stop.clone());
-            Ok(events::open(Arc::clone(state), context, credential, caller, stop))
+            let (state, context) = (Arc::clone(state), Arc::clone(context));
+            Ok(events::open(Opened { state, context, credential, headers: parts.headers, caller }, stop))
         }
         // handleApi's catch (layer 1): a deliberate error answers itself; an
         // accident is a 500, and only stderr hears what it was.
@@ -419,15 +427,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_note_over_the_limit_is_413_before_the_path_is_looked_at() {
+    async fn a_note_over_the_limit_is_413_once_its_path_is_one() {
         let state = state();
         let auth = bearer();
         let big = vec![b'x'; super::super::MAX_BODY_BYTES + 1];
-        let answer =
-            send(&state, request("PUT", "/api/file?path=../escape.md", &[("authorization", &auth)], big)).await;
+        let save = |path: &str| {
+            let target = format!("/api/file?path={path}");
+            request("PUT", &target, &[("authorization", &auth)], big.clone())
+        };
+        let answer = send(&state, save("Big.md")).await;
         assert_eq!(answer.status, 413);
         assert_eq!(answer.body, r#"{"error":"That file is too large to sync."}"#);
         assert_eq!(answer.headers["connection"], "close");
+        // Whose folder it is comes before what is in the body.
+        assert_eq!(send(&state, save("../escape.md")).await.status, 400);
     }
 
     #[tokio::test]

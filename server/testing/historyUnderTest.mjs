@@ -239,28 +239,33 @@ export async function vaultWith(files) {
  * also what an old client does not see.
  *
  * @param {Opened} server
+ * @param {{ token?: string, headers?: Record<string, string> }} [who] the owner, unless said otherwise
  */
-export async function rawStream(server) {
+export async function rawStream(server, { token = TOKEN, headers = {} } = {}) {
   const controller = new AbortController()
-  const response = await fetch(`${server.base}/api/events?token=${TOKEN}`, { signal: controller.signal })
+  const response = await fetch(`${server.base}/api/events?token=${encodeURIComponent(token)}`, { signal: controller.signal, headers })
   if (response.status !== 200 || !response.body) throw new Error(`the change stream answered ${response.status}`)
   /** @type {string[]} */
   const blocks = []
+  /** @type {'open' | 'ended' | 'broken'} */
+  let state = 'open'
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   const pump = (async () => {
     let buffer = ''
     while (true) {
       const { value, done } = await reader.read()
-      if (done) return
+      if (done) return void (state = 'ended')
       buffer += decoder.decode(value, { stream: true })
       const whole = buffer.split('\n\n')
       buffer = whole.pop() ?? ''
       blocks.push(...whole)
     }
-  })().catch(() => {})
+  })().catch(() => void (state = 'broken'))
   return {
     blocks,
+    /** `ended` is how the server says goodbye; a connection that is cut is `broken`. */
+    state: () => state,
     /** What a client that knows only unnamed events reads. */
     unnamed: () => blocks.filter((block) => block.startsWith('data: ')),
     /** @returns {any[]} */

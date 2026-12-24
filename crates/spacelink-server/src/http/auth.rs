@@ -14,12 +14,14 @@ use super::headers;
 use super::response::{ApiError, error_body, quote, send_error, send_json};
 use super::server::address_key;
 use super::{BoxError, LOGIN_BODY_BYTES, ResponseBody};
+use crate::access::Rules;
 use crate::accounts::{self, Record};
 use crate::common::js::{self, js_string_or_empty, js_trim};
 use crate::common::util::{now_ms, path_text};
 use crate::common::{AccountsError, Actor, ActorKind, ServerState, VaultError, Via};
 use crate::config::tokens_match;
 use crate::feed::{Reached, VaultContext, Vaults};
+use crate::keys::Key;
 use crate::vault::ROOT_MISSING;
 
 /// A caller that passed authentication, and the vault folder it reaches.
@@ -31,12 +33,14 @@ pub enum Identity {
     /// `remembered`: [`crate::feed::Reached::remembered`].
     /// `device` is what this session's device was called when it signed in.
     Account { account: Record, device: Option<String>, context: Arc<VaultContext>, remembered: bool },
+    /// A key made with `--add-ai` or `--add-person`: the folder it was made for.
+    Key { key: Key, context: Arc<VaultContext>, remembered: bool },
 }
 
 impl Identity {
     pub fn context(&self) -> &Arc<VaultContext> {
         match self {
-            Identity::Token { context } | Identity::Account { context, .. } => context,
+            Identity::Token { context } | Identity::Account { context, .. } | Identity::Key { context, .. } => context,
         }
     }
 
@@ -58,13 +62,30 @@ impl Identity {
                 via: Some(Via::Account),
                 device: device.clone(),
             },
+            Identity::Key { key, .. } => Actor {
+                kind: key.kind.actor(),
+                id: key.id.clone(),
+                name: key.name.clone(),
+                via: Some(Via::Key),
+                device: None,
+            },
+        }
+    }
+
+    /// What was said of the credential's owner. `None`: nothing, and they may do
+    /// everything.
+    pub fn rules(&self) -> Option<Rules> {
+        match self {
+            Identity::Token { .. } => None,
+            Identity::Account { account, .. } => account.get("access").and_then(Rules::read),
+            Identity::Key { key, .. } => key.access.clone(),
         }
     }
 
     /// Whether nothing but memory says that this is still the caller's folder,
     /// so that nothing may be changed in it.
     pub fn is_remembered(&self) -> bool {
-        matches!(self, Identity::Account { remembered: true, .. })
+        matches!(self, Identity::Account { remembered: true, .. } | Identity::Key { remembered: true, .. })
     }
 }
 
@@ -98,9 +119,10 @@ fn bearer_of(value: &str) -> String {
 }
 
 /// `identify(credential)` (http.md §5.2): `None` for an empty or unknown
-/// credential; the static token before the accounts file is touched; then the
-/// session lookup, which may open and watch a new folder (`Vaults::vault_for`).
-/// `Err` when the accounts file cannot be read (a 500 through the outer catch),
+/// credential; the static token before a file is touched; then the keys for what
+/// can only be one, and the session lookup for anything else. Both may open and
+/// watch a new folder (`Vaults::vault_for`).
+/// `Err` when that file cannot be read (a 500 through the outer catch),
 /// or the drive under the caller's own folder does not answer when it has to be
 /// looked at (the 503 of a folder that is not there).
 ///
@@ -118,6 +140,11 @@ pub(super) async fn identify(state: &Arc<ServerState>, credential: &str) -> Resu
         }
         return Ok(Some(Identity::Token { context }));
     }
+    if let Some(key) = state.keys.find(credential).await.map_err(keys_unread)? {
+        let folder = key.vault.as_deref().map(path_text).unwrap_or_default();
+        let Reached { context, remembered } = reach(state, folder).await?;
+        return Ok(Some(Identity::Key { key, context, remembered }));
+    }
     // With accounts off Node looks the credential up in an empty store, which
     // never matches; answering that here leaves the cache alone.
     if state.accounts_file.is_none() {
@@ -132,15 +159,17 @@ pub(super) async fn identify(state: &Arc<ServerState>, credential: &str) -> Resu
     };
     let device = accounts::short_text(&js_string_or_empty(session.get("device")), accounts::DEVICE_CHARS);
     let (account, device) = (account.clone(), (!device.is_empty()).then_some(device));
-    let reached = match state.vaults.at_hand(&folder) {
-        Some(reached) => reached,
-        None => {
-            refuse_a_silent_drive(state.vaults.answers_to(&folder).await)?;
-            on_disk(state, move |vaults| vaults.reach(&folder)).await?
-        }
-    };
-    let Reached { context, remembered } = reached;
+    let Reached { context, remembered } = reach(state, folder).await?;
     Ok(Some(Identity::Account { account, device, context, remembered }))
+}
+
+/// The folder of notes an account or a key names.
+async fn reach(state: &Arc<ServerState>, folder: String) -> Result<Reached, ApiError> {
+    if let Some(reached) = state.vaults.at_hand(&folder) {
+        return Ok(reached);
+    }
+    refuse_a_silent_drive(state.vaults.answers_to(&folder).await)?;
+    on_disk(state, move |vaults| vaults.reach(&folder)).await
 }
 
 /// The 503 of a vault folder that is not there, for one whose drive has not
@@ -151,6 +180,11 @@ pub(super) fn refuse_a_silent_drive(answered: bool) -> Result<(), ApiError> {
 
 fn internal(error: AccountsError) -> ApiError {
     ApiError::Internal(error.message)
+}
+
+/// For whoever depends on a keys file that cannot be read.
+pub(super) fn keys_unread(error: AccountsError) -> ApiError {
+    ApiError::KeysUnread(error.message)
 }
 
 /// Asks the registry on a blocking thread: it may have to look at the folders,
@@ -198,7 +232,7 @@ pub(super) fn last_segment(text: &str) -> String {
 /// `GET /api/auth/me` (http.md §6.4).
 pub(super) fn me(identity: &Identity) -> Response<ResponseBody> {
     let (signed_in, email) = match identity {
-        Identity::Token { .. } => (false, "null".to_string()),
+        Identity::Token { .. } | Identity::Key { .. } => (false, "null".to_string()),
         Identity::Account { account, .. } => match account.get("email") {
             None | Some(Value::Null) => (true, "null".to_string()),
             Some(email) => (true, js::stringify(email)),

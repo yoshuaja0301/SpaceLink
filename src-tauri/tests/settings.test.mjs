@@ -1,6 +1,7 @@
 /**
  * The settings window's page with the app's commands played by the test: what
- * the reader types about the AI memory is saved, and kept when it is not.
+ * the reader types about the AI memory is saved, and kept when it is not; and who
+ * may do what is changed only by a button that says so.
  */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -33,8 +34,28 @@ async function invoke(command, args) {
     app.assistant.unmatched = app.assistant.hidden.filter((path) => path !== 'Private' && path !== 'Work')
   }
   if (command === 'set_role') app.role = args.role
-  const { saves, token, ...state } = app
+  if (command === 'seen_apps') return [{ id: 'two', name: 'II' }, { id: 'open-bot', name: 'OpenBot' }]
+  const { rules } = app
+  if (Object.hasOwn(about, command)) {
+    app.sent.push([command, structuredClone(args)])
+    if (refuse) throw refuse
+    about[command](rules, args)
+  }
+  const { saves, token, sent, ...state } = app
+  if (command === 'add_key') return { made: { name: args.name, ai: args.ai, token: 'slk_secret' }, state: structuredClone(state) }
   return structuredClone(state)
+}
+
+/** What each command about the rules does with them. */
+const about = {
+  set_app_rules(rules, { id, name, may }) {
+    rules.apps = rules.apps.filter((one) => one.id !== id)
+    if (may) rules.apps.push({ id, name, may })
+  },
+  add_key: (rules, { ai, name, may }) => rules.keys.push({ id: name.toLowerCase(), ai, name, may, elsewhere: null }),
+  set_key_rules: (rules, { id, may }) => (rules.keys.find((one) => one.id === id).may = may),
+  remove_key: (rules, { id }) => (rules.keys = rules.keys.filter((one) => one.id !== id)),
+  set_history_limits: (_, limits) => (app.history = limits),
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(1000)
@@ -66,7 +87,7 @@ async function away(id, tells) {
   await settle()
 }
 
-async function open(assistant = {}, role = 'host') {
+async function open(assistant = {}, role = 'host', change = () => {}) {
   app = {
     firstRun: false,
     vault: '/notes',
@@ -80,11 +101,17 @@ async function open(assistant = {}, role = 'host') {
       ],
       warning: null, ...assistant,
     },
+    rules: { problem: null, folders: ['Memory', 'Private'], apps: [], keys: [] },
+    history: { days: 90, megabytes: 1000 },
     saves: [],
+    sent: [],
     token: assistant.hasToken ? 'saved token' : '',
   }
   document.documentElement.innerHTML = read('../ui/index.html').replace(/^[\s\S]*?<html[^>]*>|<\/html>[\s\S]*$/g, '')
-  new Function('window', read('../ui/settings.js'))(fresh())
+  change(app)
+  // In the order of the page: they share their names, as scripts of one page do.
+  const scripts = [...document.querySelectorAll('script[src]')].map((script) => read(`../ui/${script.getAttribute('src')}`))
+  new Function('window', scripts.join('\n'))(fresh())
   await settle()
 }
 
@@ -261,4 +288,201 @@ it('shows how the chosen AI app is connected, and keeps the choice', async () =>
   await settle()
   expect(writeText).toHaveBeenCalledWith('{\n}')
   vi.unstubAllGlobals()
+})
+
+const may = (everywhere, ...folders) => ({
+  everywhere,
+  folders: folders.map(([folder, access]) => ({ folder, access })),
+})
+const named = (name) => document.querySelector(`[aria-label="${name}"]`)
+const button = (within, text) => [...within.querySelectorAll('button')].find((one) => one.textContent === text)
+const visible = (element) => !element.closest('[hidden]')
+
+/** With the settings of a PC that shares, and one key. */
+const sharing = (state) => {
+  state.share = { ...state.share, enabled: true, active: true }
+  state.rules.keys = [{ id: 'rina', ai: false, name: 'Rina', may: may('write', ['Private', 'none']), elsewhere: null }]
+}
+
+async function pick(select, value) {
+  select.focus()
+  select.value = value
+  select.dispatchEvent(new Event('change', { bubbles: true }))
+  await settle()
+}
+
+it('makes a key, shows it once, and keeps what was typed when it is refused', async () => {
+  await open({}, 'host', sharing)
+  $('add-ai').click()
+  const form = $('key-form').querySelector('form')
+  expect(document.activeElement).toBe(form.querySelector('input'))
+  form.querySelector('input').value = 'Hermes'
+  button(form, 'Add a folder').click()
+  const folder = document.activeElement
+  folder.value = 'Privat'
+  refuse = 'Not that one.'
+  button(form, 'Make the key').click()
+  await settle()
+  expect(form.querySelector('[role="alert"]').textContent).toBe('Not that one.')
+  // Another window and back reads everything again; the form stays as it is.
+  window.dispatchEvent(new Event('focus'))
+  await settle()
+  expect(folder.isConnected && folder.value).toBe('Privat')
+  expect(form.querySelector('input').value).toBe('Hermes')
+  refuse = null
+  folder.value = 'Private'
+  button(form, 'Make the key').click()
+  await settle()
+  expect(app.sent.at(-1)).toEqual([
+    'add_key', { ai: true, name: 'Hermes', may: may('read', ['Memory', 'write'], ['Private', 'none']) },
+  ])
+  expect($('key-form').children.length).toBe(0)
+  expect($('made-token').textContent).toBe('slk_secret')
+  expect($('people').textContent).toContain('This key is shown only now.')
+  window.dispatchEvent(new Event('focus'))
+  await settle()
+  expect(visible($('made')) && $('made-token').textContent).toBe('slk_secret')
+  expect(visible($('add-person'))).toBe(false)
+  $('made-done').click()
+  expect(document.documentElement.innerHTML).not.toContain('slk_secret')
+  expect(visible($('add-person'))).toBe(true)
+  expect($('keys').textContent).toContain('Memory: Change notes, I can undo · Private: No access · Everything else: Only read')
+})
+
+it('changes what a key may do only when Save is pressed', async () => {
+  await open({}, 'host', sharing)
+  named('Change what Rina may do').click()
+  const form = $('keys').querySelector('form')
+  expect(form.querySelector('.named').textContent).toContain('Everything else')
+  await pick(form.querySelector('select'), 'none')
+  await away('share-port', false)
+  expect(app.sent).toEqual([])
+  expect(form.isConnected && form.querySelector('select').value).toBe('none')
+  button(form, 'Cancel').click()
+  expect($('keys').querySelector('form')).toBe(null)
+  expect(document.activeElement).toBe(named('Change what Rina may do'))
+  named('Change what Rina may do').click()
+  const again = $('keys').querySelector('form')
+  expect(again.querySelector('select').value).toBe('write')
+  named('Remove the rule for Private').click()
+  expect(again.querySelector('.named').textContent).not.toContain('Everything else')
+  again.querySelector('select').value = 'read'
+  button(again, 'Save').click()
+  await settle()
+  expect(app.sent).toEqual([['set_key_rules', { id: 'rina', may: may('read') }]])
+  expect($('keys').textContent).toContain('Everything: Only read')
+  expect(document.activeElement).toBe(named('Change what Rina may do'))
+})
+
+it('takes a key away only after asking', async () => {
+  await open({}, 'host', sharing)
+  named('Remove the key of Rina').click()
+  expect(document.activeElement.textContent).toBe('Keep it')
+  expect($('keys').textContent).toContain('Rina is cut off within seconds.')
+  document.activeElement.click()
+  await settle()
+  expect(app.sent).toEqual([])
+  expect(document.activeElement).toBe(named('Remove the key of Rina'))
+  document.activeElement.click()
+  button($('keys'), 'Remove the key').click()
+  await settle()
+  expect(app.sent).toEqual([['remove_key', { id: 'rina' }]])
+  expect($('keys').children.length).toBe(0)
+  expect(visible($('no-keys'))).toBe(true)
+})
+
+it('gives an app a choice of its own without letting go of what the first row hides', async () => {
+  await open({}, 'host', ({ rules }) => {
+    rules.apps = [{ id: '*', name: 'Any other AI app', may: may('read', ['Private', 'none']) }]
+  })
+  const names = () => [...$('apps').querySelectorAll('strong')].map((one) => one.textContent)
+  expect(names()).toEqual(['Any other AI app', 'Two', 'OpenBot'])
+  const two = named('What Two may do')
+  expect(two.value).toBe('same')
+  expect(two.selectedOptions[0].textContent).toBe('Same as any other AI app')
+  await pick(two, 'write')
+  expect(app.sent).toEqual([['set_app_rules', { id: 'two', name: 'Two', may: may('write', ['Private', 'none']) }]])
+  expect(document.activeElement).toBe(two)
+  expect(two.closest('li').textContent).toContain('Private: No access')
+  await pick(two, 'same')
+  expect(app.sent.at(-1)).toEqual(['set_app_rules', { id: 'two', name: 'Two', may: null }])
+  // One that changed nothing yet is added by hand, and not saved before a choice.
+  expect([...$('other-app').options].map((one) => one.value)).toEqual(['one'])
+  $('add-app').click()
+  expect(document.activeElement).toBe(named('What One may do'))
+  expect(visible($('apps-add'))).toBe(false)
+  expect(app.sent.length).toBe(2)
+  // A refusal leaves what is shown as it is saved.
+  refuse = 'The disk is full.'
+  await pick(named('What any other AI app may do'), 'write')
+  expect(named('What any other AI app may do').value).toBe('read')
+  expect($('apps-error').textContent).toBe('Not saved. The disk is full.')
+})
+
+it('says when a rule is about no folder, and when a choice above allows less', async () => {
+  await open({ access: 'memory' }, 'host', (state) => {
+    sharing(state)
+    state.rules.keys[0].may.folders[0].missing = true
+    state.rules.keys[0].elsewhere = '/old notes'
+  })
+  expect($('keys').textContent).toContain('There is no "Private" in that folder now, so that rule does nothing.')
+  expect($('keys').textContent).toContain('This key still opens the folder it was made for, /old notes.')
+  expect($('apps-limit').textContent).toContain('AI apps see and change only the folder "Memory".')
+})
+
+it('asks before old versions are deleted, and keeps what was typed meanwhile', async () => {
+  await open()
+  const set = async (id, value) => {
+    $(id).focus()
+    $(id).value = value
+    await leave(id, 'share-port')
+  }
+  await set('history-days', '0')
+  expect($('history-error').textContent).toBe('Choose from 1 to 3650 days.')
+  window.dispatchEvent(new Event('focus'))
+  await settle()
+  expect($('history-days').value).toBe('0')
+  await set('history-days', '30')
+  expect(app.sent).toEqual([])
+  expect($('history-ask').textContent).toContain('Versions older than 30 days are deleted, and cannot be brought back.')
+  button($('history-ask'), 'Leave it as it was').click()
+  expect($('history-days').value).toBe('90')
+  await set('history-days', '365')
+  expect(app.sent).toEqual([['set_history_limits', { days: 365, megabytes: 1000 }]])
+  await set('history-size', '500')
+  expect($('history-ask').textContent).toContain('none of the last 7 days')
+  button($('history-ask'), 'Keep less').click()
+  await settle()
+  expect(app.sent.at(-1)).toEqual(['set_history_limits', { days: 365, megabytes: 500 }])
+  expect($('history-ask').children.length).toBe(0)
+})
+
+it('shows each part only where it counts', async () => {
+  await open()
+  expect(['people', 'history', 'app-rules'].map((id) => visible($(id)))).toEqual([false, true, true])
+  await open({}, 'host', (state) => {
+    sharing(state)
+    state.share.enabled = false
+  })
+  expect(visible($('people')) && visible($('keys-unshared'))).toBe(true)
+  await open({}, 'client', (state) => (state.rules = null))
+  expect(['people', 'history', 'app-rules'].map((id) => visible($(id)))).toEqual([false, false, false])
+  expect(visible($('apps-elsewhere'))).toBe(true)
+  await open({}, 'host', (state) => (state.rules = { problem: 'The file is broken.', folders: [], apps: [], keys: [] }))
+  expect($('keys-problem').textContent).toContain('The file is broken.')
+  expect(['people', 'add-ai', 'apps', 'apps-add', 'no-keys'].map((id) => visible($(id)))).toEqual([true, false, false, false, false])
+})
+
+it('has a name for everything that can be used', async () => {
+  await open({}, 'host', sharing)
+  named('Change what Rina may do').click()
+  $('add-person').click()
+  named('Folders: what any other AI app may do in each').click()
+  for (const one of document.querySelectorAll('input, select, textarea, button')) {
+    const words = one.getAttribute('aria-label') || [...(one.labels || [])].map((label) => label.textContent).join('') || (one.matches('button') && one.textContent)
+    // The rest is filled in by other parts of the page.
+    expect(words && words.trim(), one.outerHTML).toBeTruthy()
+  }
+  const ids = [...document.querySelectorAll('[id]')].map((one) => one.id)
+  expect(new Set(ids).size).toBe(ids.length)
 })

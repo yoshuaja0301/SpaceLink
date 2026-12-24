@@ -13,6 +13,8 @@ import { chmod, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
+import { notARule, RuleError } from './keys.mjs'
+
 /**
  * Where the token and the accounts live.
  *
@@ -160,6 +162,22 @@ export async function tightenMode(file) {
 }
 
 /**
+ * One `--access`: `<folder>=<what>`, or `<what>` alone for everything that is
+ * not named. Split at the last `=`, since a folder may have one in its name.
+ * @param {string} typed
+ * @returns {import('./access.mjs').Rule}
+ */
+function ruleFrom(typed) {
+  const at = typed.lastIndexOf('=')
+  const access = typed.slice(at + 1).trim()
+  const names = typed.slice(0, Math.max(at, 0)).trim().split(/[\\/]+/).filter((name) => name !== '')
+  const known = access === 'none' || access === 'read' || access === 'write'
+  // `..`, or a name with nothing in it that Windows sees, is no folder.
+  if (!known || names.some((name) => /^[. ]*$/.test(name))) throw notARule(typed)
+  return { folder: names.join('/'), access }
+}
+
+/**
  * Parse the command line.
  *
  * The shape comes from the literal below and is not written out a second time
@@ -205,6 +223,22 @@ export function parseArgs(argv) {
     listAccounts: false,
     /** @type {string | null} */
     password: null,
+    /**
+     * Keys and rules, from the terminal like the accounts.
+     * @type {string | null}
+     */
+    addAi: null,
+    /** @type {string | null} */
+    addPerson: null,
+    /** @type {string | null} */
+    setAccess: null,
+    /** @type {string | null} */
+    removeKey: null,
+    listKeys: false,
+    /** What every `--access` said. @type {import('./access.mjs').Rule[]} */
+    access: [],
+    /** @type {string | null} */
+    keys: null,
     /**
      * Where the web app's built files are. Left out, the `dist` folder beside
      * `server/` is served, which is where `npm run build` puts it. Named for a
@@ -276,6 +310,27 @@ export function parseArgs(argv) {
       case '--password':
         options.password = value()
         break
+      case '--add-ai':
+        options.addAi = value()
+        break
+      case '--add-person':
+        options.addPerson = value()
+        break
+      case '--set-access':
+        options.setAccess = value()
+        break
+      case '--remove-key':
+        options.removeKey = value()
+        break
+      case '--list-keys':
+        options.listKeys = true
+        break
+      case '--access':
+        options.access.push(ruleFrom(value()))
+        break
+      case '--keys':
+        options.keys = value()
+        break
       case '--dist':
         options.dist = value()
         break
@@ -329,6 +384,10 @@ export function parseArgs(argv) {
       throw new Error('--token was given nothing. Leave it out to use the stored token, or pass the token itself.')
     }
   }
+  if (options.access.length > 0 && options.addAi === null && options.addPerson === null && options.setAccess === null) {
+    // Passed over, a folder somebody meant to hide would be open to all.
+    throw new RuleError('--access goes with --add-ai, --add-person or --set-access.')
+  }
   if (options.dist !== null) options.dist = resolve(options.dist)
   options.vaultChosen = options.vault !== ''
   options.vault = options.vault ? resolve(options.vault) : resolve(process.cwd(), 'vault')
@@ -379,6 +438,21 @@ Accounts — sign in from any device instead of pasting a token
   --accounts <file>       Where accounts live (default ~/.spacelink/accounts.json).
                           An empty value (--accounts "") turns accounts off:
                           the server is reached with the access token alone.
+
+Keys and rules — let an AI or a person in with only what they need
+  --add-ai <name>         Make a key for an AI. It opens --vault. The key is shown once.
+                          Without --access it may read everything and change Memory.
+  --add-person <name>     Make a key for a person, who uses it as an access token.
+  --access <folder>=<what>
+                          What a key, an account or an app may do in a folder: none, read
+                          or write. Without <folder>= it counts for everything not named.
+                          May be given more than once.
+  --set-access <who>      Replace the rules of a key, an account (by email) or an app
+                          with the ones given by --access.
+  --remove-key <name>     Take a key away. Whoever used it is cut off within seconds.
+  --list-keys             Show the keys, the apps and what each may do.
+  --keys <file>           Where keys live (default keys.json beside the accounts file).
+                          An empty value turns keys off.
 
 History — every change is kept, with who made it and the text before
   --history-days <n>      How long old versions are kept, 1 to 3650 (default 90).

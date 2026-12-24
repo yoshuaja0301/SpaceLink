@@ -19,24 +19,24 @@ use tokio_util::sync::CancellationToken;
 
 use super::auth::{Identity, identify, last_segment, parse_object, refuse_a_silent_drive};
 use super::body::{BodyError, read_body};
-use super::caller::is_entry_id;
+use super::caller::{Opened, is_entry_id};
 use super::response::{ApiError, ChannelBody, content_type_for, error_body, extname, quote, respond, send_json};
 use super::router::Target;
 use super::{BoxError, MAX_BODY_BYTES, REVOCATION_CHECK_MS, ResponseBody, headers};
-use crate::access::{self, Access};
+use crate::access::{self, Access, Rule, Rules};
 use crate::common::js::js_string_or_empty;
 use crate::common::util::path_text;
 use crate::common::{Actor, ActorKind, ChangeEvent, ServerState, VaultError};
 use crate::feed::VaultContext;
-use crate::history::{Page, Query, Side};
-use crate::vault::{VaultEntry, VaultStore};
+use crate::history::{By, Page, Query, Side};
+use crate::vault::{VaultEntry, VaultStore, not_in_vault};
 
 /// How many bundle lines may wait for a slow client. The task reading notes
 /// waits once this many are queued, which is the bundle's back-pressure.
 const BUNDLE_QUEUE: usize = 16;
 
 /// The features `GET /api/vault` names: only what this version really does.
-const FEATURES: &str = "[\"history\"]";
+const FEATURES: &str = "[\"history\",\"access\"]";
 
 /// What a vault route needs from the request.
 pub(super) struct ApiRequest<'a> {
@@ -78,6 +78,24 @@ fn refuse_while_stopping(stopping: &CancellationToken) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Who asks for a change, and which it takes back.
+///
+/// Somebody held to rules calls no change undone that they could not have made:
+/// the mark would tell the owner that what an AI did in a folder they may only
+/// read is gone. It is left out without a word, like one for a change that is
+/// not there, and when nobody can tell. The change itself is made.
+async fn marked(now: &access::Caller, headers: &HeaderMap, store: &VaultStore) -> Result<By, VaultError> {
+    let mut by = now.by(headers)?;
+    if by.undoes.is_empty() || now.rules.is_none() {
+        return Ok(by);
+    }
+    let (ids, who) = (std::mem::take(&mut by.undoes), now.clone());
+    let theirs =
+        store.ask_history(move |history| history.may_take_back(&ids, &|path| who.may(path, Access::Write))).await;
+    by.undoes = theirs.ok().flatten().unwrap_or_default();
+    Ok(by)
+}
+
 /// `refuseIfTooLate()`: refuses a change whose body has arrived after its device
 /// was signed out, after its account was given another folder than `context`, on
 /// which the request began, or after the server was told to stop. A body can
@@ -99,7 +117,7 @@ async fn refuse_if_too_late(request: &ApiRequest<'_>, context: &Arc<VaultContext
         Ok(Some(now)) => {
             wait_for_the_drive(request, context).await?;
             refuse_while_stopping(&request.state.shutdown)?;
-            Ok(access::Caller::of(request.headers, now.actor()))
+            access::Caller::asking(request.state, &now, request.headers).await
         }
         Ok(None) => Err(ApiError::Unauthorized(NO_CREDENTIAL)),
         Err(error) => Err(error),
@@ -110,6 +128,13 @@ async fn refuse_if_too_late(request: &ApiRequest<'_>, context: &Arc<VaultContext
 /// not there when its drive does not answer ([`crate::feed::Vaults::answers`]).
 async fn wait_for_the_drive(request: &ApiRequest<'_>, context: &VaultContext) -> Result<(), ApiError> {
     refuse_a_silent_drive(request.state.vaults.answers(context.root()).await)
+}
+
+/// Lets go of a body that is not read, because the change is refused without it.
+fn leave_unread<B: hyper::body::Body>(body: B, body_abandoned: &(dyn Fn() + Sync)) {
+    if !body.is_end_stream() {
+        body_abandoned();
+    }
 }
 
 /// What `handleApi` decided.
@@ -214,7 +239,7 @@ where
     let path = request.target.get("path").unwrap_or("").to_string();
     let client = headers::joined(request.headers, "x-spacelink-client").unwrap_or_default();
     let store = context.store();
-    let caller = access::Caller::of(request.headers, request.identity.actor());
+    let caller = access::Caller::asking(request.state, request.identity, request.headers).await?;
 
     let response = match (pathname, method) {
         ("/api/vault", &Method::GET) => {
@@ -224,25 +249,47 @@ where
             let id = store.id().await.map(|id| format!(",\"id\":\"{id}\"")).unwrap_or_default();
             let you = Actor { device: None, ..caller.actor };
             let history = store.history_working().await?;
-            let more = format!(",\"features\":{FEATURES},\"you\":{},\"history\":{}", json(&you)?, json(&history)?);
-            send_json(200, format!("{{\"name\":{},\"writable\":true{id}{more}}}", quote(&name)), &[])
+            let everything = Rules::new(vec![Rule { folder: String::new(), access: Access::Write }]);
+            let rules = caller.rules.unwrap_or(everything);
+            let writable = rules.list().iter().any(|rule| rule.access == Access::Write);
+            let access: Vec<&Rule> = rules.told().collect();
+            let more = format!(
+                ",\"features\":{FEATURES},\"you\":{},\"access\":{},\"history\":{}",
+                json(&you)?,
+                json(&access)?,
+                json(&history)?
+            );
+            send_json(200, format!("{{\"name\":{},\"writable\":{writable}{id}{more}}}", quote(&name)), &[])
         }
 
         ("/api/files", &Method::GET) => {
             wait_for_the_drive(&request, context).await?;
-            let files = store.list().await?;
+            let files = list(store, caller).await?;
             send_json(200, format!("{{\"files\":{}}}", json(&files)?), &[])
         }
 
         ("/api/bundle", &Method::GET) => {
             wait_for_the_drive(&request, context).await?;
-            let every = Duration::from_millis(REVOCATION_CHECK_MS);
-            let reader = Reader::new(request.state, request.credential, context, every);
-            bundle(store.list().await?, reader)
+            let who = Opened {
+                state: Arc::clone(request.state),
+                context: Arc::clone(context),
+                credential: request.credential.to_string(),
+                headers: request.headers.clone(),
+                caller: caller.clone(),
+            };
+            let reader = Reader { who, asked: Instant::now(), every: Duration::from_millis(REVOCATION_CHECK_MS) };
+            bundle(list(store, caller).await?, reader)
         }
 
         ("/api/file", &Method::GET) => {
+            let relative = store.resolve_path(&path)?.relative;
             wait_for_the_drive(&request, context).await?;
+            if !caller.may_reach(&relative, Access::Read) {
+                // Not there for them, and the disk is not asked whether it is:
+                // that takes longer, or fails in other words, when it is.
+                store.check_root().await?;
+                return Err(not_in_vault(&relative).into());
+            }
             let file = store.read(&path).await?;
             respond(
                 200,
@@ -258,8 +305,19 @@ where
         }
 
         ("/api/file", &Method::PUT) => {
-            // The body first, before the path is looked at: an invalid path
-            // with an oversized body is a 413.
+            // Before the body is taken in, and again once it is: the rules may be
+            // others by then.
+            let relative = match store.resolve_path(&path) {
+                Ok(resolved) => caller.must_be_allowed_to_change(&resolved.relative).map(|()| resolved.relative),
+                Err(error) => Err(error),
+            };
+            let relative = match relative {
+                Ok(relative) => relative,
+                Err(refusal) => {
+                    leave_unread(body, body_abandoned);
+                    return Err(refusal.into());
+                }
+            };
             let body = match read_body(body, MAX_BODY_BYTES).await {
                 Ok(body) => body,
                 Err(BodyError::TooLarge) => {
@@ -268,7 +326,9 @@ where
                 }
                 Err(BodyError::Failed(message)) => return Err(ApiError::Internal(message)),
             };
-            let by = refuse_if_too_late(&request, context).await?.by(request.headers)?;
+            let now = refuse_if_too_late(&request, context).await?;
+            now.must_be_allowed_to_change(&relative)?;
+            let by = marked(&now, request.headers, store).await?;
             let written = store.write(&path, body, if_match_of(request.headers).as_deref(), &by).await?;
             // A save that changed nothing is not news to the other devices.
             if written.changed {
@@ -292,7 +352,11 @@ where
         }
 
         ("/api/file", &Method::DELETE) => {
-            let by = refuse_if_too_late(&request, context).await?.by(request.headers)?;
+            let relative = store.resolve_path(&path)?.relative;
+            caller.must_be_allowed_to_change(&relative)?;
+            let now = refuse_if_too_late(&request, context).await?;
+            now.must_be_allowed_to_change(&relative)?;
+            let by = marked(&now, request.headers, store).await?;
             let removed = store.remove(&path, if_match_of(request.headers).as_deref(), &by).await?;
             context.broadcast(ChangeEvent::Remove { path: removed.path.clone(), origin: Some(client) });
             context.tell_entry(removed.entry.as_ref());
@@ -303,7 +367,10 @@ where
             let body = read_object(body, "a from and a to", body_abandoned).await?;
             let from = js_string_or_empty(body.get("from"));
             let to = js_string_or_empty(body.get("to"));
-            let by = refuse_if_too_late(&request, context).await?.by(request.headers)?;
+            let now = refuse_if_too_late(&request, context).await?;
+            let both = [store.resolve_path(&from)?.relative, store.resolve_path(&to)?.relative];
+            both.iter().try_for_each(|path| now.must_be_allowed_to_change(path))?;
+            let by = marked(&now, request.headers, store).await?;
             let renamed = store.rename(&from, &to, &by).await?;
             context.broadcast(ChangeEvent::Rename {
                 from: renamed.from.clone(),
@@ -322,7 +389,11 @@ where
         ("/api/history", &Method::GET) => {
             let query = history_query(request.target, store)?;
             wait_for_the_drive(&request, context).await?;
-            let list = store.ask_history(move |history| history.list(&query, &|path| caller.may(path, Access::Read)));
+            let list = store.ask_history(move |history| {
+                let can = |path: &str| caller.may(path, Access::Read);
+                // Only for them does an entry not name another they cannot see.
+                if caller.is_restricted() { history.list_for(&query, &can) } else { history.list(&query, &can) }
+            });
             let page: Page = list.await?.unwrap_or_default();
             send_json(200, json(&page)?, &[])
         }
@@ -335,9 +406,10 @@ where
             };
             let id = request.target.get("id").unwrap_or("").to_string();
             wait_for_the_drive(&request, context).await?;
-            let found = store.ask_history(move |history| history.text(&id, side)).await?.flatten();
+            let found =
+                store.ask_history(move |history| history.text(&id, side, &|path| caller.may(path, Access::Read)));
             // One that may not be seen is one that is not there, in the same words.
-            let Some(found) = found.filter(|found| caller.may_see(&found.entry)) else {
+            let Some(found) = found.await?.flatten() else {
                 return Err(VaultError::NotFound("There is no such change.".into()).into());
             };
             let Some(body) = found.body else {
@@ -364,16 +436,14 @@ where
             let body = read_object(body, "a path", body_abandoned).await?;
             let path = js_string_or_empty(body.get("path"));
             let caller = refuse_if_too_late(&request, context).await?;
-            let by = caller.by(request.headers)?;
-            let refused = |message: String| Err(VaultError::Refused { status: 403, message }.into());
             if caller.actor.kind != ActorKind::Person {
-                return refused("Only a person can erase history.".to_string());
+                let message = "Only a person can erase history.".to_string();
+                return Err(VaultError::Refused { status: 403, message }.into());
             }
             let path = store.resolve_path(&path)?.relative;
-            if !caller.may(&path, Access::Write) {
-                return refused(format!("You are not allowed to change \"{path}\"."));
-            }
-            let (path, forgotten) = store.forget(&path, &by).await?;
+            caller.must_be_allowed_to_change(&path)?;
+            let by = caller.by(request.headers)?;
+            let (path, forgotten) = store.forget(&path, &by, move |path, level| caller.may(path, level)).await?;
             send_json(200, format!("{{\"path\":{},\"forgotten\":{forgotten}}}", quote(&path)), &[])
         }
 
@@ -382,6 +452,15 @@ where
         _ => send_json(404, error_body(&format!("No such endpoint: {} {}", method.as_str(), pathname)), &[]),
     };
     Ok(ApiOutcome::Response(response))
+}
+
+/// Every file they may see. Nothing is asked for somebody who may see them all.
+async fn list(store: &VaultStore, caller: access::Caller) -> Result<Vec<VaultEntry>, VaultError> {
+    if caller.is_restricted() {
+        store.list_for(move |path, is_folder| caller.sees(path, is_folder)).await
+    } else {
+        store.list().await
+    }
 }
 
 fn json(value: &impl Serialize) -> Result<String, ApiError> {
@@ -418,39 +497,22 @@ const END_LINE: &str = "{\"type\":\"end\"}\n";
 
 /// Whose bundle it is and of which folder, and when that was last found to hold.
 struct Reader {
-    state: Arc<ServerState>,
-    credential: String,
-    context: Arc<VaultContext>,
+    who: Opened,
     asked: Instant,
     every: Duration,
 }
 
 impl Reader {
-    fn new(state: &Arc<ServerState>, credential: &str, context: &Arc<VaultContext>, every: Duration) -> Self {
-        Reader {
-            state: Arc::clone(state),
-            credential: credential.to_string(),
-            context: Arc::clone(context),
-            asked: Instant::now(),
-            every,
-        }
-    }
-
-    /// Why the bundle must not go on: the credential has stopped being one, or
-    /// leads to another folder now. Not being able to look is not a no, as for
+    /// Why the bundle must not go on. Not being able to look is not a no, as for
     /// the change stream.
     async fn refused(&mut self) -> Option<&'static str> {
         self.asked = Instant::now();
-        match identify(&self.state, &self.credential).await {
-            Ok(None) => Some(NO_CREDENTIAL),
-            Ok(Some(now)) if !Arc::ptr_eq(now.context(), &self.context) => Some(FOLDER_CHANGED),
-            _ => None,
-        }
+        self.who.refused().await.unwrap_or(None)
     }
 }
 
-/// Where the bundle's lines go, each only while its device is signed in and its
-/// account has the folder they are from.
+/// Where the bundle's lines go, each only while its device is signed in, its
+/// account has the folder they are from, and its rules are what they were.
 ///
 /// A device that stops reading holds a bundle open for as long as it likes.
 /// Asked only at the start, one signed out meanwhile was still handed notes
@@ -489,12 +551,12 @@ impl BundleLines {
 ///
 /// When the client goes away hyper drops the body, every `send` fails, and the
 /// task stops reading files. When its device is signed out meanwhile, or its
-/// account given another folder, an `Err` is sent, which makes hyper abort the connection with no terminating chunk,
-/// so the client's reader throws instead of loading a partial vault (http.md
-/// §14 fix 3).
+/// account given another folder or other rules, an `Err` is sent, which makes
+/// hyper abort the connection with no terminating chunk, so the client's reader
+/// throws instead of loading a partial vault (http.md §14 fix 3).
 fn bundle(files: Vec<VaultEntry>, reader: Reader) -> Response<ResponseBody> {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, BoxError>>(BUNDLE_QUEUE);
-    let context = Arc::clone(&reader.context);
+    let context = Arc::clone(&reader.who.context);
     let mut lines = BundleLines { sender, reader };
     tokio::spawn(async move {
         if !lines.send(head_line(&files)).await {

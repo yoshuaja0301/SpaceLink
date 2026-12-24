@@ -18,6 +18,7 @@ import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { NotePath } from '../types'
 import { blockElementId, headingElementId, slugOfHeadingId, slugifyHeading } from '../core/markdown/parse'
 import { readAppLink, renderMarkdown } from '../core/markdown/render'
+import { whyNot } from '../core/vault/access'
 import { useAppStore } from '../state/store'
 import { Guard } from './Guard'
 import { useRenderContext } from './useRenderContext'
@@ -204,6 +205,8 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
   const revision = useAppStore((state) => state.revision)
   const readableLineLength = useAppStore((state) => state.settings.readableLineLength)
   const ctx = useRenderContext(path)
+  const adapter = useAppStore((state) => state.adapter)
+  const accessEpoch = useAppStore((state) => state.accessEpoch)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const pageRef = useRef<HTMLDivElement | null>(null)
@@ -235,19 +238,6 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       return `<p class="preview-error">This note could not be rendered: ${escapeHtml(message)}</p>`
     }
   }, [note, content, revision, ctx])
-
-  // The renderer emits `disabled` checkboxes (a preview is not a form), and
-  // browsers do not dispatch mouse events on disabled controls. Re-enable them
-  // so they can be clicked; the click handler prevents the default toggle and
-  // rewrites the markdown instead, keeping the file the single source of truth.
-  useEffect(() => {
-    const host = hostRef.current
-    if (!host) return
-    const boxes = host.querySelectorAll<HTMLInputElement>('.task-item input[type="checkbox"]')
-    boxes.forEach((box) => {
-      if (box.disabled) box.disabled = false
-    })
-  }, [html])
 
   /**
    * The note a piece of rendered markup came from. Inside a `![[Note]]`
@@ -293,6 +283,22 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
     },
     [ctx, path],
   )
+
+  // The renderer emits `disabled` checkboxes (a preview is not a form), and
+  // browsers do not dispatch mouse events on disabled controls. Re-enable them
+  // so they can be clicked; the click handler prevents the default toggle and
+  // rewrites the markdown instead, keeping the file the single source of truth.
+  // Those of a note that may only be read stay as they are, and say why.
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const boxes = host.querySelectorAll<HTMLInputElement>('.task-item input[type="checkbox"]')
+    boxes.forEach((box) => {
+      const refusal = whyNot(adapter, ownerOf(box))
+      box.disabled = refusal !== null
+      box.title = refusal ?? ''
+    })
+  }, [html, ownerOf, adapter, accessEpoch])
 
   /* ---- hover preview ------------------------------------------------ */
 

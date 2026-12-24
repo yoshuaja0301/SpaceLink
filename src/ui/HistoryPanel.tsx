@@ -2,6 +2,7 @@
 import type { JSX } from 'react'
 import { useCallback } from 'react'
 
+import { whyNot } from '../core/vault/access'
 import { useAppStore } from '../state/store'
 import type { ChangeEntry } from '../types'
 import { ChangeRow } from './ChangeRow'
@@ -13,6 +14,7 @@ import { useHistoryState } from './useHistory'
 export function HistoryPanel(): JSX.Element {
   const history = useAppStore((state) => state.adapter?.history ?? null)
   const path = useAppStore((state) => state.activeNote()?.path ?? '')
+  const refusal = useAppStore((state) => whyNot(state.adapter, path)) ?? undefined
   const state = useHistoryState()
   const list = useChangeList(path === '' ? null : history, { path })
 
@@ -71,7 +73,7 @@ export function HistoryPanel(): JSX.Element {
       {list.entries.length > 0 && !list.more && (
         <footer className="history-end">
           {state && <p>Older versions are kept for {count(state.days, 'day')}.</p>}
-          <button type="button" className="btn btn-ghost" onClick={() => void erase()}>
+          <button type="button" className="btn btn-ghost" disabled={refusal !== undefined} title={refusal} onClick={() => void erase()}>
             Erase this note's history…
           </button>
         </footer>

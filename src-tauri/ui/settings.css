@@ -217,6 +217,153 @@ li + li {
   resize: vertical;
 }
 
+/* The AI apps, and the people and AIs with a key. */
+.who {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.who:empty {
+  display: none;
+}
+
+.who > li {
+  margin: 0;
+  padding: 10px 12px;
+}
+
+.who > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.who-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: center;
+}
+
+.who-name {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: grid;
+  overflow-wrap: anywhere;
+}
+
+.who-do {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.who-do select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.who-name .muted {
+  font-size: 0.85rem;
+}
+
+select,
+.rules input,
+.limits input {
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.rules {
+  display: grid;
+  gap: 8px;
+}
+
+.who + .rules,
+#key-form:not(:empty),
+.made {
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+
+.who .rules {
+  margin-top: 8px;
+}
+
+.rules h3,
+.made h3 {
+  margin: 0;
+}
+
+.rules p {
+  margin: 0;
+}
+
+.named {
+  display: grid;
+  gap: 4px;
+}
+
+.folders {
+  display: grid;
+  gap: 8px;
+}
+
+.folders:empty {
+  display: none;
+}
+
+.folder {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.folder input {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.folder select {
+  flex: 1 1 206px;
+  min-width: 0;
+}
+
+.ask {
+  margin: 10px 0 0;
+}
+
+.ask p {
+  margin-top: 0;
+}
+
+.limits input {
+  width: 6.5em;
+}
+
+.limits > span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.who > li > .banner {
+  margin: 8px 0 0;
+}
+
+.who + .row,
+.who + .made + div + .row {
+  margin: 10px 0;
+}
+
 .addresses {
   list-style: none;
   margin: 0;
@@ -302,6 +449,16 @@ footer {
   justify-content: flex-end;
   gap: 10px;
   margin-top: 16px;
+}
+
+@media (max-width: 480px) {
+  main {
+    padding: 16px 10px 24px;
+  }
+
+  section {
+    padding: 14px 12px;
+  }
 }
 
 [hidden] {

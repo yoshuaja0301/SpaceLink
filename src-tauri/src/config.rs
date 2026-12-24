@@ -3,7 +3,7 @@
 //! ```json
 //! { "version": 1, "vault": "/home/you/Documents/SpaceLink", "port": 4898,
 //!   "token": "…", "role": "host", "share": { "enabled": false, "port": 4899 },
-//!   "startAtLogin": false,
+//!   "startAtLogin": false, "history": { "days": 90, "megabytes": 1000 },
 //!   "assistant": { "enabled": false, "access": "read", "folder": "Memory",
 //!     "hidden": [], "address": "", "token": "" } }
 //! ```
@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use spacelink_server::HistoryOptions;
 
 use crate::assistant::Assistant;
 
@@ -64,6 +65,46 @@ pub struct Share {
     pub port: u16,
 }
 
+/// How long the old versions of the notes are kept, and how much room they may
+/// take. The AI memory's own server goes by it too, while the app is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct History {
+    pub days: u32,
+    pub megabytes: u32,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        let HistoryOptions { days, megabytes } = HistoryOptions::default();
+        History { days, megabytes }
+    }
+}
+
+impl History {
+    /// Within what the server takes (`--history-days`, `--history-size`), or
+    /// refused in a sentence.
+    pub fn checked(self) -> Result<History, String> {
+        if !(1..=3650).contains(&self.days) {
+            return Err("Choose from 1 to 3650 days.".into());
+        }
+        if !(10..=100_000).contains(&self.megabytes) {
+            return Err("Choose from 10 to 100000 MB.".into());
+        }
+        Ok(self)
+    }
+
+    pub fn options(self) -> HistoryOptions {
+        HistoryOptions { days: self.days, megabytes: self.megabytes }
+    }
+}
+
+/// Where the keys of people and AIs live, with the rules of the AI apps on this
+/// PC: beside the settings file at `settings`.
+pub fn keys_file(settings: &Path) -> PathBuf {
+    settings.with_file_name("keys.json")
+}
+
 /// Everything the app remembers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +120,8 @@ pub struct Config {
     pub role: Role,
     pub share: Share,
     pub start_at_login: bool,
+    /// How much of the past is kept. Files from before it have none.
+    pub history: History,
     /// What an AI assistant may do with the notes. Files from before it have none.
     pub assistant: Assistant,
     /// Keys this version does not know, kept so that saving does not drop
@@ -99,6 +142,7 @@ impl Config {
             role: Role::Host,
             share: Share { enabled: false, port: DEFAULT_SHARE_PORT },
             start_at_login: false,
+            history: History::default(),
             assistant: Assistant::default(),
             extra: Map::new(),
         }
@@ -154,6 +198,11 @@ impl Config {
         match take("startAtLogin") {
             Some(Value::Bool(start)) => config.start_at_login = start,
             _ => resets.push(Reset::Other("the start-at-login switch is missing or not valid".into())),
+        }
+        match take("history").map(serde_json::from_value::<History>) {
+            None => {}
+            Some(Ok(history)) if history.checked().is_ok() => config.history = history,
+            _ => resets.push(Reset::Other("how long old versions are kept is not valid".into())),
         }
         match take("assistant").map(serde_json::from_value::<Assistant>) {
             None => {}
@@ -397,6 +446,7 @@ mod tests {
             serde_json::json!({
                 "version": 1, "vault": "/notes", "port": 4898, "token": "t".repeat(43), "role": "host",
                 "share": { "enabled": false, "port": 4899 }, "startAtLogin": false,
+                "history": { "days": 90, "megabytes": 1000 },
                 "assistant": {
                     "enabled": false, "access": "read", "folder": "Memory", "hidden": [], "address": "", "token": ""
                 }
@@ -422,6 +472,7 @@ mod tests {
         config.share = Share { enabled: true, port: 48123 };
         config.port = 48124;
         config.start_at_login = true;
+        config.history = History { days: 365, megabytes: 5000 };
         config.assistant.enabled = true;
         config.assistant.hidden = vec!["Private".into()];
         save(&path, &config).unwrap();
@@ -516,6 +567,8 @@ mod tests {
             ("share", serde_json::json!({ "enabled": true, "port": 0 })),
             ("share", serde_json::json!({ "enabled": "yes", "port": 48722 })),
             ("startAtLogin", serde_json::json!(null)),
+            ("history", serde_json::json!({ "days": 0, "megabytes": 1000 })),
+            ("history", serde_json::json!({ "days": "long" })),
         ];
         for (key, value) in cases {
             let mut text = good_json.clone();
@@ -553,6 +606,15 @@ mod tests {
         let (_folder, loaded) = broken(&missing.to_string());
         assert!(loaded.notice.unwrap().contains("new token"));
         assert_eq!(loaded.config.vault, good.vault);
+    }
+
+    #[test]
+    fn a_file_from_before_the_limits_of_the_history_keeps_the_usual_ones() {
+        let mut text = serde_json::to_value(Config::fresh()).unwrap();
+        text.as_object_mut().unwrap().remove("history");
+        let (_folder, loaded) = broken(&text.to_string());
+        assert!(loaded.notice.is_none(), "{:?}", loaded.notice);
+        assert_eq!(loaded.config.history.options(), HistoryOptions::default());
     }
 
     #[test]

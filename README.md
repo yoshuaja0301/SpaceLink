@@ -17,7 +17,7 @@ notes and turns on **Share with other PCs**, and the others connect to it with
 its address and access token — five PCs or fifty, at home or over Tailscale.
 [docs/DESKTOP.md](docs/DESKTOP.md) covers installing it on each system,
 connecting the PCs, firewalls, conflicts and troubleshooting, in English and in
-Bahasa Indonesia. The installers are built by the desktop workflow in GitHub
+Bahasa Indonesia, and [docs/RULES.md](docs/RULES.md) who may see and change what. The installers are built by the desktop workflow in GitHub
 Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
 [src-tauri](src-tauri/README.md).
 
@@ -99,6 +99,16 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - An AI's change whose old text cannot be kept is refused. Your own saves always
   go through. Old versions stay in the notes folder for 90 days. See
   [docs/SERVER.md](docs/SERVER.md#history-what-was-changed-by-whom-and-how-to-undo-it)
+
+**Let somebody in with less**
+- Give a person, or an AI on another PC, a key of their own, and say for each
+  folder whether they see it, read it or change it. Taking the key away cuts them
+  off within seconds
+- A folder they may not see is not there for them: not in the list, the search,
+  the history or the graph
+- AI apps on your own PC can be held to rules too, but only while they use
+  SpaceLink. What is a wall and what is only a label, the commands, and a guide in
+  Bahasa Indonesia: [docs/RULES.md](docs/RULES.md)
 
 **Tasks, shared with your AI apps**
 - A board of what is to do, being done and done, and of what needs you: questions
@@ -214,7 +224,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 4851 unit and component tests
+npm test         # vitest — 5134 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -252,8 +262,8 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 293 real
-user flows — 202 of them in desktop Chromium, 75 on phone-sized screens (Pixel 7
+`npm run e2e` starts the preview server, opens a real browser and walks 321 real
+user flows — 216 of them in desktop Chromium, 89 on phone-sized screens (Pixel 7
 and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
@@ -301,7 +311,12 @@ changes the note they have open, they type somewhere else in it, and undoing the
 AI's change has to keep what they typed. It deletes and renames notes, which come
 back byte for byte, and it does all of this again on a phone-sized screen.
 
-A fourth has **two AI apps want the same task**, each through a program of its
+A fourth gives **two keys to one folder**, a person's and an AI's, each kept from a
+folder. Everything the server sends either of them is searched for the words that
+are only in there. Then a right is taken away while the person types, and later the
+key, and what they typed has to be on their screen still, and not in the note.
+
+A fifth has **two AI apps want the same task**, each through a program of its
 own (`spacelink-desktop mcp`). One gets it, the other is told who has it; the one
 that has it asks something, the person answers on the board, and it finishes. A
 task taken back from an app is not written over by it, and half an answer is still
@@ -454,7 +469,9 @@ made with that command and nowhere else; the server has no sign-up page, so
 there is no sign-up page to attack.
 
 Or paste the access token the server prints, which is what a single machine
-needs and what the macOS app pairs itself with.
+needs and what the macOS app pairs itself with. The token may do everything. For
+another person, or an AI on another machine, make a key instead, with rules for
+what it opens: [docs/RULES.md](docs/RULES.md).
 
 It binds to loopback unless you ask otherwise, and `docs/SERVER.md` covers
 reaching it from outside your network (Tailscale or a Cloudflare tunnel — not a

@@ -545,13 +545,14 @@ export class VaultStore {
    * Erase what is known of a file, which need not be there any more.
    * @param {string} path
    * @param {By} by
+   * @param {import('./history.mjs').Can} [can] what they may do with a file
    * @returns {Promise<{ path: string, forgotten: number }>}
    */
-  async forget(path, by) {
+  async forget(path, by, can) {
     const { relative: rel, real } = await this.resolveOnDisk(path)
     return this.serialized([real], async () => {
       if (!this.history) return { path: rel, forgotten: 0 }
-      const forgotten = await this.askHistory(OTHERS_WAIT_MS, (history) => history.forget(rel, by)).catch((error) => {
+      const forgotten = await this.askHistory(OTHERS_WAIT_MS, (history) => history.forget(rel, by, can)).catch((error) => {
         if (!(error instanceof HistoryLateError)) throw error
         throw Object.assign(new Error(`The history of this note could not be erased. (${error.code})`), { status: 503 })
       })
@@ -748,9 +749,12 @@ export class VaultStore {
 
   /**
    * Every file in the vault, with a content hash so clients can tell what changed.
+   * @param {{ file: (path: string) => boolean, folder: (path: string) => boolean }} [sees]
+   *   what whoever asks may see: which files, and which folders there may be one
+   *   of those in. Nothing else is looked at, or the time it takes would tell.
    * @returns {Promise<VaultEntry[]>}
    */
-  async list() {
+  async list(sees) {
     /** @type {VaultEntry[]} */
     const entries = []
 
@@ -785,10 +789,11 @@ export class VaultStore {
         const childAbsolute = join(absolute, entry.name)
         const childPath = prefix ? `${prefix}/${entry.name}` : entry.name
         if (entry.isDirectory()) {
+          if (sees && !sees.folder(childPath)) continue
           await walk(childAbsolute, childPath)
           continue
         }
-        if (!entry.isFile()) continue
+        if (!entry.isFile() || (sees && !sees.file(childPath))) continue
         try {
           const info = await stat(childAbsolute)
           const isMarkdown = /\.md$/i.test(entry.name)

@@ -87,12 +87,14 @@ system. **Nothing is shown while SpaceLink is closed.**
 ### What to know first
 
 - **An AI app needs to be allowed to write in the memory folder**, which it is
-  unless you changed that. Tasks are in `Memory/Tasks`.
+  unless you changed that, in the settings of the AI memory or in its
+  [rules](RULES.md). Tasks are in `Memory/Tasks`. One that may only read them sees
+  the tasks and cannot take any; it is told so, and nothing changes.
 - **An AI app holds a task for four hours**, or for as long as it asked, up to
   three days. Every report starts the time anew. When the time is over, another
   one may take the task, so one that crashed does not keep it for good.
-- **All AI apps that are connected read all tasks**, whoever they are for. Do not
-  write passwords in them.
+- **Every AI app and every person that may see the memory folder reads all tasks**
+  there, whoever they are for. Do not write passwords in them.
 - **Two AI apps never get the same task**, as long as both reach the notes through
   the same SpaceLink. [Where that ends](#where-the-promise-ends).
 - An AI app that opens the notes folder itself, without SpaceLink, can change
@@ -156,8 +158,11 @@ baris itu.
   Syncthing, Dropbox) dan tiap PC menjalankan SpaceLink sendiri, dua AI **bisa**
   mengambil tugas yang sama. Karena itu, biarkan satu PC menyimpan catatan dan PC
   lain menyambung ke PC itu.
-- Semua AI yang tersambung bisa membaca semua tugas. Jangan tulis kata sandi di
-  sana.
+- Semua AI dan orang yang boleh melihat folder `Memory` bisa membaca semua tugas.
+  Jangan tulis kata sandi di sana.
+- AI yang hanya boleh membaca folder `Memory` tidak bisa mengambil tugas. Ia akan
+  mengatakannya, dan tidak ada yang berubah. Atur di
+  [aturannya](RULES.md#mengatur-aplikasi-ai-di-pc-ini).
 - Pengingat hanya muncul selama SpaceLink terbuka. Pengaturannya di *Settings →
   Tasks and review*.
 

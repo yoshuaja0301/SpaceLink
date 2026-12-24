@@ -5,7 +5,9 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use spacelink_desktop::host::{Host, HostOptions, ShareError};
+use spacelink_desktop::host::{self, Host, HostOptions, ShareError};
+use spacelink_desktop::rules::{self, Folder, Level, May};
+use spacelink_server::HistoryOptions;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -47,6 +49,8 @@ async fn sharing_serves_the_vault_to_other_pcs_and_can_be_turned_off() {
         token: token.clone(),
         dist_dir: folder.path().join("dist"),
         port: 0,
+        keys_file: None,
+        history: HistoryOptions::default(),
     })
     .await
     .unwrap();
@@ -112,6 +116,8 @@ async fn a_new_folder_that_cannot_be_made_keeps_the_old_server() {
         token: token.clone(),
         dist_dir: folder.path().join("dist"),
         port: 0,
+        keys_file: None,
+        history: HistoryOptions::default(),
     })
     .await
     .unwrap();
@@ -135,6 +141,8 @@ async fn moving_sharing_to_a_port_that_cannot_be_used_keeps_the_listener_that_wo
         token: token.clone(),
         dist_dir: folder.path().join("dist"),
         port: 0,
+        keys_file: None,
+        history: HistoryOptions::default(),
     })
     .await
     .unwrap();
@@ -156,8 +164,14 @@ async fn a_save_from_another_pc_that_ends_while_the_folder_is_changed_is_refused
     let home = tempfile::tempdir().unwrap();
     let (old, new) = (home.path().join("Old"), home.path().join("New"));
     let token = "first-token-".repeat(3);
-    let options =
-        HostOptions { vault: old.clone(), token: token.clone(), dist_dir: home.path().join("no-dist"), port: 0 };
+    let options = HostOptions {
+        vault: old.clone(),
+        token: token.clone(),
+        dist_dir: home.path().join("no-dist"),
+        port: 0,
+        keys_file: None,
+        history: HistoryOptions::default(),
+    };
     let mut host = Host::start(options).await.unwrap();
     let share = reach(host.share(0).await.unwrap());
 
@@ -193,8 +207,14 @@ async fn turning_sharing_off_refuses_nobody_a_save_under_way() {
     let home = tempfile::tempdir().unwrap();
     let vault = home.path().join("Notes");
     let token = "first-token-".repeat(3);
-    let options =
-        HostOptions { vault: vault.clone(), token: token.clone(), dist_dir: home.path().join("no-dist"), port: 0 };
+    let options = HostOptions {
+        vault: vault.clone(),
+        token: token.clone(),
+        dist_dir: home.path().join("no-dist"),
+        port: 0,
+        keys_file: None,
+        history: HistoryOptions::default(),
+    };
     let mut host = Host::start(options).await.unwrap();
     let share = reach(host.share(0).await.unwrap());
     let mut stream = TcpStream::connect(share).await.unwrap();
@@ -214,5 +234,79 @@ async fn turning_sharing_off_refuses_nobody_a_save_under_way() {
     let ((), answer) = tokio::join!(host.stop_sharing(), finish);
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
     assert_eq!(std::fs::read_to_string(vault.join("Typed.md")).unwrap(), "text");
+    host.shutdown().await;
+}
+
+/// Somebody on another PC, with a key made in the settings window: what it says
+/// counts at once, without starting the server anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_opens_what_its_rules_allow_until_it_is_taken_away() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("Notes");
+    for folder in ["Work", "Private"] {
+        std::fs::create_dir_all(vault.join(folder)).unwrap();
+        std::fs::write(vault.join(folder).join("Plan.md"), folder).unwrap();
+    }
+    let file = home.path().join("keys.json");
+    let mut host = Host::start(HostOptions {
+        vault: vault.clone(),
+        token: spacelink_server::config::generate_token(),
+        dist_dir: home.path().join("no-dist"),
+        port: 0,
+        keys_file: Some(file.clone()),
+        history: HistoryOptions::default(),
+    })
+    .await
+    .unwrap();
+    let share = reach(host.share(0).await.unwrap());
+    let may = |everywhere| May {
+        everywhere,
+        folders: vec![Folder { folder: "Private".into(), access: Level::None, missing: false }],
+    };
+    let key = rules::add_key(&file, &vault, false, "Rina", may(Level::Read)).await.unwrap().token;
+    let listing = request(share, "GET", "/api/files", &key, "").await.unwrap();
+    assert_eq!(listing.status, 200, "{}", listing.body);
+    assert!(listing.body.contains("Work/Plan.md") && !listing.body.contains("Private"), "{}", listing.body);
+    let put = "/api/file?path=Work%2FNew.md";
+    let refused = request(share, "PUT", put, &key, "x").await.unwrap();
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(refused.body.contains("You are not allowed to change"), "{}", refused.body);
+
+    let id = rules::view(&file, &vault).await.keys[0].id.clone();
+    rules::set_key(&file, &vault, &id, may(Level::Write)).await.unwrap();
+    assert_eq!(request(share, "PUT", put, &key, "x").await.unwrap().status, 200);
+    assert_eq!(request(share, "GET", "/api/file?path=Private%2FPlan.md", &key, "").await.unwrap().status, 404);
+    rules::remove_key(&file, &id).await.unwrap();
+    assert_eq!(request(share, "GET", "/api/files", &key, "").await.unwrap().status, 401);
+    host.shutdown().await;
+}
+
+/// The apps the settings window offers a rule for: those that changed something,
+/// by the name they gave, and no person.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ai_apps_that_changed_a_note_are_known() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("Notes");
+    let token = spacelink_server::config::generate_token();
+    let mut host = Host::start(HostOptions {
+        vault,
+        token: token.clone(),
+        dist_dir: home.path().join("no-dist"),
+        port: 0,
+        keys_file: Some(home.path().join("keys.json")),
+        history: HistoryOptions::default(),
+    })
+    .await
+    .unwrap();
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, host.port()));
+    assert_eq!(host::ai_apps(&host.server()).await, []);
+    for (note, app) in [("A.md", ""), ("B.md", "open-bot"), ("C.md", "claude-code"), ("D.md", "open-bot")] {
+        // The header goes in with the token, at the end of its line.
+        let named = if app.is_empty() { token.clone() } else { format!("{token}\r\nX-SpaceLink-Actor: {app}") };
+        let put = request(addr, "PUT", &format!("/api/file?path={note}"), &named, "x").await.unwrap();
+        assert_eq!(put.status, 200, "{}", put.body);
+    }
+    let ids: Vec<String> = host::ai_apps(&host.server()).await.into_iter().map(|app| app.id).collect();
+    assert_eq!(ids, ["open-bot", "claude-code"], "the last one first");
     host.shutdown().await;
 }

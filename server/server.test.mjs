@@ -1288,7 +1288,7 @@ describe('the change stream beats', () => {
   }, 45_000)
 })
 
-describe('folders made while a flood of changes was being dropped', { timeout: 60_000 }, () => {
+describe('folders made while a flood of changes was being dropped', { timeout: 180_000 }, () => {
   it.skipIf(process.platform !== 'linux')('are watched all the same: a new one, one replaced and one renamed', async () => {
     // The checkout that floods the queue is also what makes and replaces the
     // folders. Their reports are among the ones dropped, so nothing done in
@@ -1329,8 +1329,10 @@ describe('folders made while a flood of changes was being dropped', { timeout: 6
       const wanted = ['New/idea.md', 'New name/kept.md', 'Project/plan.md']
       /** @type {Set<string>} */
       const heard = new Set()
+      // Whether they are heard of at all, not how soon: with twenty thousand
+      // files to read first it took 39 s on a machine busy with other work.
       const started = Date.now()
-      for (let round = 0; heard.size < wanted.length && Date.now() - started < 20_000; round += 1) {
+      for (let round = 0; heard.size < wanted.length && Date.now() - started < 120_000; round += 1) {
         if (stream.state.closed) stream = await openStream(at, TOKEN)
         for (const path of wanted) writeFileSync(join(folder, path), `round ${round}\n`)
         await pause(500)
@@ -1596,8 +1598,9 @@ syncBuiltinESMExports()
       expect(await (await fetch(`${at}/api/vault`, { headers })).json()).toEqual({
         name: 'Notes',
         writable: true,
-        features: ['history'],
+        features: ['history', 'access'],
         you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' },
+        access: [{ folder: '', access: 'write' }],
         history: { working: true, days: 90 },
       })
       await stream.close()

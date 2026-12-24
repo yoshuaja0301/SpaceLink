@@ -69,6 +69,8 @@ interface GroupProps {
 const Group = memo(
   function Group({ history, group, whole, open, onOpen, onUndo }: GroupProps): JSX.Element {
     const [rows, setRows] = useState(ROWS)
+    // What can be undone of it depends on the rules.
+    useAppStore((state) => state.accessEpoch)
     const left = group.entries.length - rows
     const title = `${whoOf(group.actor)} · ${stretchOf(group.from, group.to)} · ${count(group.notes, 'note')}`
     return (

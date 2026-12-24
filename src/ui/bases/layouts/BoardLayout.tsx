@@ -53,7 +53,7 @@ export function BoardLayout(props: LayoutProps): JSX.Element {
 }
 
 function Board(props: LayoutProps & { property: string }): JSX.Element {
-  const { view, viewIndex, result, writable, narrow, open, edit, locked, create, change, label, property } = props
+  const { view, viewIndex, result, writable, narrow, open, edit, locked, create, noNew, change, label, property } = props
   const root = useRef<HTMLDivElement | null>(null)
   const ids = useId()
   const pictures = usePictures()
@@ -290,7 +290,14 @@ function Board(props: LayoutProps & { property: string }): JSX.Element {
                 <More hidden={column.rows.length - rows.length} onMore={() => more(column.id)} />
               </div>
               {writable && movable && (
-                <button type="button" className="btn btn-ghost base-new" aria-label={`New note in ${column.label}`} onClick={() => create(column.group)}>
+                <button
+                  type="button"
+                  className="btn btn-ghost base-new"
+                  aria-label={`New note in ${column.label}`}
+                  disabled={noNew(column.group) !== undefined}
+                  title={noNew(column.group)}
+                  onClick={() => create(column.group)}
+                >
                   <Icon name="plus" size={14} />
                   New note
                 </button>

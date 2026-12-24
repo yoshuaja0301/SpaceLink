@@ -5,13 +5,15 @@
  * How it looks to an app is in `history.test.mjs`.
  */
 import { createServer } from 'node:http'
-import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
+import { addAccount, createSession, setAccess } from './accounts.mjs'
 import { createSyncServer } from './index.mjs'
+import { createKeys } from './keys.mjs'
 
 const TOKEN = 'a token that is long enough for this'
 
@@ -80,6 +82,87 @@ it('tells of an entry by its name, and only a listener that may read it', async 
   // The change itself comes first, in the words every app knows.
   expect(text.indexOf('data: {"type":"upsert"')).toBeLessThan(text.indexOf('event: history'))
   expect(heard.map((event) => JSON.parse(event.slice('data: '.length)).type)).toEqual(['upsert', 'rename'])
+})
+
+it('goes by no second name of Windows, for those who may not change everything', async () => {
+  const vault = join(home, 'Notes')
+  const keysFile = join(home, 'keys.json')
+  const keys = createKeys(keysFile)
+  /** @param {string} name @param {import('./access.mjs').Rule[]} access */
+  const make = async (name, access) => (await keys.add({ kind: 'person', name, vault, access })).token
+  const callers = {
+    free: await make('Free', []),
+    reader: await make('Reader', [{ folder: 'Work', access: 'read' }]),
+    rina: await make('Rina', [{ folder: 'Work', access: 'none' }]),
+  }
+  // Files called so, where a disk has no other names: it is the server that says no.
+  await mkdir(join(vault, 'WORK~1'))
+  for (const path of ['WORK~1/Plan.md', 'Home.md::$DATA', 'Home.md']) await writeFile(join(vault, path), 'text')
+  const windows = createSyncServer({ vault, token: TOKEN, keysFile, secondNames: true, device: '0123abcd', recordOutside: false })
+  listener.removeAllListeners('request')
+  listener.on('request', (request, response) => void windows.handle(request, response))
+
+  /** @type {Record<string, Record<string, number[]>>} */
+  const said = {}
+  for (const [name, key] of Object.entries(callers)) {
+    said[name] = {}
+    for (const path of ['WORK~1/Plan.md', 'Home.md::$DATA', 'Home.md']) {
+      const at = `/api/file?path=${encodeURIComponent(path)}`
+      const headers = { authorization: `Bearer ${key}` }
+      const rename = { method: 'POST', body: JSON.stringify({ from: path, to: 'New.md' }), headers }
+      said[name][path] = [
+        (await ask(at, { headers })).status,
+        (await ask(at, { method: 'PUT', body: 'text', headers })).status,
+        ...(name === 'free' ? [] : [(await ask('/api/rename', name === 'reader' && path === 'Home.md' ? { ...rename, body: '{"from":"Home.md","to":"NEW~1.md"}' } : rename)).status]),
+      ]
+    }
+  }
+  await windows.closeHistory()
+  const all = { 'WORK~1/Plan.md': [200, 200], 'Home.md::$DATA': [200, 200], 'Home.md': [200, 200] }
+  expect(said.free).toEqual(all)
+  expect(said.reader).toEqual({ 'WORK~1/Plan.md': [200, 403, 403], 'Home.md::$DATA': [200, 403, 403], 'Home.md': [200, 200, 403] })
+  expect(said.rina).toEqual({ 'WORK~1/Plan.md': [404, 403, 403], 'Home.md::$DATA': [404, 403, 403], 'Home.md': [200, 200, 200] })
+})
+
+it('leaves nothing hanging on a device that it waits for', async () => {
+  const vault = join(home, 'Notes')
+  await Promise.all(Array.from({ length: 60 }, (_, count) => writeFile(join(vault, `${count}.md`), 'x'.repeat(200_000))))
+  /** @type {string[]} */
+  const warned = []
+  const warning = (/** @type {Error} */ { name, message }) => void warned.push(`${name}: ${message}`)
+  process.on('warning', warning)
+  try {
+    const lines = (await (await ask('/api/bundle')).text()).trim().split('\n')
+    expect(lines).toHaveLength(62)
+    await new Promise((done) => setImmediate(done))
+  } finally {
+    process.off('warning', warning)
+  }
+  expect(warned).toEqual([])
+})
+
+it('reads the rules of an account that were given in the moment it was last read', async () => {
+  const vault = join(home, 'Notes')
+  const file = join(home, 'accounts.json')
+  await mkdir(join(vault, 'Private'))
+  for (const path of ['Home.md', 'Private/Diary.md']) await writeFile(join(vault, path), 'text')
+  const account = await addAccount({ file, email: 'you@example.com', password: 'a good password', vault })
+  const { token } = /** @type {any} */ (await createSession({ file, account, device: 'Phone' }))
+  // A disk that counts in whole seconds, or two seconds, tells both alike.
+  const at = new Date(1_700_000_000_000)
+  await utimes(file, at, at)
+  const theirs = createSyncServer({ vault, token: null, accountsFile: file, device: '0123abcd', recordOutside: false })
+  listener.removeAllListeners('request')
+  listener.on('request', (request, response) => void theirs.handle(request, response))
+  const seen = async () => (await (await ask('/api/files', { headers: { authorization: `Bearer ${token}` } })).json()).files?.map((/** @type {any} */ { path }) => path)
+  try {
+    expect(await seen()).toEqual(['Home.md', 'Private/Diary.md'])
+    await setAccess({ file, email: 'you@example.com', access: [{ folder: '', access: 'write' }, { folder: 'Private', access: 'none' }] })
+    await utimes(file, at, at)
+    expect(await seen()).toEqual(['Home.md'])
+  } finally {
+    await theirs.closeHistory()
+  }
 })
 
 it('takes an empty folder in the place of the vault for no deletion of its notes', { timeout: 40_000 }, async () => {

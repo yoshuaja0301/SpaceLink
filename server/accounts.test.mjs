@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, removeAccount, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setPassword, shortText, signedInWith, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
+import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, removeAccount, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setAccess, setPassword, shortText, signedInWith, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
 
 /** @type {string} */
 let home
@@ -938,5 +938,28 @@ describe('an accounts path that cannot be read', () => {
     } finally {
       await rm(home, { recursive: true, force: true })
     }
+  })
+})
+
+describe('the rules of an account', () => {
+  const RULES = [{ folder: '', access: 'write' }, { folder: 'Private', access: 'none' }]
+
+  it('are kept with it, and nobody is signed out', async () => {
+    await addAccount({ file, email: 'rina@example.com', password: 'a good password', vault: '/notes/rina' })
+    const account = /** @type {any} */ (findAccount((await loadAccounts(file)).accounts, 'rina@example.com'))
+    const { token } = /** @type {any} */ (await createSession({ file, account, device: 'Phone' }))
+    expect((await setAccess({ file, email: 'Rina@Example.com', access: RULES })).access).toEqual(RULES)
+    expect(accountForSession(await loadAccounts(file), token)?.access).toEqual(RULES)
+    await setPassword({ file, email: 'rina@example.com', password: 'another password' })
+    expect((await loadAccounts(file)).accounts[0].access).toEqual(RULES)
+  })
+
+  it('are given to every record of the address, since any may be the one that counts', async () => {
+    const one = await addAccount({ file, email: 'rina@example.com', password: 'a good password', vault: '/notes/rina' })
+    const store = await loadAccounts(file)
+    await saveAccounts(file, { ...store, accounts: [...store.accounts, { ...one, id: 'other', email: 'RINA@example.com' }] })
+    await setAccess({ file, email: 'rina@example.com', access: RULES })
+    expect((await loadAccounts(file)).accounts.map(({ access }) => access)).toEqual([RULES, RULES])
+    await expect(setAccess({ file, email: 'bob@example.com', access: RULES })).rejects.toThrow('There is no account for bob@example.com.')
   })
 })

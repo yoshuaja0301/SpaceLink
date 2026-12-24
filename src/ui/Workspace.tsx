@@ -13,8 +13,11 @@
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { Fragment, Suspense, useEffect, useRef, useState } from 'react'
 
+import '../styles/access.css'
+import { isDenied, mayMakeIn, NOTE_READ_ONLY, whyNotMake } from '../core/vault/access'
+import { documentAt, dropUnsavedDocument, useDirtyDocuments } from '../state/documents'
+import { dropUnsaved, moveUnsaved, plainName, sanitizeFileName, useAppStore } from '../state/store'
 import type { NotePath, Pane, Tab } from '../types'
-import { useAppStore } from '../state/store'
 import { Guard } from './Guard'
 import { Editor, FileView, GraphView, TextFileView, ViewLoading } from './lazy'
 import { packTab } from './packs'
@@ -87,6 +90,7 @@ interface ResizeDrag {
 /** What a pane shows when its tab has no note yet. */
 function PaneEmptyState({ paneId }: { paneId: string }): JSX.Element {
   const focusPane = (): void => useAppStore.getState().setActivePane(paneId)
+  const refusal = useAppStore((s) => whyNotMake(s.adapter, `${s.settings.newNoteFolder && `${s.settings.newNoteFolder}/`}Untitled.md`))
   return (
     <div className="pane-empty empty-state">
       <p className="pane-empty-title">No note open</p>
@@ -94,6 +98,8 @@ function PaneEmptyState({ paneId }: { paneId: string }): JSX.Element {
         <button
           type="button"
           className="empty-state-action"
+          disabled={refusal !== null}
+          title={refusal ?? undefined}
           onClick={() => {
             focusPane()
             void useAppStore.getState().createNoteFromTitle('Untitled')
@@ -126,8 +132,84 @@ function PaneEmptyState({ paneId }: { paneId: string }): JSX.Element {
   )
 }
 
-/** Route one tab to the view that can render it. */
+/** What was typed in the file at `path`, and is not saved. */
+const typedIn = (path: NotePath): string | undefined =>
+  useAppStore.getState().notes.get(path)?.content ?? documentAt(path)?.text
+
+function copyTyped(path: NotePath): void {
+  const { pushToast } = useAppStore.getState()
+  const failed = (): void => pushToast('Could not copy it. Select the text and copy it yourself.', 'error')
+  const text = typedIn(path)
+  if (text === undefined || !navigator.clipboard) return failed()
+  void navigator.clipboard.writeText(text).then(() => pushToast('Copied.', 'success'), failed)
+}
+
+async function saveElsewhere(path: NotePath): Promise<void> {
+  const store = useAppStore.getState()
+  const isNote = store.notes.has(path)
+  const ending = isNote ? '.md' : path.slice(path.lastIndexOf('.'))
+  const own = path.slice(0, Math.max(0, path.lastIndexOf('/')))
+  // A place they may use, if there is one to be found without looking far.
+  const folder = [own, store.settings.newNoteFolder, ''].find((one) => mayMakeIn(store.adapter, one)) ?? own
+  const name = path.slice(own === '' ? 0 : own.length + 1, -ending.length)
+  const answer = await store.askText(isNote ? 'Save as another note' : 'Save as another file', `${folder && `${folder}/`}${name} (my changes)`, {
+    confirmLabel: 'Save',
+    inputLabel: 'Name, with the folder before it',
+  })
+  const parts = (answer ?? '').split('/').map((part) => part.trim()).filter(Boolean).map(sanitizeFileName)
+  if (parts.length === 0) return
+  const to = parts.join('/')
+  const target = to.toLowerCase().endsWith(ending.toLowerCase()) ? to : `${to}${ending}`
+  if (isNote) return void (await moveUnsaved(path, target))
+  // As it is by now: it can only have become more.
+  const text = documentAt(path)?.text
+  if (text === undefined) return
+  const made = await store.createTextFile(target, text)
+  if (made === null) return
+  await dropUnsavedDocument(path)
+  useAppStore.getState().openFile(made)
+}
+
+async function discard(path: NotePath): Promise<void> {
+  const store = useAppStore.getState()
+  const sure = { message: 'What you typed is saved nowhere else. This cannot be undone.', confirmLabel: 'Discard', danger: true }
+  if (!(await store.askConfirm(`Discard what you typed in "${plainName(path)}"?`, sure))) return
+  await (useAppStore.getState().notes.has(path) ? dropUnsaved(path) : dropUnsavedDocument(path))
+}
+
+/** Above typed text that cannot be saved: the right to change the file was taken away meanwhile. */
+function Unsaved({ path, what }: { path: NotePath; what: 'note' | 'file' }): JSX.Element {
+  return (
+    <div className="note-unsaved" role="alert">
+      <p>You are not allowed to change this {what} any more. What you typed is not saved.</p>
+      <button type="button" className="btn" onClick={() => copyTyped(path)}>
+        Copy
+      </button>
+      <button type="button" className="btn btn-primary" onClick={() => void saveElsewhere(path)}>
+        Save as another {what}…
+      </button>
+      <button type="button" className="btn btn-ghost" onClick={() => void discard(path)}>
+        Discard…
+      </button>
+    </div>
+  )
+}
+
+/** One tab, and above it what is unsaved in its file and cannot be saved. */
 function TabContent({ tab, paneId }: { tab: Tab | null; paneId: string }): JSX.Element {
+  const path = tab?.kind === 'note' ? null : (tab?.path ?? null)
+  const unsaved = useDirtyDocuments()
+  const denied = useAppStore((s) => path !== null && isDenied(s.adapter, path))
+  return (
+    <>
+      {path !== null && denied && unsaved.has(path) && <Unsaved path={path} what="file" />}
+      <TabView tab={tab} paneId={paneId} />
+    </>
+  )
+}
+
+/** Route one tab to the view that can render it. */
+function TabView({ tab, paneId }: { tab: Tab | null; paneId: string }): JSX.Element {
   if (!tab) return <PaneEmptyState paneId={paneId} />
   const isText = tab.kind === 'base' || tab.kind === 'canvas'
   const added = packTab(tab.kind)
@@ -163,11 +245,27 @@ function TabContent({ tab, paneId }: { tab: Tab | null; paneId: string }): JSX.E
   // cover and the properties belong to the *note* rather than to reading it or
   // to writing it — they were only ever visible in the reading view, printed as
   // a table nobody could edit.
+  return <NoteView path={tab.path} mode={tab.mode} paneId={paneId} />
+}
+
+function NoteView({ path, mode, paneId }: { path: NotePath; mode: Tab['mode']; paneId: string }): JSX.Element {
+  const denied = useAppStore((s) => isDenied(s.adapter, path))
+  // Typed before the right was taken away: it stays where it was typed.
+  const unsaved = useAppStore((s) => s.dirty.has(path))
   return (
     <div className="note-view">
-      <PageHeader path={tab.path} />
+      {denied &&
+        (unsaved ? (
+          <Unsaved path={path} what="note" />
+        ) : (
+          <p className="note-locked" role="note">
+            {NOTE_READ_ONLY}
+          </p>
+        ))}
+      <PageHeader path={path} />
       <div className="note-view-body">
-        <NoteContent path={tab.path} mode={tab.mode} paneId={paneId} />
+        {/* The mode of the tab stays what it is, for when the note may be changed. */}
+        <NoteContent path={path} mode={denied && !unsaved ? 'preview' : mode} paneId={paneId} />
       </div>
     </div>
   )

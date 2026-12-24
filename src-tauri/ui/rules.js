@@ -1,0 +1,551 @@
+// Who may do what, in the settings window: the AI apps on this PC, the people
+// and AIs on other PCs with a key of their own, and how long old versions are
+// kept. Before settings.js, which has the state and the queue of commands, and
+// calls `renderRules` with each new state and `startRules` once.
+//
+// A rule that is half typed would keep nothing back, or let somebody into the
+// wrong folder. So nothing typed here counts before a button is pressed, the
+// form says so, and what was typed stays there until then.
+'use strict'
+
+const LEVELS = { write: 'Change notes, I can undo', read: 'Only read', none: 'No access' }
+/** The rules of every AI app that has none of its own. */
+const ANY_APP = '*'
+const SAME = 'same'
+
+// The AI apps that changed a note lately, and those chosen here to give a rule.
+let seenApps = []
+let addedApps = []
+// The timer of the history's fields, and whether they hold what is not saved.
+let limitsTimer = null
+let limitsPending = false
+
+/** A new element with these properties, and what is in it. */
+function make(tag, properties, ...inside) {
+  const element = Object.assign(document.createElement(tag), properties)
+  element.append(...inside)
+  return element
+}
+
+/** A `<select>` of the levels, named for a screen reader. */
+function levels(name, value, others = {}) {
+  const select = make('select', {})
+  for (const [level, words] of Object.entries({ ...others, ...LEVELS })) select.append(new Option(words, level))
+  if (name) select.setAttribute('aria-label', name)
+  select.value = value
+  return select
+}
+
+/** What `may` says, in a line. */
+function sentence(may) {
+  const all = LEVELS[may.everywhere]
+  if (may.folders.length === 0) return `Everything: ${all}`
+  return [...may.folders.map((one) => `${one.folder}: ${LEVELS[one.access]}`), `Everything else: ${all}`].join(' · ')
+}
+
+/** What to say of folders that are not there, or nothing. */
+function missingFolders(may, where) {
+  const names = may.folders.filter((one) => one.missing).map((one) => `"${one.folder}"`)
+  if (names.length === 0) return ''
+  return `There is no ${names.join(', ')} in ${where} now, so that rule does nothing. Write the folder as the notes show it.`
+}
+
+/**
+ * Shows `items` in the list `ul`, a row for each, under its id. A row stays the
+ * same element for as long as its item is there: the focus, and a form that is
+ * being filled in, are in it.
+ */
+function showRows(ul, items, makeRow) {
+  const rows = new Map([...ul.children].map((row) => [row.dataset.id, row]))
+  items.forEach((item, nth) => {
+    let row = rows.get(item.id)
+    rows.delete(item.id)
+    if (!row) {
+      row = makeRow(item.id)
+      row.dataset.id = item.id
+    }
+    if (ul.children[nth] !== row) ul.insertBefore(row, ul.children[nth] || null)
+    row.show(item)
+  })
+  for (const row of rows.values()) row.remove()
+}
+
+/**
+ * Runs a command after those before it. `done` is given its answer, before the
+ * next one runs; a refusal is said by `refuse`, and nothing is shown anew: what
+ * was typed can be corrected.
+ */
+function attempt(command, args, done, refuse) {
+  queue = queue.then(async () => {
+    refuse('')
+    const field = document.activeElement
+    setBusy(true)
+    let answer
+    try {
+      answer = await invoke(command, args)
+    } catch (error) {
+      setBusy(false)
+      refuse(String(error))
+      if (document.activeElement === document.body) field.focus()
+      return
+    }
+    done(answer)
+    // What is switched off while the command runs loses the focus.
+    if (document.activeElement === document.body && field.isConnected) field.focus()
+  })
+}
+
+/**
+ * Asks before something that cannot be taken back, in the element `at`. The
+ * focus goes to the answer that changes nothing.
+ */
+function askFirst(at, question, yes, no, then, otherwise) {
+  const answer = (act) => () => {
+    at.replaceChildren()
+    act()
+  }
+  const keep = make('button', { type: 'button', textContent: no, onclick: answer(otherwise) })
+  const go = make('button', { type: 'button', className: 'danger', textContent: yes, onclick: answer(then) })
+  const text = make('p', { textContent: question })
+  const box = make('div', { className: 'ask banner warning' }, text, make('div', { className: 'row' }, go, keep))
+  box.setAttribute('role', 'group')
+  box.setAttribute('aria-label', question)
+  at.replaceChildren(box)
+  keep.focus()
+}
+
+// --- The form -------------------------------------------------------------------
+
+/**
+ * The form for what somebody may do. `named`: the words beside the field for a
+ * name, when there is one. `save` is called with what was chosen, and with a
+ * function that says why it was refused.
+ */
+function rulesForm({ title, who, may, named, button, save, cancel }) {
+  const form = make('form', { className: 'rules', noValidate: true, autocomplete: 'off' })
+  form.setAttribute('aria-label', title)
+  const error = make('p', { className: 'banner error', hidden: true })
+  error.setAttribute('role', 'alert')
+  const name = named && make('input', { type: 'text', maxLength: 64, placeholder: named.placeholder, spellcheck: false })
+  const everywhere = levels('', may.everywhere)
+  const everywhereText = make('span', {})
+  const folders = make('div', { className: 'folders' })
+  const foldersText = make('p', { textContent: 'In these folders' })
+
+  const count = () => {
+    everywhereText.textContent = folders.children.length > 0 ? 'Everything else' : 'Everything'
+    foldersText.hidden = folders.children.length === 0
+  }
+  const addFolder = (folder, access) => {
+    const field = make('input', { type: 'text', value: folder, placeholder: 'Folder, such as Private', spellcheck: false })
+    field.setAttribute('aria-label', 'Folder')
+    field.setAttribute('list', 'vault-folders')
+    const level = levels('', access)
+    const away = make('button', { type: 'button', textContent: 'Remove' })
+    const names = () => {
+      const called = field.value.trim() || 'this folder'
+      level.setAttribute('aria-label', `What ${who} may do in ${called}`)
+      away.setAttribute('aria-label', `Remove the rule for ${called}`)
+    }
+    field.addEventListener('input', names)
+    names()
+    const row = make('div', { className: 'folder' }, field, level, away)
+    away.addEventListener('click', () => {
+      row.remove()
+      count()
+      more.focus()
+    })
+    folders.append(row)
+    count()
+    return field
+  }
+  const more = make('button', { type: 'button', textContent: 'Add a folder', onclick: () => addFolder('', 'none').focus() })
+  const back = make('button', { type: 'button', textContent: 'Cancel', onclick: cancel })
+  const go = make('button', { type: 'submit', className: 'primary', textContent: button })
+
+  form.append(make('h3', { textContent: title }), error)
+  if (name) form.append(make('label', { className: 'named' }, make('span', { textContent: named.label }), name))
+  form.append(
+    make('label', { className: 'named' }, everywhereText, everywhere),
+    foldersText,
+    folders,
+    make('div', { className: 'row' }, more),
+    make('p', { className: 'muted small', textContent: `Nothing of this counts before you press "${button}".` }),
+    make('div', { className: 'row' }, go, back),
+  )
+  for (const one of may.folders) addFolder(one.folder, one.access)
+  count()
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const rows = [...folders.children].map((row) => ({
+      folder: row.querySelector('input').value,
+      access: row.querySelector('select').value,
+    }))
+    const refuse = (why) => {
+      error.textContent = why
+      error.hidden = !why
+    }
+    save({ name: name ? name.value : '', may: { everywhere: everywhere.value, folders: rows } }, refuse)
+  })
+  form.start = () => (name || everywhere).focus()
+  return form
+}
+
+// --- AI apps on this PC ----------------------------------------------------------
+
+/** The app of `id` in the list of those that can be connected here. The last two
+ *  of that list are ways to connect any app, not apps. */
+function knownApps() {
+  return state.assistant.apps.filter((app) => app.id !== 'other' && app.id !== 'commands')
+}
+
+function appsShown() {
+  const own = new Map(state.rules.apps.map((app) => [app.id, app]))
+  const known = knownApps()
+  const listed = new Set([...own.keys(), ...seenApps.map((app) => app.id), ...addedApps])
+  listed.delete(ANY_APP)
+  const others = [...listed].filter((id) => !known.some((app) => app.id === id))
+  const nameOf = (id) => known.find((app) => app.id === id)?.name || seenApps.find((app) => app.id === id)?.name || own.get(id)?.name || id
+  const ids = [...known.map((app) => app.id).filter((id) => listed.has(id)), ...others]
+  const any = own.get(ANY_APP)?.may || { everywhere: 'write', folders: [] }
+  return [
+    { id: ANY_APP, name: 'Any other AI app', may: any, own: true, any },
+    ...ids.map((id) => ({ id, name: nameOf(id), may: own.get(id)?.may || any, own: own.has(id), any })),
+  ]
+}
+
+function setApp(app, may, refuse, done) {
+  attempt(
+    'set_app_rules',
+    { id: app.id, name: app.name, may },
+    (next) => {
+      render(next)
+      if (done) done()
+    },
+    refuse,
+  )
+}
+
+function appRow(id) {
+  let app
+  const refuse = (why) => say('apps-error', why && `Not saved. ${why}`)
+  const name = make('strong', {})
+  const text = make('span', { className: 'muted' })
+  const choice = levels('', 'write', id === ANY_APP ? {} : { [SAME]: 'Same as any other AI app' })
+  const folders = make('button', { type: 'button', textContent: 'Folders…' })
+  const missing = make('p', { className: 'banner warning', hidden: true })
+  const line = make('div', { className: 'who-line' }, make('div', { className: 'who-name' }, name, text), make('div', { className: 'who-do' }, choice, folders))
+  const row = make('li', {}, line, missing)
+
+  // One that gets a choice of its own keeps the folders it had so far: those of
+  // the first row do not count for it any more, and one of them may be hidden.
+  choice.addEventListener('change', () => {
+    const may = choice.value === SAME ? null : { everywhere: choice.value, folders: app.may.folders }
+    setApp(app, may, (why) => {
+      refuse(why)
+      if (why) row.show(app)
+    })
+  })
+  folders.addEventListener('click', () => {
+    const close = () => {
+      form.remove()
+      line.hidden = false
+      folders.focus()
+    }
+    const form = rulesForm({
+      title: id === ANY_APP ? 'What any other AI app may do' : `What ${app.name} may do`,
+      who: id === ANY_APP ? 'any other AI app' : app.name,
+      may: app.may,
+      button: 'Save',
+      save: ({ may }, refused) => setApp(app, may, refused, close),
+      cancel: close,
+    })
+    line.hidden = true
+    row.append(form)
+    form.start()
+  })
+  row.show = (next) => {
+    app = next
+    name.textContent = app.name
+    choice.value = app.own ? app.may.everywhere : SAME
+    const about = app.may.folders.map((one) => `${one.folder}: ${LEVELS[one.access]}`).join(' · ')
+    text.textContent = app.own ? about : ''
+    choice.setAttribute('aria-label', id === ANY_APP ? 'What any other AI app may do' : `What ${app.name} may do`)
+    folders.setAttribute('aria-label', `Folders: what ${id === ANY_APP ? 'any other AI app' : app.name} may do in each`)
+    const why = app.own ? missingFolders(app.may, 'your notes') : ''
+    missing.textContent = why
+    missing.hidden = !why
+  }
+  return row
+}
+
+function showApps() {
+  const shown = appsShown()
+  showRows($('apps'), shown, appRow)
+  const left = knownApps().filter((app) => !shown.some((one) => one.id === app.id))
+  const picker = $('other-app')
+  const chosen = picker.value
+  picker.replaceChildren(...left.map((app) => new Option(app.name, app.id)))
+  if (left.some((app) => app.id === chosen)) picker.value = chosen
+  show('apps-add', left.length > 0)
+}
+
+/** Gives an app a row, to choose in it. */
+function addApp(id) {
+  if (!state.rules || state.rules.problem || !knownApps().some((app) => app.id === id)) return null
+  if (!addedApps.includes(id)) addedApps.push(id)
+  showApps()
+  return [...$('apps').children].find((row) => row.dataset.id === id)
+}
+
+/** Asked apart from the rest: a long history may take a moment. */
+async function lookForApps() {
+  if (!state || state.firstRun || !state.assistant.enabled || !state.rules) return
+  const seen = await invoke('seen_apps').catch(() => [])
+  if (!Array.isArray(seen) || !state.rules || state.rules.problem) return
+  seenApps = seen
+  showApps()
+}
+
+// --- People and AIs on other PCs ---------------------------------------------------
+
+function keyRow(id) {
+  let key
+  const name = make('strong', {})
+  const kind = make('span', { className: 'tag' })
+  const text = make('span', { className: 'muted' })
+  const change = make('button', { type: 'button', textContent: 'Change…' })
+  const remove = make('button', { type: 'button', className: 'danger', textContent: 'Remove' })
+  const missing = make('p', { className: 'banner warning', hidden: true })
+  const elsewhere = make('p', { className: 'banner warning', hidden: true })
+  const line = make(
+    'div',
+    { className: 'who-line' },
+    make('div', { className: 'who-name' }, make('span', {}, name, ' ', kind), text),
+    make('div', { className: 'who-do' }, change, remove),
+  )
+  const extra = make('div', {})
+  const row = make('li', {}, line, missing, elsewhere, extra)
+
+  change.addEventListener('click', () => {
+    const close = () => {
+      extra.replaceChildren()
+      line.hidden = false
+      change.focus()
+    }
+    const form = rulesForm({
+      title: `What ${key.name} may do`,
+      who: key.name,
+      may: key.may,
+      button: 'Save',
+      save: ({ may }, refused) =>
+        attempt(
+          'set_key_rules',
+          { id, may },
+          (next) => {
+            render(next)
+            close()
+          },
+          refused,
+        ),
+      cancel: close,
+    })
+    line.hidden = true
+    extra.replaceChildren(form)
+    form.start()
+  })
+  remove.addEventListener('click', () =>
+    askFirst(
+      extra,
+      `${key.name} is cut off within seconds. This key cannot be brought back.`,
+      'Remove the key',
+      'Keep it',
+      () =>
+        attempt(
+          'remove_key',
+          { id },
+          (next) => {
+            render(next)
+            $('add-ai').focus()
+          },
+          (why) => say('keys-error', why),
+        ),
+      () => remove.focus(),
+    ),
+  )
+  row.show = (next) => {
+    key = next
+    name.textContent = key.name
+    kind.textContent = key.ai ? 'AI' : 'Person'
+    text.textContent = sentence(key.may)
+    change.setAttribute('aria-label', `Change what ${key.name} may do`)
+    remove.setAttribute('aria-label', `Remove the key of ${key.name}`)
+    const lost = missingFolders(key.may, key.elsewhere ? 'that folder' : 'your notes')
+    missing.textContent = lost
+    missing.hidden = !lost
+    elsewhere.textContent = key.elsewhere
+      ? `This key still opens the folder it was made for, ${key.elsewhere}. For the notes folder of now, make a new key.`
+      : ''
+    elsewhere.hidden = !key.elsewhere
+  }
+  return row
+}
+
+/** Add an AI…, Add a person… */
+function addKey(ai) {
+  const opener = ai ? $('add-ai') : $('add-person')
+  const close = () => {
+    $('key-form').replaceChildren()
+    show('keys-add', true)
+    opener.focus()
+  }
+  const form = rulesForm({
+    title: ai ? 'A key for an AI' : 'A key for a person',
+    who: ai ? 'this AI' : 'this person',
+    named: ai
+      ? { label: 'Name, to tell whose key it is', placeholder: 'Claude on the server' }
+      : { label: 'Name', placeholder: 'Rina' },
+    // An AI has to write in the memory, or it can take no task and remember nothing.
+    may: ai
+      ? { everywhere: 'read', folders: [{ folder: state.assistant.folder, access: 'write' }] }
+      : { everywhere: 'write', folders: [] },
+    button: 'Make the key',
+    save: ({ name, may }, refused) =>
+      attempt(
+        'add_key',
+        { ai, name, may },
+        ({ made, state: next }) => {
+          render(next)
+          close()
+          showMade(made)
+        },
+        refused,
+      ),
+    cancel: close,
+  })
+  show('keys-add', false)
+  $('key-form').replaceChildren(form)
+  form.start()
+}
+
+/** The key, for the only time. It stays until the reader is done with it: no
+ *  other can be made meanwhile. */
+function showMade(made) {
+  $('made-heading').textContent = `The key for ${made.name}`
+  $('made-token').textContent = made.token
+  $('made-how').textContent = made.ai
+    ? 'On the PC of the AI, use it as the access token, with one of the addresses above. In SpaceLink there: choose "This PC uses another PC\'s notes", then enter both under "AI memory".'
+    : 'On the other PC, open SpaceLink, click the vault name in the bottom-left corner, choose "Connect to a server", and paste one of the addresses above and this key as the access token.'
+  show('made', true)
+  show('keys-add', false)
+  $('copy-made').focus()
+}
+
+// --- Old versions --------------------------------------------------------------------
+
+function wholeNumber(id, least, most) {
+  const text = $(id).value.trim()
+  const number = Number(text)
+  return text !== '' && Number.isInteger(number) && number >= least && number <= most ? number : null
+}
+
+function changeLimits() {
+  const days = wholeNumber('history-days', 1, 3650)
+  const megabytes = wholeNumber('history-size', 10, 100000)
+  $('history-ask').replaceChildren()
+  limitsPending = true
+  const problem = (days === null && 'Choose from 1 to 3650 days.') || (megabytes === null && 'Choose from 10 to 100000 MB.')
+  say('history-error', problem)
+  if (problem) return
+  const now = state.history
+  const done = () => {
+    limitsPending = false
+  }
+  const save = () => {
+    done()
+    $('history-days').focus()
+    act('set_history_limits', { days, megabytes }, 'history-error')
+  }
+  const lost = []
+  if (days < now.days) lost.push(`Versions older than ${days} ${days === 1 ? 'day' : 'days'} are deleted, and cannot be brought back.`)
+  if (megabytes < now.megabytes) {
+    lost.push(`When old versions take more than ${megabytes} MB, the oldest are deleted, but none of the last 7 days.`)
+  }
+  if (lost.length > 0) {
+    askFirst($('history-ask'), lost.join(' '), 'Keep less', 'Leave it as it was', save, () => {
+      done()
+      showLimits()
+      $('history-days').focus()
+    })
+  } else if (days !== now.days || megabytes !== now.megabytes) {
+    save()
+  } else {
+    done()
+  }
+}
+
+function showLimits() {
+  if (limitsPending) return
+  for (const [id, value] of [['history-days', state.history.days], ['history-size', state.history.megabytes]]) {
+    if ($(id) !== document.activeElement) $(id).value = String(value)
+  }
+}
+
+// --- All of it -----------------------------------------------------------------------
+
+function renderRules(role) {
+  const { rules, assistant, share, firstRun } = state
+  const host = !firstRun && role === 'host' && Boolean(rules)
+  show('apps-elsewhere', role === 'client')
+  show('app-rules', host)
+  show('people', host && (share.enabled || rules.keys.length > 0 || Boolean(rules.problem)))
+  show('history', host)
+  if (!host) return
+
+  const problem = rules.problem && `${rules.problem} Until it is mended, no key opens these notes, and no AI app can use them.`
+  say('apps-problem', problem)
+  say('keys-problem', problem)
+  show('apps', !problem)
+  const above = 'As chosen above under "What AI apps may do",'
+  $('apps-limit').textContent =
+    {
+      memory: `${above} AI apps see and change only the folder "${assistant.folder}". What you choose here can only take away from that.`,
+      read: `${above} AI apps change only the folder "${assistant.folder}". What you choose here can only take away from that.`,
+    }[assistant.access] || 'The folders that AI apps never see, above, stay hidden whatever you choose here.'
+  if (problem) show('apps-add', false)
+  else showApps()
+
+  show('keys-unshared', !share.enabled && rules.keys.length > 0)
+  show('no-keys', !problem && rules.keys.length === 0)
+  showRows($('keys'), rules.keys, keyRow)
+  show('keys-add', !problem && $('made').hidden && $('key-form').children.length === 0)
+  show('token-warning', share.enabled)
+  $('vault-folders').replaceChildren(...rules.folders.map((folder) => make('option', { value: folder })))
+
+  showLimits()
+}
+
+function startRules() {
+  $('add-app').addEventListener('click', () => addApp($('other-app').value)?.querySelector('select').focus())
+  // Whoever copies how an app is connected can say at once how far it may go.
+  $('copy-text').addEventListener('click', () => addApp($('assistant-app').value))
+  $('add-ai').addEventListener('click', () => addKey(true))
+  $('add-person').addEventListener('click', () => addKey(false))
+  $('copy-made').addEventListener('click', () => copyText($('made-token').textContent, $('copy-made')))
+  $('made-done').addEventListener('click', () => {
+    $('made-token').textContent = ''
+    show('made', false)
+    show('keys-add', true)
+    $('add-ai').focus()
+  })
+  for (const id of ['history-days', 'history-size']) {
+    // The arrows of the field tell of each step, and each change starts the
+    // server anew.
+    $(id).addEventListener('change', () => {
+      limitsPending = true
+      clearTimeout(limitsTimer)
+      limitsTimer = setTimeout(changeLimits, 600)
+    })
+  }
+}

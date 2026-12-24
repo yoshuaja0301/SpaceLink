@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Local as Zone, NaiveDate, Utc};
+use spacelink_server::HistoryOptions;
 use spacelink_server::common::util::random_base64url;
 use spacelink_server::vault::windows_refuses;
 
-use crate::access::{Access, Level, clean, fold, key};
+use crate::access::{Access, clean, fold, key};
 use crate::app::App;
-use crate::client::{Over, Text, Vault, VaultError, too_large};
+use crate::client::{About, Over, Text, Vault, VaultError, too_large};
 use crate::index::{Index, Note, answers, asked, day_of, strip_md, title};
 use crate::local::Local;
 use crate::tasks::{Claims, NewTask, is_task, touches_a_claim};
@@ -26,9 +27,12 @@ use crate::{text, turn};
 pub enum Place {
     /// A folder on this PC, served on this loopback port while the app runs.
     /// While it does not, every assistant app has a server of its own on the
-    /// folder, and `lock` is the file that keeps changes in turn (`turn`).
-    Here { root: PathBuf, port: u16, token: String, lock: PathBuf },
-    /// Another PC that shares its notes.
+    /// folder, and `lock` is the file that keeps changes in turn (`turn`). `keys`
+    /// is the file with the rules of the AI apps, and `history` how long old
+    /// versions are kept: the app's own, which hold while it is closed too.
+    Here { root: PathBuf, port: u16, token: String, lock: PathBuf, keys: PathBuf, history: HistoryOptions },
+    /// Another PC that shares its notes. `token` is its access token, or a key made
+    /// for this AI.
     Elsewhere { address: String, token: String },
 }
 
@@ -125,6 +129,8 @@ pub(crate) struct View<'a> {
     stopped: &'a dyn Fn() -> bool,
     /// The notes' folder, when it is on this PC.
     root: Option<PathBuf>,
+    /// What the server says of itself; `None` when it knows no such question.
+    about: Option<About>,
 }
 
 impl Memory {
@@ -177,18 +183,16 @@ impl Memory {
             // The port may be another one since.
             settings = (self.shared.source)()?;
         }
-        let vault = self.connect(&settings.place, &mut state.local)?;
-        state
-            .index
-            .refresh(&vault, &settings.access)
-            .map_err(|error| format!("Could not read the notes: {}.", said(&error)))?;
+        let (vault, about) = self.connect(&settings.place, &mut state.local)?;
+        let access = settings.access.held_to(about.as_ref().and_then(About::rules));
+        state.index.refresh(&vault, &access).map_err(|error| not_read(&error))?;
         let root = match settings.place {
             Place::Here { root, .. } => Some(root),
             Place::Elsewhere { .. } => None,
         };
-        let (access, index, shown, claims) = (settings.access, &state.index, &state.shown, &state.claims);
+        let (index, shown, claims) = (&state.index, &state.shown, &state.claims);
         let (by, id) = (self.app.name.as_str(), self.app.told().0);
-        act(&View { vault, access, index, shown, claims, by, id, stopped, root })
+        act(&View { vault, access, index, shown, claims, by, id, stopped, root, about })
     }
 
     pub fn overview(&self, max_tokens: Option<usize>) -> Answer {
@@ -280,8 +284,16 @@ impl Memory {
 
     /// The running app when there is one, else a server of our own. Ours stops as
     /// soon as the app is back: two would each keep their own order of writes.
-    fn connect(&self, place: &Place, local: &mut Option<Local>) -> Result<Vault, String> {
+    ///
+    /// What the server says of itself comes along. When it does not say it, no call
+    /// goes on as if there were no rules.
+    fn connect(&self, place: &Place, local: &mut Option<Local>) -> Result<(Vault, Option<About>), String> {
         let vault = |address: &str, token: &str| Vault::new(address, token, &self.app, self.session.as_deref());
+        let known = |vault: Vault| match vault.about() {
+            Ok(about) => Ok((vault, Some(about))),
+            Err(VaultError::NotFound) => Ok((vault, None)),
+            Err(error) => Err(not_read(&error)),
+        };
         match place {
             Place::Elsewhere { address, token } => {
                 *local = None;
@@ -291,22 +303,31 @@ impl Memory {
                         "The PC that has the notes does not answer at {address}. SpaceLink must be running there, with sharing on."
                     ));
                 }
-                Ok(vault)
+                known(vault)
             }
-            Place::Here { root, port, token, lock } => {
+            Place::Here { root, port, token, lock, keys, history } => {
                 let app = vault(&format!("http://127.0.0.1:{port}"), token);
-                // The vault is asked too: another one's server may hold the port.
-                if *port != 0 && app.is_there(Duration::from_millis(500)) && app.about().is_ok() {
-                    *local = None;
-                    return Ok(app);
+                if *port != 0 && app.is_there(Duration::from_millis(500)) {
+                    match app.about() {
+                        Ok(about) => {
+                            *local = None;
+                            return Ok((app, Some(about)));
+                        }
+                        // Another vault's server holds the port, or the app is just
+                        // stopping.
+                        Err(VaultError::Denied | VaultError::NotFound | VaultError::Unreachable(_)) => {}
+                        // It is the app, and it will not have this one: a server of
+                        // our own is not the way round that.
+                        Err(error) => return Err(not_read(&error)),
+                    }
                 }
-                if local.as_ref().is_none_or(|local| local.root() != root) {
+                if local.as_ref().is_none_or(|local| !local.serves(root, *history)) {
                     *local = None;
-                    let started = Local::start(root, lock.parent());
+                    let started = Local::start(root, lock.parent(), keys, *history);
                     *local = Some(started.map_err(|why| format!("Could not open the notes: {why}."))?);
                 }
                 let local = local.as_ref().expect("started above");
-                Ok(vault(&local.address(), local.token()))
+                known(vault(&local.address(), local.token()))
             }
         }
     }
@@ -323,12 +344,12 @@ impl View<'_> {
         let access = &self.access;
         let folder = access.folder();
         let mut out = String::new();
-        let about = self.vault.about().ok();
-        let name = about.as_ref().map(|about| about.name.as_str()).unwrap_or_default();
-        let reach = match access.level() {
-            Level::Memory => format!("You can see and change only the folder `{folder}/`."),
-            Level::Read => format!("You can read these notes, and change only those in `{folder}/`."),
-            Level::Full => "You can read and change these notes.".to_string(),
+        let about = self.about.as_ref();
+        let name = about.map(|about| about.name.as_str()).unwrap_or_default();
+        let Some(reach) = access.reach() else {
+            return Ok(format!(
+                "Vault \"{name}\". You are not allowed to see any of these notes. The user can change that in SpaceLink."
+            ));
         };
         let _ = writeln!(out, "Vault \"{name}\": {}. {reach}", many(self.index.len(), "note"));
         if about.is_some_and(|about| !about.keeps_history()) {
@@ -347,10 +368,13 @@ impl View<'_> {
             } else {
                 format!("Nothing is in the memory folder `{folder}/` yet.")
             };
-            let _ = writeln!(
-                out,
-                "\n{empty} Use `remember` and `save_conversation` for what should outlast this conversation."
-            );
+            // Not what would be refused.
+            let use_it = if access.can_write(&format!("{folder}/{GENERAL}.md")) {
+                " Use `remember` and `save_conversation` for what should outlast this conversation."
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "\n{empty}{use_it}");
             if let Some(line) = &tasks_line {
                 let _ = writeln!(out, "\n{line}");
             }
@@ -998,9 +1022,10 @@ impl View<'_> {
         if self.access.can_write(path) {
             return Ok(path.to_string());
         }
-        Err(match self.access.level() {
-            Level::Full => format!("You may not write \"{path}\"."),
-            _ => format!("You may write only in the folder `{}/`, not \"{path}\".", self.access.folder()),
+        Err(if self.access.only_in_memory(path) {
+            format!("You may write only in the folder `{}/`, not \"{path}\".", self.access.folder())
+        } else {
+            not_allowed(path)
         })
     }
 
@@ -1120,7 +1145,7 @@ fn unreadable(path: &str) -> String {
 
 pub(crate) fn failed(path: &str, error: &VaultError) -> String {
     match error {
-        VaultError::NotDone(why) => return why.clone(),
+        VaultError::NotDone(why) | VaultError::NotAllowed(why) => return why.clone(),
         VaultError::Unsure(_) => {
             return format!(
                 "{path}: {}. It may have been saved or not: read the note before you try again.",
@@ -1130,6 +1155,16 @@ pub(crate) fn failed(path: &str, error: &VaultError) -> String {
         _ => {}
     }
     format!("{path} could not be read or saved: {}.", said(error))
+}
+
+/// The server's own words for it, so that a folder it told us of beforehand cannot
+/// be told from one it kept to itself.
+pub(crate) fn not_allowed(path: &str) -> String {
+    format!("You are not allowed to change \"{path}\".")
+}
+
+fn not_read(error: &VaultError) -> String {
+    format!("Could not read the notes: {}.", said(error))
 }
 
 /// An error, to go on after: the server's own sentences end with a full stop.

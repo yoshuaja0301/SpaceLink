@@ -25,6 +25,7 @@ import type {
 import { textOf } from '../../core/bases/values'
 import { editProperty, hasProperty, lockedProperties, readProperties } from '../../core/markdown/frontmatter'
 import type { PropertyValue } from '../../core/markdown/frontmatter'
+import { whyNot, whyNotMake } from '../../core/vault/access'
 import { documentAt, openDocument, setDocumentText, useDocument } from '../../state/documents'
 import { basename, dirname, joinPath, plainName, resolveFileTarget, sanitizeFileName, useAppStore } from '../../state/store'
 import type { AppState } from '../../state/store'
@@ -192,8 +193,8 @@ function whyLocked(vault: Vault, path: NotePath, property: PropertyId): string |
   const renames = property === 'file.name' || property === 'file.basename' || property === 'file.folder'
   if (!renames && !property.startsWith('note.')) return WORKED_OUT
   if (!adapter?.writable) return VAULT_READ_ONLY
-  const access = adapter.accessOf?.(path) ?? 'write'
-  if (access === 'read' || access === 'none') return 'You can read this note but not change it.'
+  const refusal = whyNot(adapter, path)
+  if (refusal !== null) return refusal
   if (renames) return undefined
   const note = vault.notes.get(path)
   if (note) return lockedIn(note, nameOf(property))
@@ -313,6 +314,8 @@ export function useBase(options: UseBase): Base {
   const narrow = useNarrow()
   const names = useAppStore((state) => state.listsOf)
   const writable = useAppStore((state) => state.adapter?.writable ?? false)
+  /** Another number: the reader may change other notes than before. */
+  const accessEpoch = useAppStore((state) => state.accessEpoch)
 
   /* -- which view, and which groups are folded ----------------------- */
 
@@ -538,7 +541,15 @@ export function useBase(options: UseBase): Base {
       useAppStore.getState().openFile(at, { ...(paneId === undefined ? {} : { paneId }), ...(newTab ? { newTab } : {}) }),
     [paneId],
   )
-  const locked = useCallback((row: BaseRow, property: PropertyId) => whyLocked(vault, row.path, property), [vault])
+  const locked = useCallback((row: BaseRow, property: PropertyId) => whyLocked(vault, row.path, property), [vault, accessEpoch])
+  const newNoteFolder = useAppStore((state) => state.settings.newNoteFolder)
+  const noNew = useCallback(
+    (group?: BaseGroup) => {
+      const folder = newRowProperties(model, view, group).folder ?? newNoteFolder
+      return whyNotMake(useAppStore.getState().adapter, joinPath(folder, 'Untitled.md')) ?? undefined
+    },
+    [model, view, newNoteFolder, accessEpoch],
+  )
   const label = useCallback((id: PropertyId) => labelOf(model, id), [model])
   const changeFile = useCallback((changes: BaseChange[]): void => void change(changes), [change])
 
@@ -576,6 +587,7 @@ export function useBase(options: UseBase): Base {
     editMany,
     locked,
     create: (group, properties) => void create(group, properties),
+    noNew,
     change: changeFile,
     label,
   }

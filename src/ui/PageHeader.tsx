@@ -37,6 +37,7 @@ import {
   readProperties,
 } from '../core/markdown/frontmatter'
 import type { PropertyEdit, PropertyScalar, PropertyValue } from '../core/markdown/frontmatter'
+import { whyNot } from '../core/vault/access'
 import { basename, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { useRenderContext } from './useRenderContext'
@@ -234,6 +235,8 @@ interface RowProps {
   value: unknown
   /** Why the value can only be changed in the text of the note, if so. */
   locked: string | undefined
+  /** Why nothing of the note can be changed, if so. */
+  denied: string | undefined
   /** Both say whether the note was changed. */
   onRename: (to: string) => boolean
   onChange: (text: string) => boolean
@@ -246,22 +249,35 @@ interface RowProps {
  * A half-typed name must not be written to the file on every keystroke, which
  * would rewrite the frontmatter once per character and fill the undo history.
  */
-function PropertyRow({ name, value, locked, onRename, onChange, onRemove }: RowProps): JSX.Element {
+function PropertyRow({ name, value, locked, denied, onRename, onChange, onRemove }: RowProps): JSX.Element {
   const nameField = useField(name, (typed) => typed.trim() !== '' && onRename(typed.trim()))
   const valueField = useField(valueToText(value), onChange)
 
   return (
     <div className="page-property">
-      <input {...nameField} className="page-property-name" aria-label={`Name of the property ${name}`} />
+      <input
+        {...nameField}
+        className="page-property-name"
+        aria-label={`Name of the property ${name}`}
+        readOnly={denied !== undefined}
+        title={denied}
+      />
       <input
         {...valueField}
         className="page-property-value"
         aria-label={name}
         placeholder="Empty"
-        readOnly={locked !== undefined}
-        title={locked}
+        readOnly={(denied ?? locked) !== undefined}
+        title={denied ?? locked}
       />
-      <button type="button" className="page-property-remove" aria-label={`Remove ${name}`} onClick={onRemove}>
+      <button
+        type="button"
+        className="page-property-remove"
+        aria-label={`Remove ${name}`}
+        disabled={denied !== undefined}
+        title={denied}
+        onClick={onRemove}
+      >
         ×
       </button>
     </div>
@@ -285,6 +301,7 @@ function Header({ path, showProperties, setShowProperties }: HeaderProps): JSX.E
   const note = useAppStore((state) => state.notes.get(path))
   const setNoteContent = useAppStore((state) => state.setNoteContent)
   const pushToast = useAppStore((state) => state.pushToast)
+  const denied = useAppStore((state) => whyNot(state.adapter, path)) ?? undefined
   const context = useRenderContext(path)
 
   const [pickingIcon, setPickingIcon] = useState(false)
@@ -310,7 +327,8 @@ function Header({ path, showProperties, setShowProperties }: HeaderProps): JSX.E
       const { source, refused } = edit(now)
       if (refused !== undefined) pushToast(refused, 'error')
       if (refused !== undefined || source === now) return false
-      setNoteContent(path, source)
+      // A field that is left as the right to change the note goes still has what was typed in it.
+      setNoteContent(path, source, { typed: true })
       return true
     },
     [path, pushToast, setNoteContent],
@@ -344,7 +362,13 @@ function Header({ path, showProperties, setShowProperties }: HeaderProps): JSX.E
           ) : (
             <p className="page-cover-missing">Cover not found: {cover}</p>
           )}
-          <button type="button" className="page-cover-remove" onClick={() => set('cover', undefined)}>
+          <button
+            type="button"
+            className="page-cover-remove"
+            disabled={denied !== undefined}
+            title={denied}
+            onClick={() => set('cover', undefined)}
+          >
             Remove cover
           </button>
         </div>
@@ -356,6 +380,8 @@ function Header({ path, showProperties, setShowProperties }: HeaderProps): JSX.E
           className="page-icon"
           aria-label={icon === '' ? 'Add an icon' : 'Change the icon'}
           aria-expanded={pickingIcon}
+          disabled={denied !== undefined}
+          title={denied}
           onClick={() => setPickingIcon((open) => !open)}
         >
           {icon === '' ? '＋' : icon}
@@ -379,7 +405,7 @@ function Header({ path, showProperties, setShowProperties }: HeaderProps): JSX.E
         </button>
       </div>
 
-      {pickingIcon && (
+      {pickingIcon && denied === undefined && (
         <div className="page-icon-picker" role="group" aria-label="Pick an icon">
           {ICONS.map((choice) => (
             <button
@@ -427,6 +453,7 @@ function Header({ path, showProperties, setShowProperties }: HeaderProps): JSX.E
             name={key}
             value={value}
             locked={locked.get(key)}
+            denied={denied}
             onRename={(to) => write((source) => editPropertyName(source, key, to))}
             onChange={(text) => write((source) => editPropertyText(source, key, text))}
             onRemove={() => set(key, undefined)}
@@ -464,11 +491,11 @@ function Header({ path, showProperties, setShowProperties }: HeaderProps): JSX.E
           </div>
         ) : (
           <div className="page-header-actions">
-            <button type="button" onClick={() => setAddingProperty(true)}>
+            <button type="button" disabled={denied !== undefined} title={denied} onClick={() => setAddingProperty(true)}>
               Add a property
             </button>
             {cover === '' && coverDraft === null && (
-              <button type="button" onClick={() => setCoverDraft('')}>
+              <button type="button" disabled={denied !== undefined} title={denied} onClick={() => setCoverDraft('')}>
                 Add a cover
               </button>
             )}

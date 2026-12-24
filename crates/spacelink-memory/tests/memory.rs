@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use spacelink_memory::access::{Access, Level};
 use spacelink_memory::{Memory, NewTask, Place, Settings, turn};
+use spacelink_server::access::{Access as Allowed, Rule};
+use spacelink_server::keys::{KeyKind, Keys};
 use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode};
 
 const TOKEN: &str = "a-token-that-is-long-enough-0123456789";
@@ -29,14 +31,47 @@ impl Bench {
         let root = folder.path().join("notes");
         fs::create_dir(&root).unwrap();
         let hidden: Vec<String> = hidden.iter().map(|h| h.to_string()).collect();
-        let place =
-            Place::Here { root, port: 0, token: TOKEN.into(), lock: folder.path().join("config/assistant.lock") };
+        let place = Place::Here {
+            root,
+            port: 0,
+            token: TOKEN.into(),
+            lock: folder.path().join("config/assistant.lock"),
+            keys: folder.path().join("config/keys.json"),
+            history: HistoryOptions::default(),
+        };
         let settings = Settings { access: Access::new(level, "Memory", &hidden), place };
         Bench { folder, settings: Arc::new(Mutex::new(settings)) }
     }
 
     fn root(&self) -> PathBuf {
         self.folder.path().join("notes")
+    }
+
+    fn keys(&self) -> PathBuf {
+        self.folder.path().join("config/keys.json")
+    }
+
+    /// Makes the rules of the AI apps, each written as `Folder=level`; `*` is any
+    /// other app.
+    fn rules(&self, apps: &[(&str, &[&str])]) {
+        let access = |rule: &&str| {
+            let (folder, access) = rule.rsplit_once('=').unwrap();
+            serde_json::json!({ "folder": folder, "access": access })
+        };
+        let entry = |(id, rules): &(&str, &[&str])| {
+            let access: Vec<_> = rules.iter().map(access).collect();
+            serde_json::json!({ "id": id, "kind": "app", "name": id, "access": access })
+        };
+        let keys: Vec<_> = apps.iter().map(entry).collect();
+        self.keys_are(&serde_json::json!({ "version": 1, "keys": keys }).to_string());
+    }
+
+    fn keys_are(&self, text: &str) {
+        fs::create_dir_all(self.keys().parent().unwrap()).unwrap();
+        // Of another length each time: a file is read again when its time or its
+        // size changed, and two in a row may have one time.
+        let old = fs::metadata(self.keys()).map_or(0, |there| there.len() as usize);
+        fs::write(self.keys(), format!("{text}{}", " ".repeat((old + 1).saturating_sub(text.len())))).unwrap();
     }
 
     fn memory(&self) -> Memory {
@@ -86,7 +121,7 @@ impl Bench {
             port: 0,
             tls: None,
             watch_mode: WatchMode::platform_default(),
-            keys_file: None,
+            keys_file: Some(self.keys()),
             device: None,
             history: HistoryOptions::default(),
             record_outside: true,
@@ -1428,4 +1463,246 @@ fn the_memory_folder_is_the_one_that_is_there_in_other_letters() {
     let told = memory.overview(None).unwrap();
     assert!(told.find("Works in Athens.") < told.find("# Latest work") && told.contains("Going in May."), "{told}");
     assert!(!told.contains("Secret") && !memory.recall("tea", None, None).unwrap().contains("secret"));
+}
+
+/// Every answer that could tell of a note, as one text.
+fn everything(memory: &Memory) -> String {
+    let answers = [
+        memory.overview(Some(4000)),
+        memory.list_notes(None, 0, 200),
+        memory.list_notes(Some("Private"), 0, 200),
+        memory.recall("zebra", None, None),
+        memory.recall("zebra", Some("Private"), None),
+        memory.recall("diary", None, None),
+        memory.links("Work/Plan"),
+        memory.tasks("all", None, None),
+        memory.tasks("checkboxes", None, None),
+        memory.claim_task(Some("Zebra task"), None, None),
+        memory.claim_task(Some("Zebra"), None, None),
+        memory.update_task("Zebra task", Some("x"), None, None, None),
+        memory.claim_task(None, None, None),
+        memory.read_note("Diary", 0, None),
+        memory.edit_note("Diary", "zebra", "x", false),
+    ];
+    answers.map(|answer| answer.unwrap_or_else(|why| why)).join("\n----\n")
+}
+
+/// The rules of the app count, whether it runs or is closed, and what is `none`
+/// is as if it were not there.
+#[test]
+fn the_rules_of_an_ai_app_hold_with_the_app_closed_and_running() {
+    for running in [false, true] {
+        let bench = Bench::new(Level::Full);
+        bench.put("Work/Plan.md", "zebra plan, see [[Seen]]\n");
+        bench.put("Memory/Seen.md", "seen\n");
+        bench.rules(&[("*", &["=read", "Memory=write", "Private=none"]), ("codex", &["=write", "Private=none"])]);
+        let app = running.then(|| bench.app());
+        let memory = bench.memory();
+        // As an old connection does: no `--app`, and no name of its own.
+        let nameless = everything(&memory);
+        assert!(nameless.contains("change only those in `Memory/`") && nameless.contains(": 2 notes."), "{nameless}");
+        // Nothing of it changes when there is something hidden.
+        bench.put("Private/Diary.md", "zebra secret [[Plan]] [[Seen]]\n- [ ] hidden box\n");
+        bench.put("Private/Tasks/Z.md", "---\ntype: task\nstatus: todo\n---\n# Zebra task\n");
+        bench.put("Private.md", "zebra secret\n");
+        let days = |text: &str| text.replace(|c: char| c.is_ascii_digit(), "");
+        assert_eq!(days(&everything(&memory)), days(&nameless), "running: {running}");
+
+        // Refused in one way, there or not, hidden or only not to be changed.
+        for path in
+            ["Private/Diary.md", "Private/None.md", "Private.md", "private/diary", "Work/Plan.md", "Work/None.md"]
+        {
+            let why = memory.write_note(path, "x", None).unwrap_err();
+            let full = if path.ends_with(".md") { path.to_string() } else { format!("{path}.md") };
+            assert_eq!(why, format!("You are not allowed to change \"{full}\"."));
+        }
+        assert_eq!(
+            memory.edit_note("Plan", "zebra", "x", false).unwrap_err(),
+            "You are not allowed to change \"Work/Plan.md\"."
+        );
+        memory.remember("Likes tea.", None).unwrap();
+
+        // An app with rules of its own is held to those.
+        let codex = bench.memory().set_up_as("codex");
+        let told = codex.overview(None).unwrap();
+        assert!(told.contains(" You can read and change these notes.") && !told.contains("Private"), "{told}");
+        codex.edit_note("Plan", "zebra", "lion", false).unwrap();
+        for path in ["Private/Diary.md", "Private/None.md"] {
+            assert_eq!(
+                codex.write_note(path, "x", None).unwrap_err(),
+                format!("You are not allowed to change \"{path}\".")
+            );
+        }
+        assert!(bench.get("Private/Diary.md").starts_with("zebra secret"));
+
+        // Another choice counts for the next call.
+        bench.rules(&[("*", &["=none"]), ("codex", &["=read"])]);
+        assert_eq!(
+            memory.overview(None).unwrap(),
+            "Vault \"notes\". You are not allowed to see any of these notes. The user can change that in SpaceLink."
+        );
+        assert!(memory.read_note("Work/Plan.md", 0, None).unwrap_err().contains("There is no note"));
+        let told = codex.overview(None).unwrap();
+        assert!(told.contains("You can read these notes, but not change any of them."), "{told}");
+        assert!(!told.contains("Use `remember`"), "{told}");
+        assert_eq!(codex.remember("x", None).unwrap_err(), "You are not allowed to change \"Memory/General.md\".");
+        if let Some(app) = app {
+            app.quit();
+        }
+    }
+}
+
+/// The settings of the memory hide something too; the stricter of the two counts.
+#[test]
+fn the_settings_and_the_rules_are_both_kept() {
+    let bench = Bench::hiding(Level::Read, &["Salaries"]);
+    bench.put("Salaries/May.md", "zebra\n");
+    bench.put("Work/Plan.md", "zebra\n");
+    bench.rules(&[("*", &["=write", "Salaries=write"])]);
+    let memory = bench.memory();
+    let told = memory.overview(None).unwrap();
+    assert!(told.contains(": 1 note. You can read these notes, and change only those in `Memory/`."), "{told}");
+    assert!(memory.read_note("Salaries/May.md", 0, None).is_err());
+    assert_eq!(
+        memory.write_note("Work/New.md", "x", None).unwrap_err(),
+        "You may write only in the folder `Memory/`, not \"Work/New.md\"."
+    );
+    // "Only there" would be no help when that is closed as well.
+    bench.rules(&[("*", &["=read"])]);
+    assert_eq!(
+        memory.write_note("Work/New.md", "x", None).unwrap_err(),
+        "You are not allowed to change \"Work/New.md\"."
+    );
+}
+
+/// A file of rules nobody can read is no reason to do without them.
+#[test]
+fn rules_that_cannot_be_read_let_nobody_in() {
+    for running in [false, true] {
+        let bench = Bench::new(Level::Full);
+        bench.put("Plan.md", "zebra\n");
+        bench.keys_are("{ not json");
+        let app = running.then(|| bench.app());
+        let memory = bench.memory();
+        for why in [
+            memory.overview(None).unwrap_err(),
+            memory.recall("zebra", None, None).unwrap_err(),
+            memory.write_note("New.md", "x", None).unwrap_err(),
+        ] {
+            assert!(why.starts_with("Could not read the notes: ") && !why.contains("zebra"), "{why}");
+            assert!(why.contains("keys"), "{why}");
+        }
+        assert_eq!(bench.files(), ["Plan.md"]);
+        bench.rules(&[("*", &["=read"])]);
+        assert!(memory.recall("zebra", None, None).unwrap().contains("Plan.md"));
+        if let Some(app) = app {
+            app.quit();
+        }
+    }
+}
+
+/// With the app running, its refusal stands: another server on the same folder
+/// would be a way round it.
+#[test]
+fn a_refusal_of_the_running_app_is_not_got_round() {
+    let bench = Bench::new(Level::Full);
+    bench.put("Plan.md", "zebra\n");
+    let (place, heard) = playing(|asked| match asked.split(' ').nth(1).unwrap_or_default() {
+        "/api/health" => ("200 OK", r#"{"service":"spacelink"}"#.into()),
+        _ => ("500 Internal Server Error", r#"{"error":"keys.json could not be read (EACCES)."}"#.into()),
+    });
+    let Place::Elsewhere { address, .. } = &place else { unreachable!() };
+    bench.set_port(address.rsplit(':').next().unwrap().parse().unwrap());
+    let why = bench.memory().overview(None).unwrap_err();
+    assert_eq!(why, "Could not read the notes: keys.json could not be read (EACCES).");
+    assert_eq!(heard.lock().unwrap().len(), 2);
+    // As from another PC.
+    bench.settings.lock().unwrap().place = place;
+    assert_eq!(bench.memory().overview(None).unwrap_err(), why);
+}
+
+/// What a server lets slip of a folder nobody is to know of goes no further.
+#[test]
+fn a_hidden_folder_the_server_names_is_not_named_again() {
+    let bench = Bench::new(Level::Full);
+    let vault = r#"{"name":"N","features":["history","access"],"access":[{"folder":"","access":"read"},{"folder":"Private","access":"none"},{"folder":"Work","access":"write"},{"folder":"Later","access":"another word"}]}"#;
+    let (place, heard) = server_with(vault, ("403 Forbidden", r#"{"error":"You are not allowed to change \"x\"."}"#));
+    bench.settings.lock().unwrap().place = place;
+    let memory = bench.memory();
+    let told = memory.overview(None).unwrap();
+    assert!(told.contains("You can read these notes, and change only those in `Work/`."), "{told}");
+    assert!(!told.contains("Private") && !told.contains("Later"), "{told}");
+    // Known beforehand, and in the words the server has for it.
+    for path in ["Private/x.md", "Later/x.md", "Other/x.md"] {
+        assert_eq!(
+            memory.write_note(path, "x", None).unwrap_err(),
+            format!("You are not allowed to change \"{path}\".")
+        );
+    }
+    let puts = || heard.lock().unwrap().iter().filter(|head| head.starts_with("put")).count();
+    assert_eq!(puts(), 0);
+    assert_eq!(memory.write_note("Work/x.md", "x", None).unwrap_err(), "You are not allowed to change \"x\".");
+    assert_eq!(puts(), 1);
+}
+
+/// The rules may change between what the server said of them and the save.
+#[test]
+fn a_right_taken_away_during_the_call_is_told_of_too() {
+    let bench = Bench::new(Level::Full);
+    let task = "---\ntype: task\n---\n# Paint\n";
+    let (place, _) = playing(move |asked| match asked.split(' ').nth(1).unwrap_or_default() {
+        "/api/health" => ("200 OK", r#"{"service":"spacelink"}"#.into()),
+        "/api/vault" => ("200 OK", NEW.into()),
+        "/api/files" => {
+            ("200 OK", r#"{"files":[{"path":"Work/Paint.md","mtime":1,"hash":"h","isMarkdown":true,"size":1}]}"#.into())
+        }
+        _ if asked.starts_with("put") => {
+            ("403 Forbidden", r#"{"error":"You are not allowed to change \"Work/Paint.md\"."}"#.into())
+        }
+        _ => ("200 OK", task.into()),
+    });
+    bench.settings.lock().unwrap().place = place;
+    let memory = bench.memory();
+    assert_eq!(
+        memory.claim_task(Some("Paint"), None, None).unwrap_err(),
+        "You are not allowed to change \"Work/Paint.md\", so you cannot take this task. Do not start on it, and tell the user."
+    );
+    assert_eq!(
+        memory.update_task("Paint", Some("Half done."), None, None, None).unwrap_err(),
+        "You are not allowed to change \"Work/Paint.md\", so your report was not saved. Tell the user what you wanted to report."
+    );
+}
+
+/// An AI on another PC comes in with a key of its own instead of the token.
+#[test]
+fn a_key_opens_what_its_rules_say_until_it_is_taken_back() {
+    let bench = Bench::new(Level::Full);
+    bench.put("Work/Plan.md", "zebra plan\n");
+    bench.put("Private/Diary.md", "zebra secret\n");
+    let app = bench.app();
+    let keys = Keys::new(Some(bench.keys()));
+    fs::create_dir_all(bench.keys().parent().unwrap()).unwrap();
+    let rule = |folder: &str, access| Rule { folder: folder.into(), access };
+    let access = [rule("", Allowed::Read), rule("Memory", Allowed::Write), rule("Private", Allowed::None)];
+    let made = app.runtime.block_on(keys.add(KeyKind::Ai, "Claude on the server", &bench.root(), &access));
+    let made = made.map_err(|error| error.message).unwrap();
+    let address = format!("http://{}", app.server.local_addr());
+    bench.settings.lock().unwrap().place = Place::Elsewhere { address, token: made.token };
+
+    let memory = bench.memory();
+    let told = memory.overview(None).unwrap();
+    assert!(told.contains(": 1 note. You can read these notes, and change only those in `Memory/`."), "{told}");
+    let found = memory.recall("zebra", None, None).unwrap();
+    assert!(found.contains("zebra plan") && !found.contains("secret"), "{found}");
+    memory.remember("Likes tea.", None).unwrap();
+    assert_eq!(
+        memory.write_note("Work/New.md", "x", None).unwrap_err(),
+        "You are not allowed to change \"Work/New.md\"."
+    );
+    app.runtime.block_on(keys.remove("Claude on the server")).map_err(|error| error.message).unwrap();
+    assert_eq!(
+        memory.overview(None).unwrap_err(),
+        "Could not read the notes: SpaceLink did not accept the access token or key."
+    );
+    app.quit();
 }

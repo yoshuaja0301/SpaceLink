@@ -30,7 +30,7 @@ import { networkInterfaces } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { can } from './access.mjs'
+import { can, isRestricted, lowerOf, mayBeSecondName, mayLookInto, rulesOf, toldOf } from './access.mjs'
 import {
   accountForSession,
   accountProblems,
@@ -42,6 +42,8 @@ import {
   plainText,
   removeAccount,
   revokeSession,
+  sameEmail,
+  setAccess,
   setPassword,
   setVault,
   shortText,
@@ -59,6 +61,7 @@ import {
   tokensMatch,
 } from './config.mjs'
 import { createHistory } from './history.mjs'
+import { createKeys, isKey, KEYS_OFF, KeysError, NobodyError, RuleError, wholeList } from './keys.mjs'
 import {
   TEMP_PREFIX,
   VaultConflictError,
@@ -147,6 +150,9 @@ const ECHO_WINDOW_MS = 4000
  * again when its mtime has moved.
  */
 const REVOCATION_CHECK_MS = 5000
+
+/** How long after the last look a device that had to be waited for is asked about again, before it is given more of a bundle. */
+const WAITED_CHECK_MS = 250
 
 /**
  * How often an open change stream says it is still there.
@@ -623,7 +629,7 @@ const ALLOW_HEADERS = [
 ].join(', ')
 
 /** The features `GET /api/vault` names: only what this version really does. */
-const FEATURES = ['history']
+const FEATURES = ['history', 'access']
 
 /** What an AI app may call itself, and what it may group its changes by. */
 const APP_ID = /^[a-z0-9-]{1,40}$/
@@ -647,6 +653,8 @@ function headerOf(request, name) {
  * Who a request comes from: whoever its credential belongs to, or the AI app
  * it says it is. That can only take something away from the credential.
  *
+ * An AI with a key of its own is that AI, whatever it says of itself.
+ *
  * An app whose name is no name is an AI all the same: a mistake must not turn
  * one into the owner. And so is every memory command from before this header,
  * which says no more than that it is an assistant.
@@ -655,6 +663,7 @@ function headerOf(request, name) {
  * @returns {Actor}
  */
 function actorOf(request, credential) {
+  if (credential.kind === 'ai') return credential
   const id = headerOf(request, 'x-spacelink-actor')
   if (id === undefined && headerOf(request, 'x-spacelink-client') !== 'assistant') {
     if (credential.device) return credential
@@ -829,8 +838,8 @@ function createVault(root, onLook = () => {}, kept = {}) {
   /** @type {Set<import('node:http').ServerResponse>} */
   const listeners = new Set()
   /**
-   * What each listener may read, for the events that are not for everybody. One
-   * that is not in here hears none of them.
+   * What each listener may read: it is told of nothing else. One that is not in
+   * here hears of every file, and nothing of the history.
    * @type {WeakMap<object, (path: string) => boolean>}
    */
   const readers = new WeakMap()
@@ -873,9 +882,22 @@ function createVault(root, onLook = () => {}, kept = {}) {
    */
   const bigFiles = new Map()
 
-  /** @param {{ type: string, path?: string, from?: string, to?: string, hash?: string, origin?: string }} event */
-  function broadcast(event) {
-    send(`data: ${JSON.stringify(event)}\n\n`)
+  /**
+   * Tell of a change to a file, or of a rename. For somebody who may read only
+   * one of its names a rename is a file that came, or one that went.
+   * @param {{ type: 'upsert' | 'remove', path: string, hash?: string, origin?: string } | { type: 'rename', from: string, to: string, origin?: string }} event
+   * @param {string} [hash] what the renamed file holds
+   */
+  function broadcast(event, hash) {
+    const dataOf = (/** @type {object} */ one) => `data: ${JSON.stringify(one)}\n\n`
+    const whole = dataOf(event)
+    send((mayRead) => {
+      if (!mayRead) return whole
+      if (event.type !== 'rename') return mayRead(event.path) ? whole : null
+      const { from, to, origin } = event
+      if (!mayRead(to)) return mayRead(from) ? dataOf({ type: 'remove', path: from, origin }) : null
+      return mayRead(from) ? whole : dataOf({ type: 'upsert', path: to, hash, origin })
+    })
   }
 
   /**
@@ -887,15 +909,14 @@ function createVault(root, onLook = () => {}, kept = {}) {
     if (!entry) return
     const { id, action, path, from, actor } = entry
     const payload = `event: history\ndata: ${JSON.stringify({ id, action, path, from, actor })}\n\n`
-    send(payload, (mayRead) => mayRead(path) && (from === undefined || mayRead(from)))
+    send((mayRead) => (mayRead?.(path) && (from === undefined || mayRead(from)) ? payload : null))
   }
 
   /**
-   * @param {string} payload
-   * @param {(mayRead: (path: string) => boolean) => boolean} [wanted] whether
-   *   it is for a listener that may read this much; left out, it is for all
+   * @param {(mayRead: ((path: string) => boolean) | undefined) => string | null} payloadFor
+   *   what a listener is told that may read this much, or null for nothing
    */
-  function send(payload, wanted) {
+  function send(payloadFor) {
     for (const listener of listeners) {
       /*
        * A listener the server has ended itself — a stream dropped because the
@@ -910,7 +931,8 @@ function createVault(root, onLook = () => {}, kept = {}) {
         listeners.delete(listener)
         continue
       }
-      if (wanted && !wanted(readers.get(listener) ?? (() => false))) continue
+      const payload = payloadFor(readers.get(listener))
+      if (payload === null) continue
       try {
         listener.write(payload)
       } catch {
@@ -1531,6 +1553,9 @@ function createVault(root, onLook = () => {}, kept = {}) {
  * @property {string} token
  * @property {string} [distDir]
  * @property {string | null} [accountsFile]
+ * @property {string | null} [keysFile] where the keys and the rules of the AI apps live
+ * @property {boolean} [secondNames] whether the disk knows a file by other names
+ *   than its own, as Windows does
  * @property {string | null} [device] which PC this is, in the names of the
  *   history files it writes; left out, a new name for each server
  * @property {{ days?: number, megabytes?: number }} [history] how long old
@@ -1542,16 +1567,18 @@ function createVault(root, onLook = () => {}, kept = {}) {
 /**
  * Who a credential belongs to, and which notes are theirs.
  * @typedef {object} Caller
- * @property {'token' | 'account'} kind
+ * @property {'token' | 'account' | 'key'} kind
  * @property {import('./accounts.mjs').Account} [account]
- * @property {Actor} actor
- * @property {import('./access.mjs').Rules} rules
+ * @property {Actor} actor who it is that asks: the credential's, or the AI app that came in with it
+ * @property {import('./access.mjs').Rule[] | null} rules
+ *   the least of what the credential and the app may do; null is everything
+ * @property {string} rulesKey the same for the same rules
  * @property {ReturnType<typeof createVault>} context
  * @property {boolean} remembered only memory says that the account's path leads there
  */
 
 /** @param {ServerOptions} options */
-export function createSyncServer({ vault, token, distDir = DIST, accountsFile = null, device = null, history = {}, recordOutside = true }) {
+export function createSyncServer({ vault, token, distDir = DIST, accountsFile = null, keysFile = null, secondNames = process.platform === 'win32', device = null, history = {}, recordOutside = true }) {
   const kept = { ...history, device: device ?? randomBytes(4).toString('hex'), recordOutside }
 
   // The folder named on the command line. It is what the static token serves —
@@ -1606,10 +1633,12 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    *
    * This is consulted on every authenticated request, and parsing a file that
    * many times would be a poor way to spend a save. Keyed on mtime rather than
-   * a timer so an account added from the terminal is live at once.
+   * a timer so an account added from the terminal is live at once. And on which
+   * file it is and how big: on a disk that counts in whole seconds, rules given
+   * to an account in the second somebody signed in were never read.
    */
-  /** @type {{ mtimeMs: number, store: import('./accounts.mjs').AccountsFile | null }} */
-  let cachedAccounts = { mtimeMs: -1, store: null }
+  /** @type {{ of: string, store: import('./accounts.mjs').AccountsFile | null }} */
+  let cachedAccounts = { of: '', store: null }
   async function accountsStore() {
     if (!accountsFile) return { accounts: [], sessions: [] }
     const info = await stat(accountsFile).catch((error) => {
@@ -1631,15 +1660,18 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       throw new Error(`${accountsFile} could not be read (${error?.code ?? error?.message ?? error}).`)
     })
     if (!info) return { accounts: [], sessions: [] }
-    if (cachedAccounts.store && cachedAccounts.mtimeMs === info.mtimeMs) return cachedAccounts.store
+    const of = `${info.mtimeMs} ${info.size} ${info.ino}`
+    if (cachedAccounts.store && cachedAccounts.of === of) return cachedAccounts.store
     const loaded = await loadAccounts(accountsFile)
-    cachedAccounts = { mtimeMs: info.mtimeMs, store: loaded }
+    cachedAccounts = { of, store: loaded }
     return loaded
   }
   /** After a write of our own, so the next request does not read a stale file. */
   const forgetAccounts = () => {
-    cachedAccounts = { mtimeMs: -1, store: null }
+    cachedAccounts = { of: '', store: null }
   }
+
+  const keys = createKeys(keysFile || null)
 
   /**
    * A context on `path`, whose watch says which folder it finds there.
@@ -1678,7 +1710,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    * since, and between the last look and the entry nothing is waited for:
    * two devices arriving together by two spellings of one folder would each
    * find it not open yet, and open it twice.
-   * @param {import('./accounts.mjs').Account} account
+   * @param {{ vault: string }} account or a key
    * @returns {Promise<{ context: ReturnType<typeof createVault>, remembered: boolean }>}
    *   `remembered`: only memory says that the account's path leads there
    */
@@ -1829,20 +1861,41 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   /**
    * Who is asking, and which notes are theirs.
    *
-   * Two credentials are accepted at the same door. The static token is the one
+   * Three credentials are accepted at the same door. The static token is the one
    * the server has always taken, and the macOS app still passes it on the
    * command line; a session token belongs to an account and is what a device
-   * gets by signing in. Neither can be mistaken for the other: the static token
-   * is compared in constant time, and a session is looked up by the hash of
-   * itself.
+   * gets by signing in; a key belongs to one person or one AI. None can be
+   * mistaken for another: the static token is compared in constant time, and
+   * the others are looked up by the hash of themselves, a key by what it begins
+   * with only among the keys.
    *
-   * `actor` is who that credential belongs to, and `rules` what they may do;
-   * nobody has rules yet, which is a list that allows everything.
+   * An AI app comes in with one of these and says who it is. It is held to its
+   * own rules as well as to those of the credential.
    *
    * @param {unknown} presented
+   * @param {import('node:http').IncomingMessage} request
    * @returns {Promise<Caller | null>}
    */
-  async function identify(presented) {
+  async function identify(presented, request) {
+    const found = await whose(presented)
+    if (!found) return null
+    const { rules: own, ...credential } = found
+    const actor = actorOf(request, credential.actor)
+    const app = actor.via === 'app' ? await keys.appRules(actor.id) : null
+    const rules = lowerOf([{ rules: own, kind: credential.actor.kind }, { rules: app, kind: 'ai' }])
+    // Only now: a folder is not looked at for an app whose rules are not known.
+    return { ...credential, ...(await credential.open()), actor, rules, rulesKey: JSON.stringify(rules) }
+  }
+
+  /**
+   * Whom a credential belongs to, and how their notes are opened.
+   * @param {unknown} presented
+   * @returns {Promise<{
+   *   kind: Caller['kind'], account?: Caller['account'], actor: Actor, rules: import('./access.mjs').Rules,
+   *   open: () => ReturnType<typeof vaultFor>,
+   * } | null>}
+   */
+  async function whose(presented) {
     // No credential is never a credential. `tokensMatch` compares two strings,
     // and two empty strings are equal — so a server built with an empty token
     // served every note to a caller who sent no `Authorization` header at all.
@@ -1850,10 +1903,15 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     // happen; this is the door itself refusing to be opened by nothing.
     if (typeof presented !== 'string' || presented === '') return null
     if (tokensMatch(presented, token)) {
-      await settled(primary)
-      /** @type {Actor} */
-      const actor = { kind: 'person', id: 'owner', name: 'Owner', via: 'token' }
-      return { kind: 'token', actor, rules: null, context: primary, remembered: false }
+      const open = async () => (await settled(primary), { context: primary, remembered: false })
+      return { kind: 'token', actor: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' }, rules: null, open }
+    }
+    if (isKey(presented)) {
+      const key = await keys.find(presented)
+      if (!key) return null
+      const { id, name, access: rules, vault: folder } = key
+      const kind = key.kind === 'person' ? 'person' : 'ai'
+      return { kind: 'key', actor: { kind, id, name, via: 'key' }, rules, open: () => vaultFor({ vault: folder }) }
     }
     const signedIn = signedInWith(await accountsStore(), presented)
     if (!signedIn) return null
@@ -1862,7 +1920,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     const actor = { kind: 'person', id: account.id, name: account.email, via: 'account' }
     const device = shortText(session.device, 80)
     if (device) actor.device = device
-    return { kind: 'account', account, actor, rules: null, ...(await vaultFor(account)) }
+    return { kind: 'account', account, actor, rules: rulesOf('person', account.access), open: () => vaultFor(account) }
   }
 
   /**
@@ -1876,7 +1934,9 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     try {
       await route(request, response)
     } catch (error) {
-      process.stderr.write(`SpaceLink: ${request.method} ${request.url} failed (${error?.message ?? error}).\n`)
+      // Without what is asked: the change stream has its token there, and a log is read by others.
+      const address = String(request.url).split('?')[0]
+      process.stderr.write(`SpaceLink: ${request.method} ${address} failed (${error?.message ?? error}).\n`)
       if (response.headersSent) response.destroy()
       else sendJson(response, 500, { error: 'Something went wrong.' })
     }
@@ -1952,10 +2012,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     /** @type {Caller | null} */
     let caller
     try {
-      caller = await identify(presented)
+      caller = await identify(presented, request)
     } catch (error) {
+      if (error instanceof KeysError) process.stderr.write(`SpaceLink: ${request.method} ${url.pathname} failed (${error.reason}).\n`)
       // The caller's own folder does not answer, which was asked about already.
-      if (!(error instanceof VaultUnreachableError)) throw error
+      else if (!(error instanceof VaultUnreachableError)) throw error
       sendJson(response, error.status, { error: error.message })
       return
     }
@@ -1977,14 +2038,16 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // The credential is handed along so an open change stream can ask again
       // later whether it is still one, and whose, and a change whose body took
       // its time can ask before it is made.
-      const answer = () => handleApi(request, response, url, caller, () => identify(presented))
+      const answer = () => handleApi(request, response, url, caller, () => identify(presented, request))
       await (url.pathname === '/api/events' ? answer() : caller.context.serve(answer))
     } catch (error) {
       // Only an error raised on purpose carries a status and a message written
       // for the caller. Anything else is Node's own, and those name the file
       // on disk — the vault's whole path — which is nobody's business.
       const known = deliberateStatus(error)
-      if (known === null) process.stderr.write(`SpaceLink: ${request.method} ${url.pathname} failed (${error?.message ?? error}).\n`)
+      if (known === null || error instanceof KeysError) {
+        process.stderr.write(`SpaceLink: ${request.method} ${url.pathname} failed (${error?.reason ?? error?.message ?? error}).\n`)
+      }
       if (response.headersSent) {
         // A streamed response that failed part-way. The status is already out
         // and cannot be revised; all that is left is to stop cleanly rather
@@ -2054,21 +2117,66 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     }
 
     /**
-     * Whether somebody may do as much as `level` with the file at `path`. What
-     * is asked about the history goes through here; so the rules of a key, once
-     * there are any, count there from the start.
+     * Whether somebody may do as much as `level` with the file at `path`, as a
+     * listing has it. Everything that names a file asks here first.
      * @param {string} file
      * @param {import('./access.mjs').Access} level
      * @param {Caller} [who]
      */
-    const may = (file, level, who = caller) => can(who.rules, actorOf(request, who.actor).kind, file, level)
+    const may = (file, level, who = caller) => can(who.rules, who.actor.kind, file, level)
 
     /**
-     * Whether an entry may be seen: both names of a rename, or it would tell of
-     * a file in a folder that is hidden.
-     * @param {Entry} entry
+     * Who asks for the change, and which it takes back. Somebody held to rules
+     * calls no change undone that they could not have made: the mark would tell
+     * the owner that what an AI did in a folder they may only read is gone. It is
+     * left out without a word, like one for a change that is not there, and when
+     * nobody can tell. The change itself is made.
+     * @param {Caller} now
+     * @returns {Promise<By>}
      */
-    const maySee = (entry) => may(entry.path, 'read') && (entry.from === undefined || may(entry.from, 'read'))
+    const marked = async (now) => {
+      const by = byOf(request, now.actor)
+      if (!by.undoes?.length || !now.rules) return by
+      const { undoes } = by
+      const theirs = await context.store
+        .readHistory((history) => history.mayTakeBack(undoes, (file, level = 'read') => may(file, level, now)))
+        .catch(() => undefined)
+      return { ...by, undoes: theirs?.length ? theirs : undefined }
+    }
+
+    /**
+     * The same for a path the caller sent. On Windows the disk may know another
+     * file by it, so it is refused where any rule could be got round that way.
+     * @param {string} file
+     * @param {'read' | 'write'} level
+     * @param {Caller} [who]
+     */
+    const mayReach = (file, level, who = caller) => {
+      const held = who.rules?.some(({ access }) => access === 'none' || (level === 'write' && access !== 'write'))
+      return may(file, level, who) && !(secondNames && held && mayBeSecondName(file))
+    }
+
+    /**
+     * Refuse a change to a file that may not be changed. One that may not even
+     * be seen is refused in the same words, whether it is there or not.
+     * @param {string} file
+     * @param {Caller} [who]
+     */
+    const refuseUnlessTheirs = (file, who = caller) => {
+      if (mayReach(file, 'write', who)) return
+      throw Object.assign(new Error(`You are not allowed to change "${file}".`), { status: 403 })
+    }
+
+    /** What a listing is made of; nothing is asked for somebody who may see it all. */
+    const sees = isRestricted(caller.rules, caller.actor.kind)
+      ? {
+          file: (/** @type {string} */ file) => may(file, 'read'),
+          folder: (/** @type {string} */ folder) => mayLookInto(caller.rules, caller.actor.kind, folder),
+        }
+      : undefined
+
+    /** Whether a stream or a bundle opened for this caller is still theirs. @param {Caller | null} now */
+    const stillTheirs = (now) => now !== null && now.context === context && now.rulesKey === caller.rulesKey
 
     if (url.pathname === '/api/vault' && request.method === 'GET') {
       // The folder is checked, not just named. This is the call a device makes
@@ -2078,13 +2186,14 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // reconnected to the same unreadable vault on every launch afterwards.
       await answering()
       await context.store.checkRoot()
-      const actor = actorOf(request, caller.actor)
+      const { actor, rules } = caller
       sendJson(response, 200, {
         name: context.store.root.split(/[\\/]/).pop() || 'vault',
-        writable: true,
+        writable: rules === null || rules.some(({ access }) => access === 'write'),
         ...(await vaultId(context.store.root)),
         features: FEATURES,
         you: { kind: actor.kind, id: actor.id, name: actor.name, via: actor.via },
+        access: toldOf(rules),
         history: context.store.historyWorking(),
       })
       return
@@ -2092,7 +2201,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
 
     if (url.pathname === '/api/files' && request.method === 'GET') {
       await answering()
-      sendJson(response, 200, { files: await context.store.list() })
+      sendJson(response, 200, { files: await context.store.list(sees) })
       return
     }
 
@@ -2110,7 +2219,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // can only drop the connection, and the app is left with a socket error
       // where a sentence would have done.
       await answering()
-      const files = await context.store.list()
+      const files = await context.store.list(sees)
       response.writeHead(200, {
         'content-type': 'application/x-ndjson; charset=utf-8',
         'cache-control': 'no-store',
@@ -2129,12 +2238,12 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // A device that stops reading holds this open for as long as it likes.
       // Asked only at the start, one signed out meanwhile was still handed
       // notes written long after; and so was one whose account has been given
-      // another folder.
+      // another folder, or other rules.
       let asked = opened
       const notTheirs = async () => {
         asked = performance.now()
         try {
-          return (await askAgain())?.context !== context
+          return !stillTheirs(await askAgain())
         } catch {
           // Not being able to look is not a no, as for the change stream.
           return false
@@ -2154,11 +2263,17 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         // Back-pressure: a fast disk must not outrun a slow connection into an
         // unbounded write buffer.
         if (!response.write(JSON.stringify({ type: 'note', ...note }) + '\n')) {
-          await new Promise((resolve) => {
-            response.once('drain', resolve)
-            response.once('close', resolve)
+          await new Promise((done) => {
+            const go = () => {
+              // Neither is left behind: a big vault waits thousands of times.
+              response.off('drain', go).off('close', go)
+              done(undefined)
+            }
+            response.once('drain', go).once('close', go)
           })
-          if (!gone && (await notTheirs())) {
+          // Not after each of the thousands of short waits of a fast device: a
+          // look at the keys every time was a tenth of the work.
+          if (!gone && performance.now() - asked >= WAITED_CHECK_MS && (await notTheirs())) {
             response.destroy()
             return
           }
@@ -2175,16 +2290,23 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
 
     if (url.pathname === '/api/file') {
       if (request.method === 'GET') {
+        const { relative: file } = context.store.resolvePath(path)
         await answering()
-        const file = await context.store.read(path)
+        if (!mayReach(file, 'read')) {
+          // Not there for them, and the disk is not asked whether it is: that
+          // takes longer, or fails in other words, when it is.
+          await context.store.checkRoot()
+          throw new VaultNotFoundError(`"${file}" is not in the vault.`)
+        }
+        const found = await context.store.read(path)
         response.writeHead(200, {
           'content-type': CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
-          'content-length': file.body.length,
-          etag: `"${file.hash}"`,
-          'x-spacelink-mtime': String(file.mtime),
+          'content-length': found.body.length,
+          etag: `"${found.hash}"`,
+          'x-spacelink-mtime': String(found.mtime),
           'cache-control': 'no-store',
         })
-        response.end(file.body)
+        response.end(found.body)
         return
       }
 
@@ -2195,8 +2317,14 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // and the watcher — whose echo window is keyed by the listing's path —
       // announced the same write again, anonymously.
       if (request.method === 'PUT') {
+        const { relative: file } = context.store.resolvePath(path)
+        // Before the body is taken in, and again once it is: the rules may be
+        // others by then.
+        refuseUnlessTheirs(file)
         const body = await readBody(request)
-        const by = byOf(request, actorOf(request, (await refuseIfTooLate()).actor))
+        const now = await refuseIfTooLate()
+        refuseUnlessTheirs(file, now)
+        const by = await marked(now)
         const written = await context.store.write(path, body, ifMatchOf(request), by)
         // A save that changed nothing is not news: every other device would
         // read the note again to find exactly what it already has.
@@ -2209,7 +2337,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       if (request.method === 'DELETE') {
         // Conditional exactly as a save is. No header still deletes whatever is
         // there, which is what every client written before this expects.
-        const by = byOf(request, actorOf(request, (await refuseIfTooLate()).actor))
+        const { relative: file } = context.store.resolvePath(path)
+        refuseUnlessTheirs(file)
+        const now = await refuseIfTooLate()
+        refuseUnlessTheirs(file, now)
+        const by = await marked(now)
         const removed = await context.store.remove(path, ifMatchOf(request), by)
         context.broadcast({ type: 'remove', path: removed.path, origin: client })
         context.tellEntry(removed.entry)
@@ -2225,9 +2357,13 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announce them as an anonymous delete and write — which the renaming
       // device, whose note is still marked unsaved, takes for somebody else's
       // edit.
-      const by = byOf(request, actorOf(request, (await refuseIfTooLate()).actor))
-      const renamed = await context.store.rename(textOf(body.from ?? ''), textOf(body.to ?? ''), by)
-      context.broadcast({ type: 'rename', from: renamed.from, to: renamed.to, origin: client })
+      const now = await refuseIfTooLate()
+      const [from, to] = [textOf(body.from ?? ''), textOf(body.to ?? '')]
+      const both = [from, to].map((name) => context.store.resolvePath(name).relative)
+      for (const file of both) refuseUnlessTheirs(file, now)
+      const by = await marked(now)
+      const renamed = await context.store.rename(from, to, by)
+      context.broadcast({ type: 'rename', from: renamed.from, to: renamed.to, origin: client }, renamed.hash)
       context.tellEntry(renamed.entry)
       sendJson(response, 200, { from: renamed.from, to: renamed.to, renamed: true })
       return
@@ -2236,7 +2372,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     if (url.pathname === '/api/history' && request.method === 'GET') {
       const query = historyQuery(url.searchParams, (asked) => context.store.resolvePath(asked).relative)
       await answering()
-      sendJson(response, 200, await context.store.readHistory((history) => history.list(query, (file) => may(file, 'read'))))
+      const page = await context.store.readHistory((history) => history.list(query, (file) => may(file, 'read'), sees !== undefined))
+      sendJson(response, 200, page)
       return
     }
 
@@ -2244,9 +2381,9 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       const side = url.searchParams.get('side')
       if (side !== 'before' && side !== 'after') throw new VaultPathError('side must be before or after.')
       await answering()
-      const found = await context.store.readHistory((history) => history.text(url.searchParams.get('id') ?? '', side))
+      const found = await context.store.readHistory((history) => history.text(url.searchParams.get('id') ?? '', side, (file) => may(file, 'read')))
       // One that may not be seen is one that is not there, in the same words.
-      if (!found || !maySee(found.entry)) {
+      if (!found) {
         sendJson(response, 404, { error: 'There is no such change.' })
         return
       }
@@ -2267,17 +2404,14 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     if (url.pathname === '/api/history/forget' && request.method === 'POST') {
       const body = await readObject(request, 'a path')
       const now = await refuseIfTooLate()
-      const by = byOf(request, actorOf(request, now.actor))
-      if (by.actor.kind !== 'person') {
+      if (now.actor.kind !== 'person') {
         sendJson(response, 403, { error: 'Only a person can erase history.' })
         return
       }
       const { relative: file } = context.store.resolvePath(textOf(body.path ?? ''))
-      if (!may(file, 'write', now)) {
-        sendJson(response, 403, { error: `You are not allowed to change "${file}".` })
-        return
-      }
-      sendJson(response, 200, await context.store.forget(file, by))
+      refuseUnlessTheirs(file, now)
+      const by = byOf(request, now.actor)
+      sendJson(response, 200, await context.store.forget(file, by, (name, level = 'read') => may(name, level, now)))
       return
     }
 
@@ -2325,13 +2459,15 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
        * And so is the folder it leads to. An account pointed at another one is
        * served that one from its next request on, while its stream went on
        * telling it about the notes in the old one, which can be somebody
-       * else's. The device reconnects, and hears of the folder it now has.
+       * else's. The device reconnects, and hears of the folder it now has. So
+       * does one whose rules are others now: it lists the vault again, and
+       * drops what it may no longer see.
        */
       let complained = false
       const recheck = setInterval(async () => {
         try {
           const now = await askAgain()
-          if (now && now.context === context) return
+          if (stillTheirs(now)) return
           // Stop asking, and end it. Everything else — the keep-alive, the
           // listeners set — the connection's `close` handler below already
           // owns, and ending the response is what fires it.
@@ -2353,7 +2489,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
            */
           if (complained) return
           complained = true
-          process.stderr.write(`SpaceLink: could not re-check an open stream (${error?.message ?? error}).\n`)
+          process.stderr.write(`SpaceLink: could not re-check an open stream (${error?.reason ?? error?.message ?? error}).\n`)
         }
       }, REVOCATION_CHECK_MS)
 
@@ -3155,6 +3291,33 @@ function signedInOn(session) {
 }
 
 /**
+ * The folder a new account or key is given. One that does not exist yet is
+ * fine, and is made (`make`) when nothing else is in the way. A path that
+ * exists and is not one is not: the account was made cheerfully, and the device
+ * that signed in to it got a 503 on everything. This is the moment to say so,
+ * with the person standing right here.
+ * @param {string} path
+ */
+async function folderToGive(path) {
+  const chosen = await stat(path).catch(() => null)
+  if (chosen && !chosen.isDirectory()) throw notAFolder(path)
+  let made = false
+  return {
+    async make() {
+      if (chosen) return
+      try {
+        made = await makeFolder(path)
+      } catch (error) {
+        throw new Error(`${path} could not be made (${error?.code ?? error?.message ?? error}).`)
+      }
+    },
+    // Said when it is made, since the path may also be a mistyped one, or on
+    // a drive that is not mounted: then this is the only thing that shows it.
+    made: () => made,
+  }
+}
+
+/**
  * The account commands, which run instead of a server.
  *
  * Making an account needs the machine that holds the notes, which is the
@@ -3196,6 +3359,7 @@ async function runAccountCommand(options, accountsFile) {
       // one that is, while every device on that account got 503.
       const there = await stat(account.vault).then((info) => info.isDirectory()).catch(() => false)
       if (!there) process.stdout.write('             not there — moved, renamed, unmounted, or mistyped in --add-account\n')
+      if (account.access) process.stdout.write(`      may    ${mayOf('person', account.access, 13)}\n`)
       const wrong = problems.get(index)
       if (wrong) process.stdout.write(`      ** ${wrong}\n`)
       if (devices.length === 0) process.stdout.write('      no device signed in\n')
@@ -3219,29 +3383,15 @@ async function runAccountCommand(options, accountsFile) {
 
   if (options.addAccount) {
     if (!options.vaultChosen) throw new Error('--add-account needs --vault, so the account has a folder of notes.')
-    // A folder that does not exist yet is fine, and is made below. A path
-    // that exists and is not one is not: the account was made cheerfully, and
-    // the device that signed in to it got a 503 on everything. This is the
-    // moment to say so, with the person standing right here.
-    const chosen = await stat(options.vault).catch(() => null)
-    if (chosen && !chosen.isDirectory()) throw notAFolder(options.vault)
+    const folder = await folderToGive(options.vault)
     const password = options.password ?? (await askPassword(`  Password for ${options.addAccount}: `))
     const again = options.password ?? (await askPassword('  Again: '))
     if (password !== again) throw new Error('Those did not match.')
-    // Said when it is made, since the path may also be a mistyped one, or on
-    // a drive that is not mounted: then this is the only thing that shows it.
-    let made = false
-    const beforeAdding = async () => {
-      if (chosen) return
-      try {
-        made = await makeFolder(options.vault)
-      } catch (error) {
-        throw new Error(`${options.vault} could not be made (${error?.code ?? error?.message ?? error}).`)
-      }
-    }
-    const account = await addAccount({ file: accountsFile, email: options.addAccount, password, vault: options.vault, beforeAdding })
+    const account = await addAccount({
+      file: accountsFile, email: options.addAccount, password, vault: options.vault, beforeAdding: folder.make,
+    })
     process.stdout.write(
-      `\n  Made an account for ${account.email}\n    notes  ${account.vault}${made ? ' (new folder)' : ''}\n\n  Sign in from any device with that email and password.\n\n`,
+      `\n  Made an account for ${account.email}\n    notes  ${account.vault}${folder.made() ? ' (new folder)' : ''}\n\n  Sign in from any device with that email and password.\n\n`,
     )
     return true
   }
@@ -3275,6 +3425,142 @@ async function runAccountCommand(options, accountsFile) {
     const account = await removeAccount({ file: accountsFile, email: options.removeAccount })
     process.stdout.write(
       `\n  Removed the account for ${account.email}.\n  Every device that was signed in has been signed out. The notes in ${account.vault} were not touched.\n\n`,
+    )
+    return true
+  }
+
+  return false
+}
+
+/**
+ * What somebody may do, a line for each folder, everything not named first.
+ * @param {'person' | 'ai'} kind
+ * @param {import('./access.mjs').Rules} access
+ * @param {number} indent where the lines after the first begin
+ */
+function mayOf(kind, access, indent) {
+  const [rest, ...folders] = lowerOf([{ rules: access, kind }]) ?? [{ folder: '', access: 'write' }]
+  const words = { none: 'not see', read: 'read', propose: 'read', write: 'change' }
+  return [
+    `${words[rest.access]} everywhere${folders.length > 0 ? ' else' : ''}`,
+    // A folder can come from a file edited by hand, and this is a terminal.
+    ...folders.map(({ folder, access: level }) => `${words[level]} ${plainText(folder)}`),
+  ].join(`\n${' '.repeat(indent)}`)
+}
+
+/**
+ * Whether there is something in these notes a rule for `folder` counts for. One
+ * mistyped keeps nothing back, and nothing else would say so.
+ * @param {string} root
+ * @param {string} folder
+ */
+async function isInNotes(root, folder) {
+  let at = root
+  for (const name of folder.split('/')) {
+    const names = await readdir(at).catch(() => null)
+    // Notes that cannot be looked at are not known to be without it.
+    if (names === null) return at === root
+    const found = names.filter((one) => !can([{ folder: '', access: 'read' }, { folder: name, access: 'none' }], 'person', one, 'read'))
+    if (found.length === 0) return false
+    at = join(at, found.find((one) => !/\.md$/i.test(one)) ?? found[0])
+  }
+  return true
+}
+
+/**
+ * The commands for keys and rules, which run instead of a server too.
+ * @param {ReturnType<typeof parseArgs>} options
+ * @param {string} accountsFile
+ * @param {string} keysFile
+ * @returns {Promise<boolean>} whether a command ran
+ */
+async function runKeysCommand(options, accountsFile, keysFile) {
+  const { addAi, addPerson, setAccess: who, removeKey, listKeys, access } = options
+  const keys = createKeys(keysFile || null)
+  const called = { ai: 'AI', person: 'person', app: 'AI app' }
+
+  /** What is said of the rules just given for folders there are none of. @param {string} [root] */
+  const mistyped = async (root) => {
+    let said = ''
+    for (const { folder } of root === undefined ? [] : access) {
+      if (folder !== '' && !(await isInNotes(root ?? '', folder))) {
+        said += `  There is no "${plainText(folder)}" in these notes yet. Check how it is written.\n`
+      }
+    }
+    return said
+  }
+
+  if (listKeys) {
+    const all = await keys.list()
+    if (all.length === 0) {
+      process.stdout.write('\n  No keys yet. Make one:\n\n    npm run server -- --vault <folder> --add-ai "Claude"\n\n')
+      return true
+    }
+    process.stdout.write(`\n  Keys in ${keysFile}\n\n`)
+    for (const { id, kind, name, vault, access: rules } of all) {
+      process.stdout.write(`    ${plainText(name)} (${called[kind]})\n      id     ${plainText(id)}\n`)
+      if (vault !== undefined) {
+        process.stdout.write(`      notes  ${plainText(vault)}\n`)
+        const there = await stat(vault).then((info) => info.isDirectory()).catch(() => false)
+        if (!there) process.stdout.write('             not there — moved, renamed, unmounted, or mistyped in --add-ai or --add-person\n')
+      }
+      process.stdout.write(`      may    ${mayOf(kind === 'person' ? 'person' : 'ai', rules, 13)}\n\n`)
+    }
+    return true
+  }
+
+  const adding = addAi ?? addPerson
+  if (adding !== null) {
+    const kind = addAi !== null ? 'ai' : 'person'
+    if (!options.vaultChosen) throw new Error(`--add-${kind} needs --vault, so the key has a folder of notes.`)
+    const folder = await folderToGive(options.vault)
+    // An AI that is told nothing else reads everything, and has a place of its own.
+    /** @type {import('./access.mjs').Rule[]} */
+    const usual = kind === 'ai' ? [{ folder: '', access: 'read' }, { folder: 'Memory', access: 'write' }] : []
+    const { key, token } = await keys.add({
+      kind, name: adding, vault: options.vault, access: access.length > 0 ? access : usual, beforeAdding: folder.make,
+    })
+    process.stdout.write(
+      `\n  Made a key for ${key.name} (${called[kind]})\n    notes  ${key.vault}${folder.made() ? ' (new folder)' : ''}\n` +
+        `    may    ${mayOf(kind, key.access, 11)}\n    key    ${token}\n\n` +
+        `  The key is shown only now. Give it to ${kind === 'ai' ? 'the AI as its access token' : `${key.name}, who uses it as the access token`}.\n` +
+        `${await mistyped(key.vault)}\n`,
+    )
+    return true
+  }
+
+  if (who !== null) {
+    if (access.length === 0) throw new Error('--set-access needs at least one --access.')
+    const key = await keys.setAccess(who, access).catch((error) => {
+      // Not one of these, so it may be an account.
+      if (error instanceof NobodyError) return null
+      throw error
+    })
+    if (key) {
+      const kind = key.kind === 'person' ? 'person' : 'ai'
+      process.stdout.write(
+        `\n  Changed the rules for ${plainText(key.name)} (${called[key.kind]})\n    may    ${mayOf(kind, key.access, 11)}\n${await mistyped(key.vault)}\n`,
+      )
+      return true
+    }
+    const { accounts } = accountsFile ? await loadAccounts(accountsFile) : { accounts: [] }
+    if (!accounts.some(({ email }) => sameEmail(email, who) || sameEmail(plainText(email), who))) {
+      throw keysFile ? new NobodyError(who) : new Error(KEYS_OFF)
+    }
+    const account = await setAccess({ file: accountsFile, email: who, access: wholeList(access, 'account') })
+    process.stdout.write(
+      `\n  Changed the rules for ${plainText(account.email)} (account)\n    may    ${mayOf('person', account.access ?? null, 11)}\n\n` +
+        `  An older SpaceLink server does not know these rules. Do not run one on these accounts.\n${await mistyped(account.vault)}\n`,
+    )
+    return true
+  }
+
+  if (removeKey !== null) {
+    const { kind, name } = await keys.remove(removeKey)
+    process.stdout.write(
+      kind === 'app'
+        ? `\n  Removed the rules for ${plainText(name)}.\n  From now on it may do what any other AI app may.\n\n`
+        : `\n  Removed the key of ${plainText(name)}.\n  Whoever used it is cut off within seconds.\n\n`,
     )
     return true
   }
@@ -3362,7 +3648,8 @@ async function main() {
   try {
     options = parseArgs(process.argv.slice(2))
   } catch (error) {
-    process.stderr.write(`${error.message}\n\n${HELP}`)
+    // A rule that is none is told as any other mistake in a command is.
+    process.stderr.write(error instanceof RuleError ? `\n  ${error.message}\n\n` : `${error.message}\n\n${HELP}`)
     process.exit(1)
     return
   }
@@ -3380,11 +3667,15 @@ async function main() {
   // modes, was readable by every account on the machine until somebody
   // happened to sign in — a server nobody signs in to never writes it at all.
   await tightenMode(accountsFile).catch(() => {})
+  // Beside the accounts, and off when those are, unless it is named.
+  const keysFile = options.keys ?? (accountsFile && join(dirname(resolve(accountsFile)), 'keys.json'))
+  if (keysFile) await tightenMode(keysFile).catch(() => {})
 
   try {
     if (await runAccountCommand(options, accountsFile)) return
+    if (await runKeysCommand(options, accountsFile, keysFile)) return
   } catch (error) {
-    process.stderr.write(`\n  ${error.message}\n\n`)
+    process.stderr.write(`\n  ${error instanceof KeysError ? error.reason : error.message}\n\n`)
     process.exit(1)
     return
   }
@@ -3402,6 +3693,12 @@ async function main() {
     return
   }
 
+  // This one does not keep the server from starting: whoever has the access
+  // token or an account can still come in.
+  await createKeys(keysFile || null).list().catch((error) => {
+    process.stderr.write(`SpaceLink: ${error.reason ?? error.message}\n`)
+  })
+
   const stored =
     options.token !== null
       ? { token: options.token, created: false, file: '(passed on the command line)' }
@@ -3418,7 +3715,8 @@ async function main() {
     vault: options.vault,
     token: stored.token,
     accountsFile,
-    device: accountsFile ? await loadOrCreateDevice(dirname(resolve(accountsFile))) : null,
+    keysFile: keysFile || null,
+    device: accountsFile || keysFile ? await loadOrCreateDevice(dirname(resolve(accountsFile || keysFile))) : null,
     history: { days: options.historyDays, megabytes: options.historySize },
     ...(options.dist !== null ? { distDir: options.dist } : {}),
   })

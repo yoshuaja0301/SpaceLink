@@ -1,6 +1,6 @@
 //! The Tauri glue: windows, menus, tray, plugins and the settings window's
 //! commands. Everything that can be tested without a window lives in
-//! [`crate::config`], [`crate::host`], [`crate::links`] and [`crate::net`];
+//! [`crate::config`], [`crate::host`], [`crate::links`], [`crate::net`] and [`crate::rules`];
 //! this file only wires them to Tauri.
 
 use std::net::SocketAddr;
@@ -21,10 +21,11 @@ use tauri_plugin_opener::OpenerExt as _;
 use url::Url;
 
 use crate::assistant::{self, Assistant, AssistantView};
-use crate::config::{self, Config, Role};
-use crate::host::{Host, HostOptions, ShareError};
+use crate::config::{self, Config, History, Role};
+use crate::host::{AiApp, Host, HostOptions, ShareError};
 use crate::links;
 use crate::net::{self, ShareAddress};
+use crate::rules::{self, MadeKey, May, RulesView};
 
 /// The window that shows the web app, from the loopback server.
 const MAIN: &str = "main";
@@ -92,6 +93,18 @@ impl AppState {
         Ok(std::mem::replace(&mut *config, next))
     }
 
+    /// What the server is started with, for the notes in `vault`.
+    fn host_options(&self, config: &Config, vault: PathBuf) -> HostOptions {
+        HostOptions {
+            vault,
+            token: config.token.clone(),
+            dist_dir: self.dist_dir.clone(),
+            port: config.port,
+            keys_file: Some(config::keys_file(&self.config_path)),
+            history: config.history.options(),
+        }
+    }
+
     fn set_share_error(&self, error: Option<String>) {
         *self.share_error.lock().unwrap() = error;
     }
@@ -115,6 +128,12 @@ pub fn run() {
             set_share,
             set_start_at_login,
             set_assistant,
+            seen_apps,
+            set_app_rules,
+            add_key,
+            set_key_rules,
+            remove_key,
+            set_history_limits,
             new_token,
             open_main,
         ])
@@ -204,9 +223,7 @@ async fn start_host(app: &AppHandle) {
         old.shutdown().await;
     }
     state.sharing.store(false, Ordering::SeqCst);
-    let options =
-        HostOptions { vault, token: config.token.clone(), dist_dir: state.dist_dir.clone(), port: config.port };
-    let mut host = match Host::start(options).await {
+    let mut host = match Host::start(state.host_options(&config, vault)).await {
         Ok(host) => host,
         Err(error) => {
             *state.server_error.lock().unwrap() = Some(start_failure(&error));
@@ -564,6 +581,9 @@ struct SettingsView {
     role: Role,
     share: ShareView,
     assistant: AssistantView,
+    /// Who may do what: on the PC that keeps the notes, where the rules are.
+    rules: Option<RulesView>,
+    history: History,
     start_at_login: bool,
     notice: Option<String>,
     server_error: Option<String>,
@@ -585,8 +605,12 @@ struct ShareView {
     token: Option<String>,
 }
 
-fn view(app: &AppHandle) -> SettingsView {
+async fn view(app: &AppHandle) -> SettingsView {
     let state = app.state::<AppState>();
+    let rules = match keeps_notes(&state) {
+        Ok((file, vault)) => Some(rules::view(&file, &vault).await),
+        Err(_) => None,
+    };
     let config = state.config();
     let active = state.sharing.load(Ordering::SeqCst);
     let start_at_login = app.autolaunch().is_enabled().unwrap_or(config.start_at_login);
@@ -604,6 +628,8 @@ fn view(app: &AppHandle) -> SettingsView {
             token: if config.role == Role::Host && config.share.enabled { Some(config.token.clone()) } else { None },
         },
         assistant: assistant::view(&config),
+        rules,
+        history: config.history,
         start_at_login,
         notice: state.notice.lock().unwrap().clone(),
         server_error: state.server_error.lock().unwrap().clone(),
@@ -638,9 +664,18 @@ fn ready_folder(folder: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// The keys file and the notes folder, on the PC that keeps the notes: rules are
+/// about these notes, and on another PC they are its own.
+fn keeps_notes(state: &AppState) -> Result<(PathBuf, PathBuf), String> {
+    match state.config() {
+        Config { role: Role::Host, vault: Some(vault), .. } => Ok((config::keys_file(&state.config_path), vault)),
+        _ => Err("This can only be set on the PC that keeps the notes.".into()),
+    }
+}
+
 #[tauri::command]
-fn get_state(app: AppHandle) -> SettingsView {
-    view(&app)
+async fn get_state(app: AppHandle) -> SettingsView {
+    view(&app).await
 }
 
 /// The notice about a broken settings file stays until a folder is chosen.
@@ -679,7 +714,7 @@ async fn finish_setup(app: AppHandle, vault: String, role: Role) -> Result<Setti
     {
         let _ = window.close();
     }
-    Ok(view(&app))
+    Ok(view(&app).await)
 }
 
 #[tauri::command]
@@ -708,7 +743,7 @@ async fn set_folder(app: AppHandle, vault: String) -> Result<SettingsView, Strin
     }
     clear_notice(&state);
     reload_main(&app);
-    Ok(view(&app))
+    Ok(view(&app).await)
 }
 
 fn after_restart(state: &AppState, share: Option<Result<SocketAddr, ShareError>>) {
@@ -742,7 +777,7 @@ async fn set_role(app: AppHandle, role: Role) -> Result<SettingsView, String> {
         state.set_share_error(None);
     }
     reload_main(&app);
-    Ok(view(&app))
+    Ok(view(&app).await)
 }
 
 /// The "AI memory" settings. A blank token keeps the one that is saved, which
@@ -754,13 +789,101 @@ async fn set_assistant(app: AppHandle, assistant: Assistant) -> Result<SettingsV
     let vault = config.vault.as_deref().filter(|_| config.role == Role::Host);
     let assistant = assistant.checked(vault)?.keeping_token(&config.assistant);
     state.update(|c| c.assistant = assistant)?;
-    Ok(view(&app))
+    Ok(view(&app).await)
+}
+
+/// The AI apps on this PC that changed a note lately. Their names cannot all be
+/// known beforehand: an app may call itself anything.
+#[tauri::command]
+async fn seen_apps(app: AppHandle) -> Vec<AiApp> {
+    let state = app.state::<AppState>();
+    if keeps_notes(&state).is_err() {
+        return Vec::new();
+    }
+    // Asked without holding on to the host: a history can take its time.
+    let server = state.host.lock().await.as_ref().map(Host::server);
+    match server {
+        Some(server) => crate::host::ai_apps(&server).await,
+        None => Vec::new(),
+    }
+}
+
+/// What an AI app on this PC may do; with no `may`, the same as any other app.
+#[tauri::command]
+async fn set_app_rules(app: AppHandle, id: String, name: String, may: Option<May>) -> Result<SettingsView, String> {
+    let (file, vault) = keeps_notes(&app.state::<AppState>())?;
+    rules::set_app(&file, &vault, &id, &name, may).await?;
+    Ok(view(&app).await)
+}
+
+/// The key that was made, and the settings with it in the list.
+#[derive(Debug, Serialize)]
+struct Made {
+    made: MadeKey,
+    state: SettingsView,
+}
+
+#[tauri::command]
+async fn add_key(app: AppHandle, ai: bool, name: String, may: May) -> Result<Made, String> {
+    let (file, vault) = keeps_notes(&app.state::<AppState>())?;
+    let made = rules::add_key(&file, &vault, ai, &name, may).await?;
+    Ok(Made { made, state: view(&app).await })
+}
+
+#[tauri::command]
+async fn set_key_rules(app: AppHandle, id: String, may: May) -> Result<SettingsView, String> {
+    let (file, vault) = keeps_notes(&app.state::<AppState>())?;
+    rules::set_key(&file, &vault, &id, may).await?;
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+async fn remove_key(app: AppHandle, id: String) -> Result<SettingsView, String> {
+    let (file, _) = keeps_notes(&app.state::<AppState>())?;
+    rules::remove_key(&file, &id).await?;
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+async fn set_history_limits(app: AppHandle, days: u32, megabytes: u32) -> Result<SettingsView, String> {
+    let moved = change_history(&app.state::<AppState>(), History { days, megabytes }).await;
+    if let Ok(true) | Err((_, true)) = moved {
+        reload_main(&app);
+    }
+    moved.map_err(|(error, _)| error)?;
+    Ok(view(&app).await)
+}
+
+/// How long old versions are kept. The server is told when it starts, so it is
+/// started anew; everybody comes back with the token they have. Returns whether
+/// its port moved, beside an error too.
+async fn change_history(state: &AppState, history: History) -> Result<bool, (String, bool)> {
+    let history = history.checked().map_err(|error| (error, false))?;
+    if history == state.config().history {
+        return Ok(false);
+    }
+    let _turn = turn(state, TURN).await;
+    let before = state.update(|c| c.history = history).map_err(|error| (error, false))?;
+    let mut slot = state.host.lock().await;
+    let Some(host) = slot.as_mut() else { return Ok(false) };
+    let restarted = host.keep_history(history.options()).await;
+    let moved = adopt_port(state, host.port());
+    match restarted {
+        Ok(share) => {
+            after_restart(state, share);
+            Ok(moved)
+        }
+        Err(error) => {
+            let _ = state.update(|c| c.history = before.history);
+            Err((format!("SpaceLink could not restart to change this: {}", error.message), moved))
+        }
+    }
 }
 
 #[tauri::command]
 async fn set_share(app: AppHandle, enabled: bool, port: u16) -> Result<SettingsView, String> {
     change_share(&app.state::<AppState>(), enabled, port).await?;
-    Ok(view(&app))
+    Ok(view(&app).await)
 }
 
 /// The share switch and port. A port that cannot be used is refused without
@@ -800,7 +923,7 @@ async fn set_start_at_login(app: AppHandle, enabled: bool) -> Result<SettingsVie
     let result = if enabled { autolaunch.enable() } else { autolaunch.disable() };
     result.map_err(|error| format!("SpaceLink could not change whether it starts when you sign in ({error})."))?;
     app.state::<AppState>().update(|c| c.start_at_login = enabled)?;
-    Ok(view(&app))
+    Ok(view(&app).await)
 }
 
 /// A new token: every other PC is signed out and must be given the new one.
@@ -827,9 +950,9 @@ async fn new_token(app: AppHandle) -> Result<SettingsView, String> {
         Some((Ok(share), _)) => {
             after_restart(&state, share);
             reload_main(&app);
-            Ok(view(&app))
+            Ok(view(&app).await)
         }
-        None => Ok(view(&app)),
+        None => Ok(view(&app).await),
     }
 }
 
@@ -867,12 +990,7 @@ mod tests {
     /// Starts the host for `state` the way `start_host` does, without a window.
     async fn start(state: &AppState) {
         let config = state.config();
-        let options = HostOptions {
-            vault: config.vault.clone().unwrap(),
-            token: config.token.clone(),
-            dist_dir: state.dist_dir.clone(),
-            port: config.port,
-        };
+        let options = state.host_options(&config, config.vault.clone().unwrap());
         let host = Host::start(options).await.unwrap();
         adopt_port(state, host.port());
         *state.host.lock().await = Some(host);
@@ -947,6 +1065,40 @@ mod tests {
         assert_eq!(host.as_ref().unwrap().share_addr().map(|addr| addr.port()), Some(free));
         drop(host);
         state.host.lock().await.as_mut().unwrap().shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_limits_of_the_history_reach_the_server_and_the_file_and_sharing_goes_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = state_in(folder.path());
+        start(&state).await;
+        let free = std::net::TcpListener::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+        change_share(&state, true, free).await.unwrap();
+        let (port, token) = (state.config().port, state.config().token);
+        for (days, megabytes) in [(0, 1000), (3651, 1000), (90, 9), (90, 100_001)] {
+            let (error, _) = change_history(&state, History { days, megabytes }).await.unwrap_err();
+            assert!(error.starts_with("Choose from "), "{error}");
+        }
+        assert_eq!(state.config().history, History::default());
+        let wanted = History { days: 400, megabytes: 20 };
+        assert!(!change_history(&state, wanted).await.unwrap(), "the window's address stays");
+        assert_eq!(config::load(&state.config_path).config.history, wanted);
+        assert_eq!((state.config().port, state.config().token), (port, token), "nobody is signed out");
+        assert!(state.sharing.load(Ordering::SeqCst));
+        let mut slot = state.host.lock().await;
+        let host = slot.as_mut().unwrap();
+        assert!(host.share_addr().is_some());
+        assert_eq!(host.history(), wanted.options());
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn rules_are_for_the_pc_that_keeps_the_notes() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = state_in(folder.path());
+        assert_eq!(keeps_notes(&state).unwrap(), (folder.path().join("keys.json"), folder.path().join("Notes")));
+        state.update(|c| c.role = Role::Client).unwrap();
+        keeps_notes(&state).unwrap_err();
     }
 
     #[test]

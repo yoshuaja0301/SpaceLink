@@ -16,7 +16,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 
 import { edits, finishRefusal, isForPerson, isMeantFor } from '../core/tasks'
 import type { Card, ColumnId, TextEdit } from '../core/tasks'
-import { useAppStore } from '../state/store'
+import { isDenied, whyNotMake } from '../core/vault/access'
+import { taskFolder, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { ContextMenu } from './ContextMenu'
 import { Icon } from './Icon'
@@ -87,6 +88,12 @@ export function TaskBoard(): JSX.Element {
 function Tasks(): JSX.Element {
   const { board, tasks, now, me, resolve } = useBoard()
   const writable = useAppStore((state) => state.adapter?.writable === true)
+  const adapter = useAppStore((state) => state.adapter)
+  // Drawn again when the person may change other tasks than before.
+  useAppStore((state) => state.accessEpoch)
+  const locked = (path: NotePath): boolean => writable && isDenied(adapter, path)
+  /** Why no task can be made, if so. */
+  const noNewTask = useAppStore((state) => whyNotMake(state.adapter, `${taskFolder(state.notes)}/\u2026.md`))
   const drafts = useDrafts()
   const root = useRef<HTMLDivElement | null>(null)
   const tabs = useTabs(root)
@@ -317,6 +324,7 @@ function Tasks(): JSX.Element {
 
   const newTask = (): void => {
     if (!writable) return
+    if (noNewTask !== null) return store().pushToast(noNewTask, 'error')
     askForTask({
       done: (path) => {
         say(`"${store().notes.get(path)?.name ?? 'The task'}" is on the board.`)
@@ -388,7 +396,7 @@ function Tasks(): JSX.Element {
         break
       case 'd':
       case 'D':
-        if (!card || !writable || card.column === 'done') break
+        if (!card || !writable || locked(card.task.path) || card.column === 'done') break
         done()
         startFinish(card)
         break
@@ -427,7 +435,8 @@ function Tasks(): JSX.Element {
                 card={card}
                 me={me}
                 today={today}
-                writable={writable}
+                writable={writable && !locked(path)}
+                locked={locked(path)}
                 active={path === active}
                 projectNote={hasNote(project)}
                 finishing={finishing === path}
@@ -483,7 +492,7 @@ function Tasks(): JSX.Element {
             </label>
           </>
         )}
-        <button type="button" className="btn btn-primary task-new" disabled={!writable} onClick={newTask}>
+        <button type="button" className="btn btn-primary task-new" disabled={!writable || noNewTask !== null} title={noNewTask ?? undefined} onClick={newTask}>
           <Icon name="plus" size={14} />
           New task
         </button>
@@ -492,6 +501,9 @@ function Tasks(): JSX.Element {
         <span key={said.nth}>{said.text}</span>
       </p>
       {!writable && <p className="task-note">This vault is read-only.</p>}
+      {tasks.some(({ path }) => locked(path)) && (
+        <p className="task-note">You can read {tasks.every(({ path }) => locked(path)) ? 'these' : 'some of these'} tasks but not change them.</p>
+      )}
       {drafts
         .filter(({ path }) => !board.byPath.has(path))
         .map(({ path, title, kind, text }) => (
@@ -547,7 +559,7 @@ function Tasks(): JSX.Element {
           ))}
         </div>
       )}
-      <TaskBoxes now={now} today={today} writable={writable} onSaid={say} />
+      <TaskBoxes now={now} today={today} writable={writable} mayMake={noNewTask === null} onSaid={say} />
       <ContextMenu menu={menu} onClose={closeMenu} label="Actions for the task" />
     </div>
   )

@@ -13,7 +13,8 @@ import type { Due } from '../core/tasks'
 import { firstTime } from '../core/vaultLists'
 import { useAppStore } from '../state/store'
 import { nextOf, useBoard, useWakeAt } from './useBoard'
-import { dateOf, openAtLine } from './taskWords'
+import { openAtLine } from './openAtLine'
+import { dateOf } from './taskWords'
 
 /** How many reminders this device remembers to have given. */
 const REMEMBERED = 500

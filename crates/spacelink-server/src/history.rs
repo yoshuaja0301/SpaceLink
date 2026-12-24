@@ -24,6 +24,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
+use crate::access::Access;
 use crate::common::{Actor, ActorKind, HistoryOptions, VaultError};
 
 mod files;
@@ -323,15 +324,28 @@ impl History {
         self.recorder.list(query, can)
     }
 
-    /// `None` when there is no such change.
-    pub fn text(&self, id: &str, side: Side) -> Result<Option<KeptText>, VaultError> {
-        self.recorder.text(id, side)
+    /// [`Self::list`] for somebody from whom something is hidden: an entry names
+    /// no other they cannot see.
+    pub fn list_for(&self, query: &Query, can: &dyn Fn(&str) -> bool) -> Result<Page, VaultError> {
+        self.recorder.list_for(query, can)
     }
 
-    /// Erases what is known of a file. Returns how many entries that were.
-    /// Called with the file's lock held.
-    pub fn forget(&self, path: &str, by: &By) -> Result<usize, VaultError> {
-        self.recorder.forget(path, by)
+    /// Those of these entries that somebody held to rules may call undone. `can`
+    /// says which files they may change.
+    pub fn may_take_back(&self, ids: &[String], can: &dyn Fn(&str) -> bool) -> Result<Vec<String>, VaultError> {
+        self.recorder.may_take_back(ids, can)
+    }
+
+    /// `None` when there is no such change, or none `can` lets the caller see.
+    pub fn text(&self, id: &str, side: Side, can: &dyn Fn(&str) -> bool) -> Result<Option<KeptText>, VaultError> {
+        self.recorder.text(id, side, can)
+    }
+
+    /// Erases what is known of a file, under every name of it the caller may
+    /// change. Returns how many entries that were, of those they may see. Called
+    /// with the file's lock held.
+    pub fn forget(&self, path: &str, by: &By, can: &dyn Fn(&str, Access) -> bool) -> Result<usize, VaultError> {
+        self.recorder.forget(path, by, can)
     }
 
     pub fn working(&self) -> Working {

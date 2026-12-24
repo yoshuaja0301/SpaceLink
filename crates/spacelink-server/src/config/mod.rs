@@ -21,6 +21,7 @@ pub mod token;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::access::{Access, Rule, not_a_rule};
 use crate::common::HistoryOptions;
 use crate::common::js;
 use crate::common::util::{self, resolve_from_cwd, resolve_lexical};
@@ -79,6 +80,21 @@ Accounts — sign in from any device instead of pasting a token
                           An empty value (--accounts "") turns accounts off:
                           the server is reached with the access token alone.
 
+Keys and rules — let an AI or a person in with only what they need
+  --add-ai <name>         Make a key for an AI. It opens --vault. The key is shown once.
+                          Without --access it may read everything and change Memory.
+  --add-person <name>     Make a key for a person, who uses it as an access token.
+  --access <folder>=<what>
+                          What a key, an account or an app may do in a folder: none, read
+                          or write. Without <folder>= it counts for everything not named.
+                          May be given more than once.
+  --set-access <who>      Replace the rules of a key, an account (by email) or an app
+                          with the ones given by --access.
+  --remove-key <name>     Take a key away. Whoever used it is cut off within seconds.
+  --list-keys             Show the keys, the apps and what each may do.
+  --keys <file>           Where keys live (default keys.json beside the accounts file).
+                          An empty value turns keys off.
+
 History — every change is kept, with who made it and the text before
   --history-days <n>      How long old versions are kept, 1 to 3650 (default 90).
   --history-size <MB>     How much space they may take, 10 to 100000 (default 1000).
@@ -106,6 +122,16 @@ pub struct Options {
     pub remove_account: Option<String>,
     pub list_accounts: bool,
     pub password: Option<String>,
+    pub add_ai: Option<String>,
+    pub add_person: Option<String>,
+    pub set_access: Option<String>,
+    pub remove_key: Option<String>,
+    pub list_keys: bool,
+    /// What every `--access` said.
+    pub access: Vec<Rule>,
+    /// As typed, not resolved. `Some("")` turns keys off; `None` is the file
+    /// beside the accounts.
+    pub keys: Option<String>,
     /// Lexically resolved when given.
     pub dist: Option<PathBuf>,
     /// How long old versions are kept, and how much room they may take.
@@ -116,10 +142,23 @@ pub struct Options {
     pub help: bool,
 }
 
-/// `parseArgs(argv)`: `args` are the arguments after the program name. An error
-/// is the message alone; the caller prints it with the help text and exits 1
-/// (cli.md §2.2).
-pub fn parse_args(args: &[String]) -> Result<Options, String> {
+/// Why a command line is refused. The caller prints it and exits 1 (cli.md §2.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub message: String,
+    /// Not after a rule that is none, which is a mistake in what was meant and
+    /// not in how the program is used.
+    pub with_help: bool,
+}
+
+impl From<String> for Refused {
+    fn from(message: String) -> Self {
+        Refused { message, with_help: true }
+    }
+}
+
+/// `parseArgs(argv)`: `args` are the arguments after the program name.
+pub fn parse_args(args: &[String]) -> Result<Options, Refused> {
     // The same fallback `resolve_from_cwd` uses: a working directory that is
     // gone still gives an absolute answer.
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
@@ -128,7 +167,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
 
 /// [`parse_args`] against an explicit working directory, so the tests do not
 /// depend on where they happen to run.
-pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, String> {
+pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Refused> {
     let mut vault = String::new();
     let mut port_text: Option<String> = None;
     let mut host = DEFAULT_HOST.to_string();
@@ -140,6 +179,13 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
     let mut remove_account: Option<String> = None;
     let mut list_accounts = false;
     let mut password: Option<String> = None;
+    let mut add_ai: Option<String> = None;
+    let mut add_person: Option<String> = None;
+    let mut set_access: Option<String> = None;
+    let mut remove_key: Option<String> = None;
+    let mut list_keys = false;
+    let mut access: Vec<Rule> = Vec::new();
+    let mut keys: Option<String> = None;
     let mut dist: Option<String> = None;
     let mut history = HistoryOptions::default();
     let mut tls_cert: Option<String> = None;
@@ -174,6 +220,13 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
             "--remove-account" => remove_account = Some(value()?),
             "--list-accounts" => list_accounts = true,
             "--password" => password = Some(value()?),
+            "--add-ai" => add_ai = Some(value()?),
+            "--add-person" => add_person = Some(value()?),
+            "--set-access" => set_access = Some(value()?),
+            "--remove-key" => remove_key = Some(value()?),
+            "--list-keys" => list_keys = true,
+            "--access" => access.push(rule_from(&value()?)?),
+            "--keys" => keys = Some(value()?),
             "--dist" => dist = Some(value()?),
             "--history-days" => history.days = whole_number(argument, &value()?, 1..=3650)?,
             "--history-size" => history.megabytes = whole_number(argument, &value()?, 10..=100_000)?,
@@ -184,7 +237,7 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
             "--help" | "-h" => help = true,
             _ => {
                 if argument.starts_with("--") {
-                    return Err(format!("Unknown option {argument}."));
+                    return Err(format!("Unknown option {argument}.").into());
                 }
                 // Node fills the vault only while it is still empty, so a
                 // positional after `--vault ""` takes its place, and one after a
@@ -207,12 +260,13 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
         return Err(format!(
             "--port must be a number between 0 and 65535, not \"{}\".",
             js::number_to_string(port_number)
-        ));
+        )
+        .into());
     }
     // In range and whole, so the cast is exact; `-0` becomes 0 as Node prints it.
     let port = port_number as u16;
     if tls_cert.is_none() != tls_key.is_none() {
-        return Err("--tls-cert and --tls-key must be given together.".to_string());
+        return Err("--tls-cert and --tls-key must be given together.".to_string().into());
     }
     let token = match token {
         Some(raw) => {
@@ -220,13 +274,19 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
             if trimmed.is_empty() {
                 return Err(
                     "--token was given nothing. Leave it out to use the stored token, or pass the token itself."
-                        .to_string(),
+                        .to_string()
+                        .into(),
                 );
             }
             Some(trimmed.to_string())
         }
         None => None,
     };
+    if !access.is_empty() && add_ai.is_none() && add_person.is_none() && set_access.is_none() {
+        // Passed over, a folder somebody meant to hide would be open to all.
+        let message = "--access goes with --add-ai, --add-person or --set-access.".to_string();
+        return Err(Refused { message, with_help: false });
+    }
     let dist = dist.map(|d| resolve_lexical(cwd, Path::new(&d)));
     let vault_chosen = !vault.is_empty();
     let vault =
@@ -245,6 +305,13 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
         remove_account,
         list_accounts,
         password,
+        add_ai,
+        add_person,
+        set_access,
+        remove_key,
+        list_keys,
+        access,
+        keys,
         dist,
         history,
         tls_cert: tls_cert.map(PathBuf::from),
@@ -252,6 +319,25 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Stri
         print_ready,
         help,
     })
+}
+
+/// One `--access`: `<folder>=<what>`, or `<what>` alone for everything that is not
+/// named. Split at the last `=`, since a folder may have one in its name.
+fn rule_from(typed: &str) -> Result<Rule, Refused> {
+    let (folder, word) = typed.rsplit_once('=').unwrap_or(("", typed));
+    let names: Vec<&str> = js::js_trim(folder).split(['/', '\\']).filter(|name| !name.is_empty()).collect();
+    let access = match js::js_trim(word) {
+        "none" => Some(Access::None),
+        "read" => Some(Access::Read),
+        "write" => Some(Access::Write),
+        _ => None,
+    };
+    // `..`, or a name with nothing in it that Windows sees, is no folder.
+    let is_no_name = |name: &&str| name.bytes().all(|b| matches!(b, b'.' | b' '));
+    match access {
+        Some(access) if !names.iter().any(is_no_name) => Ok(Rule { folder: names.join("/"), access }),
+        _ => Err(Refused { message: not_a_rule(typed).message, with_help: false }),
+    }
 }
 
 /// The value of a flag that takes digits only.
@@ -428,7 +514,7 @@ mod tests {
     }
 
     fn parse(list: &[&str]) -> Result<Options, String> {
-        parse_args_in(&args(list), Path::new("/work"))
+        parse_args_in(&args(list), Path::new("/work")).map_err(|refused| refused.message)
     }
 
     fn parsed(list: &[&str]) -> Options {
@@ -465,6 +551,13 @@ mod tests {
                 remove_account: None,
                 list_accounts: false,
                 password: None,
+                add_ai: None,
+                add_person: None,
+                set_access: None,
+                remove_key: None,
+                list_keys: false,
+                access: Vec::new(),
+                keys: None,
                 dist: None,
                 history: HistoryOptions { days: 90, megabytes: 1000 },
                 tls_cert: None,
@@ -509,6 +602,19 @@ mod tests {
             "c.pem",
             "--tls-key",
             "k.pem",
+            "--add-ai",
+            "Claude",
+            "--add-person",
+            "Rina",
+            "--set-access",
+            "codex",
+            "--remove-key",
+            "claude",
+            "--list-keys",
+            "--access",
+            "Private=none",
+            "--keys",
+            "k.json",
             "--print-ready",
             "-h",
         ]);
@@ -527,6 +633,13 @@ mod tests {
                 remove_account: Some("gone@example.com".into()),
                 list_accounts: true,
                 password: Some("secret".into()),
+                add_ai: Some("Claude".into()),
+                add_person: Some("Rina".into()),
+                set_access: Some("codex".into()),
+                remove_key: Some("claude".into()),
+                list_keys: true,
+                access: vec![Rule { folder: "Private".into(), access: Access::None }],
+                keys: Some("k.json".into()),
                 dist: Some(PathBuf::from("/web")),
                 history: HistoryOptions { days: 30, megabytes: 500 },
                 tls_cert: Some(PathBuf::from("c.pem")),
@@ -540,7 +653,7 @@ mod tests {
 
     #[test]
     fn the_history_is_kept_within_bounds() {
-        let ask = |flag: &str, typed: &str| parse_args_in(&[flag.into(), typed.into()], Path::new("/work"));
+        let ask = |flag: &str, typed: &str| parse(&[flag, typed]);
         for (flag, least, most, below) in
             [("--history-days", "1", "3650", "0"), ("--history-size", "10", "100000", "9")]
         {
@@ -666,6 +779,32 @@ mod tests {
         assert_eq!(parsed(&["--set-password", "me@example.com"]).set_password.as_deref(), Some("me@example.com"));
         // `--accounts` is used as typed, never resolved.
         assert_eq!(parsed(&["--accounts", "rel/../a.json"]).accounts.as_deref(), Some("rel/../a.json"));
+    }
+
+    #[test]
+    fn reads_rules_as_they_are_typed() {
+        let rules = |typed: &[&str]| -> Vec<(String, Access)> {
+            let list: Vec<&str> =
+                typed.iter().flat_map(|one| ["--access", one]).chain(["--set-access", "me"]).collect();
+            parsed(&list).access.into_iter().map(|rule| (rule.folder, rule.access)).collect()
+        };
+        let one = |folder: &str, access| vec![(folder.to_string(), access)];
+        assert_eq!(rules(&["none"]), one("", Access::None));
+        assert_eq!(rules(&["=read"]), one("", Access::Read));
+        assert_eq!(rules(&["/=read"]), one("", Access::Read));
+        assert_eq!(rules(&[" \\Work\\\\Pay/ = write "]), one("Work/Pay", Access::Write));
+        assert_eq!(rules(&["a=b=none"]), one("a=b", Access::None));
+        // Both are kept; the lower counts.
+        assert_eq!(rules(&["A=none", "A=write"]).len(), 2);
+        for typed in ["Private=hide", "Work=propose", "", "Private", "../x=none", "a/ . /b=none", "=", "Read"] {
+            let refused = parse_args_in(&args(&["--add-ai", "x", "--access", typed]), Path::new("/work")).unwrap_err();
+            let message = format!("\"{typed}\" is not a rule. Use none, read or write, for example Private=none.");
+            assert_eq!(refused, Refused { message, with_help: false });
+        }
+        // One that would be passed over is refused.
+        for list in [&["--access", "none"][..], &["--access", "none", "--add-account", "me@example.com"]] {
+            assert_eq!(error(list), "--access goes with --add-ai, --add-person or --set-access.");
+        }
     }
 
     #[test]

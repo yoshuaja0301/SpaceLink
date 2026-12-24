@@ -141,13 +141,16 @@ export function spawnServer(args, options = {}) {
  * command run with nothing piped into it.
  *
  * @param {string[]} args
- * @param {{ input?: string, env?: NodeJS.ProcessEnv }} [options]
+ * @param {{ input?: string, env?: NodeJS.ProcessEnv, command?: string[], timeout?: number }} [options] `timeout`: after how many
+ *   ms it is stopped, for arguments that would start a server if they were not refused
  * @returns {Promise<{ code: number | null, out: string, err: string }>}
  */
-export function runCli(args, { input, env } = {}) {
+export function runCli(args, { input, env, command, timeout } = {}) {
   const child = spawnServer(args, {
     stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     ...(env ? { env } : {}),
+    ...(command ? { command } : {}),
+    ...(timeout ? { timeout } : {}),
   })
   let out = ''
   let err = ''

@@ -1,7 +1,7 @@
 // The settings window. Plain JavaScript, no build step: it asks the app for
 // its state, shows it, and sends each change back through the app's own
 // commands (src-tauri/src/app.rs). Only this window may call them
-// (src-tauri/capabilities/settings.json).
+// (src-tauri/capabilities/settings.json). Who may do what is in rules.js.
 'use strict'
 
 const $ = (id) => document.getElementById(id)
@@ -129,6 +129,7 @@ function render(next) {
     for (const app of assistant.apps) choice.append(new Option(app.name, app.id))
   }
   showApp()
+  renderRules(role)
 
   show('startup', !first)
   $('start-at-login').checked = state.startAtLogin
@@ -219,6 +220,7 @@ async function load() {
 
 function refresh() {
   queue = queue.then(load)
+  queue.then(lookForApps)
 }
 
 async function copyText(text, button) {
@@ -402,4 +404,5 @@ $('open-main').addEventListener('click', () => invoke('open_main').catch((error)
 // whenever the window comes back to the front.
 window.addEventListener('focus', refresh)
 
+startRules()
 refresh()

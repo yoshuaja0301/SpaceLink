@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { textIn } from '../core/history/merge'
 import type { Merge } from '../core/history/merge'
 import { countLines, diffLines } from '../core/history/diff'
+import { whyNot as whyMayNot } from '../core/vault/access'
 import { isMarkdown } from '../core/vault/paths'
 import { dirname, reasonOf, useAppStore } from '../state/store'
 import type { ChangeEntry, VaultHistory } from '../types'
@@ -238,7 +239,10 @@ export function ChangeDetail({ history, entry, undoNow, onBack }: ChangeDetailPr
     if (asked) question.current?.focus()
   }, [asked])
 
+  // Drawn again when the reader may change other notes than before.
+  useAppStore((state) => state.accessEpoch)
   const why = whyNot(entry)
+  const refusal = whyMayNot(store().adapter, today ?? entry.path)
   const folder = dirname(entry.path)
   const { actor } = entry
   const versionLost = entry.after === undefined || entry.noAfter !== undefined
@@ -285,8 +289,8 @@ export function ChangeDetail({ history, entry, undoNow, onBack }: ChangeDetailPr
           <button
             type="button"
             className="btn"
-            disabled={busy || versionLost}
-            title={versionLost ? 'That version is no longer kept.' : `Make the ${kindOf(entry.path)} again what it was after this change`}
+            disabled={busy || versionLost || refusal !== null}
+            title={versionLost ? 'That version is no longer kept.' : (refusal ?? `Make the ${kindOf(entry.path)} again what it was after this change`)}
             onClick={() => void putBack()}
           >
             Put this version back

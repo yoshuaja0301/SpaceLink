@@ -4,9 +4,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { checkboxes, edits } from '../core/tasks'
 import type { Checkbox } from '../core/tasks'
+import { whyNot } from '../core/vault/access'
 import { linkResolver, useAppStore } from '../state/store'
 import { nameOf } from './changeWords'
-import { changeIt, dueWords, linkTo, openAtLine } from './taskWords'
+import { openAtLine } from './openAtLine'
+import { changeIt, dueWords, linkTo } from './taskWords'
 
 const ROWS = 200
 
@@ -18,11 +20,14 @@ interface TaskBoxesProps {
   now: number
   today: number
   writable: boolean
+  /** Whether the person may make tasks. */
+  mayMake: boolean
   onSaid(sentence: string): void
 }
 
-export function TaskBoxes({ now, today, writable, onSaid }: TaskBoxesProps): JSX.Element | null {
+export function TaskBoxes({ now, today, writable, mayMake, onSaid }: TaskBoxesProps): JSX.Element | null {
   const notes = useAppStore((state) => state.notes)
+  const adapter = useAppStore((state) => state.adapter)
   const boxes = useMemo(() => checkboxes(notes), [notes])
   const [open, setOpen] = useState(false)
   const [rows, setRows] = useState(ROWS)
@@ -69,6 +74,7 @@ export function TaskBoxes({ now, today, writable, onSaid }: TaskBoxesProps): JSX
         <ul role="list">
           {boxes.slice(0, rows).map((box) => {
             const words = wordsOf(box)
+            const refusal = whyNot(adapter, box.path) ?? undefined
             return (
               <li key={`${box.path} ${box.line} ${box.text}`}>
                 <span className="task-tick">
@@ -76,7 +82,8 @@ export function TaskBoxes({ now, today, writable, onSaid }: TaskBoxesProps): JSX
                     type="checkbox"
                     aria-label={words}
                     checked={busy === box}
-                    disabled={!writable}
+                    disabled={!writable || refusal !== undefined}
+                    title={refusal}
                     onChange={() => void tick(box)}
                   />
                 </span>
@@ -88,7 +95,7 @@ export function TaskBoxes({ now, today, writable, onSaid }: TaskBoxesProps): JSX
                     {box.due && <span>{dueWords(box.due, today)}</span>}
                   </span>
                 </button>
-                {writable && (
+                {writable && mayMake && refusal === undefined && (
                   <button type="button" className="btn btn-ghost" aria-label={`Make a task of "${words}"`} onClick={() => void makeTask(box)}>
                     Make a task
                   </button>

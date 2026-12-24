@@ -69,7 +69,7 @@ export function CalendarLayout(props: LayoutProps): JSX.Element {
 const spanOf = (start: Day, end: Day): string => `${start} ${end}`
 
 function Calendar(props: LayoutProps & { date: PropertyId }): JSX.Element {
-  const { view, result, writable, narrow, open, editMany, locked, create, date, label } = props
+  const { view, result, writable, narrow, open, editMany, locked, create, noNew, date, label } = props
   const { order } = view
   const end = propertyId(view.extra.endProperty)
   const weekStart: WeekStart = view.extra.weekStart === 'sunday' ? 'sunday' : 'monday'
@@ -183,7 +183,7 @@ function Calendar(props: LayoutProps & { date: PropertyId }): JSX.Element {
     return locked(row, end)
   }
   const mayMove = (row: BaseRow): boolean => movable && fixed(row) === undefined
-  const mayCreate = writable && movable
+  const mayCreate = writable && movable && noNew() === undefined
 
   /** Moves an entry by so many days; a file without a date gets the day `to`. */
   const moveTo = async (path: NotePath, to: Day, from: Day | null): Promise<boolean> => {

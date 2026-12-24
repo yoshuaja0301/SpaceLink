@@ -485,7 +485,11 @@ Everything works with an adapter that has none of them.
   it holds exactly what was sent, the change is `'saved'`.
 - What `change` wrote counts as seen by this device, as after `write`.
 - `marks` are sent only to a server that keeps a history.
-- Without `accessOf` everything may be changed.
+- Without `accessOf` everything may be changed. With it, the server still
+  decides, and refuses whatever was asked here: `accessOf` is so that nothing is
+  offered, or sent, that would be refused. `'none'` is a file that is in no
+  listing either. What it says can change while the vault is open: see
+  [`watchAccess`](#srccorevaultaccessts).
 
 ### `VaultHistory`
 
@@ -600,6 +604,43 @@ export const DEMO_NOTES: Record<NotePath, string>
 export function createDemoVault(): VaultAdapter
 ```
 
+## `src/core/vault/access.ts`
+
+Who may see and change what: the rules of `server/access.mjs` and of
+`crates/spacelink-server/src/access.rs`, for the device's own screen. All three are
+held to `server/testing/fixtures/access-cases.json`. [RULES.md](RULES.md#exactly-how-a-rule-is-read)
+says how a rule is read.
+
+```ts
+export interface AccessRule { folder: string; access: string }
+/** A list, ready to be asked about one path after another. No list: `'write'` for all. */
+export function accessBy(rules: unknown, kind: 'person' | 'ai'): (path: string) => Access
+export const mayWriteAnything: (rules: unknown, kind: 'person' | 'ai') => boolean
+
+// Asked by the screen, of an adapter. Each sentence is for the reader, and null when nothing is in the way.
+export const NOTE_READ_ONLY = 'You can read this note but not change it.'
+export function isDenied(adapter: VaultAdapter | null, path: NotePath): boolean
+export function whyNot(adapter: VaultAdapter | null, path: NotePath): string | null
+export const mayMakeIn: (adapter: VaultAdapter | null, folder: string) => boolean
+export function whyNotMake(adapter: VaultAdapter | null, path: NotePath, what?: 'notes' | 'files'): string | null
+```
+
+- `isDenied` is about the rules only. Whether the vault can be written to at all is
+  `adapter.writable`.
+- **When the rules change**, the server ends this device's change stream. The
+  adapter asks for them as the stream opens again, before it compares the
+  listing, and at once after a `403`. `watchAccess(adapter, tell)` of
+  `remoteVault.ts` is told then, and the store raises **`accessEpoch`**: a
+  component that shows who may change what reads that, and asks `whyNot` again.
+- **Typed text is never thrown away over it.** `setNoteContent(path, content,
+  { typed: true })` keeps what is typed in a note that may not be changed any
+  more, unsaved; without `typed` such a change is not made. It is not sent to be
+  refused again. `moveUnsaved(path, to)` makes another note of it,
+  `dropUnsaved(path)` gives it up. When the right comes back, it is saved. For a
+  file that is not a note, `documents.ts` does the same: the store tells it with
+  `documentRightsChanged()`, and `dropUnsavedDocument(path)` gives up what was typed.
+- A rename leaves the links in notes that may not be changed, and says how many.
+
 ## `src/core/vault/remoteVault.ts`
 
 ```ts
@@ -624,8 +665,10 @@ export function probeServer(
 ): Promise<
   ({ ok: true; name: string; id?: string } & ServerSays) | { ok: false; error: string; refused?: true; said?: true }
 >
-/** `features` is empty, and the rest missing, from an older server. */
-export interface ServerSays { features: string[]; you?: Actor; history?: HistoryState }
+/** `features` is empty, and the rest missing, from an older server. `access` is the list of rules as it was sent. */
+export interface ServerSays { features: string[]; you?: Actor; history?: HistoryState; access?: unknown }
+/** Hear when what `accessOf` and `writable` say has changed; before the notes that came or went with it. */
+export function watchAccess(adapter: VaultAdapter, tell: () => void): () => void
 /** What the server behind `adapter` said as it was opened; no features for a vault on no server. */
 export function serverSays(adapter: VaultAdapter | null): ServerSays
 export function signIn(
@@ -887,7 +930,8 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
 
 Two credentials reach the same API and are not interchangeable in what they
 *mean*: an access token is the server's, a session belongs to one account and
-opens only that account's folder. `signIn` exchanges a password for a session
+opens only that account's folder. A [key](RULES.md) is given in the place of the
+access token, and is a `'token'` here: what it may do comes from `/api/vault`. `signIn` exchanges a password for a session
 and is the only place a password is ever sent — it is never stored, and only the
 session it returns is. `signOut` ends that one session on the server, which is
 what a borrowed device needs: forgetting the token locally would leave it valid

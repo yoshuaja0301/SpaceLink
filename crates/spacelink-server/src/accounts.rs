@@ -31,9 +31,10 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq as _;
 
-use crate::common::AccountsError;
+use crate::access::{Rule, with_the_rest};
 use crate::common::js::{is_js_whitespace, js_len, js_string_or_empty, js_trim, parse_json, stringify_pretty};
 use crate::common::util::{fill_random, now_ms, path_text, random_base64url, random_hex, resolve_lexical};
+use crate::common::{AccountsError, ActorKind};
 
 /// An account or a session record, as it is in the file.
 pub type Record = Map<String, Value>;
@@ -413,17 +414,22 @@ fn real_file(file: &Path) -> PathBuf {
     file.to_path_buf()
 }
 
-/// `saveAccounts` (accounts.md §3.3): through a temporary file, synced, and
-/// removed again on failure, beside the real file when `file` is a link. Blocking.
+/// `saveAccounts` (accounts.md §3.3). Blocking.
 pub fn save_accounts(file: &Path, store: &AccountsFile) -> Result<(), AccountsError> {
+    replace_private_file(file, &accounts_body(store))
+}
+
+/// Puts `body` in the place of a file that holds secrets: through a temporary
+/// file, synced, and removed again on failure, beside the real file when `file`
+/// is a link. Blocking.
+pub(crate) fn replace_private_file(file: &Path, body: &str) -> Result<(), AccountsError> {
     let file = &real_file(file);
     make_parent(file)?;
     let temporary = with_suffix(file, &format!(".{}.tmp", random_hex(6)));
-    let body = accounts_body(store);
     let written = write_temporary(&temporary, body.as_bytes())
         .and_then(|()| fs::rename(&temporary, file).map_err(|error| fs_error(&error, "rename", &temporary)));
     if let Err(error) = written {
-        // The temporary file holds every password hash, and nothing else ever
+        // The temporary file holds every hash there is, and nothing else ever
         // cleans it up.
         let _ = fs::remove_file(&temporary);
         return Err(error);
@@ -608,7 +614,7 @@ static IN_PROCESS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The queue key: Node's `resolve(file)`, lexical, against the working folder.
-fn queue_key(file: &Path) -> PathBuf {
+pub(crate) fn queue_key(file: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     resolve_lexical(&cwd, file)
 }
@@ -641,6 +647,16 @@ where
     T: Send + 'static,
     F: FnOnce(&mut AccountsFile) -> Result<Change<T>, AccountsError> + Send + 'static,
 {
+    in_turn(file, move |file| update_blocking(file, change)).await
+}
+
+/// Runs `work`, which takes the lock of `file` itself, on a blocking thread once
+/// everything this process was asked to do with that file before is done.
+pub(crate) async fn in_turn<T, F>(file: &Path, work: F) -> Result<T, AccountsError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Path) -> Result<T, AccountsError> + Send + 'static,
+{
     let key = queue_key(file);
     let queue = {
         let mut queues = IN_PROCESS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -651,7 +667,7 @@ where
     // The turn moves into the blocking task, so it is held until the file work
     // is really over, even if the caller stops waiting for the answer.
     let outcome = tokio::task::spawn_blocking(move || {
-        let result = update_blocking(&owned_file, change);
+        let result = work(&owned_file);
         drop(turn);
         result
     })
@@ -688,7 +704,7 @@ fn composed(text: &str) -> Cow<'_, str> {
 }
 
 /// `String(x ?? '').trim().normalize('NFC').toLowerCase()`: how an address is compared.
-fn fold_email(text: &str) -> String {
+pub(crate) fn fold_email(text: &str) -> String {
     composed(js_trim(text)).to_lowercase()
 }
 
@@ -1027,21 +1043,23 @@ pub async fn add_account_and_folder(
     password: &str,
     vault: &Path,
 ) -> Result<(Record, bool), AccountsError> {
-    add_account_with(file, email, password, vault, |folder| {
-        if fs::metadata(folder).is_ok() {
-            return Ok(false);
-        }
-        fs::create_dir_all(folder).map(|()| true).map_err(|error| {
-            // A link to a drive that is not mounted, or to itself, is a name
-            // already taken, which says nothing of use; following it says why.
-            let error = match error.kind() {
-                io::ErrorKind::AlreadyExists => fs::metadata(folder).err().unwrap_or(error),
-                _ => error,
-            };
-            AccountsError::new(format!("{} could not be made ({}).", path_text(folder), errno_name(&error)))
-        })
+    add_account_with(file, email, password, vault, make_folder).await
+}
+
+/// Makes the folder of a new account or key, and says whether it did. Blocking.
+pub(crate) fn make_folder(folder: &Path) -> Result<bool, AccountsError> {
+    if fs::metadata(folder).is_ok() {
+        return Ok(false);
+    }
+    fs::create_dir_all(folder).map(|()| true).map_err(|error| {
+        // A link to a drive that is not mounted, or to itself, is a name already
+        // taken, which says nothing of use; following it says why.
+        let error = match error.kind() {
+            io::ErrorKind::AlreadyExists => fs::metadata(folder).err().unwrap_or(error),
+            _ => error,
+        };
+        AccountsError::new(format!("{} could not be made ({}).", path_text(folder), errno_name(&error)))
     })
-    .await
 }
 
 /// The body of both: `prepare` is given the resolved folder once every other
@@ -1147,6 +1165,31 @@ pub async fn set_vault(file: &Path, email: &str, vault: &Path) -> Result<Record,
         let account = &mut store.accounts[index];
         account.insert("vault".into(), Value::String(vault));
         Ok(Change::Write(account.clone()))
+    })
+    .await
+}
+
+/// Replaces what an account may see and change. `None`, and nothing written, when
+/// nobody has that address.
+///
+/// Every record with it is given the rules: of a file merged from two backups
+/// only the first can be signed in to, and that must not hang on which it is.
+pub async fn set_access(file: &Path, email: &str, access: &[Rule]) -> Result<Option<Record>, AccountsError> {
+    let access = serde_json::to_value(with_the_rest(access, ActorKind::Person)?)
+        .map_err(|error| AccountsError::new(error.to_string()))?;
+    let (named, email) = (file.to_path_buf(), email.to_owned());
+    update_accounts(file, move |store| {
+        let reads_so =
+            |account: &Record| fold_email(&plain_text(&js_string_or_empty(account.get("email")))) == fold_email(&email);
+        if find_account(&store.accounts, &email).is_none() && !store.accounts.iter().any(reads_so) {
+            return Ok(Change::Unchanged(None));
+        }
+        let index = account_meant(&named, &store.accounts, &email)?;
+        store.accounts[index].insert("access".into(), access.clone());
+        for account in store.accounts.iter_mut().filter(|account| same_email(account.get("email"), &email)) {
+            account.insert("access".into(), access.clone());
+        }
+        Ok(Change::Write(Some(store.accounts[index].clone())))
     })
     .await
 }
@@ -1637,12 +1680,11 @@ impl Default for SignInLimiter {
  * The server's cache
  * ------------------------------------------------------------------ */
 
-/// What identifies one version of the accounts file on disk. Node keys on
-/// `mtimeMs` alone (quirk 6), which misses a change made in the same tick.
-/// Every write replaces the file by a rename, so the file's identity changes
-/// with each one; keying on it as well only ever reloads more often.
+/// What identifies one version of the accounts or the keys file on disk, as in Node.
+/// The time alone misses a change made in the same tick. Every write replaces the
+/// file by a rename, so the file's identity changes with each one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
     #[cfg(unix)]
@@ -1652,7 +1694,7 @@ struct FileStamp {
 }
 
 impl FileStamp {
-    fn of(meta: &fs::Metadata) -> Self {
+    pub(crate) fn of(meta: &fs::Metadata) -> Self {
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt as _;

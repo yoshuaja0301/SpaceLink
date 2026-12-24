@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
-import { accessFor, can, isRestricted, sameActor } from './access.mjs'
+import { accessFor, can, isRestricted, lowerOf, mayBeSecondName, mayLookInto, rulesOf, sameActor, toldOf } from './access.mjs'
 
 const LEVELS = ['none', 'read', 'propose', 'write']
 
@@ -63,6 +63,78 @@ describe('the rules of access', () => {
       expect(accessFor([{ folder: '', access: 'read' }], 'ai', 'Home.md')).toBe('read')
     }
   })
+})
+
+describe('somebody held to two lists', () => {
+  const person = [{ folder: 'Private', access: 'none' }, { folder: 'Work', access: 'read' }]
+  const app = [
+    { folder: '', access: 'read' },
+    { folder: 'work/', access: 'write' },
+    { folder: 'Private/Shared', access: 'write' },
+    { folder: 'Memory', access: 'write' },
+    { folder: 'Old', access: 'none' },
+  ]
+  const both = lowerOf([{ rules: person, kind: 'person' }, { rules: app, kind: 'ai' }])
+
+  it('may do the least of them, folder by folder', () => {
+    expect(both).toEqual([
+      { folder: '', access: 'read' },
+      { folder: 'Private', access: 'none' },
+      { folder: 'Work', access: 'read' },
+      { folder: 'Private/Shared', access: 'none' },
+      { folder: 'Memory', access: 'write' },
+      { folder: 'Old', access: 'none' },
+    ])
+  })
+
+  it('is not told of a folder that is hidden', () => {
+    expect(toldOf(both).map(({ folder }) => folder)).toEqual(['', 'Work', 'Memory'])
+    expect(toldOf(null)).toEqual([{ folder: '', access: 'write' }])
+    expect(toldOf([{ folder: '', access: 'none' }])).toEqual([{ folder: '', access: 'none' }])
+  })
+
+  // Every list against every other: one list has to say what the two say.
+  it('may nowhere do more, or less, by the one list than by the two', () => {
+    const lists = [...new Set(cases.map(({ rules }) => JSON.stringify(rules)))].map((text) => JSON.parse(text)).filter((rules) => rules !== null)
+    const paths = [...new Set(cases.map(({ path }) => path))]
+    const order = ['none', 'read', 'write']
+    const wrong = []
+    for (const one of lists) {
+      for (const other of lists) {
+        const list = lowerOf([{ rules: one, kind: 'person' }, { rules: other, kind: 'ai' }])
+        for (const path of paths) {
+          const least = Math.min(order.indexOf(accessFor(one, 'person', path)), order.indexOf(accessFor(other, 'ai', path)))
+          // The kind makes no difference any more.
+          for (const kind of /** @type {const} */ (['person', 'ai'])) {
+            if (accessFor(list, kind, path) !== order[least]) wrong.push({ one, other, path, kind, is: accessFor(list, kind, path), least: order[least] })
+          }
+        }
+      }
+    }
+    expect(wrong.slice(0, 5)).toEqual([])
+  })
+
+  it('is held to nothing without a list, and to the other with one', () => {
+    expect(lowerOf([{ rules: null, kind: 'person' }, { rules: undefined, kind: 'ai' }])).toBeNull()
+    expect(lowerOf([{ rules: null, kind: 'person' }, { rules: [], kind: 'ai' }])).toEqual([{ folder: '', access: 'none' }])
+    expect(lowerOf([{ rules: /** @type {any} */ ('none'), kind: 'person' }])).toEqual([{ folder: '', access: 'none' }])
+  })
+
+  it('has rules when nobody made any only as an AI', () => {
+    expect([rulesOf('person', undefined), rulesOf('person', null), rulesOf('ai', undefined), rulesOf('ai', null)]).toEqual([null, null, [], []])
+    expect(rulesOf('person', 'none')).toBe('none')
+  })
+})
+
+it('looks into a folder that is hidden only for one in it that is not', () => {
+  const rules = [{ folder: 'Private', access: 'none' }, { folder: 'private/Shared/Now', access: 'read' }, { folder: 'Private/Old', access: 'none' }]
+  const into = ['Work', 'Private', 'Private/Shared', 'Private/Shared/Now', 'Private/Old', 'Private/Share'].filter((folder) => mayLookInto(rules, 'person', folder))
+  expect(into).toEqual(['Work', 'Private', 'Private/Shared', 'Private/Shared/Now'])
+})
+
+it('knows the names Windows may have for something else', () => {
+  const names = JSON.parse(readFileSync(new URL('./testing/fixtures/windows-names.json', import.meta.url), 'utf8'))
+  expect(names.map((/** @type {any} */ { path }) => ({ path, second: mayBeSecondName(path) }))).toEqual(names)
 })
 
 describe('two actors', () => {

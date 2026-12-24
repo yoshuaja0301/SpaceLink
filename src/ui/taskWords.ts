@@ -56,22 +56,3 @@ export function labelsOf(tasks: readonly Task[]): Map<string, NotePath> {
     tasks.map(({ title, path }) => [times.get(title) === 1 ? title : `${title} (${path.replace(/\.md$/i, '')})`, path]),
   )
 }
-
-/** How long a note may take to come to the screen, in ms. */
-const LOADING = 5_000
-
-/** Opens a note at a line, counted from 1. Said again once the note is there, as it may have to be drawn first. */
-export function openAtLine(path: NotePath, line: number): void {
-  // The editor and the preview count from 0.
-  const detail = { path, line: line - 1 }
-  const reveal = (): void => void window.dispatchEvent(new CustomEvent('spacelink:reveal-line', { detail }))
-  useAppStore.getState().openPath(path)
-  reveal()
-  // The first note of a session has to wait for the editor or the preview to be loaded.
-  const until = Date.now() + LOADING
-  const again = (): void => {
-    if (document.querySelector('.cm-editor, .markdown-preview') !== null) reveal()
-    else if (Date.now() < until) setTimeout(again, 50)
-  }
-  setTimeout(again, 0)
-}

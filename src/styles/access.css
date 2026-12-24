@@ -1,0 +1,24 @@
+/* SpaceLink — what the rules say of the note on the screen: that it is only to be read, or that what is typed has nowhere to go. */
+
+.note-locked, .note-unsaved {
+  flex: none;
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--font-size-ui);
+  line-height: 1.5;
+}
+.note-unsaved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  background: var(--bg-secondary);
+  color: var(--text-normal);
+}
+.note-unsaved p { flex: 1 1 260px; min-width: 0; margin: 0; }
+
+@media (max-width: 800px) {
+  .note-unsaved .btn { height: auto; min-height: 44px; }
+}

@@ -1015,6 +1015,60 @@ describe('the log', () => {
   })
 })
 
+describe('somebody from whom a folder is hidden', () => {
+  const visible = (/** @type {string} */ path) => !path.startsWith('Hidden/')
+  /** @param {any} history @param {any} [query] */
+  const page = (history, query = {}) => history.list(query, visible, true)
+
+  it('is not told that something there was taken back, or by what', async () => {
+    const history = await watching()
+    const one = (await save(history, 'A.md', '1', AI)).entry
+    const secret = (await save(history, 'Hidden/B.md', '1', AI)).entry
+    // Both were taken back: one by what they may see, one by what they may not.
+    const undo = (await save(history, 'A.md', '2', { ...OTHER_WINDOW, undoes: [one.id, secret.id], restores: secret.id })).entry
+    await save(history, 'Hidden/C.md', '1', { ...ANNA, undoes: [undo.id] })
+
+    const [seen, first] = (await page(history)).entries
+    expect(seen).toMatchObject({ id: undo.id, undoes: [one.id], undone: false })
+    expect(seen).not.toHaveProperty('restores')
+    expect(first).toMatchObject({ id: one.id, undone: true })
+    // The owner is told all of it.
+    const all = (await history.list({}, EVERY)).entries
+    expect(all.find((/** @type {any} */ { id }) => id === undo.id)).toMatchObject({ undoes: [one.id, secret.id], restores: secret.id, undone: true })
+  })
+
+  it('is told of no undo that took back only what is hidden, nor of one of nothing', async () => {
+    const history = await watching()
+    const secret = (await save(history, 'Hidden/B.md', '1', AI)).entry
+    await save(history, 'A.md', '1', { ...OWNER, undoes: [secret.id] })
+    await save(history, 'B.md', '1', { ...OWNER, undoes: ['0abcdefgh-01234567'] })
+    for (const entry of (await page(history)).entries) expect(entry).not.toHaveProperty('undoes')
+  })
+
+  it('is not led to an earlier name there, nor given a text', async () => {
+    const history = await watching()
+    await save(history, 'Hidden/A.md', '1')
+    const moved = (await move(history, 'Hidden/A.md', 'A.md')).entry
+    await save(history, 'A.md', '2')
+    expect((await page(history, { path: 'A.md' })).entries.map(inShort)).toEqual(['owner edit A.md'])
+    expect((await page(history, { path: 'Hidden/A.md' }))).toEqual({ entries: [], next: null })
+    expect(await history.text(moved.id, 'after', visible)).toBeNull()
+    expect(await history.text(moved.id, 'after')).toMatchObject({ entry: { id: moved.id } })
+  })
+
+  it('erases nothing there, and is told of no more than they saw', async () => {
+    const history = await watching()
+    await save(history, 'Hidden/A.md', 'secret', AI)
+    await move(history, 'Hidden/A.md', 'A.md')
+    await save(history, 'A.md', 'open', AI)
+    expect(await history.forget('A.md', OWNER, visible)).toBe(1)
+    expect((await lines()).at(-1)).toMatchObject({ action: 'forget', names: ['A.md'] })
+    const [made] = await list(history, { path: 'Hidden/A.md' })
+    expect(inShort(made)).toBe('helper create Hidden/A.md')
+    expect(await textOf(history, made.id, 'after')).toBe('secret')
+  })
+})
+
 describe('erasing', () => {
   it('leaves nothing of a note, under any of its names or in any log', async () => {
     const history = await watching()

@@ -12,6 +12,12 @@
     "allow-set-share",
     "allow-set-start-at-login",
     "allow-set-assistant",
+    "allow-seen-apps",
+    "allow-set-app-rules",
+    "allow-add-key",
+    "allow-set-key-rules",
+    "allow-remove-key",
+    "allow-set-history-limits",
     "allow-new-token",
     "allow-open-main"
   ]

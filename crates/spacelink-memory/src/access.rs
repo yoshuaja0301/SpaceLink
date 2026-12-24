@@ -12,6 +12,8 @@ use spacelink_server::access::{Access as Allowed, Rule, Rules, can};
 use spacelink_server::common::ActorKind;
 use spacelink_server::common::rules::fold_name;
 
+use crate::index::strip_md;
+
 /// The memory folder unless the reader names another.
 pub const DEFAULT_FOLDER: &str = "Memory";
 
@@ -36,6 +38,9 @@ pub struct Access {
     memory: Folder,
     /// Everything but what is hidden.
     shown: Rules,
+    /// What the server lets this app do, on top of all that. `None`: it keeps
+    /// no rules.
+    rules: Option<Rules>,
 }
 
 /// One folder and what is in it, by the server's own comparison of names, so
@@ -44,11 +49,18 @@ pub struct Access {
 struct Folder {
     rules: Rules,
     depth: usize,
+    /// How often its name ends with `.md`.
+    notes: usize,
+}
+
+fn notes(name: &str) -> usize {
+    std::iter::successors(Some(name), |name| Some(strip_md(name)).filter(|bare| bare != name)).count() - 1
 }
 
 impl Folder {
     fn new(folder: &str) -> Folder {
-        Folder { rules: rules(&[folder], Allowed::Write, Allowed::None), depth: folder.split('/').count() }
+        let rules = rules(&[folder], Allowed::Write, Allowed::None);
+        Folder { rules, depth: folder.split('/').count(), notes: notes(folder) }
     }
 
     /// Whether `path` is somewhere in it. Not so for the note beside it with its
@@ -56,7 +68,13 @@ impl Folder {
     fn holds(&self, path: &str) -> bool {
         let Some(path) = tidy(path) else { return false };
         let mut parts = path.split('/');
-        let same = parts.by_ref().take(self.depth).all(|part| !part.ends_with(['.', ' ']));
+        let mut last = "";
+        let same = parts.by_ref().take(self.depth).all(|part| {
+            last = part;
+            !part.ends_with(['.', ' '])
+        });
+        // A rule for `Memory` is one for all that is in `Memory.md/` too.
+        let same = same && notes(last) == self.notes;
         same && parts.next().is_some() && can(Some(&self.rules), ActorKind::Ai, &path, Allowed::Write)
     }
 }
@@ -77,7 +95,14 @@ impl Access {
         let hidden: Vec<String> = hidden.iter().filter_map(|path| tidy(path.trim())).collect();
         let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
         let shown = rules(&hidden, Allowed::None, Allowed::Write);
-        Access { level, memory: Folder::new(&folder), folder, shown }
+        Access { level, memory: Folder::new(&folder), folder, shown, rules: None }
+    }
+
+    /// Held to the server's rules for this app as well: the stricter counts. The
+    /// server keeps them whatever is done here; known here, an assistant can be
+    /// told what it may do before it tries.
+    pub(crate) fn held_to(self, rules: Option<Rules>) -> Access {
+        Access { rules, ..self }
     }
 
     pub fn level(&self) -> Level {
@@ -105,11 +130,83 @@ impl Access {
     }
 
     pub fn can_read(&self, path: &str) -> bool {
-        !self.is_hidden(path) && (self.level != Level::Memory || self.in_memory(path))
+        !self.is_hidden(path)
+            && (self.level != Level::Memory || self.in_memory(path))
+            && self.rules_let(path, Allowed::Read)
     }
 
     pub fn can_write(&self, path: &str) -> bool {
-        clean(path).is_some() && !self.is_hidden(path) && (self.level == Level::Full || self.in_memory(path))
+        clean(path).is_some()
+            && !self.is_hidden(path)
+            && (self.level == Level::Full || self.in_memory(path))
+            && self.rules_let(path, Allowed::Write)
+    }
+
+    fn rules_let(&self, path: &str, level: Allowed) -> bool {
+        can(self.rules.as_ref(), ActorKind::Ai, path, level)
+    }
+
+    /// Whether the settings are why `path` may not be changed, in that they leave
+    /// only the memory folder: not a reason to give when that is closed too.
+    pub(crate) fn only_in_memory(&self, path: &str) -> bool {
+        self.level != Level::Full && !self.in_memory(path) && self.can_write(&self.inside(&self.folder))
+    }
+
+    /// The path of some note in `folder`; in none that has a rule for `""`.
+    fn inside(&self, folder: &str) -> String {
+        if folder.is_empty() { "\u{1}.md".to_string() } else { format!("{folder}/\u{1}.md") }
+    }
+
+    /// In a sentence, what may be seen and changed. A folder that is kept back is
+    /// not named, nor that there is one. `None`: nothing may be seen at all.
+    pub(crate) fn reach(&self) -> Option<String> {
+        // Every folder something is said about, and what is above it first.
+        let mut folders: Vec<(Vec<String>, String)> = vec![(Vec::new(), String::new())];
+        let named = self.rules.iter().flat_map(|rules| rules.list()).map(|rule| rule.folder.as_str());
+        for folder in named.chain([self.folder.as_str()]).filter_map(tidy) {
+            let parts = key(&folder).unwrap_or_default();
+            if !folders.iter().any(|(known, _)| *known == parts) {
+                folders.push((parts, folder));
+            }
+        }
+        folders.sort_by_key(|(parts, _)| parts.len());
+        let mut seen: Vec<(Vec<String>, String, bool)> = Vec::new();
+        for (parts, folder) in folders {
+            let some = self.inside(&folder);
+            if self.can_read(&some) {
+                seen.push((parts, folder, self.can_write(&some)));
+            }
+        }
+        // Whether what is around a folder may be changed; `None` when that is not seen.
+        let around = |parts: &[String]| {
+            let above =
+                |(other, ..): &&(Vec<String>, String, bool)| other.len() < parts.len() && parts.starts_with(other);
+            seen.iter().rev().find(above).map(|(.., write)| *write)
+        };
+        let pick = |wanted: &dyn Fn(&[String], bool) -> bool| -> Vec<&str> {
+            let some = seen.iter().filter(|(parts, _, write)| wanted(parts, *write));
+            some.map(|(_, folder, _)| folder.as_str()).collect()
+        };
+        let read = pick(&|parts, _| around(parts).is_none());
+        let write = pick(&|parts, write| write && around(parts) != Some(true));
+        let not = pick(&|parts, write| !write && around(parts) == Some(true));
+        let all = seen.first()?.0.is_empty();
+        let but = if not.is_empty() { String::new() } else { format!(", but not those in {}", list(&not)) };
+        Some(match (all, write.as_slice()) {
+            (true, []) => "You can read these notes, but not change any of them.".into(),
+            (true, [""]) if not.is_empty() => "You can read and change these notes.".into(),
+            (true, ["", more @ ..]) => {
+                let more =
+                    if more.is_empty() { String::new() } else { format!(" Those in {} you can change.", list(more)) };
+                format!("You can read these notes, and change all but those in {}.{more}", list(&not))
+            }
+            (true, some) => format!("You can read these notes, and change only those in {}{but}.", list(some)),
+            (false, []) => format!("You can see only the {}, and change nothing there.", folders_of(&read)),
+            (false, some) if some == read => format!("You can see and change only the {}{but}.", folders_of(&read)),
+            (false, some) => {
+                format!("You can see only the {}, and change only the notes in {}{but}.", folders_of(&read), list(some))
+            }
+        })
     }
 
     /// `Private/Diary` hides the note `Private/Diary.md` too. A path that cannot
@@ -117,6 +214,29 @@ impl Access {
     fn is_hidden(&self, path: &str) -> bool {
         !can(Some(&self.shown), ActorKind::Ai, path, Allowed::Read)
     }
+}
+
+/// The most folders named in a sentence.
+const NAMED: usize = 8;
+
+/// `A/`, `B/` and `C/`, each as code; a note goes without the slash.
+fn list(folders: &[&str]) -> String {
+    let as_code = |folder: &&str| {
+        let is_note = folder.to_ascii_lowercase().ends_with(".md");
+        format!("`{folder}{}`", if is_note { "" } else { "/" })
+    };
+    let mut named: Vec<String> = folders.iter().take(NAMED).map(as_code).collect();
+    if folders.len() > NAMED {
+        named.push(format!("{} more", folders.len() - NAMED));
+    }
+    match named.split_last() {
+        Some((last, before)) if !before.is_empty() => format!("{} and {last}", before.join(", ")),
+        _ => named.concat(),
+    }
+}
+
+fn folders_of(folders: &[&str]) -> String {
+    format!("folder{} {}", if folders.len() == 1 { "" } else { "s" }, list(folders))
 }
 
 /// A path as the vault writes it: forward slashes, no empty parts. `None` for
@@ -282,6 +402,80 @@ mod tests {
                 assert!(hides_something(vault.path(), typed) && hides_something(vault.path(), &format!("{typed}/pay")));
             }
         }
+    }
+
+    #[test]
+    fn a_folder_with_the_name_of_a_note_is_not_the_memory_folder() {
+        let access = Access::new(Level::Memory, "AI/Memory", &[]);
+        for path in ["AI/Memory.md/Tea.md", "ai/MEMORY.MD/a/b.md", "AI.md/Memory/Tea.md"] {
+            assert!(!access.in_memory(path) && !access.can_read(path) && !access.can_write(path), "{path}");
+        }
+        assert!(Access::new(Level::Memory, "Memory.md", &[]).can_write("memory.md/Tea.md"));
+    }
+
+    #[test]
+    fn what_may_be_done_is_said_and_what_is_kept_back_is_not() {
+        for (level, hidden, list, says) in [
+            (Level::Memory, "", None, Some("You can see and change only the folder `Memory/`.")),
+            (Level::Read, "Private", None, Some("You can read these notes, and change only those in `Memory/`.")),
+            (Level::Full, "Private", None, Some("You can read and change these notes.")),
+            (Level::Full, "", Some("=write Private=none"), Some("You can read and change these notes.")),
+            (Level::Full, "", Some("=read"), Some("You can read these notes, but not change any of them.")),
+            (Level::Read, "", Some("=read"), Some("You can read these notes, but not change any of them.")),
+            (
+                Level::Memory,
+                "",
+                Some("=read"),
+                Some("You can see only the folder `Memory/`, and change nothing there."),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=read Memory=write Work/Own=write Work/Own/Sub=write"),
+                Some("You can read these notes, and change only those in `Memory/` and `Work/Own/`."),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=read Work=write Work/Old=read Work/Pay=none"),
+                Some("You can read these notes, and change only those in `Work/`, but not those in `Work/Old/`."),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=write Work=read Plan.md=read"),
+                Some("You can read these notes, and change all but those in `Work/` and `Plan.md`."),
+            ),
+            (Level::Full, "Work", Some("=write Work=read"), Some("You can read and change these notes.")),
+            (
+                Level::Read,
+                "",
+                Some("=write Memory=read"),
+                Some("You can read these notes, but not change any of them."),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=none A=read B=write C=none"),
+                Some("You can see only the folders `A/` and `B/`, and change only the notes in `B/`."),
+            ),
+            (Level::Full, "", Some("=none B=write"), Some("You can see and change only the folder `B/`.")),
+            (Level::Full, "", Some("=none"), None),
+            (Level::Full, "", Some(""), None),
+            (Level::Memory, "Memory", None, None),
+            (Level::Memory, "", Some("=write Memory=none"), None),
+        ] {
+            let rule = |rule: &str| {
+                let (folder, access) = rule.rsplit_once('=').unwrap();
+                Rule { folder: folder.into(), access: Allowed::from_word(access).unwrap() }
+            };
+            let rules = list.map(|list: &str| Rules::new(list.split_whitespace().map(rule).collect()));
+            let access = Access::new(level, "Memory", &[hidden.to_string()]).held_to(rules);
+            assert_eq!(access.reach().as_deref(), says, "{level:?}, {hidden}, {list:?}");
+        }
+        let many: Vec<Rule> = (0..30).map(|n| Rule { folder: format!("F{n:02}"), access: Allowed::Write }).collect();
+        let access = Access::new(Level::Full, "Memory", &[]).held_to(Some(Rules::new(many)));
+        assert!(access.reach().unwrap().ends_with("`F07/` and 22 more."), "{:?}", access.reach());
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! - [`net`]: the addresses other PCs can use.
 //! - [`links`]: the window's address, navigation policy and downloads.
 //! - [`host`]: the server and the share listener, without any window.
+//! - [`rules`]: what AI apps, and people and AIs on other PCs, may do.
 //! - [`app`]: the Tauri glue.
 
 pub mod app;
@@ -17,5 +18,6 @@ pub mod config;
 pub mod host;
 pub mod links;
 pub mod net;
+pub mod rules;
 
 pub use app::run;

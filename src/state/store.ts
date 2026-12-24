@@ -30,6 +30,7 @@ import type {
 } from '../types'
 import { parseNote } from '../core/markdown/parse'
 import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget } from '../core/graph/index'
+import { isDenied, whyNot, whyNotMake } from '../core/vault/access'
 import { extensionOf, mimeTypeOf, toVaultFile } from '../core/vault/paths'
 import { downloadFile } from '../core/download'
 import { memoryFolder, newTask, renameInTask, taskPath } from '../core/tasks'
@@ -47,6 +48,7 @@ import {
   RemoteRefused,
   serverSays,
   signedOutHere,
+  watchAccess,
 } from '../core/vault/remoteVault'
 import {
   attachmentName,
@@ -61,6 +63,7 @@ import {
   documentChanged,
   documentDeleted,
   documentRenamed,
+  documentRightsChanged,
   documentsFollow,
   leaveVault,
   openDocument,
@@ -402,6 +405,11 @@ export interface AppState {
    */
   vaultEpoch: number
   /**
+   * Goes up when `adapter.accessOf` says something else than before. What shows
+   * who may change what asks again then (`whyNot` in `core/vault/access.ts`).
+   */
+  accessEpoch: number
+  /**
    * The names the open vault's own lists are kept under (`core/vaultLists.ts`);
    * empty while no vault has been opened. A new array says that whoever shows
    * one of them must load it again.
@@ -472,7 +480,11 @@ export interface AppState {
    * through the sync server, or an editor writing to the folder.
    */
   applyVaultChange: (change: VaultChange) => Promise<void>
-  setNoteContent: (path: NotePath, content: string) => void
+  /**
+   * `typed`: the reader typed it. That is kept also in a note they may not
+   * change any more, unsaved; any other change of such a note is not made.
+   */
+  setNoteContent: (path: NotePath, content: string, options?: { typed?: boolean }) => void
   /**
    * `setNoteContent` for many notes with one rebuild of the index: a rename of
    * a property, or of a file that notes link to.
@@ -1233,6 +1245,86 @@ export function reasonOf(error: unknown, adapter: VaultAdapter, again: string): 
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Where a new task is made. */
+export const taskFolder = (notes: ReadonlyMap<NotePath, Note>): string => joinPath(memoryFolder(notes), 'Tasks')
+
+/** What the rules say of giving `from` the name `to`: both have to be this reader's to change. */
+function whyNotMoved(adapter: VaultAdapter | null, from: NotePath, to: NotePath): string | null {
+  if (isDenied(adapter, from)) return `You are not allowed to rename "${isNotePath(from) ? basename(from) : fileName(from)}".`
+  return whyNotMake(adapter, to, isNotePath(to) ? 'notes' : 'files')
+}
+
+/** `2 notes you are not allowed to change still link to Old`, by its path when only the folder is another. */
+function stillLinking(notes: number, from: NotePath, to: NotePath): string {
+  const named = (path: NotePath): string => (isNotePath(path) ? basename(path) : fileName(path))
+  const was = named(from) === named(to) ? from.replace(/\.md$/i, '') : named(from)
+  return `${notes === 1 ? '1 note' : `${notes} notes`} you are not allowed to change still link${notes === 1 ? 's' : ''} to ${was}.`
+}
+
+/* ---- a right that is taken away ------------------------------------- */
+
+let detachAccessWatch: (() => void) | null = null
+/** Notes with unsaved text that may not be changed any more, for which that has been said. */
+const lockedText = new Set<NotePath>()
+
+/**
+ * The rules are others than before. What was typed stays as it is. Notes this
+ * reader may not see any more are taken off the screen by the vault's own news,
+ * which comes after this, and what may be saved again is sent after that.
+ */
+function rightsChanged(adapter: VaultAdapter): void {
+  const { getState: get, setState: set } = useAppStore
+  if (get().adapter !== adapter) return
+  set((s) => ({ accessEpoch: s.accessEpoch + 1 }))
+  documentRightsChanged()
+  // Where the note is open it says so itself, and what can be done.
+  const open = new Set(get().panes.map((pane) => pane.tabs.find((tab) => tab.id === pane.activeTabId)?.path))
+  for (const path of get().dirty) {
+    if (!isDenied(adapter, path) || lockedText.has(path)) continue
+    lockedText.add(path)
+    if (!open.has(path)) get().pushToast(`You are not allowed to change "${basename(path)}" any more. What you typed is not saved. Open it to keep it elsewhere.`, 'error')
+  }
+}
+
+/**
+ * Make a note of what is typed in one that may not be changed. Resolves to its
+ * name, or to null when it was not made: the text is where it was then.
+ */
+export async function moveUnsaved(path: NotePath, to: NotePath): Promise<NotePath | null> {
+  const { getState: get } = useAppStore
+  const { vaultEpoch } = get()
+  const note = get().notes.get(path)
+  if (!note) return null
+  const made = await get().createNote(to, toFileText(note))
+  if (made === null || get().vaultEpoch !== vaultEpoch) return null
+  // Unsaved there as well for as long as the vault does not answer, and so in one place at least.
+  if (get().notes.get(path)?.content === note.content) await dropUnsaved(path)
+  get().openPath(made, { mode: 'edit' })
+  return made
+}
+
+/** Give up what is unsaved in a note, and show what the vault has of it, if anything. */
+export async function dropUnsaved(path: NotePath): Promise<void> {
+  const { getState: get, setState: set } = useAppStore
+  const timer = saveTimers.get(path)
+  if (timer) clearTimeout(timer)
+  saveTimers.delete(path)
+  const base = editBase.get(path)
+  editBase.delete(path)
+  for (const marks of [maybeSaved, lockedText]) marks.delete(path)
+  replacedHere.set(path, (replacedHere.get(path) ?? 0) + 1)
+  set((s) => {
+    const dirty = new Set(s.dirty)
+    dirty.delete(path)
+    const note = s.notes.get(path)
+    if (!note || base === undefined) return { dirty }
+    const notes = new Map(settleParses(s.notes)).set(path, makeNote(path, base, note.mtime, note.lineEnding))
+    clearPendingIndex()
+    return { dirty, notes, index: buildIndex(notes), revision: s.revision + 1 }
+  })
+  await get().applyVaultChange({ type: 'upsert', path })
+}
+
 /** The work of `createNote`, which counts all of it as one change under way. */
 async function makeNewNote(path: NotePath, content: string): Promise<NotePath | null> {
   const { getState: get, setState: set } = useAppStore
@@ -1242,6 +1334,13 @@ async function makeNewNote(path: NotePath, content: string): Promise<NotePath | 
   const { vaultEpoch } = get()
   let { adapter } = get()
   const wanted = path.toLowerCase().endsWith('.md') ? path : `${path}.md`
+  // Before the vault is asked whether the name is free: what is there is none
+  // of this reader's business.
+  const refusal = whyNotMake(adapter, wanted)
+  if (refusal !== null) {
+    get().pushToast(refusal, 'error')
+    return null
+  }
   let target = wanted
   // Taken means taken on disk too, not only in the store. A directory vault
   // has no change feed, so a file another program created while the app
@@ -1366,6 +1465,7 @@ async function makeChange(path: NotePath, edit: TextEdit): Promise<'saved' | 'un
     for (let settled = nameSettled(path); settled; settled = nameSettled(path)) await settled
     const { adapter } = get()
     if (!adapter || get().vaultEpoch !== vaultEpoch) return failed('')
+    if (isDenied(adapter, path)) return failed('. You can read it but not change it.')
     if (!adapter.writable) return failed('. This vault is read-only.')
 
     if (get().dirty.has(path)) {
@@ -1495,6 +1595,7 @@ async function makePutBack(
   for (let sent = changeSent.get(path); sent; sent = changeSent.get(path)) await sent
   const { adapter } = get()
   if (!adapter || get().vaultEpoch !== vaultEpoch) throw new Error('Another vault was opened.')
+  if (isDenied(adapter, path)) throw new Error(`You are not allowed to change "${path}".`)
   if (!adapter.writable || !adapter.change) throw new Error('This vault is read-only.')
   if (get().dirty.has(path) || unsavedDocuments().some((document) => document.path === path)) return 'changed'
 
@@ -1577,6 +1678,11 @@ async function makeNewFile(
     const { adapter, attachments, notes, vaultName, pushToast } = get()
     if (get().vaultEpoch !== vaultEpoch) {
       sayNotMade(name)
+      return null
+    }
+    const refusal = whyNotMake(adapter, path, isNotePath(path) ? 'notes' : 'files')
+    if (refusal !== null) {
+      pushToast(refusal, 'error')
       return null
     }
     if (!adapter?.writable) {
@@ -1781,6 +1887,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   adapter: null,
   vaultName: '',
   vaultEpoch: 0,
+  accessEpoch: 0,
   listsOf: [],
   notes: new Map(),
   attachments: [],
@@ -1960,7 +2067,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           const local = notes.get(path)?.content
           if (vault === undefined || local === undefined || live.saving.has(path)) continue
           if (before.saveLanded.get(path) !== saveLanded.get(path)) continue
-          if (vault !== base && vault !== local) diverged.push({ path, vault, local })
+          // No copy where this reader may make none: the text waits in the note.
+          if (vault !== base && vault !== local && !isDenied(adapter, path)) diverged.push({ path, vault, local })
         }
         kept = new Set([...live.dirty].filter((path) => notes.has(path)))
         // The listing the same way: an attachment added, moved or removed
@@ -2011,11 +2119,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             continue
           }
           if (vault === note.content) continue
-          if (vault === undefined || vault === base) {
+          if (vault === undefined || vault === base || isDenied(adapter, path)) {
             // The very version the edit was made on, or a note this vault does
             // not have: made here while it was out of reach, or deleted
             // elsewhere, which the save finds out. The edit carries on,
-            // unsaved, and is saved to this vault.
+            // unsaved, and is saved to this vault; or stays unsaved, when this
+            // reader may not change the note any more.
             notes.set(path, note)
             kept.add(path)
             if (base !== undefined) editBase.set(path, base)
@@ -2084,6 +2193,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           adapter.watch?.((change) => {
             void get().applyVaultChange(change)
           }) ?? null
+        detachAccessWatch?.()
+        lockedText.clear()
+        detachAccessWatch = watchAccess(adapter, () => rightsChanged(adapter))
       }
 
       // An edit the vault moved on from goes into a copy, and the rest are
@@ -2277,6 +2389,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     // through the conflict path rather than silently losing either side.
     if (get().dirty.has(path)) {
       passedOver.add(path)
+      // It cannot be saved, whatever was done to the note; that has been said.
+      if (isDenied(adapter, path)) return
       // A save on its way settles it by itself, one way or the other.
       if (!get().saving.has(path)) {
         get().pushToast(`"${basename(path)}" also changed elsewhere. Your unsaved version is still here.`, 'info')
@@ -2386,6 +2500,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       // replaced without a word.
       const base = editBase.get(path) ?? before?.content
       if (content === base || content === current.content) return
+      if (isDenied(adapter, path)) {
+        passedOver.add(path)
+        return
+      }
       keepAsCopy(path, current.content, { server: text })
       return
     }
@@ -2400,10 +2518,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
-  setNoteContent(path, content) {
+  setNoteContent(path, content, { typed = false } = {}) {
     const state = get()
     const previous = state.notes.get(path)
     if (!previous || previous.content === content) return
+    const refusal = whyNot(state.adapter, path)
+    if (refusal !== null && !typed) return state.pushToast(refusal, 'error')
 
     const note = retypedNote(previous, content)
     const notes = new Map(state.notes)
@@ -2471,7 +2591,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const changed: NotePath[] = []
     for (const [path, content] of edits) {
       const previous = settled.get(path)
-      if (!previous || previous.content === content) continue
+      if (!previous || previous.content === content || isDenied(get().adapter, path)) continue
       next.set(path, makeNote(path, content, previous.mtime, previous.lineEnding))
       if (!dirty.has(path)) editBase.set(path, previous.content)
       changed.push(path)
@@ -2495,6 +2615,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { adapter, notes } = get()
     const note = notes.get(path)
     if (!adapter || !note || !adapter.writable) return
+    // It would be refused every time. The text stays, unsaved, and the note
+    // offers what can be done with it.
+    if (isDenied(adapter, path)) return
     const timer = saveTimers.get(path)
     if (timer) {
       clearTimeout(timer)
@@ -2568,6 +2691,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return { dirty, ...doneSaving(s) }
       })
       maybeSaved.delete(path)
+      lockedText.delete(path)
       // Still marked: what is typed since is now made on the text just saved.
       if (get().dirty.has(path)) editBase.set(path, written)
       else editBase.delete(path)
@@ -2667,6 +2791,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         return
       }
 
+      // The rules are in the way, and the note says so where it is shown.
+      if (isDenied(adapter, path)) return
       maybeSaved.add(path)
       get().pushToast(`Could not save ${path}: ${reasonOf(error, adapter, 'save')}`, 'error')
     }
@@ -2694,7 +2820,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const name = sanitizeFileName(title)
     const dir = folder ?? settings.newNoteFolder
     const path = await get().createNote(joinPath(dir, `${name}.md`), `# ${name}\n\n`)
-    if (path === null) sayNotMade(name)
+    if (path === null && get().vaultEpoch !== vaultEpoch) sayNotMade(name)
     // Made, and then another vault opened while it was saved: nothing to open.
     if (path === null || get().vaultEpoch !== vaultEpoch) return null
     get().openPath(path, { mode: 'edit' })
@@ -2710,6 +2836,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       // The one open now: the same vault may have been connected to anew.
       const { adapter } = get()
       if (get().vaultEpoch !== vaultEpoch || !adapter || signedOutHere(adapter)) break
+      const refusal = whyNotMake(adapter, path, 'files')
+      if (refusal !== null) {
+        get().pushToast(refusal, 'error')
+        continue
+      }
       try {
         await adapter.writeBinary(path, blob)
         written.push(toVaultFile(path, blob.size, Date.now()))
@@ -2760,6 +2891,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       )
       // The one open now: the same vault may have been connected to anew.
       const adapter = get().adapter ?? state.adapter
+      const refusal = whyNotMake(adapter, path, 'files')
+      if (refusal !== null) {
+        get().pushToast(refusal, 'error')
+        return null
+      }
       try {
         await adapter.writeBinary(path, file, null)
       } catch (error) {
@@ -2797,6 +2933,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   async deleteNote(path) {
     const { adapter, notes } = get()
     if (!notes.has(path)) return
+    if (isDenied(adapter, path)) {
+      get().pushToast(`You are not allowed to delete "${basename(path)}".`, 'error')
+      return
+    }
     if (adapter?.writable) {
       // Remove the file first: a workspace that has forgotten a note the vault
       // still holds reads as data loss the moment the note comes back.
@@ -2876,6 +3016,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     // be one file there, and the save after the rename would write over it.
     // The note's own name in another case is the one exception.
     const wanted = target.toLowerCase()
+    const refusal = whyNotMoved(adapter, from, target)
+    if (refusal !== null) {
+      get().pushToast(refusal, 'error')
+      return false
+    }
     for (const existing of notes.keys()) {
       if (existing !== from && existing.toLowerCase() === wanted) {
         get().pushToast(`A note named ${existing} already exists`, 'error')
@@ -2918,12 +3063,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     const rewritten: NotePath[] = []
     /** Those that follow once the vault has made the rename (`followInTask`). */
     const tasks: OwedLinks[] = []
+    /** How many have such a link and are not this reader's to change. */
+    let left = 0
     const follows = (current: Note): boolean => adapter?.writable === true && isTaskNote(current)
 
     for (const [path, current] of settled) {
       if (path === from) continue
       const updated = relinked(current)
-      if (updated !== current.content && follows(current)) {
+      if (updated !== current.content && isDenied(adapter, path)) {
+        next.set(path, current)
+        left += 1
+      } else if (updated !== current.content && follows(current)) {
         next.set(path, current)
         tasks.push({ was: path, path })
       } else if (updated !== current.content) {
@@ -3039,7 +3189,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       await tasksFollow()
     }
     const updated = rewritten.length + tasks.filter(({ was }) => was !== from).length
-    if (updated > 0) get().pushToast(`Updated ${updated} link${updated === 1 ? '' : 's'} to ${newName}`, 'success')
+    const done = updated === 0 ? '' : `Updated ${updated} link${updated === 1 ? '' : 's'} to ${newName}`
+    if (left > 0) get().pushToast(`${done}${done && '. '}${stillLinking(left, from, target)}`, 'info')
+    else if (updated > 0) get().pushToast(done, 'success')
     return true
   },
 
@@ -3049,6 +3201,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (isNotePath(to) || !adapter?.writable) {
       const why = adapter?.writable ? 'a file that is not a note cannot become one.' : 'this vault is read-only.'
       get().pushToast(`Could not rename: ${why}`, 'error')
+      return false
+    }
+    const refusal = whyNotMoved(adapter, from, to)
+    if (refusal !== null) {
+      get().pushToast(refusal, 'error')
       return false
     }
     const wanted = to.toLowerCase()
@@ -3088,20 +3245,28 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // The links to it, in the notes as they are now.
     const edits = new Map<NotePath, string>()
+    let left = 0
     for (const [path, note] of settleParses(get().notes)) {
       const text = rewriteFileLinks(note, from, to, before, get().attachments)
-      if (text !== note.content) edits.set(path, text)
+      if (text === note.content) continue
+      if (isDenied(get().adapter, path)) left += 1
+      else edits.set(path, text)
     }
     if (edits.size > 0) {
       get().editNotes(edits)
       await Promise.all([...edits.keys()].map((path) => get().saveNote(path)))
       get().pushToast(`Updated the links to ${fileName(to)} in ${edits.size} note${edits.size === 1 ? '' : 's'}`, 'success')
     }
+    if (left > 0) get().pushToast(stillLinking(left, from, to), 'info')
     return true
   },
 
   async deleteFile(path, base) {
     const { adapter, vaultEpoch } = get()
+    if (isDenied(adapter, path)) {
+      get().pushToast(`You are not allowed to delete "${plainName(path)}".`, 'error')
+      return false
+    }
     if (!adapter?.writable) {
       get().pushToast(`Could not delete ${path}: this vault is read-only.`, 'error')
       return false
@@ -3159,7 +3324,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   createTask(task) {
     const { adapter, notes } = get()
-    const folder = joinPath(memoryFolder(notes), 'Tasks')
+    const folder = taskFolder(notes)
     const named = (taken: (candidate: NotePath) => boolean): NotePath | null => taskPath(folder, task.title, taken)
     const text = newTask({ ...task, by: personName(adapter), now: Date.now() })
     return asOneChange(adapter, makeNewFile(named(() => false)!, text, named))
@@ -3195,8 +3360,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (get().vaultEpoch !== vaultEpoch) return sayNotMade(name)
     if (get().adapter !== adapter) return get().openDailyNote()
-    if ((await get().createNote(path, `# ${name}\n\n`)) === null) return sayNotMade(name)
-    if (get().vaultEpoch !== vaultEpoch) return
+    const made = await get().createNote(path, `# ${name}\n\n`)
+    if (get().vaultEpoch !== vaultEpoch) return made === null ? sayNotMade(name) : undefined
+    if (made === null) return
     get().openPath(path, { mode: 'edit' })
   },
 
@@ -3284,8 +3450,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const { folder, name } = placeOfLink(target, fromPath, state)
     const path = await get().createNote(joinPath(folder, `${name}.md`), `# ${name}\n\n`)
-    if (path === null) return sayNotMade(name)
-    if (get().vaultEpoch !== state.vaultEpoch) return
+    if (get().vaultEpoch !== state.vaultEpoch) return path === null ? sayNotMade(name) : undefined
+    if (path === null) return
     get().openPath(path, { ...options, mode: 'edit' })
     get().pushToast(`Created ${path}`, 'success')
   },
@@ -3436,6 +3602,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setViewMode(mode) {
+    const { path = null, kind } = get().activeTab() ?? {}
+    // Nowhere to type in: such a note is shown to be read (`ui/Workspace.tsx`).
+    const refusal = mode === 'preview' || kind !== 'note' || path === null || get().dirty.has(path) ? null : whyNot(get().adapter, path)
+    if (refusal !== null) return get().pushToast(refusal, 'info')
     set((state) => ({
       panes: state.panes.map((pane) =>
         pane.id === state.activePaneId

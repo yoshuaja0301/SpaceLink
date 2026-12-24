@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { lockedProperties } from '../core/markdown/frontmatter'
 import type { SortDirection, TableRow } from '../core/table/folderTable'
 import { buildFolderTable, filterRows, sortRows } from '../core/table/folderTable'
+import { whyNot } from '../core/vault/access'
 import { joinPath, useAppStore } from '../state/store'
 import type { Note, NotePath, ParsedNote } from '../types'
 import { editPropertyText, useField, valueToText } from './PageHeader'
@@ -101,6 +102,8 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
   const setNoteContent = useAppStore((state) => state.setNoteContent)
   const pushToast = useAppStore((state) => state.pushToast)
   const adapter = useAppStore((state) => state.adapter)
+  // Drawn again when somebody else may change other notes than before.
+  useAppStore((state) => state.accessEpoch)
 
   const [query, setQuery] = useState('')
   const [sortKey, setSortKey] = useState<string | null>(null)
@@ -125,7 +128,7 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
       const edit = editPropertyText(note.content, key, text)
       if (edit.refused !== undefined) pushToast(edit.refused, 'error')
       if (edit.refused !== undefined || edit.source === note.content) return false
-      setNoteContent(path, edit.source)
+      setNoteContent(path, edit.source, { typed: true })
       return true
     },
     [pushToast, setNoteContent],
@@ -235,7 +238,7 @@ export function TableView({ folder, paneId }: { folder: string; paneId: string }
                       <Cell
                         row={row}
                         column={column.key}
-                        locked={lockedIn(notes, row.path, column.key)}
+                        locked={whyNot(adapter, row.path) ?? lockedIn(notes, row.path, column.key)}
                         onCommit={commit}
                       />
                     </td>

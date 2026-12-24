@@ -30,6 +30,7 @@ import type { JSX, ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { BacklinkGroup, Note, NotePath } from '../types'
+import { whyNot } from '../core/vault/access'
 import { useAppStore } from '../state/store'
 import { Icon } from './Icon'
 import { openAtLine } from './openAtLine'
@@ -494,6 +495,9 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
   const notes = useAppStore((state) => state.notes)
   const index = useAppStore((state) => state.index)
   const openPath = useAppStore((state) => state.openPath)
+  const adapter = useAppStore((state) => state.adapter)
+  // Drawn again when the reader may change other notes than before.
+  useAppStore((state) => state.accessEpoch)
 
   const [collapse, setCollapse] = useState<BacklinksCollapse>(loadCollapse)
   // The note map the scan last ran against. It trails `notes`, catching up only
@@ -642,52 +646,56 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
             <p>Every note that names this one already links to it.</p>
           </div>
         ) : (
-          unlinked.map((group) => (
-            <div className="backlink-group" key={group.source}>
-              <button
-                type="button"
-                className="nav-item"
-                title={group.source}
-                onClick={() => openPath(group.source)}
-              >
-                <Icon name="file" size={13} />
-                <span className="nav-item-title">{group.title}</span>
-                <span className="tag-count">{group.mentions.length}</span>
-              </button>
-              {group.mentions.slice(0, limitOf('unlinked', group.source)).map((mention) => {
-                const parts = splitAt(mention.context, mention.contextStart, mention.text.length)
-                return (
-                  <div className="backlink-mention" key={mention.start}>
-                    <button
-                      type="button"
-                      className="backlink-context"
-                      title={`${group.source}:${mention.line}`}
-                      onClick={() => openAtLine(group.source, mention.line)}
-                    >
-                      {parts.before}
-                      {parts.match && <mark className="backlink-match">{parts.match}</mark>}
-                      {parts.after}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost backlink-link"
-                      aria-label={`Link mention in ${group.title} on line ${mention.line}`}
-                      title={`Turn this into [[${targetName}]]`}
-                      onClick={() => linkUp(group.source, mention)}
-                    >
-                      <Icon name="link" size={12} />
-                      <span>Link</span>
-                    </button>
-                  </div>
-                )
-              })}
-              <ShowMore
-                total={group.mentions.length}
-                showing={limitOf('unlinked', group.source)}
-                onClick={() => showMore('unlinked', group.source)}
-              />
-            </div>
-          ))
+          unlinked.map((group) => {
+            const refusal = whyNot(adapter, group.source)
+            return (
+              <div className="backlink-group" key={group.source}>
+                <button
+                  type="button"
+                  className="nav-item"
+                  title={group.source}
+                  onClick={() => openPath(group.source)}
+                >
+                  <Icon name="file" size={13} />
+                  <span className="nav-item-title">{group.title}</span>
+                  <span className="tag-count">{group.mentions.length}</span>
+                </button>
+                {group.mentions.slice(0, limitOf('unlinked', group.source)).map((mention) => {
+                  const parts = splitAt(mention.context, mention.contextStart, mention.text.length)
+                  return (
+                    <div className="backlink-mention" key={mention.start}>
+                      <button
+                        type="button"
+                        className="backlink-context"
+                        title={`${group.source}:${mention.line}`}
+                        onClick={() => openAtLine(group.source, mention.line)}
+                      >
+                        {parts.before}
+                        {parts.match && <mark className="backlink-match">{parts.match}</mark>}
+                        {parts.after}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost backlink-link"
+                        aria-label={`Link mention in ${group.title} on line ${mention.line}`}
+                        disabled={refusal !== null}
+                        title={refusal ?? `Turn this into [[${targetName}]]`}
+                        onClick={() => linkUp(group.source, mention)}
+                      >
+                        <Icon name="link" size={12} />
+                        <span>Link</span>
+                      </button>
+                    </div>
+                  )
+                })}
+                <ShowMore
+                  total={group.mentions.length}
+                  showing={limitOf('unlinked', group.source)}
+                  onClick={() => showMore('unlinked', group.source)}
+                />
+              </div>
+            )
+          })
         )}
       </Section>
     </div>

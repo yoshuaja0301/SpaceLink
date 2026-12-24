@@ -25,9 +25,9 @@
  * the id comes from the name the app gives itself.
  */
 import { randomBytes } from 'node:crypto'
-import { readFile as fsReadFile, readdir, stat } from 'node:fs/promises'
+import { readFile as fsReadFile, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, extname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 
 const NAME = 'spacelink'
 const VERSION = '0.4.0'
@@ -197,6 +197,9 @@ class GoneError extends Error {}
  */
 const REFUSALS = new Set([403, 413, 503])
 
+/** An answer of 403 with a sentence: whoever asks may not change this. */
+class NotAllowedError extends Error {}
+
 /** The sentence in an answer of the server, if it has one. @param {string} answer */
 function sentence(answer) {
   try {
@@ -218,7 +221,7 @@ async function request(path, options) {
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
     const refusal = REFUSALS.has(response.status) && sentence(detail)
-    if (refusal) throw new Error(refusal)
+    if (refusal) throw new (response.status === 403 ? NotAllowedError : Error)(refusal)
     const message = `SpaceLink API ${response.status} on ${options.method ?? 'GET'} ${path}${detail ? `: ${detail}` : ''}`
     const Kind = { 404: GoneError, 409: ConflictError }[response.status] ?? Error
     throw new Kind(message)
@@ -232,6 +235,20 @@ async function request(path, options) {
 async function listFiles() {
   const data = await api('/api/files')
   return Array.isArray(data?.files) ? data.files : []
+}
+
+/**
+ * What the server lets this app do, in a line, or nothing when it told of no
+ * rules. What is kept back is not named, whatever the server says of it.
+ */
+async function reach() {
+  const access = (await api('/api/vault'))?.access
+  if (!Array.isArray(access)) return ''
+  const words = { read: 'read', propose: 'read', write: 'change' }
+  const may = access.filter((rule) => typeof rule?.folder === 'string' && Object.hasOwn(words, rule.access))
+  if (!may.length) return 'You are not allowed to see any of these notes. The user can change that in SpaceLink.'
+  const rest = may.length > 1 ? 'everywhere else' : 'everywhere'
+  return `You may: ${may.map(({ folder, access }) => `${words[access]} ${folder || rest}`).join(', ')}`
 }
 
 /**
@@ -300,6 +317,38 @@ function vaultPath(...parts) {
     .join('/')
 }
 
+/** SpaceLink's own folders: the keys and tokens in the home folder, the history in a vault. */
+const OWN_FOLDERS = new Set(['.spacelink', '.spacefore'])
+
+/** Which folder or file this is, whatever it is called; nothing when it is not there. @param {string} path */
+async function identity(path) {
+  const info = await stat(path, { bigint: true }).catch(() => null)
+  return info && `${info.dev}:${info.ino}`
+}
+
+/**
+ * This program may read more of the disk than the app that runs it may read of
+ * the vault: a copy of a note that is kept from that app would tell it all.
+ * Whether there is anything at `absolute` makes no difference to the answer.
+ * @param {string} source as it was asked for
+ * @param {string} absolute
+ * @param {string | null} vault the identity of the vault's folder
+ */
+async function refuseOwn(source, absolute, vault) {
+  let there = absolute
+  while (dirname(there) !== there && !(await identity(there))) there = dirname(there)
+  const real = await realpath(there).catch(() => there)
+  if ([absolute, real].some((path) => path.split(/[\\/]/).some((name) => OWN_FOLDERS.has(name.toLowerCase())))) {
+    throw new Error(`"${source}" belongs to SpaceLink, and is not for an AI app to read.`)
+  }
+  for (let at = real; ; at = dirname(at)) {
+    if (vault && (await identity(at)) === vault) {
+      throw new Error(`"${source}" is in the vault already. Use list_notes and read_note.`)
+    }
+    if (dirname(at) === at) return
+  }
+}
+
 /**
  * Copy every readable text file under `source` into the vault under `into`,
  * naming non-Markdown text files `.md` so they open as notes. The source is
@@ -310,6 +359,9 @@ function vaultPath(...parts) {
  */
 async function importPath(source, into) {
   const absolute = resolve(source.replace(/^~(?=$|\/)/, homedir()))
+  const { vault: root } = await discoverServer()
+  const vault = root ? await identity(root) : null
+  await refuseOwn(source, absolute, vault)
   const info = await stat(absolute).catch(() => null)
   if (!info) throw new Error(`Nothing at "${source}".`)
 
@@ -339,8 +391,10 @@ async function importPath(source, into) {
     try {
       await writeNote(dest, raw.toString('utf8'))
     } catch (error) {
-      if (!(error instanceof ConflictError)) throw error
-      skipped.push({ path: dest, reason: 'the vault has another note there' })
+      // One that may not be written is no reason to say nothing of the others.
+      if (error instanceof NotAllowedError) skipped.push({ path: dest, reason: error.message.replace(/\.$/, '') })
+      else if (error instanceof ConflictError) skipped.push({ path: dest, reason: 'the vault has another note there' })
+      else throw error
       return
     }
     copied.push(dest)
@@ -358,6 +412,10 @@ async function importPath(source, into) {
       if (entry.name.startsWith('.') || SKIP_DIRECTORIES.has(entry.name)) continue
       const child = join(dir, entry.name)
       if (entry.isDirectory()) {
+        if (vault && (await identity(child)) === vault) {
+          skipped.push({ path: relative(absolute, child).split(sep).join('/'), reason: 'the vault itself' })
+          continue
+        }
         await walk(child)
         continue
       }
@@ -435,7 +493,7 @@ const TOOLS = [
   {
     name: 'write_note',
     description:
-      'Create a note in the vault, or replace one you read with read_note. Refused when the note has changed since you read it. Never touches files outside the vault.',
+      'Create a note in the vault, or replace one you read with read_note. Refused when the note has changed since you read it, and in folders you may not change (vault_info names those you may). Never touches files outside the vault.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -464,7 +522,7 @@ const TOOLS = [
   {
     name: 'import_path',
     description:
-      'Copy an outside file or folder INTO the vault, so it can be read as Markdown. The original on disk is only read, never changed. Text files that are not Markdown are copied with a .md extension. Binary files are skipped, and so is a file whose place in the vault holds another note.',
+      'Copy an outside file or folder INTO the vault, so it can be read as Markdown. The original on disk is only read, never changed. Text files that are not Markdown are copied with a .md extension. Binary files are skipped, and so is a file whose place in the vault holds another note, or is one you may not change. The vault itself is not copied.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -483,13 +541,14 @@ const TOOLS = [
   },
   {
     name: 'vault_info',
-    description: 'Where the vault is and how many notes and files it holds.',
+    description: 'Where the vault is, how many notes and files it holds, and which folders you may change.',
     inputSchema: { type: 'object', properties: {} },
     run: async () => {
       const { vault } = await discoverServer()
       const files = await listFiles()
       const notes = files.filter((f) => f.isMarkdown).length
-      return `Vault: ${vault}\nNotes: ${notes}\nFiles total: ${files.length}`
+      const may = await reach()
+      return `Vault: ${vault}\nNotes: ${notes}\nFiles total: ${files.length}${may && `\n${may}`}`
     },
   },
 ]

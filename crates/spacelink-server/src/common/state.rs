@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::accounts::{AccountsCache, SignInLimiter};
 use crate::feed::{Keeping, Vaults};
+use crate::keys::Keys;
 
 /// Everything [`crate::start`] needs. The command line builds it from its flags
 /// (cli.md §2); the Tauri app builds it from its own settings.
@@ -105,6 +106,8 @@ pub struct ServerState {
     pub accounts_file: Option<PathBuf>,
     /// The accounts file, re-read only when its mtime changes (accounts.md §4).
     pub accounts: AccountsCache,
+    /// The keys, and the rules of the AI apps, re-read only when their file changes.
+    pub keys: Keys,
     /// The per-email and per-address sign-in limiters (accounts.md §6).
     pub sign_in: SignInLimiter,
     /// One context per vault folder: store, echo filter, watcher, change streams.
@@ -123,6 +126,7 @@ impl ServerState {
             token: config.token.clone(),
             accounts_file: config.accounts_file.clone(),
             accounts: AccountsCache::new(config.accounts_file.clone()),
+            keys: Keys::new(config.keys_file.clone()),
             sign_in: SignInLimiter::new(),
             vaults: Vaults::keeping(config.vault.clone(), Keeping::from(config)),
             dist_dir: config.dist_dir.clone(),

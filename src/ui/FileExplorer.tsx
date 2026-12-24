@@ -35,6 +35,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { Note, NotePath } from '../types'
 import type { AppState } from '../state/store'
 import { loadVaultList, saveVaultList } from '../core/vaultLists'
+import { isDenied, mayMakeIn, whyNot, whyNotMake } from '../core/vault/access'
 import { extensionOf, isMarkdown, mimeTypeOf } from '../core/vault/paths'
 import { useDirtyDocuments } from '../state/documents'
 import { basename, dirname, joinPath, useAppStore } from '../state/store'
@@ -339,6 +340,16 @@ interface CreateFolderState {
   error: string | null
 }
 
+/** Stands for whatever a folder may get: a name nobody makes a rule for. */
+const ANY_NOTE = '\u2026.md'
+
+/** A row of a menu that can do nothing, and why. */
+function barred(item: ContextMenuItem, reason: string | null): ContextMenuItem {
+  if (reason === null) return item
+  const row = { ...item, disabled: true, title: reason }
+  return row
+}
+
 /* ------------------------------------------------------------------ *
  * Component
  * ------------------------------------------------------------------ */
@@ -364,6 +375,11 @@ export function FileExplorer(): JSX.Element {
   const setHoveredPath = useAppStore((s) => s.setHoveredPath)
   const pushToast = useAppStore((s) => s.pushToast)
   const splitPane = useAppStore((s) => s.splitPane)
+  const adapter = useAppStore((s) => s.adapter)
+  const accessEpoch = useAppStore((s) => s.accessEpoch)
+  /** Why no note can be made where new ones go, if so. */
+  const noNewNote = useAppStore((s) => whyNotMake(s.adapter, joinPath(s.settings.newNoteFolder, 'Untitled.md')))
+  const noNewFolder = mayMakeIn(adapter, '') ? null : whyNotMake(adapter, ANY_NOTE)
 
   const [sort, setSort] = useState<ExplorerSort>(loadSort)
   const listsOf = useAppStore((s) => s.listsOf)
@@ -687,6 +703,18 @@ export function FileExplorer(): JSX.Element {
     [entries, notePaths, folderIndex],
   )
 
+  /** Why this row cannot be renamed, moved or deleted, if so. A folder is all that is in it. */
+  const whyFixed = useCallback(
+    (path: string): string | null => {
+      if (!folderIndex.has(path)) return whyNot(adapter, path)
+      if (!mayMakeIn(adapter, path)) return 'You can read this folder but not change it.'
+      const fixed = entries.some((entry) => isInside(entry.path, path) && isDenied(adapter, entry.path))
+      return fixed ? 'You are not allowed to change everything in this folder.' : null
+    },
+    // The answers of the same vault are others when its rules change.
+    [adapter, accessEpoch, folderIndex, entries],
+  )
+
   const beginRename = useCallback((node: ExplorerNode): void => {
     setConfirming(null)
     setCreating(null)
@@ -696,6 +724,9 @@ export function FileExplorer(): JSX.Element {
   /** Rename a folder by renaming every file beneath it, one at a time. */
   const renameFolder = useCallback(
     async (from: string, to: string): Promise<void> => {
+      // Once for the folder, and before the first of its files has gone.
+      const refusal = whyFixed(from) ?? whyNotMake(adapter, joinPath(to, ANY_NOTE))
+      if (refusal !== null) return pushToast(refusal, 'error')
       const moving = [...notePaths].filter((path) => isInside(path, from)).sort()
       const files = attachments.map((file) => file.path).filter((path) => isInside(path, from))
       for (const path of moving) await renameNote(path, to + path.slice(from.length))
@@ -703,7 +734,7 @@ export function FileExplorer(): JSX.Element {
       setOpenFolders((prev) => remapFolders(prev, from, to))
       setPendingFolders((prev) => [...remapFolders(new Set(prev), from, to)])
     },
-    [notePaths, attachments, renameNote, renameFile],
+    [notePaths, attachments, renameNote, renameFile, whyFixed, adapter, pushToast],
   )
 
   const commitRename = useCallback((): void => {
@@ -809,9 +840,9 @@ export function FileExplorer(): JSX.Element {
       if (folderIndex.has(source) && isInside(targetFolder, source)) return false
       // Already there: nothing to do, so do not offer a drop.
       if (dirname(source) === targetFolder) return false
-      return true
+      return whyFixed(source) === null && mayMakeIn(adapter, targetFolder)
     },
-    [folderIndex],
+    [folderIndex, whyFixed, adapter],
   )
 
   const moveInto = useCallback(
@@ -902,14 +933,15 @@ export function FileExplorer(): JSX.Element {
   const fileMenuItems = useCallback(
     (node: ExplorerFileNode): ContextMenuItem[] => {
       const md = node.isMarkdown
+      const fixed = whyFixed(node.path)
       return [
         { id: 'open', label: 'Open', icon: fileIcon(node), onSelect: () => openFile(node, false) },
         { id: 'open-new-tab', label: 'Open in new tab', icon: 'plus', onSelect: () => openFile(node, true) },
         { id: 'open-right', label: 'Open to the right', icon: 'split', onSelect: () => openToTheRight(node.path) },
         ...fromPacks((pack) => pack.fileMenu?.(node)),
         { id: 'sep-open', label: '', separator: true },
-        { id: 'rename', label: 'Rename', icon: 'edit', onSelect: () => beginRename(node) },
-        { id: 'delete', label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirming(node.path) },
+        barred({ id: 'rename', label: 'Rename', icon: 'edit', onSelect: () => beginRename(node) }, fixed),
+        barred({ id: 'delete', label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirming(node.path) }, fixed),
         { id: 'sep-edit', label: '', separator: true },
         {
           id: 'star',
@@ -929,26 +961,30 @@ export function FileExplorer(): JSX.Element {
         },
       ]
     },
-    [openFile, openToTheRight, beginRename, starredSet, toggleStar, pushToast],
+    [openFile, openToTheRight, beginRename, starredSet, toggleStar, pushToast, whyFixed],
   )
 
   const folderMenuItems = useCallback(
-    (node: ExplorerFolderNode): ContextMenuItem[] => [
-      { id: 'new-note', label: 'New note here', icon: 'plus', onSelect: () => void newNoteIn(node.path) },
-      { id: 'new-folder', label: 'New subfolder', icon: 'folder', onSelect: () => beginCreateFolder(node.path) },
-      { id: 'sep-new', label: '', separator: true },
-      {
-        id: 'open-table',
-        label: 'Open as a table',
-        icon: 'table',
-        onSelect: () => useAppStore.getState().openTable(node.path),
-      },
-      ...fromPacks((pack) => pack.folderMenu?.(node)),
-      { id: 'sep-table', label: '', separator: true },
-      { id: 'rename', label: 'Rename', icon: 'edit', onSelect: () => beginRename(node) },
-      { id: 'delete', label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirming(node.path) },
-    ],
-    [newNoteIn, beginCreateFolder, beginRename],
+    (node: ExplorerFolderNode): ContextMenuItem[] => {
+      const closed = whyNotMake(adapter, joinPath(node.path, ANY_NOTE))
+      const fixed = whyFixed(node.path)
+      return [
+        barred({ id: 'new-note', label: 'New note here', icon: 'plus', onSelect: () => void newNoteIn(node.path) }, closed),
+        barred({ id: 'new-folder', label: 'New subfolder', icon: 'folder', onSelect: () => beginCreateFolder(node.path) }, closed),
+        { id: 'sep-new', label: '', separator: true },
+        {
+          id: 'open-table',
+          label: 'Open as a table',
+          icon: 'table',
+          onSelect: () => useAppStore.getState().openTable(node.path),
+        },
+        ...fromPacks((pack) => pack.folderMenu?.(node)),
+        { id: 'sep-table', label: '', separator: true },
+        barred({ id: 'rename', label: 'Rename', icon: 'edit', onSelect: () => beginRename(node) }, fixed),
+        barred({ id: 'delete', label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirming(node.path) }, fixed),
+      ]
+    },
+    [newNoteIn, beginCreateFolder, beginRename, adapter, whyFixed],
   )
 
   /* -- keyboard ------------------------------------------------------ */
@@ -1012,14 +1048,19 @@ export function FileExplorer(): JSX.Element {
         }
         case 'F2': {
           event.preventDefault()
-          if (row) beginRename(row.node)
+          if (!row) break
+          const fixed = whyFixed(row.node.path)
+          if (fixed === null) beginRename(row.node)
+          else pushToast(fixed, 'info')
           break
         }
         case 'Delete':
         case 'Backspace': {
           if (!row) break
           event.preventDefault()
-          setConfirming(row.node.path)
+          const fixed = whyFixed(row.node.path)
+          if (fixed === null) setConfirming(row.node.path)
+          else pushToast(fixed, 'info')
           break
         }
         case 'Escape': {
@@ -1045,6 +1086,8 @@ export function FileExplorer(): JSX.Element {
       toggleFolder,
       openFile,
       beginRename,
+      whyFixed,
+      pushToast,
     ],
   )
 
@@ -1389,10 +1432,10 @@ export function FileExplorer(): JSX.Element {
           {vaultName || 'Vault'}
         </div>
         <div className="sidebar-actions">
-          <button type="button" aria-label="New note" title="New note" onClick={() => void newNoteIn()}>
+          <button type="button" aria-label="New note" title={noNewNote ?? 'New note'} disabled={noNewNote !== null} onClick={() => void newNoteIn()}>
             <Icon name="plus" size={16} />
           </button>
-          <button type="button" aria-label="New folder" title="New folder" onClick={() => beginCreateFolder('')}>
+          <button type="button" aria-label="New folder" title={noNewFolder ?? 'New folder'} disabled={noNewFolder !== null} onClick={() => beginCreateFolder('')}>
             <Icon name="folder" size={16} />
           </button>
           <button type="button" aria-label="Collapse all" title="Collapse all" onClick={collapseAll}>
@@ -1422,7 +1465,7 @@ export function FileExplorer(): JSX.Element {
         {isEmpty && !creating ? (
           <div className="empty-state">
             <p>This vault has no notes yet.</p>
-            <button type="button" className="empty-state-action" onClick={() => void newNoteIn()}>
+            <button type="button" className="empty-state-action" title={noNewNote ?? undefined} disabled={noNewNote !== null} onClick={() => void newNoteIn()}>
               Create your first note
             </button>
           </div>

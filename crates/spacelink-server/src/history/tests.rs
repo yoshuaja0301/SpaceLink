@@ -173,7 +173,7 @@ impl Server {
     }
 
     fn text(&self, id: &str, side: Side) -> Option<String> {
-        let kept = self.history.text(id, side).unwrap().expect("no such entry");
+        let kept = self.history.text(id, side, &|_| true).unwrap().expect("no such entry");
         kept.body.map(|body| String::from_utf8(body.to_vec()).unwrap())
     }
 
@@ -823,6 +823,62 @@ fn an_undone_change_says_so_until_its_undo_is_undone() {
     assert_eq!(undone(&server), [undo.id]);
 }
 
+/// What somebody hears who may not see `Private`.
+fn open(path: &str) -> bool {
+    !path.starts_with("Private/")
+}
+
+#[test]
+fn a_hidden_change_is_told_by_nothing() {
+    let vault = Vault::new();
+    let server = vault.open();
+    server.compare();
+    server.save("Open.md", "1", &person());
+    let hidden = server.save("Private/A.md", "secret", &person()).entry.unwrap();
+    // Two that undo, or bring back, across that line, either way.
+    let marks = By { undoes: vec![hidden.id.clone()], restores: Some(hidden.id.clone()), ..person() };
+    let edit = server.save("Open.md", "2", &marks).entry.unwrap();
+    server.save("Private/A.md", "more", &By { undoes: vec![edit.id.clone()], ..person() });
+    let moved = server.rename("Private/A.md", "Out.md", &person()).entry.unwrap();
+    let after = server.save("Out.md", "out", &ai()).entry.unwrap();
+
+    let page = server.history.list_for(&Query { limit: 500, ..Query::default() }, &open).unwrap();
+    let told = serde_json::to_string(&page).unwrap();
+    assert_eq!(page.entries.len(), 3, "{told}");
+    for secret in ["Private", hidden.id.as_str(), moved.id.as_str(), "undoes", "restores", "\"undone\":true"] {
+        assert!(!told.contains(secret), "{secret} in {told}");
+    }
+    // Its story begins where it can be seen.
+    let of = |path: &str| {
+        let page = server.history.list_for(&Query { path: Some(path.into()), limit: 500, ..Query::default() }, &open);
+        page.unwrap().entries.iter().map(|listed| listed.entry.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(of("Out.md"), std::slice::from_ref(&after.id));
+    assert_eq!(of("Private/A.md"), Vec::<String>::new());
+
+    let text = |id: &str, side| server.history.text(id, side, &open).unwrap().is_some();
+    assert!(text(&after.id, Side::Before) && !text(&hidden.id, Side::After) && !text(&moved.id, Side::After));
+    // Somebody who may see it all is told all of it.
+    let whole = server.history.list(&Query { limit: 500, ..Query::default() }, &|_| true).unwrap();
+    let edit = whole.entries.iter().find(|listed| listed.entry.id == edit.id).unwrap();
+    assert!(edit.undone && edit.entry.undoes == [hidden.id.as_str()] && edit.entry.restores.is_some());
+}
+
+#[test]
+fn erasing_leaves_what_was_in_a_folder_that_may_not_be_changed() {
+    let vault = Vault::new();
+    let server = vault.open();
+    server.compare();
+    server.save("Private/A.md", "secret", &person());
+    server.rename("Private/A.md", "Out.md", &person());
+    server.save("Out.md", "out", &person());
+    // Counted is what they may see.
+    assert_eq!(server.history.forget("Out.md", &person(), &|path, _| open(path)).unwrap(), 1);
+    let left = server.story();
+    assert!(left.iter().any(|one| one.ends_with("create Private/A.md")), "{left:?}");
+    assert!(!left.iter().any(|one| one.ends_with("edit Out.md")), "{left:?}");
+}
+
 #[test]
 fn pages_follow_one_another_over_months() {
     let vault = Vault::new();
@@ -875,7 +931,7 @@ fn a_clock_put_back_into_the_month_before_hides_nothing() {
     server.save("B.md", "new 12", &person());
     let typed = server.all(Query { path: Some("B.md".into()), ..Query::default() });
     assert_eq!(typed.iter().map(|listed| listed.entry.saves).collect::<Vec<_>>(), [Some(2), None]);
-    assert_eq!(server.history.forget("A.md", &person()).unwrap(), 3);
+    assert_eq!(server.history.forget("A.md", &person(), &|_, _| true).unwrap(), 3);
     assert!(server.all(Query { path: Some("A.md".into()), ..Query::default() }).is_empty());
 }
 
@@ -888,7 +944,7 @@ fn erasing_reaches_what_a_pc_with_a_clock_that_is_ahead_wrote_down() {
     let server = vault.open();
     server.wait(to_the_end_of_the_month());
     assert_eq!(server.story(), ["robot create A.md"]);
-    assert_eq!(server.history.forget("A.md", &person()).unwrap(), 1);
+    assert_eq!(server.history.forget("A.md", &person(), &|_, _| true).unwrap(), 1);
     assert!(server.story().is_empty());
 }
 
@@ -908,7 +964,7 @@ fn erasing_leaves_a_text_that_another_note_takes_up_meanwhile() {
         server.save("A.md", text, &ai());
     }
     let recorder = &server.history.recorder;
-    let erased = recorder.erase("A.md", &person()).unwrap();
+    let erased = recorder.erase("A.md", &person(), &|_, _| true).unwrap();
     assert_eq!((erased.count, erased.texts.len()), (3, 2));
     server.save("B.md", "shared", &ai());
     let gone = server.remove("B.md", &ai()).entry.unwrap();
@@ -934,8 +990,8 @@ fn erasing_a_note_takes_its_names_and_texts_but_not_what_others_need() {
     server.save("Other.md", "else", &ai());
     server.save("Plain.md", "now", &person());
     assert!(vault.keeps("password 1"));
-    assert_eq!(refusal(server.history.forget("Plain.md", &ai()).unwrap_err()).0, 403);
-    assert_eq!(server.history.forget("Plain.md", &person()).unwrap(), 4);
+    assert_eq!(refusal(server.history.forget("Plain.md", &ai(), &|_, _| true).unwrap_err()).0, 403);
+    assert_eq!(server.history.forget("Plain.md", &person(), &|_, _| true).unwrap(), 4);
     assert_eq!(server.story(), ["robot create Other.md", "robot edit Other.md"]);
     for gone in ["password", "password 1", "password 2"] {
         assert!(!vault.keeps(gone), "{gone}");

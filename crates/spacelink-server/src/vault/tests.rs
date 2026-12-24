@@ -543,6 +543,26 @@ async fn ensure_root_makes_every_missing_folder() {
 // ---------------------------------------------------------------------------
 // Listing and the hash cache (vault.md §3)
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hidden_folder_is_not_even_looked_into() {
+    let (_dir, store) = vault();
+    let root = store.root().to_path_buf();
+    fs::create_dir_all(root.join("Private/Shared/Deep")).unwrap();
+    fs::write(root.join("Private/A.md"), "secret").unwrap();
+    fs::write(root.join("Private/Shared/Deep/B.md"), "ours").unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&asked);
+    let sees = move |path: &str, is_folder: bool| {
+        kept.lock().unwrap().push(path.to_string());
+        path != "Ideas" && (is_folder || !path.starts_with("Private/") || path.starts_with("Private/Shared/"))
+    };
+    let paths: Vec<String> = store.list_for(sees).await.unwrap().into_iter().map(|entry| entry.path).collect();
+    assert_eq!(paths, ["Home.md", "Private/Shared/Deep/B.md"]);
+    let asked = asked.lock().unwrap();
+    assert!(asked.contains(&"Ideas".to_string()) && !asked.contains(&"Ideas/Seed.md".to_string()), "{asked:?}");
+}
+
 #[tokio::test]
 async fn the_listing_holds_every_synced_file_hashed() {
     let (_dir, store) = vault();
@@ -1514,7 +1534,7 @@ fn kept(before: Option<BeforeChange>) -> (TempDir, VaultStore) {
 fn listed(store: &VaultStore, path: Option<&str>) -> Vec<(Action, ActorKind, Option<String>)> {
     let history = store.history().unwrap().history();
     let page = history.list(&Query { path: path.map(str::to_string), ..Query::default() }, &|_| true).unwrap();
-    let text = |id: &str| history.text(id, Side::Before).unwrap().unwrap().body;
+    let text = |id: &str| history.text(id, Side::Before, &|_| true).unwrap().unwrap().body;
     let mut listed: Vec<_> = page
         .entries
         .into_iter()
@@ -1648,7 +1668,7 @@ async fn a_history_stuck_on_its_drive_holds_up_no_save() {
     assert_eq!(temp_files(store.root()), Vec::<String>::new());
     let working = store.history_working().await.unwrap().unwrap();
     assert!(!working.working && working.problem.unwrap().contains("(ETIMEDOUT)"));
-    assert_eq!(message(store.forget("Plan.md", someone()).await).0, 503);
+    assert_eq!(message(store.forget("Plan.md", someone(), |_, _| true).await).0, 503);
     assert_eq!(message(store.ask_history(|_| Ok(())).await).0, 503);
     assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
 
@@ -1717,7 +1737,7 @@ async fn what_is_forgotten_is_no_longer_listed() {
     let (_dir, store) = kept(None);
     store.write("Plan.md", "one".into(), None, someone()).await.unwrap();
     store.write("Other.md", "one".into(), None, someone()).await.unwrap();
-    assert_eq!(store.forget("Plan.md", someone()).await.unwrap(), ("Plan.md".to_string(), 1));
+    assert_eq!(store.forget("Plan.md", someone(), |_, _| true).await.unwrap(), ("Plan.md".to_string(), 1));
     assert_eq!(listed(&store, Some("Plan.md")), []);
     assert_eq!(listed(&store, None).len(), 1);
     assert_eq!(on_disk(&store, "Plan.md"), "one");

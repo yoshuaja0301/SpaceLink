@@ -29,6 +29,7 @@ import type {
   VaultFile,
   VaultHistory,
 } from '../../types'
+import { accessBy, mayWriteAnything } from './access'
 import { fingerprint } from './fingerprint'
 import { canonicalPath, comparePaths, dirName, extensionOf, isMarkdown, stemOf } from './paths'
 import { holdSession } from './tabSessions'
@@ -193,11 +194,13 @@ export type Credential = 'token' | 'account'
  * rotated — the server prints a new one every launch — and has to be copied
  * again, while a sign-in expired or was signed out from another device and
  * needs the password. Telling someone to copy a token they never had is how a
- * working app feels broken.
+ * working app feels broken. And whoever was given a key of their own has no
+ * server window to copy it from.
  */
-function refused(credential: Credential): string {
-  return credential === 'account'
-    ? 'That sign-in is no longer valid. Sign in again.'
+function refused(credential: Credential, token: string): string {
+  if (credential === 'account') return 'That sign-in is no longer valid. Sign in again.'
+  return token.startsWith('slk_')
+    ? 'That key was not accepted. It may have been taken away: ask whoever keeps the notes for a new one.'
     : 'That token was not accepted. Copy it again from the server window.'
 }
 
@@ -209,10 +212,14 @@ export interface ServerSays {
   you?: Actor
   /** Whether it kept a history as the vault was opened. Only from one with that feature. */
   history?: HistoryState
+  /** The rules for this device, as they are sent. None where everything may be changed, as on an older server. */
+  access?: unknown
 }
 
 /** `ServerSays` from an answer that may be an older server's, or no sense at all. */
-function readServerSays(info: { features?: unknown; you?: unknown; history?: unknown } | null): ServerSays {
+function readServerSays(
+  info: { features?: unknown; you?: unknown; history?: unknown; access?: unknown } | null,
+): ServerSays {
   const features = Array.isArray(info?.features) ? info.features.filter((name) => typeof name === 'string') : []
   const you = info?.you as Partial<Actor> | null | undefined
   const known =
@@ -221,6 +228,7 @@ function readServerSays(info: { features?: unknown; you?: unknown; history?: unk
     features,
     ...(known ? { you: you as Actor } : {}),
     ...(features.includes('history') ? { history: readHistoryState(info?.history) } : {}),
+    ...(features.includes('access') && info?.access != null ? { access: info.access } : {}),
   }
 }
 
@@ -262,9 +270,9 @@ export async function probeServer(
   }
 
   const vault = await fetch(`${origin}/api/vault`, { headers: { authorization: `Bearer ${token}` }, ...withinReach() })
-  if (vault.status === 401) return { ok: false, error: refused(credential), refused: true }
+  if (vault.status === 401) return { ok: false, error: refused(credential, token), refused: true }
   const info = (await vault.json().catch(() => null)) as
-    | { name?: string; id?: string; error?: string; features?: unknown; you?: unknown; history?: unknown }
+    | { name?: string; id?: string; error?: string; features?: unknown; you?: unknown; history?: unknown; access?: unknown }
     | null
   // The server's own words when it has any: "the folder this vault lives in is
   // not there" tells the reader what to do about it, and a bare status code
@@ -284,6 +292,20 @@ const servers = new WeakMap<VaultAdapter, ServerSays>()
 /** What the server behind `adapter` can do, and who it takes this device for; nothing for a vault on no server. */
 export function serverSays(adapter: VaultAdapter | null): ServerSays {
   return (adapter && servers.get(adapter)) ?? { features: [] }
+}
+
+/** For each adapter, who wants to hear that its rules are others now. */
+const accessWatchers = new WeakMap<VaultAdapter, Set<() => void>>()
+
+/**
+ * Hear when what `adapter.accessOf` and `adapter.writable` say has changed:
+ * somebody was given more, or less, while the vault was open. Told before the
+ * notes that came or went with it are. Never for a vault on no server.
+ */
+export function watchAccess(adapter: VaultAdapter, tell: () => void): () => void {
+  const watchers = accessWatchers.get(adapter)
+  watchers?.add(tell)
+  return () => void watchers?.delete(tell)
 }
 
 /** The server's own id for the folder behind each adapter, where it gave one (`sameVault`). */
@@ -959,7 +981,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         waiting.shift()?.()
       }
     }
-    if (response.status === 401) throw new RemoteRefused(refused(options.email ? 'account' : 'token'))
+    if (response.status === 401) throw new RemoteRefused(refused(options.email ? 'account' : 'token', options.token))
     if (response.status >= 500) owe()
     return response
   }
@@ -974,6 +996,70 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     throw probe.said ? new RemoteSaid(probe.error) : new Error(probe.error)
   }
   const { features, you, history: historyAtFirst } = probe
+
+  /* ---- who may change what -------------------------------------------- */
+
+  /** What the rules in force say, and those rules as text, to tell others from the same ones. */
+  const rulesOf = ({ access, you: who }: ServerSays) => {
+    const kind = who?.kind === 'ai' ? 'ai' : 'person'
+    return { as: JSON.stringify([access ?? null, kind]), writable: mayWriteAnything(access, kind), of: accessBy(access, kind) }
+  }
+  let rules = rulesOf(probe)
+  /**
+   * What the server would not let this device change, though the rules it told
+   * allow it: it names no folder that is hidden from whoever asks. Until the
+   * stream comes back, which it does when the rules have changed.
+   */
+  const refusedHere = new Set<string>()
+  const accessListeners = new Set<() => void>()
+  let rulesAsked = 0
+
+  /**
+   * Ask for the rules again. They are not announced: whoever changes them has
+   * the server end this device's stream, and it asks as it comes back. Resolves
+   * to false when the server could not say, which is no reason to allow more.
+   * `afresh`: what was refused may be asked for once more.
+   */
+  async function readRules(afresh = false): Promise<boolean> {
+    const nth = ++rulesAsked
+    const response = await request('/api/vault')
+    // The folder is not there at the moment, say. The rules are as they were.
+    if (response.status >= 500) return false
+    if (!response.ok) return true
+    const says = (await response.json().catch(() => null)) as Parameters<typeof readServerSays>[0]
+    if (says === null) return false
+    if (nth !== rulesAsked) return true
+    const now = rulesOf(readServerSays(says))
+    const tried = afresh && refusedHere.size > 0
+    if (tried) refusedHere.clear()
+    if (now.as === rules.as && !tried) return true
+    rules = now
+    for (const path of refusedHere) if (rules.of(path) !== 'write') refusedHere.delete(path)
+    // What could not be saved is sent once the vault has been compared: a
+    // catch-up does that now, or else one is made for it.
+    if (afresh) owed = true
+    else owe()
+    for (const tell of [...accessListeners]) tell()
+    return true
+  }
+
+  /**
+   * A refused change, in the server's words. When it is over the rules, they are
+   * others than this device thought: asked for at once, rather than when the
+   * stream ends, so that what is typed is not sent to be refused again.
+   * `path` is the file it was about; null where it could be either of two.
+   */
+  async function refusedChange(path: NotePath | null, response: Response, otherwise: string): Promise<Error> {
+    if (response.status !== 403) return new Error(otherwise)
+    if (path !== null && rules.of(path) === 'write' && !refusedHere.has(path)) {
+      refusedHere.add(path)
+      for (const tell of [...accessListeners]) tell()
+    }
+    void readRules().catch((error: unknown) => {
+      if (error instanceof RemoteRefused) refuse(error.message)
+    })
+    return saidNo(await response.text().catch(() => ''), otherwise)
+  }
 
   /** A failed answer to one of the requests that open the vault, as an error to throw. */
   const saidNo = (body: string, otherwise: string): Error => {
@@ -1200,7 +1286,21 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       (learned.get(path) ?? listedAt) > asked || (announced.get(path) ?? 0) > asked
     let files: RemoteFile[]
     try {
-      const response = await request('/api/files')
+      // The rules count first, so that a note that is gone from the listing, or
+      // is not to be changed any more, is known to be that when the listing is
+      // compared. Asked for together: on a slow link a wait for one and then the
+      // other keeps what is unsaved back for longer.
+      const listing = request('/api/files')
+      // Heard below. Without this one that fails before the rules are there is nobody's.
+      listing.catch(() => {})
+      const ruled = await readRules(true).catch((error: unknown) => error)
+      if (ruled !== true) {
+        // Not left unread: that would hold the connection.
+        listing.then((answer) => answer.body?.cancel()).catch(() => {})
+        if (ruled === false) return false
+        throw ruled
+      }
+      const response = await listing
       if (!response.ok) return false
       files = ((await response.json()) as { files: RemoteFile[] }).files
     } catch (error) {
@@ -1835,7 +1935,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
     if (!response.ok) {
       if (response.status >= 500) noAnswer(target, content)
-      throw new Error(`Could not save "${target}" (${response.status}).`)
+      throw await refusedChange(target, response, `Could not save "${target}" (${response.status}).`)
     }
     owedDelay = RECONNECT_MIN_MS * 2
     unanswered.delete(target)
@@ -1888,7 +1988,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (await ownSaveLanded(target, match, base)) return removeFile(target, base)
       throw new RemoteDeleteConflict(target)
     }
-    if (!response.ok) throw new Error(`Could not delete "${target}" (${response.status}).`)
+    if (!response.ok) throw await refusedChange(target, response, `Could not delete "${target}" (${response.status}).`)
     forgetDeleted()
   }
 
@@ -1953,6 +2053,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           continue
         }
         if (response.ok) break
+        if (response.status === 403) {
+          const { message } = await refusedChange(null, response, `Could not rename "${source}" (403).`)
+          return { status: 403, error: message }
+        }
         const body = (await response.json().catch(() => ({}))) as { error?: string }
         // Refused the second time because the first had happened after all.
         const moved = attempt > 0 ? await hasMoved(source, target) : false
@@ -2044,7 +2148,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         return wrote(saved.hash ?? etagOf(answer), saved.mtime)
       }
     }
-    const failure = answer instanceof Response ? new Error(`Could not save "${target}" (${answer.status}).`) : answer
+    const failure =
+      answer instanceof Response ? await refusedChange(target, answer, `Could not save "${target}" (${answer.status}).`) : answer
     if (answer instanceof Response && answer.status < 500) throw failure
 
     // Nobody knows whether it was made, so the file is looked at, once. Not
@@ -2086,7 +2191,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         forgetDeleted()
         return 'saved'
       }
-      if (answer.status < 500) throw new Error(`Could not delete "${target}" (${answer.status}).`)
+      if (answer.status < 500) throw await refusedChange(target, answer, `Could not delete "${target}" (${answer.status}).`)
     }
     // Not there: made, whatever became of the answer.
     const now = await askFor(address, { carries: 0 })
@@ -2245,7 +2350,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   const adapter: VaultAdapter = {
     kind: 'remote',
     name: options.name ?? probe.name,
-    writable: true,
+    get writable() {
+      return rules.writable
+    },
+    accessOf: (path) => (refusedHere.has(path) ? 'none' : rules.of(path)),
     // The name its stars and searches are kept under (`core/vaultLists.ts`).
     ...(probe.id !== undefined ? { id: probe.id } : {}),
     ...(historyAtFirst ? { history: historyOf(historyAtFirst) } : {}),
@@ -2400,7 +2508,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           await response.text().catch(() => '')
           throw new RemoteFileExists(target)
         }
-        if (!response.ok) throw new Error(`Could not save "${target}" (${response.status}).`)
+        if (!response.ok) throw await refusedChange(target, response, `Could not save "${target}" (${response.status}).`)
         const saved = (await response.json().catch(() => ({}))) as { mtime?: number }
         gone.delete(target)
         uploadedNow(target, data.size, saved.mtime)
@@ -2493,6 +2601,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     },
   }
 
+  accessWatchers.set(adapter, accessListeners)
   if (probe.id !== undefined) vaultIds.set(adapter, probe.id)
   servers.set(adapter, { features, ...(you ? { you } : {}), ...(historyAtFirst ? { history: historyAtFirst } : {}) })
   // Accepted, so not ended: an access token that was forgotten here, a session

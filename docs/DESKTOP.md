@@ -175,7 +175,14 @@ manager, or typed in from the sharing PC's screen. Treat the token like a
 password: anyone who has it, and can reach the sharing PC, can read and change
 every note.
 
-The desktop app shares with the access token only. Email-and-password accounts
+**That is right for your own PCs. Give another person, or an AI on another PC, a key
+of their own**: *People and AIs on other PCs* in the same settings. It is used in
+the place of the token, you say folder by folder what it opens, and you can take
+it away without disturbing anybody else.
+[RULES.md](RULES.md#people-and-ais-on-other-pcs) shows how, also [in Bahasa
+Indonesia](RULES.md#panduan-singkat-bahasa-indonesia).
+
+The desktop app shares with the access token and with keys. Email-and-password accounts
 belong to the command-line server; if you want those, run that instead
 ([SERVER.md](SERVER.md#accounts-one-login-every-device)) and connect the desktop
 apps to it with the same **Connect to a server** steps.
@@ -274,8 +281,8 @@ all of it in one go, after showing you what that will change.
 
 The history is kept by the PC that keeps the notes, in the folder
 `.spacelink/history` inside the notes folder, and every connected PC sees the
-same one. It takes 1000 MB at most. These two numbers cannot be changed in the
-settings of the app yet. [SERVER.md](SERVER.md#history-what-was-changed-by-whom-and-how-to-undo-it)
+same one. It takes 1000 MB at most. Both numbers can be changed there in the
+settings, under *Old versions*. [SERVER.md](SERVER.md#history-what-was-changed-by-whom-and-how-to-undo-it)
 has the details, and how to erase the old versions of one note.
 
 ### Two PCs edit the same note
@@ -407,8 +414,9 @@ The app's own settings live in `settings.json` in its config folder:
 It holds the notes folder's path, the role, the ports, whether sharing and
 start-at-sign-in are on, and the access token. Losing it loses no notes: the app
 starts with the welcome window and a new token, and the other PCs need that new
-token once. A small file beside it, `device`, holds the eight characters this PC
-goes by in the history.
+token once. Beside it are `keys.json`, with the keys you gave to others and the
+rules for AI apps (not the keys themselves: lose it, and each has to be made
+anew), and `device`, the eight characters this PC goes by in the history.
 
 ---
 
@@ -458,11 +466,23 @@ that I prefer short answers".
 
 On a PC that uses another PC's notes, also enter that PC's address and access
 token in the same section. The connection you made in the SpaceLink window is
-separate.
+separate. Better than the token is a key made there for this AI: then the PC that
+keeps the notes holds it to its rules, and not only the AI's own good behaviour.
 
 Changes to these settings count at the next thing the AI app asks for. SpaceLink
 itself may be closed: the AI app then opens the notes folder on its own, for as
 long as the AI app runs.
+
+### One app more, another less
+
+The switches above are for all AI apps together. Below *Connect an AI app* is **What
+each AI app may do**, where you can hold one back further: *Change notes, I can
+undo*, *Only read* or *No access*, and with **Folders…** another choice for a
+single folder. The first row, *Any other AI app*, is for all without a choice of
+their own. The stricter of the two counts.
+
+An AI app set up before this version has to be started anew before *No access*
+hides notes from it. [RULES.md](RULES.md#ai-apps-on-this-pc) has more.
 
 ### Going on where another AI stopped
 
@@ -540,7 +560,8 @@ copy its text from settings again: it now ends in `--app` and the name.
 SpaceLink's command says of the app that started it, and an app that opens the
 notes folder itself, without SpaceLink, goes round it. Such a change is listed
 as *Outside SpaceLink*, and can be undone too. The switches and hidden folders
-above are kept in the same way: they hold for an AI that uses SpaceLink.
+above, and what each app may do, are kept in the same way: they hold for an AI
+that uses SpaceLink. An AI on another PC with its own key cannot get around them.
 [SERVER.md](SERVER.md#what-is-a-wall-and-what-is-only-a-label) has the whole
 table.
 
@@ -566,7 +587,7 @@ spacelink-desktop memory help
 command is a program of its own and remembers nothing of the one before it, so
 `task-update` needs the claim that `task-claim` gave.
 
-The switches and hidden folders of the settings count here too. Answers go to
+The switches, the hidden folders and what each app may do count here too. Answers go to
 standard output; errors go to standard error, with exit code 1. In PowerShell on
 Windows, add `| Out-String`, or nothing is shown.
 
@@ -670,6 +691,23 @@ The token pasted on this PC is not the sharing PC's. Copy it again with the
 up with the paste does not matter. If somebody clicked **Make a new token**, the
 old token stopped working on every PC, and each needs the new one.
 
+A line that begins with `slk_` is a key. It stops working when it is removed on the
+sharing PC, and cannot be shown again: ask for a new one.
+
+### "You are not allowed to change …"
+
+You connected with a key, and whoever keeps the notes lets you read this one and not
+change it. What you had typed when that changed is still in the window: **Copy** it,
+or use **Save as another note…** in a folder you may change.
+
+### An AI app says it may not change anything
+
+Look at three places on the PC that keeps the notes: *What AI apps may do* under
+**AI memory**, the row of that app under *What each AI app may do*, and, for an AI
+on another PC, its key under *People and AIs on other PCs*. The strictest counts.
+It needs *Change notes, I can undo* for the memory folder to remember anything or
+to take a task.
+
 ### A PC cannot reach the sharing PC
 
 - Is SpaceLink running on the sharing PC, with sharing on? Settings says *On.
@@ -713,6 +751,9 @@ new token* within six seconds. (The button is there only while sharing is on.)
 The sharing PC restarts its server with the new token on the same port, its own
 window reloads with the new token, and every other PC is signed out at once. Give the new token to each PC you still use (**Connect to a
 server**, paste the new token).
+
+Keys are not touched by this. If a PC that used a key was lost, remove that key
+instead, and nobody else has to do anything.
 
 ---
 
@@ -763,7 +804,9 @@ tray. Keluar lewat menu tray → **Quit**.
    token**, tempel token-nya, lalu klik **Connect**.
 
 Cukup sekali per PC; SpaceLink mengingat sambungannya. Cara ini sama untuk dua
-PC atau dua puluh PC. Jika dua PC mengubah catatan yang sama pada saat yang
+PC atau dua puluh PC. *Access token* membuka semua catatan, jadi pakai itu untuk
+PC Anda sendiri. Untuk orang lain, buatkan kunci dengan aturannya sendiri:
+[panduannya di sini](RULES.md#panduan-singkat-bahasa-indonesia). Jika dua PC mengubah catatan yang sama pada saat yang
 sama, tidak ada yang hilang: versi kedua disimpan sebagai salinan bernama
 `<catatan> (conflict YYYY-MM-DD HH-MM-SS xxxx).md`.
 
@@ -787,6 +830,9 @@ teks mana yang dipakai.
 Untuk melihat perubahan di semua catatan, termasuk yang dihapus, buka daftar
 perintah (`Ctrl+Shift+P`, di Mac `Cmd+Shift+P`) dan pilih *Open changes*. Semua yang dilakukan
 satu AI dalam satu sesi bisa dibatalkan sekaligus dengan **Undo all of this…**.
+
+Berapa lama versi lama disimpan, dan berapa besar tempatnya, bisa diubah di
+pengaturan PC yang menyimpan catatan, di bagian *Old versions*.
 
 Riwayat disimpan di `.spacelink/history` di dalam folder catatan. Kata sandi yang
 terlanjur ditempel lalu dihapus dari catatan masih ada di sana; hapus lewat
@@ -819,7 +865,10 @@ melanjutkan pekerjaan AI yang lain.
    catatan (`Private`, `Work/Salaries`). Di PC yang menyimpan catatan, pengaturan
    memberi tahu jika ada nama yang salah. PC yang memakai catatan dari PC lain
    tidak bisa memeriksanya, jadi tulis dengan teliti.
-4. Sambungkan tiap aplikasi AI: pilih namanya di bagian *Connect an AI app*, lalu
+4. Kalau satu aplikasi harus dibatasi lebih ketat daripada yang lain, atur di
+   *What each AI app may do*. Lihat
+   [panduan aturan](RULES.md#mengatur-aplikasi-ai-di-pc-ini).
+5. Sambungkan tiap aplikasi AI: pilih namanya di bagian *Connect an AI app*, lalu
    salin teks yang muncul.
    - **Claude Code, ChatGPT/Codex, Gemini, OpenClaw, Copilot CLI:** jalankan
      perintahnya sekali di terminal.
@@ -859,7 +908,9 @@ Setiap perubahan oleh AI tercatat dengan nama aplikasinya dan bisa dibatalkan (l
 *Mengembalikan catatan yang berubah*). Jika teks lamanya tidak bisa disimpan,
 misalnya karena disk penuh, perubahan AI ditolak; simpanan Anda sendiri tetap
 jalan. Nama itu hanya label, bukan kunci: program yang membuka folder catatan
-sendiri, tanpa SpaceLink, tercatat sebagai *Outside SpaceLink*.
+sendiri, tanpa SpaceLink, tercatat sebagai *Outside SpaceLink*. Aturan untuk
+aplikasi AI di PC ini juga begitu; yang benar-benar terkunci adalah AI di PC lain
+dengan kuncinya sendiri.
 
 Isi catatan yang dibaca AI dikirim ke perusahaan penyedia AI tersebut, jadi
 sembunyikan folder yang bersifat pribadi. AI di browser atau HP (chatgpt.com,

@@ -458,7 +458,9 @@ describe('checkboxes in notes', () => {
     await new Promise((done) => setTimeout(done, 80))
     expect(lines).toEqual([])
     const editor = document.body.appendChild(document.createElement('div'))
-    editor.className = 'cm-editor'
+    // In the pane the note is in: that of another one tells nothing.
+    editor.dataset.paneId = store().activePaneId
+    editor.append(Object.assign(document.createElement('div'), { className: 'cm-editor' }))
     await waitFor(() => expect(lines).toEqual([3]))
     editor.remove()
     window.removeEventListener('spacelink:reveal-line', heard)

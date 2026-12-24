@@ -19,6 +19,7 @@ import type {
 import { useRef, useState, useSyncExternalStore } from 'react'
 
 import type { Note, NotePath, Pane, Tab, VaultFile, ViewMode } from '../types'
+import { whyNot } from '../core/vault/access'
 import { documentAt, useDirtyDocuments } from '../state/documents'
 import { plainName, useAppStore } from '../state/store'
 import { ContextMenu } from './ContextMenu'
@@ -178,6 +179,10 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
   useSyncExternalStore(subscribe, getVersion)
 
   const activeTab = pane.tabs.find((tab) => tab.id === pane.activeTabId) ?? null
+  const notePath = activeTab?.kind === 'note' ? activeTab.path : null
+  /** Why the note is only shown to be read. One with unsaved text stays where that was typed (`Workspace.tsx`). */
+  const readOnly = useAppStore((s) => (notePath === null || s.dirty.has(notePath) ? null : whyNot(s.adapter, notePath)))
+  const shownMode = readOnly === null ? activeTab?.mode : 'preview'
 
   /* ---- navigation ---------------------------------------------------- */
 
@@ -539,12 +544,14 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
           <button
             key={mode}
             type="button"
-            className={activeTab?.mode === mode ? 'is-active' : undefined}
+            className={shownMode === mode ? 'is-active' : undefined}
             aria-label={`${label} view`}
             data-tooltip={`${label} view`}
-            aria-pressed={activeTab?.mode === mode}
-            disabled={activeTab?.kind !== 'note'}
-            onClick={() => applyMode(mode)}
+            aria-pressed={shownMode === mode}
+            disabled={activeTab?.kind !== 'note' || (readOnly !== null && mode !== 'preview')}
+            title={mode === 'preview' ? undefined : (readOnly ?? undefined)}
+            // For reading it is shown already; the way it was shown before is kept for when it may be changed.
+            onClick={() => readOnly === null && applyMode(mode)}
           >
             <Icon name={icon} size={15} />
           </button>

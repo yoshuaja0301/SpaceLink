@@ -74,6 +74,7 @@ export async function copyView(base: Base): Promise<void> {
 
 export function BaseToolbar({ base, name, panel, onPanel, onText }: BaseToolbarProps): JSX.Element {
   const { model, view, viewIndex, result, narrow, writable } = base.layout
+  const noNew = base.layout.noNew()
   const buttons = useRef(new Map<BasePanel, HTMLElement>())
   const [draft, setDraft] = useState<FormulaDraft | null>(null)
   const [searching, setSearching] = useState(false)
@@ -215,7 +216,7 @@ export function BaseToolbar({ base, name, panel, onPanel, onText }: BaseToolbarP
         </>
       )}
       {writable && (
-        <button type="button" className="btn btn-primary base-new" aria-label="New" onClick={() => base.layout.create()}>
+        <button type="button" className="btn btn-primary base-new" aria-label="New" disabled={noNew !== undefined} title={noNew} onClick={() => base.layout.create()}>
           <Icon name="plus" size={14} /> {!tight && 'New'}
         </button>
       )}

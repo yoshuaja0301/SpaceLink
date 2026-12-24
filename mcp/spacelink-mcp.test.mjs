@@ -4,7 +4,7 @@
  * sync server: what it may never do is replace text nobody showed it.
  */
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-import { startServer } from '../server/testing/serverUnderTest.mjs'
+import { exitOf, readReady, spawnServer, startServer } from '../server/testing/serverUnderTest.mjs'
 
 const PROGRAM = fileURLToPath(new URL('./spacelink-mcp.mjs', import.meta.url))
 const TOKEN = 'a-token-that-is-long-enough-0123456789'
@@ -261,4 +261,110 @@ it.each([
   } finally {
     await other.stop()
   }
+})
+
+/** A server that lets the app do what `access` says, and refuses to write in `Private`. */
+async function withRules(access) {
+  const other = await stranger({ '/api/health': { ok: true, service: 'spacelink' }, '/api/vault': { name: 'N', access } })
+  await discovery({ url: other.url, token: TOKEN, vault })
+  return other
+}
+
+it.each([
+  [undefined, ''],
+  [null, ''],
+  [[{ folder: '', access: 'write' }], '\nYou may: change everywhere'],
+  [[{ folder: '', access: 'read' }, { folder: 'Memory', access: 'write' }], '\nYou may: read everywhere else, change Memory'],
+  [[{ folder: '', access: 'read' }, { folder: 'Private', access: 'none' }], '\nYou may: read everywhere'],
+  [[{ folder: '', access: 'none' }, { folder: 'Work', access: 'read' }], '\nYou may: read Work'],
+  [[{ folder: '', access: 'none' }], '\nYou are not allowed to see any of these notes. The user can change that in SpaceLink.'],
+  [[], '\nYou are not allowed to see any of these notes. The user can change that in SpaceLink.'],
+])('says beforehand what the app may do, and nothing of what is hidden (%j)', async (access, line) => {
+  const other = await withRules(access)
+  try {
+    expect((await call('vault_info', {})).text).toBe(`Vault: ${vault}\nNotes: 0\nFiles total: 0${line}`)
+  } finally {
+    await other.stop()
+  }
+})
+
+/** The rules of the AI apps, as they stand in the keys file. */
+const rules = (keys, ...access) =>
+  writeFile(
+    keys,
+    JSON.stringify({ version: 1, keys: [{ id: '*', kind: 'app', name: 'Any other AI app', access: access.map(([folder, may]) => ({ folder, access: may })) }] }),
+  )
+
+it('is held to the rules of its app, and never names what is hidden', async () => {
+  await server.stop()
+  const keysFile = join(home, 'keys.json')
+  await rules(keysFile, ['', 'read'], ['Memory', 'write'], ['Private', 'none'])
+  const words = ['--vault', vault, '--port', '0', '--token', TOKEN, '--accounts', '', '--keys', keysFile, '--dist', home, '--print-ready']
+  const child = spawnServer(words, { stdio: ['pipe', 'pipe', 'pipe'] })
+  server = {
+    stop: () => {
+      child.stdin.end()
+      return exitOf(child)
+    },
+  }
+  const { ready } = await readReady(child)
+  await discovery({ url: ready.url, token: TOKEN, vault })
+  await mkdir(join(vault, 'Private'))
+  await writeFile(join(vault, 'Private', 'Diary.md'), 'zebra secret\n')
+  await writeFile(join(vault, 'Plan.md'), 'zebra plan\n')
+
+  for (const [name, args] of [
+    ['list_notes', {}],
+    ['list_notes', { folder: 'Private' }],
+    ['search_notes', { query: 'zebra' }],
+    ['vault_info', {}],
+  ]) {
+    expect((await call(name, args)).text).not.toMatch(/Private|Diary|secret/)
+  }
+  expect((await call('vault_info', {})).text).toContain('Notes: 1\nFiles total: 1\nYou may: read everywhere else, change Memory')
+  const [hidden, absent] = [await call('read_note', { path: 'Private/Diary.md' }), await call('read_note', { path: 'Private/Never.md' })]
+  expect(hidden).toEqual({ failed: true, text: absent.text.replaceAll('Never', 'Diary') })
+
+  await call('read_note', { path: 'Plan.md' })
+  for (const path of ['Private/Diary.md', 'Private/Never.md', 'Plan.md', 'New.md']) {
+    expect(await call('write_note', { path, content: 'x' })).toEqual({ failed: true, text: `Error: You are not allowed to change "${path}".` })
+  }
+  expect((await call('write_note', { path: 'Memory/Tea.md', content: 'x' })).failed).toBe(false)
+  expect(await note('Private/Diary.md')).toBe('zebra secret\n')
+
+  // What cannot be written is told with what was.
+  const source = join(home, 'outside')
+  await mkdir(join(source, 'Memory'), { recursive: true })
+  await writeFile(join(source, 'Memory', 'a.md'), 'a\n')
+  await writeFile(join(source, 'Plan.md'), 'b\n')
+  const done = await call('import_path', { source, into: '/' })
+  expect(done).toMatchObject({ failed: false, text: expect.stringContaining('Imported 1 file(s)') })
+  expect(done.text).toContain('Plan.md (You are not allowed to change "Plan.md")')
+  expect(await note('Memory/a.md')).toBe('a\n')
+  expect(await note('Plan.md')).toBe('zebra plan\n')
+})
+
+it('imports nothing from the vault itself, nor from the folder with its keys', async () => {
+  await mkdir(join(vault, 'Private'))
+  await writeFile(join(vault, 'Private', 'Diary.md'), 'a secret\n')
+  await writeFile(join(home, 'Beside.md'), 'beside\n')
+  await symlink(join(vault, 'Private'), join(home, 'a way in'), 'junction')
+  const refused = async (source) => {
+    const { failed, text } = await call('import_path', { source, into: 'Copy' })
+    expect(failed, source).toBe(true)
+    return text.replaceAll(source, 'X')
+  }
+  const inside = 'Error: "X" is in the vault already. Use list_notes and read_note.'
+  for (const source of [vault, join(vault, 'Private'), join(vault, 'Private', 'Diary.md'), join(home, 'a way in'), join(home, 'a way in', 'Diary.md')]) {
+    expect(await refused(source)).toBe(inside)
+  }
+  // Nor does the answer tell what is there and what is not.
+  expect(await refused(join(vault, 'Private', 'Nothing.md'))).toBe(inside)
+  for (const name of ['runtime.json', 'nothing.json']) {
+    expect(await refused(join(home, '.spacelink', name))).toBe('Error: "X" belongs to SpaceLink, and is not for an AI app to read.')
+  }
+  // From the folder around it all the rest comes.
+  const { text } = await call('import_path', { source: home, into: 'Copy' })
+  expect(text).toContain('Skipped 1:\nvault (the vault itself)')
+  expect((await call('list_notes', { folder: 'Copy' })).text).toBe('1 note(s):\nCopy/Beside.md')
 })

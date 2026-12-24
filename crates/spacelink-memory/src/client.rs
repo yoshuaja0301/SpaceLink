@@ -12,6 +12,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
+use serde_json::Value;
+use spacelink_server::access::Rules;
 use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body, RequestBuilder};
@@ -58,12 +60,14 @@ pub enum VaultError {
     /// The note changed since, or was made or removed meanwhile.
     Conflict,
     NotFound,
-    /// The token is not this server's.
+    /// The token is not this server's, or was taken back.
     Denied,
+    /// The server said no to who asks, in a sentence.
+    NotAllowed(String),
     /// The server said no, in a sentence.
     Refused(String),
     /// The server will not do it, in a sentence that leaves nothing to add: it
-    /// is not allowed, or it could not be undone.
+    /// could not be undone.
     NotDone(String),
     /// The change is kept, in a sentence, and made once a person agrees to it.
     Waiting(String),
@@ -78,8 +82,11 @@ impl fmt::Display for VaultError {
         match self {
             VaultError::Conflict => write!(f, "the note was changed by someone else at the same moment"),
             VaultError::NotFound => write!(f, "there is no such note"),
-            VaultError::Denied => write!(f, "SpaceLink did not accept the access token"),
-            VaultError::Refused(why) | VaultError::NotDone(why) | VaultError::Waiting(why) => write!(f, "{why}"),
+            VaultError::Denied => write!(f, "SpaceLink did not accept the access token or key"),
+            VaultError::NotAllowed(why)
+            | VaultError::Refused(why)
+            | VaultError::NotDone(why)
+            | VaultError::Waiting(why) => write!(f, "{why}"),
             VaultError::Unreachable(why) => write!(f, "SpaceLink could not be reached ({why})"),
             VaultError::Unsure(why) => write!(f, "the connection broke while it was being saved ({why})"),
         }
@@ -108,12 +115,21 @@ pub struct About {
     pub name: String,
     #[serde(default)]
     features: Vec<String>,
+    /// What whoever asks may see and change. It may not name what is hidden.
+    #[serde(default)]
+    access: Option<Value>,
 }
 
 impl About {
     /// Whether every change is kept with the text before it.
     pub fn keeps_history(&self) -> bool {
         self.features.iter().any(|feature| feature == "history")
+    }
+
+    /// The rules the server holds this app to; `None` when it told of none. They
+    /// say beforehand what it will refuse; it refuses all the same.
+    pub(crate) fn rules(&self) -> Option<Rules> {
+        self.access.as_ref().and_then(Rules::read)
     }
 }
 
@@ -325,7 +341,8 @@ fn accept(mut answer: Response<Body>) -> Result<Response<Body>, VaultError> {
                 Ok(refusal) if status == 423 => Err(VaultError::Waiting(refusal.error)),
                 // A server that cannot keep the history says 503 too: whoever asks
                 // is told so, and nothing here tries it again.
-                Ok(refusal) if matches!(status, 403 | 413 | 503) => Err(VaultError::NotDone(refusal.error)),
+                Ok(refusal) if status == 403 => Err(VaultError::NotAllowed(refusal.error)),
+                Ok(refusal) if matches!(status, 413 | 503) => Err(VaultError::NotDone(refusal.error)),
                 Ok(refusal) => Err(VaultError::Refused(refusal.error)),
                 // With no word on what is not allowed, it is the token.
                 Err(_) if status == 403 => Err(VaultError::Denied),

@@ -10,7 +10,7 @@
 //!   state (the same vault, change streams and sign-in limits), with its own
 //!   stop token, so it can be turned off while the loopback server keeps
 //!   running (docs/rust-port/tauri.md §3.3).
-//! - A new token, or a new folder, restarts the server on the same port and
+//! - A new token, a new folder, or other limits of the history, restarts the server on the same port and
 //!   brings sharing back if it was on. If another program took the port while
 //!   the server was down, it falls back as at launch; the caller reads
 //!   [`Host::port`] again and moves the window.
@@ -21,8 +21,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
+use spacelink_server::common::{ActorKind, Via};
 use spacelink_server::config::load_or_create_device;
-use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, StartError, WatchMode, http};
+use spacelink_server::history::Query;
+use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, ServerState, StartError, WatchMode, http};
 use tokio_util::sync::CancellationToken;
 
 /// The longest the share listener is given to close its connections.
@@ -39,6 +42,11 @@ pub struct HostOptions {
     pub dist_dir: PathBuf,
     /// The loopback port to ask for; 0 lets the system choose.
     pub port: u16,
+    /// Where the keys of people and AIs live, with the rules of the AI apps on
+    /// this PC. Read again when it changes. `None`: there are none.
+    pub keys_file: Option<PathBuf>,
+    /// How long old versions of the notes are kept, and how much room they take.
+    pub history: HistoryOptions,
 }
 
 /// Why sharing could not be turned on.
@@ -110,6 +118,16 @@ impl Host {
         &self.options.vault
     }
 
+    /// How long old versions are kept, and how much room they take.
+    pub fn history(&self) -> HistoryOptions {
+        self.options.history
+    }
+
+    /// What the server's requests share, for asking it something (see [`ai_apps`]).
+    pub fn server(&self) -> Arc<ServerState> {
+        Arc::clone(self.server.state())
+    }
+
     /// Where the share listener listens, while sharing is on.
     pub fn share_addr(&self) -> Option<SocketAddr> {
         self.share.as_ref().map(|share| share.addr)
@@ -165,9 +183,21 @@ impl Host {
         token: String,
         vault: PathBuf,
     ) -> Result<Option<Result<SocketAddr, ShareError>>, StartError> {
+        self.start_over(HostOptions { token, vault, ..self.options.clone() }).await
+    }
+
+    /// Restarts the server, as [`Host::restart`] does, so that it keeps old
+    /// versions by `history`. The token stays, so nobody is signed out.
+    pub async fn keep_history(
+        &mut self,
+        history: HistoryOptions,
+    ) -> Result<Option<Result<SocketAddr, ShareError>>, StartError> {
+        self.start_over(HostOptions { history, ..self.options.clone() }).await
+    }
+
+    async fn start_over(&mut self, wanted: HostOptions) -> Result<Option<Result<SocketAddr, ShareError>>, StartError> {
         let share_port = self.share_addr().map(|addr| addr.port());
         self.stop_all().await;
-        let wanted = HostOptions { token, vault, ..self.options.clone() };
         match start_server(&wanted).await {
             Ok(server) => {
                 self.options = HostOptions { port: server.local_addr().port(), ..wanted };
@@ -207,6 +237,32 @@ impl Host {
     }
 }
 
+/// An AI app on this PC, or on another one that has the access token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AiApp {
+    /// What it calls itself, and its rules go by.
+    pub id: String,
+    pub name: String,
+}
+
+/// How many of the AIs' last changes are looked at for [`ai_apps`].
+const LOOKED_AT: usize = 1000;
+
+/// The AI apps that changed a note lately, the last one first. None when the
+/// history does not answer: they are only a help for choosing one.
+pub async fn ai_apps(server: &ServerState) -> Vec<AiApp> {
+    let query = Query { kind: Some(ActorKind::Ai), limit: LOOKED_AT, ..Query::default() };
+    let asked = server.vaults.primary().store().ask_history(move |history| history.list(&query, &|_| true)).await;
+    let mut apps: Vec<AiApp> = Vec::new();
+    for actor in asked.ok().flatten().unwrap_or_default().entries.into_iter().map(|listed| listed.entry.actor) {
+        // One with a key of its own goes by the rules of the key.
+        if actor.via == Some(Via::App) && !apps.iter().any(|app| app.id == actor.id) {
+            apps.push(AiApp { id: actor.id, name: actor.name });
+        }
+    }
+    apps
+}
+
 /// Where Tauri's `app_config_dir` puts the app's settings (tauri.conf.json).
 const IDENTIFIER: &str = "md.spacelink.desktop";
 
@@ -228,9 +284,9 @@ async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError
         port,
         tls: None,
         watch_mode: WatchMode::platform_default(),
-        keys_file: None,
+        keys_file: options.keys_file.clone(),
         device: device.clone(),
-        history: HistoryOptions::default(),
+        history: options.history,
         record_outside: true,
         meaning_dir: None,
     };
@@ -281,6 +337,8 @@ mod tests {
             token: spacelink_server::config::generate_token(),
             dist_dir: vault.join("no-dist"),
             port,
+            keys_file: None,
+            history: HistoryOptions::default(),
         }
     }
 

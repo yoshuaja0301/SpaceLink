@@ -4,7 +4,8 @@
  * thing shows, above all on Windows, where a program without a console still
  * has to talk over pipes: that it starts, remembers into a real folder, and
  * recalls it again; that it takes a task and finishes it; that the history says
- * which app did it; and that the `memory` command tells the same.
+ * which app did it; that a folder its rules hide stays hidden while the app is
+ * closed; and that the `memory` command tells the same.
  *
  * It writes SpaceLink's settings file for the test, so it is for CI and stops
  * when there is one already.
@@ -84,6 +85,11 @@ for (const given of process.argv.slice(2)) {
   const token = 'a-token-that-is-long-enough-0123456789'
   // Port 9 (discard) has no SpaceLink on it: the app is closed.
   writeFileSync(settings, JSON.stringify({ version: 1, vault: notes, port: 9, token, role: 'host', assistant }))
+  const rules = [['', 'read'], ['Memory', 'write'], ['Private', 'none']].map(([folder, access]) => ({ folder, access }))
+  const keys = { version: 1, keys: [{ id: '*', kind: 'app', name: 'Any other AI app', access: rules }] }
+  writeFileSync(join(settings, '..', 'keys.json'), JSON.stringify(keys))
+  mkdirSync(join(notes, 'Private'))
+  writeFileSync(join(notes, 'Private', 'Diary.md'), 'Green tea is a secret.\n')
   try {
     const hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } }
     const task = { task: 'Sort the photos' }
@@ -113,10 +119,13 @@ for (const given of process.argv.slice(2)) {
     for (const answer of memory(program, ['recall', 'login'])) {
       if (!/\(Smoke\): Built the login\./.test(answer)) throw new Error(`recall said ${JSON.stringify(answer)}`)
     }
+    for (const answer of [found.result.content[0].text, ...memory(program, ['recall', 'secret tea']), ...memory(program, ['overview'])]) {
+      if (/Private|Diary|secret\./.test(answer)) throw new Error(`it told of what is hidden: ${JSON.stringify(answer)}`)
+    }
     for (const answer of memory(program, ['tasks', '--show', 'done'])) {
       if (!answer.includes('Sort the photos')) throw new Error(`tasks said ${JSON.stringify(answer)}`)
     }
-    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, by commands too.`)
+    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a hidden folder kept, by commands too.`)
   } finally {
     rmSync(join(settings, '..'), { recursive: true, force: true })
     rmSync(notes, { recursive: true, force: true })

@@ -2,6 +2,7 @@
 import type { JSX } from 'react'
 import { memo, useEffect, useRef, useState } from 'react'
 
+import { useAppStore } from '../state/store'
 import type { Actor, ChangeEntry, VaultHistory } from '../types'
 import { formatAbsoluteTime } from './NoteInfo'
 import { useCounts, whyNot } from './changeList'
@@ -59,6 +60,8 @@ export const ChangeRow = memo(function ChangeRow({ history, entry, lead, open, o
   const row = useRef<HTMLDivElement | null>(null)
   const [visible, setVisible] = useState(observer === null)
   const [busy, setBusy] = useState(false)
+  // Drawn again when the reader may change other notes than before.
+  useAppStore((state) => state.accessEpoch)
   useEffect(() => {
     const element = row.current
     if (!observer || !element) return undefined

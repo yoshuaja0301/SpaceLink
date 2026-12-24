@@ -1,0 +1,22 @@
+[
+  {"path":"Private/Diary.md","second":false},
+  {"path":"Work/Plan 2.md","second":false},
+  {"path":"","second":false},
+  {"path":"PRIVAT~1/Diary.md","second":true},
+  {"path":"privat~1","second":true},
+  {"path":"Work/PLAN~12.MD","second":true},
+  {"path":"Work/PRIVAT~1/Deep/Diary.md","second":true},
+  {"path":"Work\\PRIVAT~1\\Diary.md","second":true},
+  {"path":"PRI1A2~1.MD","second":true},
+  {"path":"Budget~2.md","second":true},
+  {"path":"Private.md::$DATA","second":true},
+  {"path":"Private.md:$DATA","second":true},
+  {"path":"Private::$INDEX_ALLOCATION/Diary.md","second":true},
+  {"path":"Private.md:notes","second":true},
+  {"path":"C:/Notes/Diary.md","second":true},
+  {"path":"~/Diary.md","second":false},
+  {"path":"Draft~.md","second":false},
+  {"path":"Draft~old 2.md","second":false},
+  {"path":"~","second":false},
+  {"path":"2~/1.md","second":false}
+]

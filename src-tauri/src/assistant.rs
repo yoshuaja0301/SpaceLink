@@ -66,7 +66,11 @@ impl Assistant {
         let hidden = std::mem::take(&mut self.hidden);
         for path in hidden.iter().map(|path| path.trim()).filter(|path| !path.is_empty()) {
             // Refused rather than dropped: the reader would take it for hidden.
-            let path = in_vault(path, vault)?;
+            let typed = path;
+            let path = in_vault(typed, vault)?;
+            if path.is_empty() {
+                return Err(format!("\"{typed}\" is the notes folder itself. To hide all of it, turn AI memory off."));
+            }
             if !self.hidden.contains(&path) {
                 self.hidden.push(path);
             }
@@ -90,9 +94,10 @@ impl Assistant {
     }
 }
 
-/// A folder to hide, from what the reader typed: as the notes name it, or by
-/// its full path, which is how the settings window shows the notes folder.
-fn in_vault(typed: &str, vault: Option<&Path>) -> Result<String, String> {
+/// A folder in the notes, from what the reader typed: as the notes name it, or by
+/// its full path, which is how the settings window shows the notes folder. That
+/// one itself is `""`.
+pub(crate) fn in_vault(typed: &str, vault: Option<&Path>) -> Result<String, String> {
     let path = tidy(typed).ok_or_else(|| format!("\"{typed}\" is not a folder in your notes."))?;
     let parts: Vec<&str> = path.split('/').collect();
     let folder = vault.and_then(|vault| {
@@ -105,11 +110,7 @@ fn in_vault(typed: &str, vault: Option<&Path>) -> Result<String, String> {
         })
     });
     if let Some(depth) = folder {
-        let inside = parts[depth..].join("/");
-        if inside.is_empty() {
-            return Err(format!("\"{typed}\" is the notes folder itself. To hide all of it, turn AI memory off."));
-        }
-        return Ok(inside);
+        return Ok(parts[depth..].join("/"));
     }
     let drive =
         parts[0].len() == 2 && parts[0].ends_with(':') && parts[0].starts_with(|c: char| c.is_ascii_alphabetic());
@@ -156,7 +157,14 @@ fn settings(path: &Path) -> Result<Settings, String> {
             return Err("SpaceLink on this PC uses another PC's notes, and does not know which for the AI memory. The user can enter the address and token in the SpaceLink app: Settings, AI memory.".into());
         }
         (Role::Client, _) => Place::Elsewhere { address, token },
-        (Role::Host, Some(root)) => Place::Here { root, port: config.port, token: config.token, lock: lock(path) },
+        (Role::Host, Some(root)) => Place::Here {
+            root,
+            port: config.port,
+            token: config.token,
+            lock: lock(path),
+            keys: config::keys_file(path),
+            history: config.history.options(),
+        },
         (Role::Host, None) => {
             return Err(
                 "SpaceLink has no notes folder yet. The user can choose one by opening the SpaceLink app.".into()
@@ -284,8 +292,8 @@ fn passing(program: &str) -> Option<String> {
 /// How one AI app is connected. What stands between backticks is code.
 #[derive(Debug, Serialize)]
 pub struct Connection {
-    id: &'static str,
-    name: &'static str,
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
     how: String,
     /// What to copy.
     text: String,
@@ -540,7 +548,9 @@ mod tests {
         for typed in ["Private", "/Private/", &full("/Private"), &full("/private/").to_uppercase()] {
             assert_eq!(hide(typed).unwrap().to_lowercase(), "private", "{typed}");
         }
-        assert!(hide(&full("")).unwrap_err().contains("the notes folder itself"));
+        assert_eq!(hide(&full("")).unwrap(), "");
+        let all = Assistant { hidden: vec![full("/")], ..Assistant::default() };
+        assert!(all.checked(Some(&vault)).unwrap_err().contains("the notes folder itself"));
         assert!(hide(r"D:\Other\Private").is_err() && hide("../Private").is_err());
         assert_eq!(
             in_vault(r"c:\users\ana\Notes\Work\Pay", Some(Path::new(r"C:\Users\Ana\Notes"))).unwrap(),
@@ -613,6 +623,10 @@ mod tests {
         assert!(now(&|c| c.assistant.enabled = true).unwrap_err().contains("no notes folder"));
         let here = now(&|c| c.vault = Some("/notes".into())).unwrap();
         assert!(matches!(here.place, Place::Here { ref root, port: 4898, .. } if root == Path::new("/notes")));
+        // The rules and the old versions are the app's own, whether it runs or not.
+        let kept = now(&|c| c.history.days = 7).unwrap();
+        let Place::Here { keys, history, .. } = kept.place else { panic!("not here") };
+        assert_eq!((keys, history.days), (folder.path().join("keys.json"), 7));
         assert!(now(&|c| c.role = Role::Client).unwrap_err().contains("does not know which"));
         let elsewhere = now(&|c| {
             c.assistant.address = "http://a:1".into();

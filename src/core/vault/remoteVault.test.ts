@@ -52,6 +52,7 @@ import {
   signIn,
   signOut,
   STALE_AFTER_MS,
+  watchAccess,
 } from './remoteVault'
 
 const TOKEN = 'b'.repeat(43)
@@ -2914,12 +2915,12 @@ describe('a change that is not typing', () => {
     const refusing = (status: number) => async (real: typeof fetch, url: string, init: RequestInit | undefined) =>
       init?.method === undefined ? real(url, init) : new Response(JSON.stringify({ error: 'Not you.' }), { status })
     const write = () => remote.change!({ kind: 'write', path: 'Home.md', data: 'x', base })
-    await expect(withFetch(refusing(403), write)).rejects.toThrow('Could not save "Home.md" (403).')
+    await expect(withFetch(refusing(403), write)).rejects.toThrow('Not you.')
     await expect(withFetch(refusing(503), write)).rejects.toThrow('Could not save "Home.md" (503).')
     await expect(withFetch(refusing(401), write)).rejects.toThrow(RemoteRefused)
     await expect(
       withFetch(refusing(403), () => remote.change!({ kind: 'remove', path: 'Home.md', base })),
-    ).rejects.toThrow('Could not delete "Home.md" (403).')
+    ).rejects.toThrow('Not you.')
     await expect(
       withFetch(refusing(403), () => remote.change!({ kind: 'rename', from: 'Home.md', to: 'House.md' })),
     ).rejects.toThrow('Not you.')
@@ -3185,5 +3186,122 @@ describe('the history of the vault', () => {
     } finally {
       delete (globalThis as { EventSource?: unknown }).EventSource
     }
+  })
+})
+
+describe('the rules of whoever asks', () => {
+  /** The server as it is, but for what it says of the rules and which changes it refuses. */
+  const ruled = <T,>(says: () => Record<string, unknown>, run: () => Promise<T>, refuse = false): Promise<T> =>
+    withFetch(async (real, url, init) => {
+      if (url.endsWith('/api/vault')) {
+        const answer = (await (await real(url, init)).json()) as { features?: string[] }
+        return Response.json({ ...answer, ...says() })
+      }
+      if (refuse && init?.method && init.method !== 'GET') {
+        return Response.json({ error: 'You are not allowed to change "Work/x.md".' }, { status: 403 })
+      }
+      return real(url, init)
+    }, run)
+  const list = (levels: Record<string, string>) => ({
+    features: ['history', 'access'],
+    access: Object.entries(levels).map(([folder, access]) => ({ folder, access })),
+  })
+
+  it('says what may be done where, and that nothing can be changed at all', () =>
+    ruled(
+      () => list({ '': 'read' }),
+      async () => {
+        const remote = await connect()
+        expect(remote.writable).toBe(false)
+        expect(remote.accessOf!('Home.md')).toBe('read')
+      },
+    ))
+
+  it('lets everything be changed on a server that has no rules', () =>
+    ruled(
+      () => ({ features: ['history'], access: undefined }),
+      async () => {
+        const remote = await connect()
+        expect(remote.writable).toBe(true)
+        expect(remote.accessOf!('Home.md')).toBe('write')
+      },
+    ))
+
+  it('passes on the words of a refusal, asks for the rules again, and stays signed in', async () => {
+    let levels: Record<string, string> = { '': 'write' }
+    await ruled(
+      () => list(levels),
+      async () => {
+        const remote = await connect()
+        let told = 0
+        const stop = watchAccess(remote, () => (told += 1))
+        levels = { '': 'write', Work: 'read' }
+        const words = 'You are not allowed to change "Work/x.md".'
+        await expect(remote.write('Work/x.md', 'x')).rejects.toThrow(words)
+        await vi.waitFor(() => expect(remote.accessOf!('Work/x.md')).toBe('read'))
+        await expect(remote.remove('Work/x.md')).rejects.toThrow(words)
+        await expect(remote.rename('Home.md', 'Work/x.md')).rejects.toThrow(words)
+        await expect(remote.writeBinary('Work/x.png', new NodeBlob(['x']) as Blob)).rejects.toThrow(words)
+        expect(told).toBeGreaterThan(0)
+        expect(remote.accessOf!('Home.md')).toBe('write')
+        expect(signedOutHere(remote)).toBe(false)
+        stop()
+      },
+      true,
+    )
+  })
+})
+
+describe('the server goes away while a device catches up', () => {
+  it('leaves no failure that nobody hears', async () => {
+    const streams: { onopen: (() => void) | null }[] = []
+    class Quiet extends EventTarget {
+      onopen: (() => void) | null = null
+      onmessage = null
+      onerror = null
+      constructor(_url: string) {
+        super()
+        streams.push(this)
+      }
+      close(): void {}
+    }
+    const unheard: unknown[] = []
+    const hear = (why: unknown): void => void unheard.push(why)
+    process.on('unhandledRejection', hear)
+    ;(globalThis as { EventSource?: unknown }).EventSource = Quiet
+    try {
+      const remote = await connect()
+      await remote.list()
+      const stop = remote.watch!(() => {})
+      let asked = 0
+      await withFetch(async (real, url, init) => {
+        if (url.endsWith('/api/files')) throw (asked++, new TypeError('gone'))
+        if (url.endsWith('/api/vault')) {
+          await new Promise((done) => setTimeout(done, 50))
+          throw new TypeError('gone')
+        }
+        return real(url, init)
+      }, async () => {
+        streams[0].onopen!()
+        await new Promise((done) => setTimeout(done, 200))
+      })
+      stop()
+      expect(asked).toBeGreaterThan(0)
+      expect(unheard).toEqual([])
+    } finally {
+      process.off('unhandledRejection', hear)
+      delete (globalThis as { EventSource?: unknown }).EventSource
+    }
+  })
+})
+
+describe('a key that was taken away', () => {
+  it('is not to be copied again from a window its holder does not have', async () => {
+    expect(await probeServer(origin, `slk_${'k'.repeat(43)}`)).toEqual({
+      ok: false,
+      refused: true,
+      error: 'That key was not accepted. It may have been taken away: ask whoever keeps the notes for a new one.',
+    })
+    expect(await probeServer(origin, 'x'.repeat(48))).toMatchObject({ error: 'That token was not accepted. Copy it again from the server window.' })
   })
 })

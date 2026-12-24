@@ -37,6 +37,8 @@ export interface LayoutProps {
   locked(row: BaseRow, property: PropertyId): string | undefined
   /** Make a note that this view shows, in `group` if one is given, with `properties` besides, and open it beside this. */
   create(group?: BaseGroup, properties?: Record<string, PropertyValue>): void
+  /** Why the rules let no such note be made, as the title to show; undefined when they do. */
+  noNew(group?: BaseGroup): string | undefined
   /** Change the `.base` file, or only the screen where the file cannot be changed. */
   change(changes: BaseChange[]): void
   /** What a property is called on the screen. */

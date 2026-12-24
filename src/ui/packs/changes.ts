@@ -5,6 +5,7 @@
 import { Suspense, createElement, lazy, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 
+import { isDenied } from '../../core/vault/access'
 import { useAppStore } from '../../state/store'
 import type { NotePath, VaultHistory } from '../../types'
 import type { CommandSpec } from '../commands'
@@ -63,7 +64,10 @@ function commands(): CommandSpec[] {
       id: 'changes:undo-last-ai',
       title: 'Undo the last AI change to this note',
       section: 'File',
-      enabled: () => here() && activeFile() !== null,
+      enabled: () => {
+        const path = activeFile()
+        return here() && path !== null && !isDenied(store().adapter, path)
+      },
       run: () => {
         const path = activeFile()
         if (path !== null) return withUndo((undo, history) => undo.undoLastByAi(history, path))

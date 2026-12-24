@@ -250,6 +250,23 @@ describe('a change made by another program', () => {
 })
 
 it('erases the history of a file that is there no more', async () => {
-  expect(await store.forget('Work\\Plan.md', PERSON)).toEqual({ path: 'Work/Plan.md', forgotten: 3 })
-  expect(history.forget).toHaveBeenCalledWith('Work/Plan.md', PERSON)
+  const can = () => true
+  expect(await store.forget('Work\\Plan.md', PERSON, can)).toEqual({ path: 'Work/Plan.md', forgotten: 3 })
+  expect(history.forget).toHaveBeenCalledWith('Work/Plan.md', PERSON, can)
+})
+
+it('lists what somebody may see, and does not even look at the rest', async () => {
+  await mkdir(inVault('Hidden/Open'), { recursive: true })
+  await mkdir(inVault('Away/Deep'), { recursive: true })
+  for (const path of ['Home.md', 'Hidden.md', 'Hidden/A.md', 'Hidden/Open/B.md', 'Away/Deep/C.md']) await writeFile(inVault(path), path)
+  const looked = vi.spyOn(store, 'hashFor')
+  /** @type {string[]} */
+  const folders = []
+  const listed = await store.list({
+    file: (path) => path === 'Home.md' || path.startsWith('Hidden/Open/'),
+    folder: (path) => (folders.push(path), !path.startsWith('Away')),
+  })
+  expect(listed.map(({ path }) => path)).toEqual(['Hidden/Open/B.md', 'Home.md'])
+  expect(looked).toHaveBeenCalledTimes(2)
+  expect(folders.sort()).toEqual(['Away', 'Hidden', 'Hidden/Open'])
 })

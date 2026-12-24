@@ -11,6 +11,12 @@ const COMMANDS: &[&str] = &[
     "set_share",
     "set_start_at_login",
     "set_assistant",
+    "seen_apps",
+    "set_app_rules",
+    "add_key",
+    "set_key_rules",
+    "remove_key",
+    "set_history_limits",
     "new_token",
     "open_main",
 ];

@@ -17,6 +17,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 
+import { isDenied } from '../core/vault/access'
 import type { NotePath, VaultAdapter, VaultChange } from '../types'
 import {
   AUTOSAVE_MS_MIN,
@@ -113,11 +114,7 @@ interface DocumentsState {
 
 const useDocuments = create<DocumentsState>(() => ({ documents: new Map(), dirty: new Set() }))
 
-function isReadOnly(doc: Doc): boolean {
-  if (!doc.adapter) return true
-  const access = doc.adapter.accessOf?.(doc.path) ?? 'write'
-  return !doc.adapter.writable || access === 'read' || access === 'none'
-}
+const isReadOnly = (doc: Doc): boolean => !doc.adapter?.writable || isDenied(doc.adapter, doc.path)
 
 /** Show the documents as they are now. */
 function publish(): void {
@@ -145,6 +142,11 @@ function publish(): void {
   }
   const sameDirty = dirty.size === before.dirty.size && [...dirty].every((path) => before.dirty.has(path))
   useDocuments.setState({ documents, dirty: sameDirty ? before.dirty : dirty })
+}
+
+/** The vault's rules are others now: what may not be changed is shown as that. */
+export function documentRightsChanged(): void {
+  publish()
 }
 
 /** The document at `path`; `loading` while nobody has opened it. */
@@ -375,6 +377,7 @@ function failed(doc: Doc, error: unknown): void {
   const name = doc.path.slice(doc.path.lastIndexOf('/') + 1)
   doc.saving = false
   publish()
+  if (isDenied(doc.adapter, doc.path)) return
   useAppStore.getState().pushToast(`Could not save ${name}: ${reasonOf(error, doc.adapter!, 'save')}`, 'error')
 }
 
@@ -551,6 +554,23 @@ export function openDocument(path: NotePath, merge?: MergeTexts): () => void {
       dropIfDone(held)
     })
   }
+}
+
+/** Give up what is unsaved in a document, and show what the vault has. */
+export async function dropUnsavedDocument(path: NotePath): Promise<void> {
+  const doc = docs.get(path)
+  if (!doc) return
+  doc.dirty = false
+  doc.unsure = false
+  doc.refused = null
+  // Until it is read; and should the vault be away, this is what it last had.
+  if (doc.base !== null) {
+    doc.text = doc.base
+    doc.saved = doc.base
+  }
+  doc.outside += 1
+  publish()
+  await inTurn(doc, () => refresh(doc, false))
 }
 
 export function setDocumentText(path: NotePath, text: string): void {

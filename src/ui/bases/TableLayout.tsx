@@ -318,7 +318,8 @@ export function TableLayout(props: TableLayoutProps): JSX.Element {
     if (line?.kind !== 'row' || property === undefined) return
     const { row, key } = line
     const why = locked(row, property)
-    if (why !== undefined) return say(why)
+    // What was typed there and could not be saved can still be read, copied or given up.
+    if (why !== undefined && !unsavedIn(row, property)?.failed) return say(why)
     const raw = property === 'file.folder' ? row.facts.folder : isName(property) ? (property === 'file.name' ? rowName(row) : row.facts.basename) : rawOf(row, property)
     const field = property.startsWith('note.') ? fieldKind(raw, kinds[toColumn] ?? null) : 'text'
     if (field === 'checkbox') return void save(row, property, raw === true ? 'No' : 'Yes', raw !== true)

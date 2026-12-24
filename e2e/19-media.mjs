@@ -281,6 +281,8 @@ async function walk(browser, { name, width, height, touch, theme }) {
         const from = await edge.boundingBox()
         const [x, y] = [from.x + from.width / 2, from.y + 300]
         await page.mouse.move(x, y)
+        // Nor does it hear at once that it stands elsewhere now, with half the width.
+        await page.waitForTimeout(150)
         await page.mouse.down()
         // The viewer runs in a process of its own, which hears a frame later that the mouse is not for it.
         await page.waitForTimeout(150)

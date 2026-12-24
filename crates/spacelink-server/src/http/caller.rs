@@ -1,28 +1,83 @@
 //! Who a request comes from: whoever its credential belongs to, or the AI app
 //! it says it is. That can only take something away from the credential.
 
+use std::sync::Arc;
+
 use hyper::header::HeaderMap;
 use percent_encoding::percent_decode_str;
 
+use super::api::{FOLDER_CHANGED, NO_CREDENTIAL};
+use super::auth::{Identity, identify, keys_unread};
 use super::headers::joined;
-use crate::access::{self, Access};
+use super::response::ApiError;
+use crate::access::{self, Access, Rules, may_be_second_name};
 use crate::accounts::{DEVICE_CHARS, short_text};
-use crate::common::{Actor, ActorKind, VaultError, Via};
-use crate::history::{By, Entry};
+use crate::common::{Actor, ActorKind, ServerState, VaultError, Via};
+use crate::feed::VaultContext;
+use crate::history::By;
 
 /// How much of an app's name is kept.
 const NAME_CHARS: usize = 64;
 /// How many changes one save may take back.
 const MOST_UNDOES: usize = 100;
 
+/// Why a stream or a bundle ends when what its caller may see is not what it was.
+/// Nobody reads it: the connection ends, and the device asks again.
+const RULES_CHANGED: &str = "What you may see has just changed.";
+
+/// Whoever opened a stream or a bundle, to be asked now and then whether they
+/// still are who they were.
+pub(super) struct Opened {
+    pub state: Arc<ServerState>,
+    pub context: Arc<VaultContext>,
+    pub credential: String,
+    pub headers: HeaderMap,
+    pub caller: access::Caller,
+}
+
+impl Opened {
+    /// Why it must not go on: the credential has stopped being one, leads to
+    /// another folder now, or its rules are others.
+    pub async fn refused(&self) -> Result<Option<&'static str>, ApiError> {
+        let Some(now) = identify(&self.state, &self.credential).await? else { return Ok(Some(NO_CREDENTIAL)) };
+        if !Arc::ptr_eq(now.context(), &self.context) {
+            return Ok(Some(FOLDER_CHANGED));
+        }
+        let now = access::Caller::asking(&self.state, &now, &self.headers).await?;
+        Ok((now.rules != self.caller.rules).then_some(RULES_CHANGED))
+    }
+}
+
 impl access::Caller {
-    /// `credential` is who the request's credential belongs to, and nobody has
-    /// rules yet.
+    /// Who makes a request that came with the credential of `identity`, and what
+    /// they are held to: the rules of the credential, and beside them those of
+    /// the app it is used by. Whichever allows less counts.
+    pub(super) async fn asking(
+        state: &ServerState,
+        identity: &Identity,
+        headers: &HeaderMap,
+    ) -> Result<Self, ApiError> {
+        let credential = identity.actor();
+        let (own, kind) = (identity.rules(), credential.kind);
+        let caller = Self::of(headers, credential);
+        let app = match caller.actor.via {
+            Some(Via::App) => state.keys.app_rules(&caller.actor.id).await.map_err(keys_unread)?,
+            _ => None,
+        };
+        let rules = Rules::lower_of(&[(own.as_ref(), kind), (app.as_ref(), ActorKind::Ai)]);
+        Ok(access::Caller { rules, ..caller })
+    }
+
+    /// Who that is, without their rules yet. `credential` is who the request's
+    /// credential belongs to. The key of an AI is that AI, whatever it says it is.
     ///
     /// An app whose name is no name is an AI all the same: a mistake must not
     /// turn one into the owner. And so is every memory command from before this
     /// header, which says no more than that it is an assistant.
     pub(super) fn of(headers: &HeaderMap, credential: Actor) -> Self {
+        if credential.kind != ActorKind::Person {
+            return access::Caller { actor: credential, rules: None };
+        }
         let id = joined(headers, "x-spacelink-actor");
         if id.is_none() && joined(headers, "x-spacelink-client").as_deref() != Some("assistant") {
             let sent = || joined(headers, "x-spacelink-device").map(|device| short_text(&device, DEVICE_CHARS));
@@ -43,17 +98,45 @@ impl access::Caller {
         }
     }
 
-    /// Whether they may do as much as `level` with the file at `path`.
+    /// Whether they may do as much as `level` with the file at `path`, as a
+    /// listing has it.
     pub(super) fn may(&self, path: &str, level: Access) -> bool {
         access::can(self.rules.as_ref(), self.actor.kind, path, level)
     }
 
-    /// Whether an entry of the history may be seen: both names of a rename, or
-    /// it would tell of a file in a folder that is hidden.
-    pub(super) fn may_see(&self, entry: &Entry) -> bool {
-        self.may_read_both(&entry.path, entry.from.as_deref())
+    /// The same for a path they sent. Windows may know another file by it, in any
+    /// folder, so it is refused where a rule could be got round that way.
+    pub(super) fn may_reach(&self, path: &str, level: Access) -> bool {
+        let is_held = || self.rules.as_ref().is_some_and(|rules| rules.hold_below(level));
+        self.may(path, level) && !(cfg!(windows) && may_be_second_name(path) && is_held())
     }
 
+    /// Whether a listing has this for them: a file, or a folder to look into.
+    pub(super) fn sees(&self, path: &str, is_folder: bool) -> bool {
+        if is_folder {
+            access::may_look_into(self.rules.as_ref(), self.actor.kind, path)
+        } else {
+            self.may(path, Access::Read)
+        }
+    }
+
+    /// Whether something is hidden from them.
+    pub(super) fn is_restricted(&self) -> bool {
+        access::is_restricted(self.rules.as_ref(), self.actor.kind)
+    }
+
+    /// The refusal of a change they may not make, in the same words whether or
+    /// not there is anything at `path`.
+    pub(super) fn must_be_allowed_to_change(&self, path: &str) -> Result<(), VaultError> {
+        if self.may_reach(path, Access::Write) {
+            return Ok(());
+        }
+        let message = format!("You are not allowed to change \"{path}\".");
+        Err(VaultError::Refused { status: 403, message })
+    }
+
+    /// Whether an entry of the history may be seen: both names of a rename, or
+    /// it would tell of a file in a folder that is hidden.
     pub(super) fn may_read_both(&self, path: &str, from: Option<&str>) -> bool {
         self.may(path, Access::Read) && from.is_none_or(|from| self.may(from, Access::Read))
     }

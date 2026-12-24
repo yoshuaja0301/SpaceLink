@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { countLines, diffLines } from '../core/history/diff'
 import { textIn } from '../core/history/merge'
 import { undoPlan } from '../core/history/undo'
+import { whyNot as whyMayNot } from '../core/vault/access'
 import { reasonOf, useAppStore } from '../state/store'
 import type { ChangeEntry, ChangeQuery, VaultHistory } from '../types'
 import { lostBefore, mayBeText } from './changeWords'
@@ -146,9 +147,22 @@ export function useChangeList(history: VaultHistory | null, query: ChangeQuery, 
   return { ...state, older: () => actions.current.older(), again: () => actions.current.again() }
 }
 
-/** Why a change cannot be undone, or undefined when it can. */
+/**
+ * What the rules say of taking a change back. The name in the entry may be an
+ * old one: when nothing goes by it any more, the undo itself finds out where
+ * the file is, and what may be done there.
+ */
+function refusedBack({ action, path, from }: ChangeEntry): string | undefined {
+  const { adapter, notes, attachments } = useAppStore.getState()
+  const here = action === 'remove' || notes.has(path) || attachments.some((file) => file.path === path)
+  return (here ? whyMayNot(adapter, path) : null) ?? (from === undefined ? null : whyMayNot(adapter, from)) ?? undefined
+}
+
+/** Why a change cannot be undone, or undefined when it can. Whoever asks draws again with `accessEpoch`. */
 export function whyNot(entry: ChangeEntry): string | undefined {
   if (entry.undone) return 'This change is undone already.'
+  const refusal = refusedBack(entry)
+  if (refusal !== undefined) return refusal
   const problem = undoPlan([entry])[0]?.problem
   return problem && undoneProblem[problem]
 }

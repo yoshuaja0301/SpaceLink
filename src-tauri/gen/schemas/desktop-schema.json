@@ -345,6 +345,12 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the add_key command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-add-key",
+          "markdownDescription": "Enables the add_key command without any pre-configured scope."
+        },
+        {
           "description": "Enables the choose_folder command without any pre-configured scope.",
           "type": "string",
           "const": "allow-choose-folder",
@@ -375,6 +381,24 @@
           "markdownDescription": "Enables the open_main command without any pre-configured scope."
         },
         {
+          "description": "Enables the remove_key command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-remove-key",
+          "markdownDescription": "Enables the remove_key command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the seen_apps command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-seen-apps",
+          "markdownDescription": "Enables the seen_apps command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_app_rules command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-app-rules",
+          "markdownDescription": "Enables the set_app_rules command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_assistant command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-assistant",
@@ -385,6 +409,18 @@
           "type": "string",
           "const": "allow-set-folder",
           "markdownDescription": "Enables the set_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_history_limits command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-history-limits",
+          "markdownDescription": "Enables the set_history_limits command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_key_rules command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-key-rules",
+          "markdownDescription": "Enables the set_key_rules command without any pre-configured scope."
         },
         {
           "description": "Enables the set_role command without any pre-configured scope.",
@@ -403,6 +439,12 @@
           "type": "string",
           "const": "allow-set-start-at-login",
           "markdownDescription": "Enables the set_start_at_login command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the add_key command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-add-key",
+          "markdownDescription": "Denies the add_key command without any pre-configured scope."
         },
         {
           "description": "Denies the choose_folder command without any pre-configured scope.",
@@ -435,6 +477,24 @@
           "markdownDescription": "Denies the open_main command without any pre-configured scope."
         },
         {
+          "description": "Denies the remove_key command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-remove-key",
+          "markdownDescription": "Denies the remove_key command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the seen_apps command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-seen-apps",
+          "markdownDescription": "Denies the seen_apps command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_app_rules command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-app-rules",
+          "markdownDescription": "Denies the set_app_rules command without any pre-configured scope."
+        },
+        {
           "description": "Denies the set_assistant command without any pre-configured scope.",
           "type": "string",
           "const": "deny-set-assistant",
@@ -445,6 +505,18 @@
           "type": "string",
           "const": "deny-set-folder",
           "markdownDescription": "Denies the set_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_history_limits command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-history-limits",
+          "markdownDescription": "Denies the set_history_limits command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_key_rules command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-key-rules",
+          "markdownDescription": "Denies the set_key_rules command without any pre-configured scope."
         },
         {
           "description": "Denies the set_role command without any pre-configured scope.",

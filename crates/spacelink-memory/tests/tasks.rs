@@ -32,8 +32,14 @@ impl Bench {
         let root = folder.path().join("notes");
         fs::create_dir(&root).unwrap();
         let hidden: Vec<String> = hidden.iter().map(|h| h.to_string()).collect();
-        let place =
-            Place::Here { root, port: 0, token: TOKEN.into(), lock: folder.path().join("config/assistant.lock") };
+        let place = Place::Here {
+            root,
+            port: 0,
+            token: TOKEN.into(),
+            lock: folder.path().join("config/assistant.lock"),
+            keys: folder.path().join("config/keys.json"),
+            history: HistoryOptions::default(),
+        };
         let settings = Settings { access: Access::new(level, "Memory", &hidden), place };
         Bench { folder, settings: Arc::new(Mutex::new(settings)) }
     }
@@ -64,6 +70,22 @@ impl Bench {
         self.put(path, &text.replacen(old, new, 1));
     }
 
+    fn keys(&self) -> PathBuf {
+        self.folder.path().join("config/keys.json")
+    }
+
+    /// The rules of every AI app, each written as `Folder=level`.
+    fn rules(&self, rules: &[&str]) {
+        let access = |rule: &&str| {
+            let (folder, access) = rule.rsplit_once('=').unwrap();
+            serde_json::json!({ "folder": folder, "access": access })
+        };
+        let access: Vec<_> = rules.iter().map(access).collect();
+        let keys = serde_json::json!({ "version": 1, "keys": [{ "id": "*", "kind": "app", "access": access }] });
+        fs::create_dir_all(self.keys().parent().unwrap()).unwrap();
+        fs::write(self.keys(), keys.to_string()).unwrap();
+    }
+
     fn tasks(&self) -> Vec<String> {
         let all = fs::read_dir(self.at("Memory/Tasks")).unwrap();
         let mut names: Vec<String> = all.map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
@@ -82,7 +104,7 @@ impl Bench {
             port: 0,
             tls: None,
             watch_mode: WatchMode::platform_default(),
-            keys_file: None,
+            keys_file: Some(self.keys()),
             device: None,
             history: HistoryOptions::default(),
             record_outside: true,
@@ -673,6 +695,86 @@ fn what_is_hidden_is_never_named() {
         "Outside.md is outside the memory folder, and you may write only there. Ask the user to move the task or to give you more access."
     );
     assert!(codex.claim_task(None, None, None).is_err());
+}
+
+/// The rules for the app may let it read a task and not work on it.
+#[test]
+fn a_task_it_may_not_change_is_not_taken_and_the_assistant_is_told() {
+    everywhere(|bench| {
+        let codex = bench.ai("codex");
+        bench.put("Work/Paint.md", "---\ntype: task\npriority: high\n---\n# Paint\n");
+        bench.rules(&["=read", "Memory=write"]);
+        let why = codex.claim_task(Some("Paint"), None, None).unwrap_err();
+        assert_eq!(
+            why,
+            "You are not allowed to change \"Work/Paint.md\", so you cannot take this task. Do not start on it, and tell the user."
+        );
+        assert_eq!(
+            codex.claim_task(None, None, None).unwrap_err(),
+            "No task is free for you right now. 1 is one you are not allowed to change."
+        );
+        for status in [None, Some("done"), Some("waiting"), Some("todo"), Some("cancelled")] {
+            assert_eq!(
+                codex.update_task("Paint", Some("Painted."), status, None, None).unwrap_err(),
+                "You are not allowed to change \"Work/Paint.md\", so your report was not saved. Tell the user what you wanted to report."
+            );
+        }
+        assert_eq!(bench.get("Work/Paint.md"), "---\ntype: task\npriority: high\n---\n# Paint\n");
+        let told = codex.tasks("", None, None).unwrap();
+        assert!(told.contains("Paint [high, for anyone; you are not allowed to change it]"), "{told}");
+        assert!(!codex.overview(None).unwrap().contains("open for you"));
+
+        // One it may take comes first, however pressing the other is.
+        codex.create_task(&new("Tidy")).unwrap();
+        assert!(codex.claim_task(None, None, None).unwrap().starts_with("You have \"Tidy\""));
+        // The right is taken away while it is at it: nothing is changed, and it hears so.
+        bench.rules(&["=read", "Memory=read", "Later=none"]);
+        let before = bench.get("Memory/Tasks/Tidy.md");
+        let why = codex.update_task("Tidy", Some("Tidied."), Some("done"), None, None).unwrap_err();
+        assert!(
+            why.starts_with("You are not allowed to change \"Memory/Tasks/Tidy.md\", so your report was not saved.")
+        );
+        assert_eq!(bench.get("Memory/Tasks/Tidy.md"), before);
+        assert_eq!(
+            codex.create_task(&new("Another")).unwrap_err(),
+            "You are not allowed to change \"Memory/Tasks/Another.md\"."
+        );
+        // And given back.
+        bench.rules(&["=read", "Memory=write", "Later than that=none"]);
+        assert_eq!(
+            codex.update_task("Tidy", Some("Tidied."), Some("done"), None, None).unwrap(),
+            "Saved. \"Tidy\" is done."
+        );
+    });
+}
+
+#[test]
+fn a_task_the_rules_hide_is_as_one_that_is_not_there() {
+    everywhere(|bench| {
+        let codex = bench.ai("codex");
+        bench.put("Private/Surgery.md", "---\ntype: task\npriority: high\n---\n# Surgery\n");
+        bench.put("Memory/Tasks/Rest.md", "---\ntype: task\nneeds: \"[[Surgery]]\"\n---\n# Rest\n");
+        bench.rules(&["=write", "Private=none"]);
+        for show in ["", "all", "mine", "waiting", "done", "checkboxes"] {
+            let told = codex.tasks(show, None, None).unwrap();
+            assert!(!told.contains("Surgery") && !told.contains("(2)"), "{told}");
+        }
+        assert!(codex.overview(None).unwrap().contains("Tasks: 1 open for you."));
+        for (there, not) in [("Surgery", "Nothing"), ("Private/Surgery.md", "Private/Nothing.md"), ("urger", "othin")] {
+            for (hidden, absent) in [
+                (codex.claim_task(Some(there), None, None), codex.claim_task(Some(not), None, None)),
+                (
+                    codex.update_task(there, Some("x"), None, None, None),
+                    codex.update_task(not, Some("x"), None, None, None),
+                ),
+            ] {
+                assert_eq!(hidden.unwrap_err().replace(there, not), absent.unwrap_err());
+            }
+        }
+        // A new one may have its title: that there is another is not said.
+        codex.create_task(&new("Surgery")).unwrap();
+        assert!(bench.get("Private/Surgery.md").ends_with("# Surgery\n"));
+    });
 }
 
 #[test]

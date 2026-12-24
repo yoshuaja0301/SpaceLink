@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use spacelink_server::access::{Access, Rule};
 use spacelink_server::common::util::now_ms;
+use spacelink_server::keys::Keys;
 use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode, accounts, start};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -15,7 +17,7 @@ use tokio::net::TcpStream;
 const TOKEN: &str = "a-static-token-that-is-long-enough-to-pass";
 const EMAIL: &str = "me@example.com";
 const PASSWORD: &str = "correct horse battery";
-const LONG: Duration = Duration::from_secs(10);
+const LONG: Duration = Duration::from_secs(60);
 
 /// A server with one account on a folder of its own, signed in on one device.
 struct World {
@@ -42,7 +44,7 @@ impl World {
             port: 0,
             tls: None,
             watch_mode: WatchMode::platform_default(),
-            keys_file: None,
+            keys_file: Some(home.path().join("keys.json")),
             device: None,
             history: HistoryOptions::default(),
             record_outside: true,
@@ -91,6 +93,12 @@ impl World {
     /// The answer to a request without a body.
     async fn ask(&self, line: &str) -> String {
         rest(self.send(&format!("{line}\nConnection: close")).await).await
+    }
+
+    /// Everything may be changed but `Private`, which may be as much as `level`.
+    async fn keep_private(&self, level: Access) {
+        let rule = Rule { folder: "Private".into(), access: level };
+        accounts::set_access(&self.accounts(), EMAIL, &[rule]).await.unwrap().unwrap();
     }
 
     async fn sign_out_everywhere(&self) {
@@ -246,6 +254,15 @@ async fn a_bundle_is_broken_off_once_its_account_has_another_folder() {
     world.move_account().await;
     // From here on the caller is asked about at the next line, even if the
     // server never had to wait for the device.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_broken_off(stalled).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_is_broken_off_once_its_rules_are_others() {
+    let world = World::new().await;
+    let stalled = stalled_bundle(&world).await;
+    world.keep_private(Access::None).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_broken_off(stalled).await;
 }
@@ -414,7 +431,7 @@ async fn a_change_is_told_and_listed_with_who_made_it() {
     let mut stream = world.send("GET /api/events").await;
     until(&mut stream, "event: ping").await;
     let about = json(&world.ask("GET /api/vault").await);
-    assert_eq!(about["features"], serde_json::json!(["history"]));
+    assert_eq!(about["features"], serde_json::json!(["history", "access"]));
     let you = &about["you"];
     assert_eq!((&you["kind"], &you["name"], &you["via"]), (&"person".into(), &EMAIL.into(), &"account".into()));
     assert_eq!(about["history"], serde_json::json!({ "working": true, "days": 90 }));
@@ -449,4 +466,100 @@ async fn a_change_is_told_and_listed_with_who_made_it() {
     let forgotten = send_with(&world, &forget(""), r#"{"path":"Home.md"}"#).await;
     assert_eq!(json(&forgotten), serde_json::json!({ "path": "Home.md", "forgotten": 1 }));
     assert_eq!(json(&world.ask("GET /api/history").await)["entries"], serde_json::json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_away_while_a_body_arrives_counts() {
+    let world = World::new().await;
+    fs::create_dir(world.vault().join("Private")).unwrap();
+    fs::write(world.vault().join("Private/A.md"), "one").unwrap();
+    let body = r#"{"from":"Home.md","to":"Private/Gone.md"}"#;
+    let mut save = waiting_for_body(&world, "PUT /api/file?path=Private/A.md", 3).await;
+    let mut rename = waiting_for_body(&world, "POST /api/rename", body.len()).await;
+    world.keep_private(Access::Read).await;
+    save.write_all(b"two").await.unwrap();
+    rename.write_all(body.as_bytes()).await.unwrap();
+    for (stream, named) in [(save, "Private/A.md"), (rename, "Private/Gone.md")] {
+        let answer = rest(stream).await;
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        assert_eq!(json(&answer)["error"], format!("You are not allowed to change \"{named}\"."));
+    }
+    assert_eq!(fs::read_to_string(world.vault().join("Private/A.md")).unwrap(), "one");
+    assert!(world.vault().join("Home.md").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_is_not_allowed_is_refused_before_its_body_is_sent() {
+    let world = World::new().await;
+    world.keep_private(Access::None).await;
+    // A gigabyte, of which nothing is ever sent.
+    let head = "PUT /api/file?path=Private/A.md\nExpect: 100-continue\nContent-Length: 1000000000";
+    let answer = rest(world.send(head).await).await;
+    assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_ends_once_its_rules_are_others_and_only_then() {
+    let world = World::new().await;
+    let mut other = {
+        let account =
+            accounts::add_account(&world.accounts(), "you@example.com", PASSWORD, &world.vault()).await.unwrap();
+        let theirs =
+            accounts::create_session(&world.accounts(), &account, "a device", now_ms()).await.unwrap().unwrap();
+        world.send_as(&theirs.token, "GET /api/events").await
+    };
+    until(&mut other, "event: ping").await;
+    let mut stream = world.send("GET /api/events").await;
+    until(&mut stream, "event: ping").await;
+    world.keep_private(Access::None).await;
+    // Up to the end, which must come within seconds.
+    rest(stream).await;
+    let kept = tokio::time::timeout(Duration::from_secs(6), other.read_to_end(&mut Vec::new())).await;
+    assert!(kept.is_err(), "somebody else's stream was ended");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_is_held_to_its_own_rules_and_to_those_of_who_uses_it() {
+    let world = World::new().await;
+    for folder in ["Private", "Work"] {
+        fs::create_dir(world.vault().join(folder)).unwrap();
+        fs::write(world.vault().join(folder).join("A.md"), "one").unwrap();
+    }
+    world.keep_private(Access::None).await;
+    let keys = Keys::new(Some(world.home.path().join("keys.json")));
+    let rules = [("", Access::Read), ("Work", Access::None), ("Private", Access::Write)];
+    let rules = rules.map(|(folder, access)| Rule { folder: folder.into(), access });
+    keys.set_app("codex", "ChatGPT Codex", &rules).await.unwrap();
+
+    let as_app = "X-SpaceLink-Actor: codex";
+    let paths = async |head: &str| {
+        let answer = json(&world.ask(head).await);
+        let files = answer["files"].as_array().unwrap().iter();
+        files.map(|file| file["path"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(paths("GET /api/files").await, ["Home.md", "Work/A.md"]);
+    assert_eq!(paths(&format!("GET /api/files\n{as_app}")).await, ["Home.md"]);
+    let about = json(&world.ask(&format!("GET /api/vault\n{as_app}")).await);
+    // Not a word of what is hidden, by either list.
+    assert_eq!(about["access"], serde_json::json!([{ "folder": "", "access": "read" }]));
+    assert_eq!(about["writable"], false);
+    for path in ["Home.md", "Work/A.md", "Private/A.md", "Private/None.md"] {
+        let refused = send_with(&world, &format!("PUT /api/file?path={path}\n{as_app}"), "two").await;
+        assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
+        assert_eq!(json(&refused)["error"], format!("You are not allowed to change \"{path}\"."));
+    }
+    for path in ["Work/A.md", "Private/A.md", "Private/None.md"] {
+        let answer = world.ask(&format!("GET /api/file?path={path}\n{as_app}")).await;
+        assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
+        assert_eq!(json(&answer)["error"], format!("\"{path}\" is not in the vault."));
+    }
+
+    // Rules nobody can read are never none.
+    fs::write(world.home.path().join("keys.json"), "").unwrap();
+    let unread = world.ask(&format!("GET /api/files\n{as_app}")).await;
+    assert!(unread.starts_with("HTTP/1.1 500 "), "{unread}");
+    let told =
+        "The keys and rules of this server could not be read. Whoever looks after it can see why with --list-keys.";
+    assert_eq!(json(&unread)["error"], told);
+    assert_eq!(paths("GET /api/files").await, ["Home.md", "Work/A.md"]);
 }

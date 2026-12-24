@@ -55,3 +55,37 @@ describe('how long history is kept', () => {
     expect(() => parseArgs(['--history-size', '9'])).toThrow('--history-size must be a number from 10 to 100000, not "9".')
   })
 })
+
+describe('the rules in a command', () => {
+  const rulesOf = (/** @type {string[]} */ ...typed) => parseArgs(['--add-ai', 'Claude', ...typed.flatMap((one) => ['--access', one])]).access
+
+  it('are read a folder at a time, and split at the last sign', () => {
+    expect(rulesOf('read', 'Private=none', 'a=b=write', ' \\Work\\Pay\\ = read ', 'Deep//er/=none', '=none', '/=read')).toEqual([
+      { folder: '', access: 'read' },
+      { folder: 'Private', access: 'none' },
+      { folder: 'a=b', access: 'write' },
+      { folder: 'Work/Pay', access: 'read' },
+      { folder: 'Deep/er', access: 'none' },
+      { folder: '', access: 'none' },
+      { folder: '', access: 'read' },
+    ])
+  })
+
+  it.each(['', 'Private', 'Private=', 'Private=None', 'propose', 'Work=propose', 'Work=toString', '../Other=none', 'Work/../..=none', './Work=none', '. .=none'])(
+    'are refused as they were typed: %j',
+    (typed) => {
+      expect(() => rulesOf(typed)).toThrow(`"${typed}" is not a rule. Use none, read or write, for example Private=none.`)
+    },
+  )
+
+  it('are refused where they would be passed over', () => {
+    for (const others of [[], ['--list-keys'], ['--remove-key', 'Claude'], ['--add-account', 'you@example.com']]) {
+      expect(() => parseArgs([...others, '--access', 'Private=none'])).toThrow('--access goes with --add-ai, --add-person or --set-access.')
+    }
+  })
+
+  it('come with a file, which can be none', () => {
+    expect(parseArgs([]).keys).toBeNull()
+    expect(parseArgs(['--keys', '']).keys).toBe('')
+  })
+})

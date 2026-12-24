@@ -236,7 +236,7 @@ impl Office {
                 port: 0,
                 tls: None,
                 watch_mode: WatchMode::platform_default(),
-                keys_file: None,
+                keys_file: Some(config::keys_file(&file(home.path()))),
                 device: None,
                 history: HistoryOptions::default(),
                 record_outside: true,
@@ -412,4 +412,54 @@ fn a_task_is_made_taken_and_finished_by_commands() {
     assert_eq!(memory(&done).unwrap(), "Saved. \"Paint the shed\" is done.");
     let note = fs::read_to_string(notes.join("Memory/Tasks/Paint the shed.md")).unwrap();
     assert!(note.contains("\nstatus: done\n") && note.contains(" (OpenBot): Painted."), "{note}");
+}
+
+/// The rules in the app's keys file, as its settings window writes them, hold for
+/// every AI app: with the app closed, with it running, from another PC, and for
+/// one that was connected before there were any.
+#[test]
+fn an_ai_app_is_held_to_its_rules() {
+    for with in [With::AppClosed, With::AppOpen, With::OtherPcs] {
+        let mut office = Office::new(with, &["claude-code", "codex-mcp-client", ""]);
+        let rules = |id: &str, rest: &str| {
+            let list = json!([
+                { "folder": "", "access": rest }, { "folder": "Memory", "access": "write" }, { "folder": "Private", "access": "none" }
+            ]);
+            json!({ "id": id, "kind": "app", "name": id, "access": list })
+        };
+        let keys = json!({ "version": 1, "keys": [rules("*", "read"), rules("codex", "none")] });
+        let settings = office.home.path().join("md.spacelink.desktop").join(config::FILE_NAME);
+        fs::write(config::keys_file(&settings), keys.to_string()).unwrap();
+        fs::create_dir_all(office.notes.join("Private")).unwrap();
+        fs::write(office.notes.join("Private/Diary.md"), "---\ntype: task\n---\n# Zebra secret\n").unwrap();
+        fs::write(office.notes.join("Zoo.md"), "---\ntype: task\n---\n# Zebra pen\n").unwrap();
+        for (nth, may) in [(0, true), (1, false), (2, true)] {
+            let program = &mut office.programs[nth];
+            let asked = [
+                program.does("memory_overview", json!({})).unwrap(),
+                program.does("recall", json!({ "query": "zebra" })).unwrap(),
+                program.does("list_notes", json!({})).unwrap(),
+                program.does("tasks", json!({ "show": "all" })).unwrap(),
+            ];
+            for said in &asked {
+                assert!(!said.contains("Private") && !said.contains("secret"), "{with:?}, {nth}: {said}");
+            }
+            for said in &asked[1..] {
+                assert_eq!(said.contains("Zoo.md"), may, "{with:?}, {nth}: {said}");
+            }
+            let reach = if may {
+                "and change only those in `Memory/`"
+            } else {
+                "You can see and change only the folder `Memory/`."
+            };
+            assert!(asked[0].contains(reach), "{with:?}, {nth}: {}", asked[0]);
+            let why = program.does("claim_task", json!({ "task": "Zebra pen" })).unwrap_err();
+            assert_eq!(why.contains("only there"), may, "{with:?}, {nth}: {why}");
+            assert_eq!(why.starts_with("There is no task"), !may, "{with:?}, {nth}: {why}");
+            program.does("remember", json!({ "text": format!("Fact {nth}.") })).unwrap();
+        }
+        let zoo = fs::read_to_string(office.notes.join("Zoo.md")).unwrap();
+        assert_eq!(zoo, "---\ntype: task\n---\n# Zebra pen\n");
+        office.close();
+    }
 }

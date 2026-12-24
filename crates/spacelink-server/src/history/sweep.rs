@@ -6,10 +6,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::files::{DAY_MS, TEMPORARY, is_hash, modified, span_of};
-use super::logs::{Names, entry_of, log_files, texts_of};
+use super::logs::{Names, entry_of, log_files, seen_by, texts_of};
 use super::outside::read_known;
 use super::record::{Recorder, refused, unpoisoned};
 use super::{Action, By, Entry};
+use crate::access::Access;
 use crate::accounts::errno_name;
 use crate::common::util::sha256_hex;
 use crate::common::{ActorKind, VaultError};
@@ -137,7 +138,7 @@ impl Recorder {
         let mut named: HashMap<String, i64> = HashMap::new();
         let mut logs = unpoisoned(&self.logs);
         logs.refresh(&self.folder, EVERY_MONTH)?;
-        logs.walk(&runs, self.now() - self.kept_for(), |entry, _| {
+        logs.walk(&runs, self.now() - self.kept_for(), &|_| true, |entry, _| {
             for hash in texts_of(entry) {
                 let last = named.entry(hash.clone()).or_default();
                 *last = (*last).max(entry.until.unwrap_or(entry.time));
@@ -269,7 +270,7 @@ impl Recorder {
             let mut logs = unpoisoned(&self.logs);
             logs.refresh(&self.folder, EVERY_MONTH)?;
             let mut counting = HashSet::new();
-            logs.walk(&HashMap::new(), oldest, |entry, _| {
+            logs.walk(&HashMap::new(), oldest, &|_| true, |entry, _| {
                 counting.insert(entry.id.clone());
                 true
             });
@@ -350,11 +351,11 @@ impl Recorder {
         Ok(())
     }
 
-    pub fn forget(&self, path: &str, by: &By) -> Result<usize, VaultError> {
+    pub fn forget(&self, path: &str, by: &By, can: &dyn Fn(&str, Access) -> bool) -> Result<usize, VaultError> {
         if by.actor.kind != ActorKind::Person {
             return Err(refused(403, "Only a person can erase history."));
         }
-        let done = self.erase(path, by).and_then(|erased| {
+        let done = self.erase(path, by, can).and_then(|erased| {
             self.drop_erased(&erased)?;
             Ok(erased.count)
         });
@@ -365,7 +366,7 @@ impl Recorder {
     }
 
     /// Writes down that a note is erased, and finds the texts only it had.
-    pub fn erase(&self, path: &str, by: &By) -> io::Result<Erased> {
+    pub fn erase(&self, path: &str, by: &By, can: &dyn Fn(&str, Access) -> bool) -> io::Result<Erased> {
         self.folder.ready()?;
         let now = self.now();
         let mut state = self.state();
@@ -380,19 +381,23 @@ impl Recorder {
             _ => {}
         }
 
+        // A folder they may not change keeps its history, whatever was moved out
+        // of it.
+        let may_change = |entry: &Entry| seen_by(entry, &|path| can(path, Access::Write));
         let mut names = Names::of(path);
-        let mut count = 0;
+        let (mut count, mut is_first) = (0, true);
         {
             let mut logs = unpoisoned(&self.logs);
             logs.refresh(&self.folder, EVERY_MONTH)?;
             // Also what is too old to be listed: its text may still be there.
-            logs.walk(&HashMap::new(), i64::MIN, |entry, _| {
-                if names.is_about(entry) {
-                    if count == 0 {
+            logs.walk(&HashMap::new(), i64::MIN, &|_| true, |entry, _| {
+                if names.is_about(entry, &may_change) {
+                    if is_first {
                         // The clock of another PC may be ahead of this one's.
                         state.ids.follow(&entry.id);
                     }
-                    count += 1;
+                    is_first = false;
+                    count += usize::from(seen_by(entry, &|path| can(path, Access::Read)));
                 }
                 true
             });

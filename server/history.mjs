@@ -119,6 +119,8 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
  * @typedef {{ entry?: Entry | null, back?: () => Promise<void> }} Token
  */
 
+/** Whether whoever asks may do as much with a file; left out, `read`. @typedef {(path: string, level?: 'read' | 'write') => boolean} Can */
+
 /**
  * @typedef {object} History
  * @property {(change: Change, by: By) => Promise<Token>} prepare
@@ -134,14 +136,18 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
  * @property {() => Promise<void>} flush write down what is still only in memory
  * @property {() => Promise<void>} close
  *   The same, and let another process of this PC look after the folder.
- * @property {(query: Query, can: (path: string) => boolean) => Promise<Page>} list
- *   Newest first, and only what `can` lets the caller read.
- * @property {(id: string, side: 'before' | 'after') => Promise<{ entry: Entry, body: Buffer | null } | null>} text
- *   Null when there is no such change; a null `body` is a version no longer
- *   kept. The entry comes along because the caller has to ask whether its
- *   paths may be read.
- * @property {(path: string, by: By) => Promise<number>} forget
- *   Erase what is known of a file, with its lock held; how many entries that were.
+ * @property {(query: Query, can: Can, restricted?: boolean) => Promise<Page>} list
+ *   Newest first, and only what `can` lets the caller read. For one from whom
+ *   something is hidden (`restricted`), an entry names no other they cannot see.
+ * @property {(id: string, side: 'before' | 'after', can?: Can) => Promise<{ entry: Entry, body: Buffer | null } | null>} text
+ *   Null when there is no such change, or none the caller may see; a null
+ *   `body` is a version no longer kept.
+ * @property {(ids: string[], can: Can) => Promise<string[]>} mayTakeBack
+ *   Those of these entries that somebody held to rules may call undone: each is
+ *   a change they could have made themselves. Rejects when the logs cannot be read.
+ * @property {(path: string, by: By, can?: Can) => Promise<number>} forget
+ *   Erase what is known of a file, with its lock held, under every name of it
+ *   the caller may change; how many entries that were, of those they may see.
  * @property {() => { working: boolean, days: number, problem?: string }} working as `/api/vault` says it
  * @property {() => Promise<void>} sweep what is done once a day; here for the tests
  */
@@ -652,9 +658,11 @@ function openLogs(folder) {
  * erased or too old, and with what was taken back since.
  * @param {ReturnType<typeof openLogs>} logs
  * @param {number} oldest
+ * @param {(entry: Line) => boolean} [visible] whether whoever asks may see it.
+ *   One they may not is given all the same, but makes no difference to another
  * @returns {AsyncGenerator<Iterable<Seen>>} a month at a time
  */
-async function* newestFirst(logs, oldest) {
+async function* newestFirst(logs, oldest, visible = () => true) {
   /** The names that were erased, and by which line. @type {Map<string, string>} */
   const erased = new Map()
   /** @type {Set<string>} */
@@ -682,7 +690,8 @@ async function* newestFirst(logs, oldest) {
           (other) =>
             other.before === entry.before &&
             other.after === entry.after &&
-            Math.abs((other.until ?? other.time) - entry.time) < SAME_CHANGE_MS,
+            Math.abs((other.until ?? other.time) - entry.time) < SAME_CHANGE_MS &&
+            visible(other),
         )
     })
 
@@ -697,7 +706,7 @@ async function* newestFirst(logs, oldest) {
       if (line.void || (line.until ?? line.time) < oldest) continue
       if (erased.has(line.path) || (line.from !== undefined && erased.has(line.from))) continue
       const takenBack = undone.has(line.id)
-      if (!takenBack) for (const id of line.undoes ?? []) undone.add(id)
+      if (!takenBack && visible(line)) for (const id of line.undoes ?? []) undone.add(id)
       yield {
         entry: /** @type {Entry} */ (line),
         undone: takenBack,
@@ -724,11 +733,19 @@ async function* newestFirst(logs, oldest) {
 }
 
 /**
+ * Whether an entry may be seen: both names of a rename, or it would tell of a
+ * file in a folder that is hidden.
+ * @param {Can} can
+ */
+const seenBy = (can) => (/** @type {Pick<Entry, 'path' | 'from'>} */ { path, from }) => can(path) && (from === undefined || can(from))
+
+/**
  * The entries about one path, back through its earlier names. A name it was
  * renamed from counts for what is older than that rename.
  * @param {string} path
+ * @param {(entry: Entry) => boolean} [mayFollow] whether a rename leads back to the earlier name
  */
-function followed(path) {
+function followed(path, mayFollow = () => true) {
   /** @type {Map<string, string | null>} up to which id each name counts */
   const names = new Map([[path, null]])
   const isOf = (/** @type {string} */ name, /** @type {string} */ id) => {
@@ -740,7 +757,7 @@ function followed(path) {
     /** @param {Entry} entry asked newest first */
     isAbout(entry) {
       if (isOf(entry.path, entry.id)) {
-        if (entry.from !== undefined && !names.has(entry.from)) names.set(entry.from, entry.id)
+        if (entry.from !== undefined && !names.has(entry.from) && mayFollow(entry)) names.set(entry.from, entry.id)
         return true
       }
       return entry.from !== undefined && isOf(entry.from, entry.id)
@@ -2074,22 +2091,23 @@ export function createHistory(root, options = {}) {
   const notRead = (error) => new HistoryRefusal(503, `The history could not be read. (${codeOf(error)})`)
 
   /** @type {History['list']} */
-  async function list(query, can) {
+  async function list(query, can, restricted = false) {
+    const visible = seenBy(can)
     const { path, actor, kind, session, since = -Infinity, until = Infinity, before, limit: most = 100 } = query
     /** @type {{ entry: Entry, undone: boolean }[]} */
     const found = []
     let more = false
     if (await readable()) {
-      const about = path === undefined ? null : followed(path)
+      const about = path === undefined ? null : followed(path, visible)
       try {
-        search: for await (const month of newestFirst(logs, Math.max(Date.now() - days * DAY, since))) {
+        search: for await (const month of newestFirst(logs, Math.max(Date.now() - days * DAY, since), visible)) {
           for (const { entry: said, undone, hidden } of month) {
             // Asked of every entry, also one that is not listed: it may tell an earlier name.
             if (about && !about.isAbout(said)) continue
             if (hidden || (before !== undefined && said.id >= before) || said.time < since || said.time > until) continue
             if (actor !== undefined && said.actor.id !== actor) continue
             if ((kind !== undefined && said.actor.kind !== kind) || (session !== undefined && said.session !== session)) continue
-            if (!can(said.path) || (said.from !== undefined && !can(said.from))) continue
+            if (!visible(said)) continue
             if (found.length === most) {
               more = true
               break search
@@ -2101,9 +2119,10 @@ export function createHistory(root, options = {}) {
         throw notRead(error)
       }
     }
+    const names = restricted ? await marksFor(found.map(({ entry }) => entry), visible) : (/** @type {Entry} */ entry) => entry
     const entries = await Promise.all(
       found.map(async ({ entry, undone }) => ({
-        ...entry,
+        ...names(entry),
         undone,
         // What an undo needs. A new or a renamed file needs none.
         textKept:
@@ -2113,8 +2132,56 @@ export function createHistory(root, options = {}) {
     return { entries, next: more ? entries[entries.length - 1].id : null }
   }
 
+  /**
+   * Entries as somebody is told of them from whom something is hidden: one that
+   * undoes a change in a folder they cannot see does not say that there is one.
+   * @param {Entry[]} entries
+   * @param {ReturnType<typeof seenBy>} visible
+   */
+  async function marksFor(entries, visible) {
+    const known = await thoseOf(
+      new Set(entries.flatMap(({ undoes = [], restores }) => (restores === undefined ? undoes : [...undoes, restores]))),
+      visible,
+    )
+    return (/** @type {Entry} */ { undoes, restores, ...entry }) => {
+      const seen = undoes?.filter((id) => known.has(id)) ?? []
+      return {
+        ...entry,
+        ...(seen.length > 0 ? { undoes: seen } : {}),
+        ...(restores !== undefined && known.has(restores) ? { restores } : {}),
+      }
+    }
+  }
+
+  /** @type {History['mayTakeBack']} */
+  async function mayTakeBack(ids, can) {
+    const theirs = await thoseOf(new Set(ids), seenBy((path) => can(path, 'write')))
+    return ids.filter((id) => theirs.has(id))
+  }
+
+  /**
+   * Which of the entries named are there, and fit.
+   * @param {Set<string>} named
+   * @param {ReturnType<typeof seenBy>} fits
+   */
+  async function thoseOf(named, fits) {
+    /** @type {Set<string>} */
+    const known = new Set()
+    try {
+      // An entry is of the month its id says.
+      const months = new Set([...named].map((id) => monthOf(parseInt(id.slice(0, 9), 36))))
+      for (const month of months.size > 0 ? await logs.all() : []) {
+        if (!months.has(month)) continue
+        for (const line of await logs.linesOf(month)) if (named.has(line.id) && !line.void && fits(line)) known.add(line.id)
+      }
+    } catch (error) {
+      throw notRead(error)
+    }
+    return known
+  }
+
   /** @type {History['text']} */
-  async function text(id, side) {
+  async function text(id, side, can = () => true) {
     if (!ID.test(id) || !(await readable())) return null
     /** @type {Entry | null} */
     let entry = null
@@ -2128,7 +2195,7 @@ export function createHistory(root, options = {}) {
     } catch (error) {
       throw notRead(error)
     }
-    if (!entry) return null
+    if (!entry || !seenBy(can)(entry)) return null
     const hash = entry[side]
     if (!hash) return { entry, body: null }
     const run = runs.get(entry.path)
@@ -2154,7 +2221,8 @@ export function createHistory(root, options = {}) {
   }
 
   /** @type {History['forget']} */
-  async function forget(path, by) {
+  async function forget(path, by, can = () => true) {
+    const visible = seenBy(can)
     if (by.actor.kind !== 'person') throw new HistoryRefusal(403, 'Only a person can erase history.')
     try {
       await begin()
@@ -2166,14 +2234,15 @@ export function createHistory(root, options = {}) {
       if (now?.hash) put(path, now.hash)
       else if (now === null) lift(path)
 
-      const about = followed(path)
+      // A folder they may not change keeps its history, whatever was moved out of it.
+      const about = followed(path, seenBy((name) => can(name, 'write')))
       let count = 0
       /** Another PC's clock may be ahead of this one's. @type {string | undefined} */
       let newest
       for await (const month of newestFirst(logs, -Infinity)) {
         for (const { entry } of month) {
           if (!about.isAbout(entry)) continue
-          count += 1
+          if (visible(entry)) count += 1
           newest ??= entry.id
         }
       }
@@ -2259,7 +2328,7 @@ export function createHistory(root, options = {}) {
   }
 
   return {
-    prepare, failed, outside, catchUp, flush, close, list, text, forget, sweep,
+    prepare, failed, outside, catchUp, flush, close, list, text, mayTakeBack, forget, sweep,
     working() {
       if (trouble !== null) {
         if (!closed && performance.now() - probedAt > SECOND) void probe()

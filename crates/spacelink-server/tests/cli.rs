@@ -63,6 +63,36 @@ fn a_damaged_accounts_file_keeps_the_server_from_starting() {
     assert_eq!(text(&refused.stdout), "");
 }
 
+#[test]
+fn a_rule_that_is_none_is_refused_without_the_whole_help() {
+    let home = tempfile::tempdir().unwrap();
+    let refused = run(home.path(), &["--add-ai", "Claude", "--vault", "Notes", "--access", "Private=hide"], b"");
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        text(&refused.stderr),
+        "\n  \"Private=hide\" is not a rule. Use none, read or write, for example Private=none.\n\n"
+    );
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+/// The access token works without any key, so the server is there for it.
+#[cfg(unix)]
+#[test]
+fn a_damaged_keys_file_does_not_keep_the_server_from_starting() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("keys.json"), "{").unwrap();
+    let args = ["--vault", "Notes", "--port", "0", "--print-ready", "--accounts", "accounts.json"];
+    let (child, _out) = started(home.path(), &args, "{\"spacelink\":\"ready\"");
+    signal(&child, "-TERM");
+    let said = text(&child.wait_with_output().unwrap().stderr);
+    let file = fs::canonicalize(home.path()).unwrap().join("keys.json");
+    let why = "is not valid JSON. Move it aside to start over, or repair it \u{2014} it holds every key.";
+    assert!(said.starts_with(&format!("SpaceLink: {} {why}\n", file.display())), "{said}");
+    // Who has rules must never be a matter of who can read them.
+    let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&file).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 /// Starts the server and waits for the first line that says it is up.
 #[cfg(unix)]
 fn started(home: &Path, args: &[&str], line: &str) -> (Child, BufReader<std::process::ChildStdout>) {

@@ -24,10 +24,11 @@
  */
 import { useEffect, useRef } from 'react'
 import type { Extension } from '@codemirror/state'
-import { EditorState, Transaction } from '@codemirror/state'
+import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
 import { resolveLinkTarget } from '../core/graph/index'
+import { isDenied } from '../core/vault/access'
 import { useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { attachFilesOnPasteAndDrop } from './editor/attachFiles'
@@ -44,6 +45,8 @@ import {
 } from './editor/setup'
 import { editorAppearance } from './editor/editorTheme'
 import { textChanges } from './editor/textChanges'
+
+const readOnlyCompartment = new Compartment()
 
 /** Where the user was in each note, so switching tabs is not a trip to line 1. */
 interface EditorMemory {
@@ -174,6 +177,11 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
   const isActivePane = useAppStore((s) => s.activePaneId === paneId)
   const vaultEpoch = useAppStore((s) => s.vaultEpoch)
 
+  /** The rules keep the reader from changing it: what was typed before can be read and copied. */
+  const locked = useAppStore((s) => isDenied(s.adapter, path))
+  const lockedRef = useRef(locked)
+  lockedRef.current = locked
+
   const activeRef = useRef(isActivePane)
   activeRef.current = isActivePane
 
@@ -196,7 +204,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
       onChange: (doc) => {
         // The store ignores a set that changes nothing, which is exactly what
         // makes echoing an externally applied change back here harmless.
-        useAppStore.getState().setNoteContent(loadedRef.current, doc)
+        useAppStore.getState().setNoteContent(loadedRef.current, doc, { typed: true })
       },
       onFocus: () => {
         registerEditor(paneId, viewRef.current)
@@ -218,7 +226,10 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     // Appended rather than passed in: this needs the store, and the editor
     // module below it deliberately knows nothing about vaults.
     extensions.push(
+      readOnlyCompartment.of(EditorState.readOnly.of(lockedRef.current)),
       attachFilesOnPasteAndDrop(async (file) => {
+        // Not into a text that takes nothing: the file would be saved for no note.
+        if (lockedRef.current) return null
         const attached = await useAppStore.getState().attachFile(file)
         return attached?.embed ?? null
       }),
@@ -249,6 +260,10 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
       extensionsRef.current = null
     }
   }, [paneId])
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(locked)) })
+  }, [locked])
 
   /* ---- swap the document when the tab points at another note ---------- */
   // Or at a note of the same name in another vault. Left in the same editor
@@ -302,6 +317,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
         appearanceCompartment.reconfigure(editorAppearance({ fontSize: current.fontSize, fontFamily: current.editorFont })),
         lineNumbersCompartment.reconfigure(lineNumbersExtension(current.showLineNumbers)),
         spellcheckCompartment.reconfigure(spellcheckExtension(current.spellcheck)),
+        readOnlyCompartment.reconfigure(EditorState.readOnly.of(lockedRef.current)),
       ],
     })
     restore(view, path)

@@ -292,7 +292,8 @@ Somebody who has no notes yet needs no folder made for them: `--add-account`
 makes the one it is given.
 
 Two accounts may also name the *same* folder, which is how two people share one
-set of notes. A folder is opened once however many accounts reach it, so it is
+set of notes. What each of them may do in it can differ, folder by folder: see
+[Keys and rules](#keys-and-rules-let-somebody-in-with-less). A folder is opened once however many accounts reach it, so it is
 watched once and a save is announced once, to everyone reading it — named with
 who made it rather than noticed anonymously by the filesystem a moment later.
 
@@ -357,6 +358,24 @@ A refusal takes the same ~90 ms whether or not the address has an account: the
 miss is hashed against a decoy record rather than answered immediately. Wording
 two refusals identically while one of them returns ninety times faster is an
 oracle with extra steps, and a test times both to keep it closed.
+
+### Keys and rules: let somebody in with less
+
+An account, and the access token, open everything in a folder of notes. To let
+somebody in with less, give them **rules**: for each folder, whether they may not
+see it, only read it, or change it. An account can have rules, and there is a
+third way in made for them, a **key**, for one person or one AI:
+
+```bash
+npm run server -- --vault ~/Notes --add-person "Rina" --access write --access Private=none
+npm run server -- --vault ~/Notes --add-ai "Claude on the server"
+```
+
+The key is shown once, and is used in the place of the access token. The other
+commands are `--set-access`, `--remove-key` and `--list-keys`. All of them work
+while the server runs, and count within seconds.
+[RULES.md](RULES.md) has the whole of it, the commands included, and what such a
+rule does not protect.
 
 ### The token still works
 
@@ -592,6 +611,7 @@ An undo is a change like any other: it is in the history, and can be undone.
 | **You** | whoever this device is connected as, by any of the next two rows |
 | **Owner** | anybody using the access token: the app on this PC, and every device connected with the token. The name of the device is beside it when the device gives one |
 | an email address | somebody signed in as that account, with the name of the device |
+| the name of a key | the person or the AI that uses [that key](RULES.md) |
 | **Claude Code**, **Cursor**, … | an AI app connected through SpaceLink's own `mcp` or `memory` command, by the name the app gives of itself |
 | **An AI app** | the same, where nothing says which: the `memory` command without `--as`, or a command from before there was a history |
 | **Outside SpaceLink** | the file was changed by something else: another editor, `git`, a sync service, a script |
@@ -608,14 +628,17 @@ so, because only the time it was found is known.
 
 | Situation | Who keeps to it | Strength |
 | --- | --- | --- |
-| A person with an **account** reaches the folder of that account and no other | the server | A wall |
+| A person with an **account**, or a person or an AI with a **key** of its own, reaches the folder of notes it was made for and no other, and there only what its [rules](RULES.md) allow | the server | A wall |
+| The rules for an **AI app on this PC** | the server, on the word of SpaceLink's own command about which app it is | A label. It stops an AI that uses SpaceLink normally. It does not stop a program that reads the settings file or opens the folder itself |
 | The **name of an AI app** in the history | the server writes down what the app's command says of itself | A label. A program that uses the token without saying that it is an AI is put down as the owner |
 | **An AI's change is kept in the history, or it is not made** | the server | A wall, for an AI that comes through SpaceLink's command. It says nothing about a program that opens the folder itself |
 | Any program that **edits the notes folder directly** | nobody | Seen afterwards as "Outside SpaceLink", and can be undone where the text before is known |
 | Anybody holding the **access token** | nobody | The access token is the owner. It may do everything, erasing history included |
 
 An AI app on your PC runs as you. The history tells you what it did and lets you
-take it back; it does not stop it from doing it.
+take it back, and [rules](RULES.md) hold while it uses SpaceLink. Neither stops a
+program from opening the folder itself. An AI on another PC with its own key
+cannot get around its rules.
 
 ### An AI's change is kept, or refused
 
@@ -649,15 +672,15 @@ who changed what, without **Undo**. The texts of the last seven days are never
 dropped for space, and the text a note holds now is not counted. History cannot
 be turned off, only shortened to a day.
 
-There is no field for these in the settings of the desktop app yet; it keeps 90
-days and 1000 MB.
+In the desktop app both are in the settings, under *Old versions*.
 
 ### Erasing it
 
 *Erase this note's history…* in the History tab, or `POST /api/history/forget`,
 erases every old version of one note, under its earlier names too, and those
 other PCs wrote. The note itself stays. This cannot be undone, and an AI is not
-allowed to do it. Use it for a password that was pasted into a note by mistake,
+allowed to do it. Somebody with [rules](RULES.md) can do it where they may change
+notes, and only for the names of the note they may change. Use it for a password that was pasted into a note by mistake,
 for instance: deleting it from the note leaves it in the history for 90 days.
 
 What it cannot reach is a copy somebody else made: a backup, a snapshot of the
@@ -716,6 +739,8 @@ the log names.
   name.
 - **This app, connected to an older server**, has no History and no Changes, and
   saves as it did.
+- **An older server does not know rules.** It turns [keys](RULES.md) away, but
+  opens everything to an account that has rules. Do not run one on such accounts.
 - **An older server on a folder that has a history** leaves it alone. What was
   changed meanwhile is found by the next start of this one, as changes from
   outside SpaceLink.
@@ -724,33 +749,40 @@ the log names.
 
 ## Security, plainly
 
-- **Two credentials open the API, and nothing else does.** The access token is
+- **Three credentials open the API, and nothing else does.** The access token is
   256 bits of random data, generated on first run and kept in
   `~/.spacelink/server.json` with owner-only permissions. An account's password
   is checked against a salted scrypt hash and exchanged for a per-device session
-  that expires after 30 days. Treat both like passwords.
+  that expires after 30 days. A [key](RULES.md) is 256 bits of random data as well,
+  made for one person or one AI, and does not expire. Treat all three like
+  passwords.
+- **The access token may do everything**, and no rule holds for it. Give people
+  and AIs on other machines a key or an account, and keep the token for yourself.
 - **Whichever it is, it is stored on the device**, in the browser's local
   storage, so the device can reconnect by itself. The password itself is never
   stored — only the session it was exchanged for. A shared or borrowed device
   should be signed out (**Connect to a server → Sign out**), which ends the
   session on the server rather than only forgetting it locally.
-- **An account reaches its own folder and no other.** Not in the listing, not by
-  path, and not through the change feed.
+- **An account or a key reaches its own folder and no other**, and in it only what
+  its rules allow. What it may not see is not in the listing, not in the history,
+  not in the change feed, and a request for it by name is answered like one for a
+  note that never was. What is a wall here and what is only a label is
+  [in a table](#what-is-a-wall-and-what-is-only-a-label).
 - **Only `/api/health` and `/api/auth/login` are open**, and health answers
   nothing but "yes, this is a SpaceLink server" — no vault name, no file list.
   A refused login says the same thing whether or not the address has an account,
   and takes the same time to say it: an address nobody has still pays for a full
   hash, so the delay cannot be read as an answer either.
-- **There is no way to create an account over HTTP.** Accounts come from
-  `--add-account` on the host, and nothing else. They are moved and removed there
-  too.
+- **There is no way to create an account or a key over HTTP**, or to change a
+  rule. Accounts come from `--add-account` on the host, keys from `--add-person`
+  and `--add-ai`, and nothing else. They are changed and removed there too.
 - **Plain HTTP on a local network is readable by anything else on that network.**
   For a home Wi-Fi that is usually acceptable; on a café or office network it is
   not. Both tunnel options above give you HTTPS.
 - **The token file is readable by you alone** (`0600`), written whole or not
   at all, and tightened on the next start if something left it wider.
-- **So is the accounts file**, which holds every password hash and every session
-  id — same `0600`, same tightening, on every command and every server start.
+- **So are the accounts file**, which holds every password hash and every session
+  id, **and the keys file**, which holds the SHA-256 of every key and never a key — same `0600`, same tightening, on every command and every server start.
   It matters most for a file that arrived some other way: restored from a
   backup, unpacked from an archive that did not carry modes, copied under a
   different umask. Such a file used to keep the mode it arrived with until
@@ -758,9 +790,9 @@ the log names.
   `~/.spacelink` itself is `0700` when this server creates it; a folder that was
   already there keeps the mode you gave it.
 - **Rotate the token** by deleting `~/.spacelink/server.json` and restarting;
-  **change a password** with `--set-password`. The first signs out every device
-  that uses the token, the second every device on that account,
-  which is exactly what you want if one has been lost — including a device that
+  **change a password** with `--set-password`; **take a key away** with
+  `--remove-key`. The first signs out every device that uses the token, the second
+  every device on that account, the third whoever used that key, which is exactly what you want if one has been lost — including a device that
   is connected right now: an open change stream is asked again every few seconds
   whether its credential still holds, and is closed within seconds of the answer
   becoming no, rather than staying open until the reader happens to close the
@@ -776,8 +808,9 @@ the log names.
   still holds, and on a no it says so and stops reconnecting.
 - **Old versions of your notes are kept in the folder of notes**, in
   `.spacelink/history/`, readable by you alone. Something deleted from a note is
-  still there until it is too old or [erased](#erasing-it). Every device that may
-  read the folder may read its history too. The name an AI goes by there is what
+  still there until it is too old or [erased](#erasing-it). Whoever may read a note
+  may read its history too, and nobody else's rules let them see more there. In
+  the folder itself nothing is hidden: whoever can open it reads everything. The name an AI goes by there is what
   it says of itself: see
   [What is a wall and what is only a label](#what-is-a-wall-and-what-is-only-a-label).
 - **Hidden files and folders, `node_modules`, and anything behind a symlink are
@@ -814,13 +847,14 @@ the same disk as the notes. If you erase the history of a note, the backups made
 before still hold it.
 
 The server itself holds no state worth backing up beyond `~/.spacelink` — the
-token, the accounts file if you made accounts, and `device`, eight characters
+token, the accounts and the keys file if you made any, and `device`, eight characters
 that name this PC in the history. A new one is made when it is lost. If you ran this server when
 it was called SpaceFore, `~/.spacefore` is still read when it is the only one
 there, so the token and the accounts survive the rename; back up whichever of
 the two you have. Losing that file loses the
 passwords, not the notes: the folders are still there, and `--add-account`
-against the same folder puts the account back.
+against the same folder puts the account back. Without the keys file every key
+stops working, and each has to be made anew.
 
 ---
 
@@ -885,7 +919,9 @@ it was started with `--host 0.0.0.0` if the device is not the same machine, and
 that macOS is not blocking incoming connections (*System Settings → Network →
 Firewall*).
 
-**"That token was not accepted."** Copy it again from the server's output. If you
+**"That token was not accepted."** Copy it again from the server's output. If it is
+a key, beginning with `slk_`, look with `--list-keys` whether it was taken away;
+it cannot be shown again, so make a new one. If you
 have deleted `~/.spacelink/server.json` at some point, the token changed and
 every device needs pairing again. A newline or a space picked up with the paste
 is not the problem: both ends trim what they are given.
@@ -924,6 +960,18 @@ that writes the file will not write them back. Before this they were read as
 records, and the reader was whatever touched one first: the listing stopped on
 `Cannot read properties of null` and printed no accounts at all, or every
 signed-in device got a 500 on every request.
+
+**"You are not allowed to change …"** Whoever says so has [rules](RULES.md) that
+leave this folder to be read only, or to nobody. `--list-keys` shows them, for an
+account `--list-accounts`, and `--set-access` changes them. The answer is the same
+for a note that is not there. Somebody was typing when the rule changed? What they
+typed is still in their window, with *Copy* and *Save as another note…*.
+
+**Everybody with a key gets an error, and AI apps too, but the token works.** The
+keys file cannot be read or is not valid JSON, after an edit by hand for
+instance. Which rules there are is not known then, so nobody who might have some is
+let in. The server names the file and the reason on stderr. It is read again as
+soon as it is put right, without a restart.
 
 **The server refuses to start, naming the accounts file.** The path it was
 given exists and cannot be read — a mistyped `--accounts`, a folder in the path
@@ -989,7 +1037,8 @@ is taken in place of a command line, for a path a shell would need quoting for.
 The few tests that can only work in the test process — they call the store or
 the argument parser directly, or reach into the server's own objects — are
 skipped, each with the reason in its name. `e2e/08-sync-server.mjs`,
-`e2e/14-switch-account.mjs` and `e2e/15-history.mjs` take the same variable.
+`e2e/14-switch-account.mjs`, `e2e/15-history.mjs` and `e2e/25-rules.mjs` take the
+same variable.
 
 Every server the harness starts gets a home folder of its own, so a test run
 never writes `~/.spacelink/runtime.json` or creates `~/.spacelink` on the
@@ -1006,8 +1055,11 @@ machine running it. Two flags exist for it, and are ordinary flags besides:
 
 For anything you might want to script against. Every endpoint but `/api/health`
 and `/api/auth/login` needs `Authorization: Bearer <token>` — either the
-server's access token or a session from signing in. Which one it is decides
-which vault the request reaches.
+server's access token, a session from signing in, or a [key](RULES.md). Which one it
+is decides which vault the request reaches, and which rules hold for it: whatever
+follows, the answer leaves out what the caller may not see. `403`, `You are not
+allowed to change "Private/x.md".`, is the answer to a change of what they may not
+change, whether or not there is such a file.
 
 | | |
 | --- | --- |
@@ -1015,7 +1067,7 @@ which vault the request reaches.
 | `POST /api/auth/login` | `{ email, password }` → `{ token, email, vault }`. The token is this device's session. `401` for a wrong password *and* for an address with no account — identical byte for byte, and deliberately identical in how long it takes, so neither the message nor the delay says which addresses exist. `429` after a run of wrong guesses, with `Retry-After`. `404` on a server that has no accounts |
 | `POST /api/auth/logout` | end the session in the `Authorization` header — that device only, not the account's others. Always `200`, whether or not there was one |
 | `GET /api/auth/me` | `{ signedIn, email, vault }` for whatever credential was presented |
-| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history"]`), `you` (who the credential is: `{ kind, id, name, via }`) and `history` (`{ working, days, problem? }`); a server without a history has none of the three |
+| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "access"]`), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem? }`); an older server has none of them |
 | `GET /api/files` | every file with size, mtime and a SHA-256 of its contents |
 | `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash. A session that ends meanwhile breaks the response off |
 | `GET /api/file?path=…` | the file; `ETag` is its hash |
@@ -1032,7 +1084,7 @@ uses. These headers, sent with a change, say more:
 
 | | |
 | --- | --- |
-| `X-SpaceLink-Actor` | the id of an AI app, such as `claude-code` (small letters, digits and `-`, up to 40). It makes the change an AI's, with what that costs: an AI may not erase history, and its change is refused when it cannot be kept. It can only take rights away, never give any |
+| `X-SpaceLink-Actor` | the id of an AI app, such as `claude-code` (small letters, digits and `-`, up to 40). It makes the change an AI's, with what that costs: an AI may not erase history, and its change is refused when it cannot be kept. It can only take rights away, never give any: the [rules](RULES.md) of that app hold on top of those of the credential. Send it with every request, reading included, since what a request does not say it is, it is not held to. With an AI's own key it is ignored: the key's name stands |
 | `X-SpaceLink-Actor-Name` | the name to show for it, percent-encoded |
 | `X-SpaceLink-Session` | anything an AI groups its changes by (letters, digits, `_` and `-`, up to 64), so that they can be undone together |
 | `X-SpaceLink-Device` | the name of the device, for a person's change made with the access token |

@@ -237,14 +237,16 @@ impl Logs {
         })
     }
 
-    /// Whether somebody else's entry says this change from outside was theirs.
-    fn is_told_by_other(&self, entry: &Entry) -> bool {
+    /// Whether somebody else's entry says this change from outside was theirs, one
+    /// that whoever asks may see.
+    fn is_told_by_other(&self, entry: &Entry, visible: &dyn Fn(&Entry) -> bool) -> bool {
         let change = change_of(entry);
         // Joined saves once said something else: what their last line says counts.
         let near = |other: &Entry| {
             !other.void
                 && change_of(other) == change
                 && (other.until.unwrap_or(other.time) - entry.time).abs() < SAME_CHANGE_MS
+                && visible(other)
         };
         self.made
             .get(&change)
@@ -254,8 +256,15 @@ impl Logs {
     /// Every entry that still counts, newest first: not one that did not happen,
     /// was erased, or is older than `oldest`. `look` gets it, and whether it was
     /// undone, and ends the walk with `false`. `runs` are the entries that are
-    /// still growing, as they are now.
-    pub fn walk(&self, runs: &HashMap<String, Entry>, oldest: i64, mut look: impl FnMut(&Entry, bool) -> bool) {
+    /// still growing, as they are now. One that is not `visible` is given all the
+    /// same, but undoes nothing: whoever asks may not see that it is there.
+    pub fn walk(
+        &self,
+        runs: &HashMap<String, Entry>,
+        oldest: i64,
+        visible: &dyn Fn(&Entry) -> bool,
+        mut look: impl FnMut(&Entry, bool) -> bool,
+    ) {
         let mut erased: HashSet<&str> = HashSet::new();
         let mut undone: HashSet<String> = HashSet::new();
         for (id, (line, _)) in self.lines.iter().rev() {
@@ -275,7 +284,7 @@ impl Logs {
             }
             let is_undone = undone.contains(id);
             // What was undone itself undoes nothing any more.
-            if !is_undone {
+            if !is_undone && !entry.undoes.is_empty() && visible(entry) {
                 undone.extend(entry.undoes.iter().cloned());
             }
             if !look(entry, is_undone) {
@@ -303,17 +312,24 @@ impl Names {
     }
 
     /// Whether an entry is about the file. One that took the file away from a
-    /// name is, but is not followed: what it is called now is not asked for.
-    pub fn is_about(&mut self, entry: &Entry) -> bool {
+    /// name is, but is not followed: what it is called now is not asked for. Nor
+    /// is one that `may_follow` does not let lead back to the earlier name.
+    pub fn is_about(&mut self, entry: &Entry, may_follow: &dyn Fn(&Entry) -> bool) -> bool {
         let has = |names: &[String], path: &String| names.contains(path);
         if has(&self.names, &entry.path) {
-            if let Some(from) = entry.from.as_ref().filter(|from| !has(&self.names, from)) {
+            if let Some(from) = entry.from.as_ref().filter(|from| !has(&self.names, from) && may_follow(entry)) {
                 self.names.push(from.clone());
             }
             return true;
         }
         entry.from.as_ref().is_some_and(|from| has(&self.names, from))
     }
+}
+
+/// Whether an entry may be seen: both names of a rename, or it would tell of a
+/// file in a folder that is hidden.
+pub(super) fn seen_by(entry: &Entry, can: &dyn Fn(&str) -> bool) -> bool {
+    can(&entry.path) && entry.from.as_deref().is_none_or(can)
 }
 
 impl Recorder {
@@ -336,6 +352,7 @@ impl Recorder {
         let now = self.now();
         let oldest = now - self.kept_for();
         let enough = query.limit.saturating_add(1);
+        let visible = |entry: &Entry| seen_by(entry, can);
         let mut found: Vec<(Entry, bool)>;
         {
             let mut logs = unpoisoned(&self.logs);
@@ -355,8 +372,8 @@ impl Recorder {
                 found = Vec::new();
                 let mut names = query.path.as_deref().map(Names::of);
                 let mut read_on = !logs.reaches(&older, oldest.max(query.since.unwrap_or(oldest)));
-                logs.walk(&runs, oldest, |entry, undone| {
-                    let about = names.as_mut().is_none_or(|names| names.is_about(entry));
+                logs.walk(&runs, oldest, &visible, |entry, undone| {
+                    let about = names.as_mut().is_none_or(|names| names.is_about(entry, &visible));
                     let asked_for = about
                         && query.before.as_ref().is_none_or(|before| entry.id < *before)
                         && query.kind.is_none_or(|kind| entry.actor.kind == kind)
@@ -364,13 +381,12 @@ impl Recorder {
                         && query.session.as_ref().is_none_or(|id| entry.session.as_ref() == Some(id))
                         && query.since.is_none_or(|since| entry.time >= since)
                         && query.until.is_none_or(|until| entry.time <= until)
-                        && can(&entry.path)
-                        && entry.from.as_deref().is_none_or(can);
+                        && visible(entry);
                     if !asked_for {
                         return true;
                     }
                     if entry.actor.kind == ActorKind::Outside {
-                        if logs.is_told_by_other(entry) {
+                        if logs.is_told_by_other(entry, &visible) {
                             return true;
                         }
                         // The other one may stand in the month before.
@@ -401,6 +417,32 @@ impl Recorder {
         Ok(Page { entries, next })
     }
 
+    /// The list for somebody from whom something is hidden: one that undoes a
+    /// change they cannot see does not say that there is one.
+    pub fn list_for(&self, query: &Query, can: &dyn Fn(&str) -> bool) -> Result<Page, VaultError> {
+        let mut page = self.list(query, can)?;
+        let named = page.entries.iter().flat_map(|listed| listed.entry.undoes.iter().chain(&listed.entry.restores));
+        let Some(oldest) = named.filter_map(|id| time_of(id)).min() else { return Ok(page) };
+        let mut logs = unpoisoned(&self.logs);
+        logs.refresh(&self.folder, &month_of(oldest)).map_err(|error| Self::unread(&error))?;
+        let is_known = |id: &String| logs.lines.get(id).is_some_and(|(entry, _)| !entry.void && seen_by(entry, can));
+        for Listed { entry, .. } in &mut page.entries {
+            entry.undoes.retain(is_known);
+            entry.restores = entry.restores.take().filter(is_known);
+        }
+        Ok(page)
+    }
+
+    /// Those of these entries that somebody held to rules may call undone: each
+    /// is a change they could have made themselves.
+    pub fn may_take_back(&self, ids: &[String], can: &dyn Fn(&str) -> bool) -> Result<Vec<String>, VaultError> {
+        let Some(oldest) = ids.iter().filter_map(|id| time_of(id)).min() else { return Ok(Vec::new()) };
+        let mut logs = unpoisoned(&self.logs);
+        logs.refresh(&self.folder, &month_of(oldest)).map_err(|error| Self::unread(&error))?;
+        let theirs = |id: &&String| logs.lines.get(*id).is_some_and(|(entry, _)| !entry.void && seen_by(entry, can));
+        Ok(ids.iter().filter(theirs).cloned().collect())
+    }
+
     /// Whether the text that undoing this takes is there.
     fn can_be_undone(&self, entry: &Entry) -> bool {
         match entry.action {
@@ -412,21 +454,22 @@ impl Recorder {
         }
     }
 
-    pub fn text(&self, id: &str, side: Side) -> Result<Option<KeptText>, VaultError> {
+    pub fn text(&self, id: &str, side: Side, can: &dyn Fn(&str) -> bool) -> Result<Option<KeptText>, VaultError> {
         let Some(made) = time_of(id).filter(|_| self.folder.is_there()) else { return Ok(None) };
         let runs = self.growing();
         let mut entry = None;
         {
             let mut logs = unpoisoned(&self.logs);
             logs.refresh(&self.folder, &month_of(made)).map_err(|error| Self::unread(&error))?;
-            logs.walk(&runs, self.now() - self.kept_for(), |found, _| {
+            logs.walk(&runs, self.now() - self.kept_for(), &|_| true, |found, _| {
                 if found.id == id {
                     entry = Some(found.clone());
                 }
                 found.id.as_str() > id
             });
         }
-        let Some(entry) = entry else { return Ok(None) };
+        // Its text is not read either: that takes longer than to say no.
+        let Some(entry) = entry.filter(|entry| seen_by(entry, can)) else { return Ok(None) };
         let hash = match side {
             Side::Before => &entry.before,
             Side::After => &entry.after,

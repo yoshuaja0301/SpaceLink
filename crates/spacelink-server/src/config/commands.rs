@@ -1,10 +1,11 @@
 //! `--list-accounts`, `--add-account`, `--set-password`, `--set-vault` and
-//! `--remove-account` (cli.md §5), which run instead of the server. They use
-//! the accounts module for every file operation and never touch
-//! `accounts.json` themselves.
+//! `--remove-account` (cli.md §5), and `--list-keys`, `--add-ai`,
+//! `--add-person`, `--set-access` and `--remove-key`, which run instead of the
+//! server. They use the accounts and the keys module for every file operation
+//! and never touch `accounts.json` or `keys.json` themselves.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -13,9 +14,12 @@ use super::blocking;
 use super::prompt::PasswordPrompt;
 // plain_text strips control characters from what the listing prints, so a file
 // edited by hand cannot move the cursor or clear the screen of whoever lists it.
+use crate::access::{self, Access, Rule, Rules};
 use crate::accounts::{self, AccountsFile, Record, plain_text};
+use crate::common::ActorKind;
 use crate::common::js::{self, js_string_or_empty};
 use crate::common::util::{now_ms, path_text};
+use crate::keys::{KEYS_OFF, KeyKind, Keys, nobody};
 
 /// The largest time a JavaScript `Date` holds: ±8.64e15 ms, 100 million days
 /// either side of 1970. Outside it, `new Date(x).toISOString()` throws.
@@ -141,6 +145,188 @@ pub async fn run_account_command(
     Ok(None)
 }
 
+/// The commands for keys and rules, which answer as [`run_account_command`] does.
+/// `keys_file` is `""` when keys are off.
+pub async fn run_keys_command(
+    options: &Options,
+    accounts_file: &str,
+    keys_file: &str,
+) -> Result<Option<String>, String> {
+    let keys = Keys::new((!keys_file.is_empty()).then(|| PathBuf::from(keys_file)));
+
+    if options.list_keys {
+        return list_keys(keys_file, &keys).await.map(Some);
+    }
+
+    let adding = options.add_ai.as_ref().map(|name| (KeyKind::Ai, name));
+    if let Some((kind, name)) = adding.or(options.add_person.as_ref().map(|name| (KeyKind::Person, name))) {
+        if !options.vault_chosen {
+            let flag = if kind == KeyKind::Ai { "--add-ai" } else { "--add-person" };
+            return Err(format!("{flag} needs --vault, so the key has a folder of notes."));
+        }
+        if look_at(&options.vault).await == Some(false) {
+            return Err(not_a_folder(&options.vault));
+        }
+        // An AI that is told nothing else reads everything, and has a place of
+        // its own.
+        let rule = |folder: &str, access| Rule { folder: folder.into(), access };
+        let usual = [rule("", Access::Read), rule("Memory", Access::Write)];
+        let access = if options.access.is_empty() && kind == KeyKind::Ai { &usual[..] } else { &options.access };
+        let made = keys.add_and(kind, name, &options.vault, access, accounts::make_folder).await;
+        let (made, new_folder) = made.map_err(|error| error.message)?;
+        let (key, token) = (made.key, made.token);
+        let may = may_lines(kind.actor(), key.access.as_ref(), 11);
+        let vault = key.vault.unwrap_or_default();
+        let to = match kind {
+            KeyKind::Person => format!("{}, who uses it as the access token", key.name),
+            _ => "the AI as its access token".to_string(),
+        };
+        return Ok(Some(format!(
+            "\n  Made a key for {} ({})\n    notes  {}{}\n    may    {may}\n    key    {token}\n\n  The key is shown only now. Give it to {to}.\n{}\n",
+            key.name,
+            called(kind),
+            path_text(&vault),
+            if new_folder { " (new folder)" } else { "" },
+            mistyped(&options.access, Some(vault)).await,
+        )));
+    }
+
+    if let Some(who) = &options.set_access {
+        if options.access.is_empty() {
+            return Err("--set-access needs at least one --access.".to_string());
+        }
+        // Not one of these, it may be an account.
+        let key = if keys_file.is_empty() { Ok(None) } else { keys.set_rules_of(who, &options.access).await };
+        if let Some(key) = key.map_err(|error| error.message)? {
+            return Ok(Some(format!(
+                "\n  Changed the rules for {} ({})\n    may    {}\n{}\n",
+                plain_text(&key.name),
+                called(key.kind),
+                may_lines(key.kind.actor(), key.access.as_ref(), 11),
+                mistyped(&options.access, key.vault).await,
+            )));
+        }
+        let account = if accounts_file.is_empty() {
+            None
+        } else {
+            let changed = accounts::set_access(Path::new(accounts_file), who, &options.access).await;
+            changed.map_err(|error| error.message)?
+        };
+        let Some(account) = account else {
+            return Err(if keys_file.is_empty() { KEYS_OFF.to_string() } else { nobody(who).message });
+        };
+        let access = account.get("access").and_then(Rules::read);
+        let vault = account.get("vault").and_then(Value::as_str).map(PathBuf::from);
+        return Ok(Some(format!(
+            "\n  Changed the rules for {} (account)\n    may    {}\n\n  An older SpaceLink server does not know these rules. Do not run one on these accounts.\n{}\n",
+            plain_text(&js_string_or_empty(account.get("email"))),
+            may_lines(ActorKind::Person, access.as_ref(), 11),
+            mistyped(&options.access, vault).await,
+        )));
+    }
+
+    if let Some(who) = &options.remove_key {
+        let key = keys.remove_entry(who).await.map_err(|error| error.message)?;
+        let name = plain_text(&key.name);
+        return Ok(Some(if key.kind == KeyKind::App {
+            format!("\n  Removed the rules for {name}.\n  From now on it may do what any other AI app may.\n\n")
+        } else {
+            format!("\n  Removed the key of {name}.\n  Whoever used it is cut off within seconds.\n\n")
+        }));
+    }
+
+    Ok(None)
+}
+
+async fn list_keys(keys_file: &str, keys: &Keys) -> Result<String, String> {
+    let all = keys.list().await.map_err(|error| error.message)?;
+    if all.is_empty() {
+        return Ok(
+            "\n  No keys yet. Make one:\n\n    npm run server -- --vault <folder> --add-ai \"Claude\"\n\n".to_string()
+        );
+    }
+    let mut out = format!("\n  Keys in {keys_file}\n\n");
+    for key in all {
+        out += &format!("    {} ({})\n      id     {}\n", plain_text(&key.name), called(key.kind), plain_text(&key.id));
+        if let Some(vault) = &key.vault {
+            out += &format!("      notes  {}\n", plain_text(&path_text(vault)));
+            if look_at(vault).await != Some(true) {
+                out += "             not there — moved, renamed, unmounted, or mistyped in --add-ai or --add-person\n";
+            }
+        }
+        out += &format!("      may    {}\n\n", may_lines(key.kind.actor(), key.access.as_ref(), 13));
+    }
+    Ok(out)
+}
+
+/// What is written in brackets behind a name.
+fn called(kind: KeyKind) -> &'static str {
+    match kind {
+        KeyKind::Ai => "AI",
+        KeyKind::Person => "person",
+        KeyKind::App => "AI app",
+    }
+}
+
+/// What somebody may do, a line for each folder, everything not named first. The
+/// lines after the first begin at `indent`.
+fn may_lines(kind: ActorKind, access: Option<&Rules>, indent: usize) -> String {
+    let whole = Rules::lower_of(&[(access, kind)]);
+    let list = whole.as_ref().map_or(&[][..], Rules::list);
+    let word = |access| match access {
+        Access::None => "not see",
+        Access::Read | Access::Propose => "read",
+        Access::Write => "change",
+    };
+    let rest = list.first().map_or(Access::Write, |rule| rule.access);
+    let mut out = format!("{} everywhere{}", word(rest), if list.len() > 1 { " else" } else { "" });
+    for rule in list.iter().skip(1) {
+        // A folder can come from a file edited by hand, and this is a terminal.
+        out += &format!("\n{}{} {}", " ".repeat(indent), word(rule.access), plain_text(&rule.folder));
+    }
+    out
+}
+
+/// What is said of the rules just given for folders there are none of. One
+/// mistyped keeps nothing back, and nothing else would say so.
+async fn mistyped(access: &[Rule], notes: Option<PathBuf>) -> String {
+    let Some(notes) = notes else { return String::new() };
+    let folders: Vec<String> =
+        access.iter().map(|rule| rule.folder.clone()).filter(|folder| !folder.is_empty()).collect();
+    blocking(move || {
+        let missing = folders.iter().filter(|folder| !is_in_notes(&notes, folder));
+        missing
+            .map(|folder| {
+                let folder = plain_text(folder);
+                format!("  There is no \"{folder}\" in these notes yet. Check how it is written.\n")
+            })
+            .collect()
+    })
+    .await
+}
+
+/// Whether there is something in these notes a rule for `folder` counts for.
+/// Blocking.
+fn is_in_notes(notes: &Path, folder: &str) -> bool {
+    let mut at = notes.to_path_buf();
+    for name in folder.split('/') {
+        // Notes that cannot be looked at are not known to be without it.
+        let Ok(items) = std::fs::read_dir(&at) else { return at == notes };
+        let rules = Rules::new(vec![
+            Rule { folder: String::new(), access: Access::Read },
+            Rule { folder: name.into(), access: Access::None },
+        ]);
+        let names = items.flatten().map(|item| item.file_name().to_string_lossy().into_owned());
+        let named = |one: &String| !access::can(Some(&rules), ActorKind::Person, one, Access::Read);
+        let found: Vec<String> = names.filter(named).collect();
+        // A note of that name is no way to the next folder.
+        let is_folder = |one: &&String| !one.to_lowercase().ends_with(".md");
+        let Some(next) = found.iter().find(is_folder).or(found.first()) else { return false };
+        at.push(next);
+    }
+    true
+}
+
 /// Whether a folder is at `path`: `None` when nothing can be found there.
 async fn look_at(path: &Path) -> Option<bool> {
     let path = path.to_path_buf();
@@ -245,6 +431,9 @@ fn listing_with_problems(
         let there = matches!(account.get("vault"), Some(Value::String(folder)) if folder_exists(folder));
         if !there {
             out.push_str("             not there — moved, renamed, unmounted, or mistyped in --add-account\n");
+        }
+        if let Some(access) = account.get("access").and_then(Rules::read) {
+            out.push_str(&format!("      may    {}\n", may_lines(ActorKind::Person, Some(&access), 13)));
         }
         if let Some(problem) = problems.get(&index).filter(|problem| !problem.is_empty()) {
             out.push_str(&format!("      ** {problem}\n"));
@@ -714,5 +903,109 @@ mod tests {
         let both = options(&["--add-account", "me@example.com", "--set-password", "x@example.com", "--list-accounts"]);
         let shown = run_account_command(&both, "", &mut prompt).await.unwrap().unwrap();
         assert!(shown.contains("No accounts yet"));
+    }
+
+    /// Runs one command line for keys, as `main` does, with both files in `home`.
+    async fn keys(home: &Path, args: &[&str]) -> Result<Option<String>, String> {
+        let file = |name| path_text(&home.join(name));
+        run_keys_command(&options(args), &file("accounts.json"), &file("keys.json")).await
+    }
+
+    #[tokio::test]
+    async fn a_key_is_made_and_said_as_documented() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (home, notes) = (scratch.path(), path_text(&scratch.path().join("Notes")));
+        let made = keys(home, &["--add-ai", "Claude", "--vault", &notes]).await.unwrap().unwrap();
+        let token = made.split_once("key    ").unwrap().1.lines().next().unwrap();
+        assert!(token.starts_with("slk_"));
+        assert_eq!(
+            made,
+            format!(
+                "\n  Made a key for Claude (AI)\n    notes  {notes} (new folder)\n    may    read everywhere else\n           change Memory\n    key    {token}\n\n  The key is shown only now. Give it to the AI as its access token.\n\n"
+            )
+        );
+        std::fs::create_dir_all(scratch.path().join("Notes/Work")).unwrap();
+        let args = ["--add-person", "Rina", "--vault", &notes, "--access", "Privat=none", "--access", "WORK=read"];
+        let made = keys(home, &args).await.unwrap().unwrap();
+        let end = "  The key is shown only now. Give it to Rina, who uses it as the access token.\n  There is no \"Privat\" in these notes yet. Check how it is written.\n\n";
+        assert!(made.ends_with(end), "{made}");
+        assert!(made.contains(&format!("(person)\n    notes  {notes}\n    may    change everywhere else\n           not see Privat\n           read WORK\n")), "{made}");
+
+        let changed = keys(home, &["--set-access", "codex", "--access", "read"]).await.unwrap().unwrap();
+        assert_eq!(changed, "\n  Changed the rules for ChatGPT Codex (AI app)\n    may    read everywhere\n\n");
+        std::fs::rename(scratch.path().join("Notes"), scratch.path().join("Moved")).unwrap();
+        let shown = keys(home, &["--list-keys"]).await.unwrap().unwrap();
+        let gone =
+            "             not there \u{2014} moved, renamed, unmounted, or mistyped in --add-ai or --add-person\n";
+        assert_eq!(
+            shown,
+            format!(
+                "\n  Keys in {}\n\n    Claude (AI)\n      id     claude\n      notes  {notes}\n{gone}      may    read everywhere else\n             change Memory\n\n    Rina (person)\n      id     rina\n      notes  {notes}\n{gone}      may    change everywhere else\n             not see Privat\n             read WORK\n\n    ChatGPT Codex (AI app)\n      id     codex\n      may    read everywhere\n\n",
+                path_text(&home.join("keys.json"))
+            )
+        );
+        assert_eq!(
+            keys(home, &["--remove-key", "Rina"]).await.unwrap().unwrap(),
+            "\n  Removed the key of Rina.\n  Whoever used it is cut off within seconds.\n\n"
+        );
+        assert_eq!(
+            keys(home, &["--remove-key", "codex"]).await.unwrap().unwrap(),
+            "\n  Removed the rules for ChatGPT Codex.\n  From now on it may do what any other AI app may.\n\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_account_has_rules_too_and_the_listing_shows_them() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let (accounts, notes) = (home.join("accounts.json"), path_text(&home.join("Notes")));
+        let args = ["--vault", &notes, "--add-account", "me@example.com", "--password", "a long password"];
+        run(&accounts, &args).await.unwrap();
+        assert!(!run(&accounts, &["--list-accounts"]).await.unwrap().unwrap().contains("may"));
+        std::fs::create_dir(home.join("Notes/Private")).unwrap();
+        let changed = keys(home, &["--set-access", "ME@example.com", "--access", "Private=none"]).await;
+        assert_eq!(
+            changed.unwrap().unwrap(),
+            "\n  Changed the rules for me@example.com (account)\n    may    change everywhere else\n           not see Private\n\n  An older SpaceLink server does not know these rules. Do not run one on these accounts.\n\n"
+        );
+        // A command for an account makes no keys file.
+        assert!(!home.join("keys.json").exists());
+        let shown = run(&accounts, &["--list-accounts"]).await.unwrap().unwrap();
+        let lines =
+            format!("      notes  {notes}\n      may    change everywhere else\n             not see Private\n");
+        assert!(shown.contains(&lines), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn a_command_for_keys_that_cannot_be_done_says_why_and_writes_nothing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let refused = async |args: &[&str]| keys(home, args).await.unwrap_err();
+        assert_eq!(refused(&["--add-ai", "A"]).await, "--add-ai needs --vault, so the key has a folder of notes.");
+        assert_eq!(
+            refused(&["--add-person", "A"]).await,
+            "--add-person needs --vault, so the key has a folder of notes."
+        );
+        assert_eq!(refused(&["--set-access", "A"]).await, "--set-access needs at least one --access.");
+        let nobody = "There is no key, account or app called \"Bob\".";
+        assert_eq!(refused(&["--set-access", "Bob", "--access", "read"]).await, nobody);
+        assert_eq!(refused(&["--remove-key", "Bob"]).await, nobody);
+        let notes = path_text(&home.join("Notes"));
+        assert_eq!(refused(&["--add-ai", " ", "--vault", &notes]).await, "A key needs a name.");
+        assert_eq!(std::fs::read_dir(home).unwrap().count(), 0);
+
+        for args in [
+            &["--add-ai", "A", "--vault", &notes][..],
+            &["--set-access", "A", "--access", "read"],
+            &["--remove-key", "A"],
+        ] {
+            assert_eq!(run_keys_command(&options(args), "", "").await, Err(KEYS_OFF.to_string()));
+        }
+        assert_eq!(run_keys_command(&options(&[]), "", "").await, Ok(None));
+        let none = run_keys_command(&options(&["--list-keys"]), "", "").await.unwrap().unwrap();
+        assert_eq!(
+            none,
+            "\n  No keys yet. Make one:\n\n    npm run server -- --vault <folder> --add-ai \"Claude\"\n\n"
+        );
     }
 }

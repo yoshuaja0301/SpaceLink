@@ -114,6 +114,10 @@ pub(super) fn quote(text: &str) -> String {
     serde_json::to_string(text).expect("a string always serialises")
 }
 
+/// What is told to whoever depends on a keys file that cannot be read.
+const KEYS_UNREAD: &str =
+    "The keys and rules of this server could not be read. Whoever looks after it can see why with --list-keys.";
+
 /// An error raised inside `handleApi` (http.md §2.3, layer 1).
 #[derive(Debug)]
 pub(super) enum ApiError {
@@ -123,6 +127,9 @@ pub(super) enum ApiError {
     Unauthorized(&'static str),
     /// A body over its limit: 413 with the route's message and `connection: close`.
     TooLarge(&'static str),
+    /// The keys file cannot be read: 500 [`KEYS_UNREAD`]. Why names the file, so
+    /// it is for stderr only.
+    KeysUnread(String),
     /// Anything else: 500 ‹Something went wrong.›, the message to stderr only.
     Internal(String),
 }
@@ -139,7 +146,7 @@ impl ApiError {
         match self {
             ApiError::Vault(error) => error.is_deliberate(),
             ApiError::Unauthorized(_) | ApiError::TooLarge(_) => true,
-            ApiError::Internal(_) => false,
+            ApiError::KeysUnread(_) | ApiError::Internal(_) => false,
         }
     }
 
@@ -147,7 +154,7 @@ impl ApiError {
         match self {
             ApiError::Vault(error) => error.message(),
             ApiError::Unauthorized(message) | ApiError::TooLarge(message) => message,
-            ApiError::Internal(message) => message,
+            ApiError::KeysUnread(message) | ApiError::Internal(message) => message,
         }
     }
 
@@ -159,6 +166,7 @@ impl ApiError {
             ApiError::Vault(error) => send_json(error.status(), error.body_json(), &[]),
             ApiError::Unauthorized(message) => send_error(401, message),
             ApiError::TooLarge(message) => send_json(413, error_body(message), &[("connection", "close".to_string())]),
+            ApiError::KeysUnread(_) => send_error(500, KEYS_UNREAD),
             ApiError::Internal(_) => send_error(500, SOMETHING_WENT_WRONG),
         }
     }

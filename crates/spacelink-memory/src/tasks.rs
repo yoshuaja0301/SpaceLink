@@ -21,7 +21,7 @@ use spacelink_server::common::util::random_hex;
 use crate::client::{Over, VaultError};
 use crate::front::{self, Map, New, Value};
 use crate::index::{strip_md, title as file_title};
-use crate::memory::{Answer, READ, View, failed, file_name, many, text_start};
+use crate::memory::{Answer, READ, View, failed, file_name, many, not_allowed, text_start};
 use crate::text::{self, Fence};
 
 /// The tasks this assistant has taken, by the path of the note.
@@ -992,14 +992,19 @@ impl View<'_> {
         Err(format!("There is no task \"{}\".{close} Use tasks to see them all.", text_start(name, TITLE)))
     }
 
-    /// Whether a task may be written here, by the settings.
-    fn writable(&self, path: &str) -> Result<(), String> {
+    /// Whether a task may be changed, by the settings and by the rules for this app.
+    /// If not, `so` says what that means for what was asked.
+    fn writable(&self, path: &str, so: &str) -> Result<(), String> {
         if self.access.can_write(path) {
             return Ok(());
         }
-        Err(format!(
-            "{path} is outside the memory folder, and you may write only there. Ask the user to move the task or to give you more access."
-        ))
+        Err(if self.access.only_in_memory(path) {
+            format!(
+                "{path} is outside the memory folder, and you may write only there. Ask the user to move the task or to give you more access."
+            )
+        } else {
+            refused(&not_allowed(path), so)
+        })
     }
 
     /* ---- tasks ---- */
@@ -1127,6 +1132,9 @@ impl View<'_> {
                 notes.push(format!("open parts: {}", list.quoted(&list.parts[i], |_| String::new())));
             }
         }
+        if task.status.is_open() && !self.access.can_write(&task.path) {
+            notes.push("you are not allowed to change it".into());
+        }
         if task.has_ended(now) {
             notes.push(format!("the claim of {} ended", task.holder()));
         }
@@ -1203,7 +1211,10 @@ impl View<'_> {
     pub(crate) fn tasks_line(&self) -> Option<String> {
         let (list, now) = (self.list(None), self.now());
         let for_me = |i: usize, task: &Task| {
-            task.is_free(now) && task.owner.as_deref().is_none_or(|owner| self.fits(owner)) && !list.is_blocked(i)
+            task.is_free(now)
+                && task.owner.as_deref().is_none_or(|owner| self.fits(owner))
+                && !list.is_blocked(i)
+                && self.access.can_write(&task.path)
         };
         let mine = list.in_order(now, for_me);
         let overdue = mine.iter().filter(|i| list.all[**i].is_overdue(now)).count();
@@ -1384,7 +1395,8 @@ impl View<'_> {
         let count = |wanted: &dyn Fn(&Task) -> bool| list.all.iter().filter(|t| in_project(t) && wanted(t)).count();
         let doing = count(&|task| task.status == Status::Doing && !task.has_ended(now));
         let waiting = count(&|task| task.status == Status::Waiting);
-        let others = count(&|task| task.is_free(now));
+        let closed = count(&|task| task.is_free(now) && !self.access.can_write(&task.path));
+        let others = count(&|task| task.is_free(now)) - closed;
         let verb = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
         let mut parts = Vec::new();
         if doing > 0 {
@@ -1395,6 +1407,9 @@ impl View<'_> {
         }
         if others > 0 {
             parts.push(verb(others, "is for someone else or not ready yet", "are for someone else or not ready yet"));
+        }
+        if closed > 0 {
+            parts.push(verb(closed, "is one you are not allowed to change", "are ones you are not allowed to change"));
         }
         let rest = if parts.is_empty() { "There are no open tasks".to_string() } else { parts.join(", ") };
         Err(format!("No task is free for you right now. {rest}."))
@@ -1440,7 +1455,7 @@ impl View<'_> {
                 }
                 return Err(No::Taken(why));
             }
-            self.writable(path).map_err(No::Failed)?;
+            self.writable(path, NOT_TAKEN).map_err(No::Failed)?;
             let until = now + Duration::hours(hours);
             let ended =
                 task.claim.as_ref().filter(|(_, end)| *end > DateTime::UNIX_EPOCH).zip(task.claimed_by.as_ref());
@@ -1468,6 +1483,8 @@ impl View<'_> {
                     unsure = true;
                     self.claims.borrow_mut().insert(path.clone(), held);
                 }
+                // The rules may be other ones since the call began.
+                Err(VaultError::NotAllowed(why)) => return Err(No::Failed(refused(&why, NOT_TAKEN))),
                 Err(error) => return Err(No::Failed(failed(path, &error))),
             }
         }
@@ -1645,10 +1662,11 @@ impl View<'_> {
             {
                 return Ok(answer.clone());
             }
+            // Before what to do instead: that would be refused as well.
+            self.writable(path, NOT_REPORTED)?;
             let now = self.now();
             let is_mine = task.is_claimed_by(&self.ours(claim));
             let step = self.step(&task, is_mine, wanted, said, owner.as_deref(), claim, now)?;
-            self.writable(path)?;
             let (text, line) =
                 moved(&there.text, &step, self.me(), said, &self.stamp()).map_err(|_| unreadable(task.name()))?;
             let answer = self.reported(&task, &step, owner.as_deref());
@@ -1671,6 +1689,7 @@ impl View<'_> {
                         sent = Some((line.clone(), answer, count(&there.text, &line)));
                     }
                 }
+                Err(VaultError::NotAllowed(why)) => return Err(refused(&why, NOT_REPORTED)),
                 Err(error) => return Err(failed(path, &error)),
             }
         }
@@ -1816,6 +1835,14 @@ impl View<'_> {
             }
         }
     }
+}
+
+const NOT_TAKEN: &str = "so you cannot take this task. Do not start on it, and tell the user.";
+const NOT_REPORTED: &str = "so your report was not saved. Tell the user what you wanted to report.";
+
+/// Why something is not allowed, with what follows from it.
+fn refused(why: &str, so: &str) -> String {
+    format!("{}, {so}", why.trim_end_matches('.'))
 }
 
 fn whom(owner: Option<&str>) -> String {

@@ -8,7 +8,7 @@
  * never with more. `crates/spacelink-server/src/access.rs` is the same in Rust,
  * and `testing/fixtures/access-cases.json` is what both are held to.
  */
-/** @typedef {'none' | 'read' | 'propose' | 'write'} Access */
+/** `propose` is not to be had yet: it is read as `read`. @typedef {'none' | 'read' | 'propose' | 'write'} Access */
 
 /**
  * One line of a list of rules: what may be done in `folder`, in everything
@@ -42,62 +42,71 @@ const LEVELS = ['none', 'read', 'propose', 'write']
 /** @param {Access} a @param {Access} b */
 const lower = (a, b) => (LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b)
 
+/** A path most of them are: plain letters, and nothing in it that is to be taken off. */
 const PLAIN = /^[\x20-\x7e]*$/
+const UNTIDY = /\\|\/\/|[. ](?:\/|$)|^\/|\/$/
+
+/**
+ * Characters nobody sees, which the disks of older Macs do not see either:
+ * `Priv\u200cate` opens `Private` there.
+ */
+const UNSEEN = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g
 
 /**
  * A name as a disk that ignores letter case compares it, whatever way its
- * accents are composed. Small letters that share a capital are one (σ and ς, s
- * and ſ), which `foldName` tells apart outside ASCII. An accented letter whose
- * capital takes two characters (ΐ) comes apart in capitals, so composing it once
- * more is what makes both spellings one.
+ * accents are composed. Every letter is the small one of its capital, so those
+ * that share one are the same (σ and ς, s and ſ), and one whose capital is two
+ * is two (ß is ss, as a Mac has it); small first, or ẞ stays itself. An accented
+ * letter may come apart in capitals (ΐ), so composing it once more is what makes
+ * both spellings one.
  * @param {string} name
  */
 function fold(name) {
-  let folded = ''
-  for (const character of name.normalize('NFC')) {
-    const upper = character.toUpperCase()
-    folded += ([...upper].length === 1 ? upper : character).toLowerCase()
-  }
-  return folded.normalize('NFC')
+  return name
+    .replace(UNSEEN, '')
+    .normalize('NFC')
+    .toLowerCase()
+    // Each by itself: at the end of a word Σ becomes another small letter.
+    .replace(/[^\x00-\x7f]/gu, (letter) => Array.from(letter.toUpperCase(), (capital) => capital.toLowerCase()).join(''))
+    .normalize('NFC')
 }
 
 /**
- * A path as names to compare: folded as a disk that ignores letter case does,
- * accents composed, and without the dots and spaces at the end of a name that
- * Windows does not see. Null for one that climbs, or that has a name with
- * nothing left in it.
+ * A path to compare, its names joined by `/`: folded as a disk that ignores
+ * letter case does, accents composed, and without the dots and spaces at the
+ * end of a name that Windows does not see. Null for one that climbs, or that
+ * has a name with nothing left in it.
  * @param {unknown} path
- * @returns {string[] | null}
+ * @returns {string | null}
  */
 function keyOf(path) {
   if (typeof path !== 'string' || path.includes('\0')) return null
+  // Asked of every file listed.
+  if (PLAIN.test(path) && !UNTIDY.test(path)) return path.toLowerCase()
   const names = path
     .split(/[\\/]/)
     .filter((name) => name !== '')
     .map((name) => {
-      // Most names are plain letters, and this is asked of every file listed.
       const folded = PLAIN.test(name) ? name.toLowerCase() : fold(name)
       let end = folded.length
       while (end > 0 && (folded[end - 1] === '.' || folded[end - 1] === ' ')) end -= 1
       return folded.slice(0, end)
     })
-  return names.includes('') ? null : names
+  return names.includes('') ? null : names.join('/')
 }
 
 /**
  * @param {unknown} word
- * @param {ActorKind} kind
  * @returns {Access}
  */
-function levelOf(word, kind) {
-  const level = LEVELS.find((one) => one === word)
+function levelOf(word) {
+  // Nobody can suggest a change yet. Whoever may do no more than that may read.
+  if (word === 'propose') return 'read'
   // A word from a newer version may mean less than any known here.
-  if (!level) return 'none'
-  // Suggesting is for AIs. A person who may not write may still read.
-  return level === 'propose' && kind === 'person' ? 'read' : level
+  return LEVELS.find((one) => one === word) ?? 'none'
 }
 
-/** @typedef {{ names: string[], level: Access }[]} Parsed */
+/** What counts in each folder a rule names; `''` is everything not named. @typedef {Map<string, Access>} Parsed */
 
 /**
  * Lists asked about before, ready to compare: a listing asks once for every
@@ -123,34 +132,46 @@ function parsed(rules, kind) {
 
 /**
  * One that does not say which folder it is about was meant to keep something
- * back, so everything not named otherwise is.
+ * back, so everything not named otherwise is. Of two for one folder the one
+ * that allows less counts.
  * @param {unknown} rules
  * @param {ActorKind} kind
  * @returns {Parsed}
  */
 function parse(rules, kind) {
   /** @type {Parsed} */
-  const list = (Array.isArray(rules) ? rules : [null]).map((rule) => {
-    const names = keyOf(rule?.folder)
-    return names ? { names, level: levelOf(rule.access, kind) } : { names: [], level: 'none' }
-  })
+  const list = new Map()
+  for (const rule of Array.isArray(rules) ? rules : [null]) {
+    const key = keyOf(rule?.folder)
+    const level = key === null ? 'none' : levelOf(rule.access)
+    const before = list.get(key ?? '')
+    list.set(key ?? '', before ? lower(before, level) : level)
+  }
   // Nothing said about the rest: a person may, an AI may not.
-  if (!list.some(({ names }) => names.length === 0)) list.push({ names: [], level: kind === 'person' ? 'write' : 'none' })
+  if (!list.has('')) list.set('', kind === 'person' ? 'write' : 'none')
   return list
 }
 
 /**
- * Whether a rule for `folder` counts for `path`: the folder itself, what is in
- * it, and the note beside it with its name (`Private` is `Private.md` too).
- * @param {string[]} folder
- * @param {string[]} path
+ * What counts at `key`: the rule that names the most folders on the way to it.
+ *
+ * A rule for a folder counts for what is in it and for the note beside it with
+ * its name (`Private` is `Private.md` too), and for what would be in a folder
+ * with the name of that note: a save there goes wrong when the note is there,
+ * which would tell.
+ * @param {Parsed} rules
+ * @param {string} key
+ * @returns {Access}
  */
-function covers(folder, path) {
-  if (folder.length > path.length) return false
-  const last = folder.length - 1
-  return folder.every(
-    (name, at) => name === path[at] || (at === last && path.length === folder.length && `${name}.md` === path[at]),
-  )
+function levelAt(rules, key) {
+  for (let end = key.length; end > 0; end = key.lastIndexOf('/', end - 1)) {
+    const folder = key.slice(0, end)
+    const named = rules.get(folder)
+    const asNote = folder.endsWith('.md') ? rules.get(folder.slice(0, -3)) : undefined
+    if (named && asNote) return lower(named, asNote)
+    if (named ?? asNote) return /** @type {Access} */ (named ?? asNote)
+  }
+  return rules.get('') ?? 'none'
 }
 
 /**
@@ -165,17 +186,21 @@ function covers(folder, path) {
  */
 export function accessFor(rules, kind, path) {
   if (rules === null || rules === undefined) return 'write'
-  const names = keyOf(path)
-  if (!names || names.length === 0) return 'none'
-  let depth = -1
-  /** @type {Access} */
-  let level = 'none'
-  for (const rule of parsed(rules, kind)) {
-    if (rule.names.length < depth || !covers(rule.names, names)) continue
-    level = rule.names.length > depth ? rule.level : lower(level, rule.level)
-    depth = rule.names.length
-  }
-  return level
+  const key = keyOf(path)
+  return key ? levelAt(parsed(rules, kind), key) : 'none'
+}
+
+/**
+ * Whether somebody may see anything in this folder: itself, or one in it that a
+ * rule of its own opens.
+ * @param {Rules} rules
+ * @param {ActorKind} kind
+ * @param {string} folder
+ */
+export function mayLookInto(rules, kind, folder) {
+  if (accessFor(rules, kind, folder) !== 'none') return true
+  const key = keyOf(folder)
+  return key !== null && [...parsed(rules, kind)].some(([named, level]) => level !== 'none' && named.startsWith(`${key}/`))
 }
 
 /**
@@ -198,7 +223,64 @@ export function can(rules, kind, path, level) {
  * @param {ActorKind} kind
  */
 export function isRestricted(rules, kind) {
-  return rules !== null && rules !== undefined && parsed(rules, kind).some(({ level }) => level === 'none')
+  return rules !== null && rules !== undefined && [...parsed(rules, kind).values()].includes('none')
+}
+
+/**
+ * The one list of somebody held to several, each asked as the kind of actor it
+ * was made for: at every folder one of them names, the least that all of them
+ * allow. `''` is always in it, and first, so it means the same whoever reads
+ * it. Null when there is no list at all.
+ * @param {{ rules: Rules, kind: ActorKind }[]} lists
+ * @returns {{ folder: string, access: Access }[] | null}
+ */
+export function lowerOf(lists) {
+  const there = lists.filter(({ rules }) => rules !== null && rules !== undefined)
+  if (there.length === 0) return null
+  /** The folders, as they were first written. @type {Map<string, string>} */
+  const folders = new Map([['', '']])
+  for (const { rules } of there) {
+    for (const rule of Array.isArray(rules) ? rules : []) {
+      const key = keyOf(rule?.folder)
+      if (key !== null && !folders.has(key)) folders.set(key, rule.folder)
+    }
+  }
+  return [...folders].map(([key, folder]) => ({
+    folder,
+    access: there.map(({ rules, kind }) => levelAt(parsed(rules, kind), key)).reduce(lower),
+  }))
+}
+
+/**
+ * That list as whoever is held to it is told of it: without the folders that
+ * are hidden from them, whose names would tell of them.
+ * @param {Rule[] | null} list as `lowerOf` gives it
+ * @returns {Rule[]}
+ */
+export function toldOf(list) {
+  if (!list) return [{ folder: '', access: 'write' }]
+  return list.filter(({ folder, access }) => access !== 'none' || folder === '')
+}
+
+/**
+ * The rules an entry of the keys or the accounts file holds. Without a list a
+ * person may do everything; an AI has to be let in.
+ * @param {ActorKind} kind
+ * @param {unknown} access
+ * @returns {Rules}
+ */
+export function rulesOf(kind, access) {
+  if (access === undefined || access === null) return kind === 'person' ? null : []
+  return /** @type {Rules} */ (access)
+}
+
+/**
+ * Whether Windows may know something else by this path: `PRIVAT~1` is `Private`
+ * there, and `x.md::$DATA` is `x.md`. No rule sees through that.
+ * @param {string} path
+ */
+export function mayBeSecondName(path) {
+  return /:|~[0-9]/.test(path)
 }
 
 /**

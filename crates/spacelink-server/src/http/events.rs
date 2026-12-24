@@ -6,7 +6,6 @@
 //! subscription ends (shutdown's `end_streams`, a full queue) and when the
 //! server shuts down; the timers stop in the same step (feed.md §8 fix 3).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -16,12 +15,12 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
-use super::auth::identify;
+use super::caller::Opened;
 use super::response::{ChannelBody, respond};
 use super::{BoxError, REVOCATION_CHECK_MS, ResponseBody, SSE_PING_MS};
 use crate::access::{Access, Caller};
-use crate::common::{ChangeEvent, ServerState};
-use crate::feed::{FeedItem, News, Subscription, VaultContext};
+use crate::common::ChangeEvent;
+use crate::feed::{FeedItem, News, Subscription};
 
 /// How many framed items may wait for hyper to write them. The subscription
 /// has its own bounded queue behind this one, which is what ends a stalled
@@ -35,20 +34,14 @@ const CONNECTED: &[u8] = b": connected\n\n";
 /// never seen by a client that listens only with `onmessage`.
 const PING: &[u8] = b"event: ping\ndata: {}\n\n";
 
-/// Opens a change stream on `context` for `credential`. The `: connected`
-/// comment and the first heartbeat are queued before the stream joins the
-/// listener list, so they are the first things the client reads (the
-/// heartbeat at once tells it this server beats) and no event broadcast after
-/// this call is missed. `stop` is the listener's own cancellation (the server's shutdown
-/// for the main listener); the stream also ends on `state.shutdown`.
-pub(super) fn open(
-    state: Arc<ServerState>,
-    context: &Arc<VaultContext>,
-    credential: String,
-    caller: Caller,
-    stop: CancellationToken,
-) -> Response<ResponseBody> {
-    open_with(state, context, credential, caller, stop, Timing::NODE)
+/// Opens a change stream for `opened`. The `: connected` comment and the first
+/// heartbeat are queued before the stream joins the listener list, so they are
+/// the first things the client reads (the heartbeat at once tells it this server
+/// beats) and no event broadcast after this call is missed. `stop` is the
+/// listener's own cancellation (the server's shutdown for the main listener);
+/// the stream also ends on `state.shutdown`.
+pub(super) fn open(opened: Opened, stop: CancellationToken) -> Response<ResponseBody> {
+    open_with(opened, stop, Timing::NODE)
 }
 
 /// What `caller` hears of an event: `None` for one about a file they may not
@@ -92,19 +85,12 @@ impl Timing {
         Timing { ping: Duration::from_millis(SSE_PING_MS), recheck: Duration::from_millis(REVOCATION_CHECK_MS) };
 }
 
-fn open_with(
-    state: Arc<ServerState>,
-    context: &Arc<VaultContext>,
-    credential: String,
-    caller: Caller,
-    stop: CancellationToken,
-    timing: Timing,
-) -> Response<ResponseBody> {
+fn open_with(opened: Opened, stop: CancellationToken, timing: Timing) -> Response<ResponseBody> {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, BoxError>>(STREAM_QUEUE);
     let _ = sender.try_send(Ok(Bytes::from_static(CONNECTED)));
     let _ = sender.try_send(Ok(Bytes::from_static(PING)));
-    let subscription = context.subscribe();
-    tokio::spawn(run(state, Arc::clone(context), subscription, (credential, caller), sender, stop, timing));
+    let subscription = opened.context.subscribe();
+    tokio::spawn(run(opened, subscription, sender, stop, timing));
     respond(
         200,
         &[
@@ -121,10 +107,8 @@ fn open_with(
 /// cleanly, and drops the subscription, which leaves the listener list: the
 /// pings, the re-check and the registration all stop in that one step.
 async fn run(
-    state: Arc<ServerState>,
-    context: Arc<VaultContext>,
+    who: Opened,
     mut subscription: Subscription,
-    (credential, caller): (String, Caller),
     sender: mpsc::Sender<Result<Bytes, BoxError>>,
     stop: CancellationToken,
     timing: Timing,
@@ -139,11 +123,11 @@ async fn run(
     loop {
         let item: Bytes = tokio::select! {
             biased;
-            _ = state.shutdown.cancelled() => return,
+            _ = who.state.shutdown.cancelled() => return,
             _ = stop.cancelled() => return,
             _ = sender.closed() => return,
             event = subscription.next() => match event {
-                Some(item) => match framed(&item, &caller) {
+                Some(item) => match framed(&item, &who.caller) {
                     Some(framed) => framed,
                     None => continue,
                 },
@@ -151,13 +135,15 @@ async fn run(
             },
             _ = ping.tick() => Bytes::from_static(PING),
             _ = recheck.tick() => {
-                match identify(&state, &credential).await {
-                    Ok(Some(now)) if Arc::ptr_eq(now.context(), &context) => continue,
+                match who.refused().await {
+                    Ok(None) => continue,
                     // No one any more: end the stream, and the client's
                     // reconnect is answered 401. Or an account that has been
                     // pointed at another folder: it is served that one from its
                     // next request on, and must not go on hearing about the old
-                    // one, which can be somebody else's.
+                    // one, which can be somebody else's. Or one with other rules
+                    // now: it lists the vault again, and drops what it may no
+                    // longer see.
                     Ok(_) => return,
                     // A check that could not be made is not a "no": keep the
                     // stream, and say why once.
@@ -173,7 +159,7 @@ async fn run(
         };
         tokio::select! {
             biased;
-            _ = state.shutdown.cancelled() => return,
+            _ = who.state.shutdown.cancelled() => return,
             _ = stop.cancelled() => return,
             sent = sender.send(Ok(item)) => if sent.is_err() { return },
         }
@@ -184,8 +170,11 @@ async fn run(
 mod tests {
     use super::*;
     use crate::access::Rules;
-    use crate::common::{Actor, ActorKind, HistoryOptions, ServerConfig, WatchMode};
+    use crate::common::{Actor, ActorKind, HistoryOptions, ServerConfig, ServerState, WatchMode};
+    use crate::feed::VaultContext;
+    use crate::http::auth::identify;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     fn state() -> Arc<ServerState> {
         ServerState::new(&ServerConfig {
@@ -213,10 +202,20 @@ mod tests {
         )
     }
 
+    fn opened(state: &Arc<ServerState>, context: &Arc<VaultContext>, credential: &str) -> Opened {
+        Opened {
+            state: Arc::clone(state),
+            context: Arc::clone(context),
+            credential: credential.into(),
+            headers: hyper::HeaderMap::new(),
+            caller: owner(),
+        }
+    }
+
     #[test]
     fn a_listener_hears_only_of_what_it_may_read() {
         let hidden = serde_json::json!([{"folder":"","access":"write"},{"folder":"Private","access":"none"}]);
-        let some = Caller { rules: Some(Rules::read(&hidden)), ..owner() };
+        let some = Caller { rules: Rules::read(&hidden), ..owner() };
         let change = |event: ChangeEvent| FeedItem { json: event.to_json(), news: News::Change(event) };
         let rename = |from: &str, to: &str| {
             let (from, to) = (from.to_string(), to.to_string());
@@ -286,7 +285,7 @@ mod tests {
         let state = state();
         let context = Arc::clone(state.vaults.primary());
         let started = Instant::now();
-        let response = open_with(Arc::clone(&state), &context, "wrong".into(), owner(), CancellationToken::new(), FAST);
+        let response = open_with(opened(&state, &context, "wrong"), CancellationToken::new(), FAST);
         let mut body = response.into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
@@ -324,8 +323,7 @@ mod tests {
         let token = session.await.unwrap().unwrap().token;
         let context = Arc::clone(identify(&state, &token).await.unwrap().unwrap().context());
         assert_eq!(context.root(), old);
-        let mut body =
-            open_with(Arc::clone(&state), &context, token.clone(), owner(), CancellationToken::new(), FAST).into_body();
+        let mut body = open_with(opened(&state, &context, &token), CancellationToken::new(), FAST).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         // Several re-checks pass while nothing changes.
@@ -347,8 +345,7 @@ mod tests {
         let context = Arc::clone(state.vaults.primary());
         let token = state.token.clone();
         let started = Instant::now();
-        let mut body =
-            open_with(Arc::clone(&state), &context, token, owner(), CancellationToken::new(), FAST).into_body();
+        let mut body = open_with(opened(&state, &context, &token), CancellationToken::new(), FAST).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         // The first heartbeat comes at once, before any timer has run.
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
@@ -371,14 +368,13 @@ mod tests {
         let state = state();
         let context = Arc::clone(state.vaults.primary());
         let stop = CancellationToken::new();
-        let mut body = open(Arc::clone(&state), &context, state.token.clone(), owner(), stop.clone()).into_body();
+        let mut body = open(opened(&state, &context, &state.token), stop.clone()).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         stop.cancel();
         assert_eq!(next_chunk(&mut body).await, None);
 
-        let mut body =
-            open(Arc::clone(&state), &context, state.token.clone(), owner(), CancellationToken::new()).into_body();
+        let mut body = open(opened(&state, &context, &state.token), CancellationToken::new()).into_body();
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(CONNECTED));
         assert_eq!(next_chunk(&mut body).await.as_deref(), Some(PING));
         state.shutdown.cancel();
@@ -389,8 +385,7 @@ mod tests {
     async fn a_client_that_goes_away_leaves_the_listener_list() {
         let state = state();
         let context = Arc::clone(state.vaults.primary());
-        let body =
-            open(Arc::clone(&state), &context, state.token.clone(), owner(), CancellationToken::new()).into_body();
+        let body = open(opened(&state, &context, &state.token), CancellationToken::new()).into_body();
         assert_eq!(context.listener_count(), 1);
         drop(body);
         for _ in 0..100 {

@@ -75,6 +75,8 @@ export const MIN_PASSWORD_LENGTH = 8
  * @property {string} hash          Base64 scrypt output.
  * @property {{ N: number, r: number, p: number, keylen: number }} kdf
  * @property {number} createdAt
+ * @property {import('./access.mjs').Rule[]} [access] What this account may see
+ *   and change. Left out: everything.
  */
 
 /**
@@ -249,15 +251,25 @@ async function makeFolderOf(real) {
  * @param {AccountsFile} store
  */
 export async function saveAccounts(file, store) {
+  await writePrivately(file, { accounts: store.accounts, sessions: store.sessions })
+}
+
+/**
+ * Put JSON in the place of a file only its owner may read, as `saveAccounts`
+ * does. The keys file is written with it too.
+ * @param {string} file
+ * @param {unknown} value
+ */
+export async function writePrivately(file, value) {
   const real = await realFile(file)
   await makeFolderOf(real)
   const temporary = `${real}.${randomBytes(6).toString('hex')}.tmp`
-  const body = `${JSON.stringify({ accounts: store.accounts, sessions: store.sessions }, null, 2)}\n`
+  const body = `${JSON.stringify(value, null, 2)}\n`
   try {
     await writeFile(temporary, body, { mode: 0o600 })
     await rename(temporary, real)
   } catch (error) {
-    // It holds every password hash, and nobody would know to look for it.
+    // It holds every hash, and nobody would know to look for it.
     await rm(temporary, { force: true }).catch(() => {})
     throw error
   }
@@ -372,24 +384,31 @@ export const UNCHANGED = Symbol('the accounts file needs no change')
  * @returns {Promise<T>}
  */
 export async function updateAccounts(file, change) {
+  return holdingFile(file, async () => {
+    // Read *inside* the lock: anything read before it could already be out
+    // of date by the time the write happens.
+    const store = await loadAccounts(file)
+    const result = await change(store)
+    // A change that found nothing to do writes nothing. Without this, an
+    // endpoint that can be reached without credentials — signing out is
+    // one — hands an anonymous caller a way to make the server rewrite this
+    // file, and to hold its lock while doing it.
+    if (result !== UNCHANGED) await saveAccounts(file, store)
+    return result
+  })
+}
+
+/**
+ * Do `work` while nobody else, in this process or another, changes `file`.
+ * @template T
+ * @param {string} file
+ * @param {() => Promise<T>} work
+ * @returns {Promise<T>}
+ */
+export async function holdingFile(file, work) {
   const key = resolve(file)
   const previous = inProcess.get(key) ?? Promise.resolve()
-  const run = previous
-    .catch(() => {})
-    .then(() =>
-      withFileLock(file, async () => {
-        // Read *inside* the lock: anything read before it could already be out
-        // of date by the time the write happens.
-        const store = await loadAccounts(file)
-        const result = await change(store)
-        // A change that found nothing to do writes nothing. Without this, an
-        // endpoint that can be reached without credentials — signing out is
-        // one — hands an anonymous caller a way to make the server rewrite this
-        // file, and to hold its lock while doing it.
-        if (result !== UNCHANGED) await saveAccounts(file, store)
-        return result
-      }),
-    )
+  const run = previous.catch(() => {}).then(() => withFileLock(file, work))
   // Kept so the next caller queues behind this one; dropped once it is the
   // last, so the map does not grow with every file ever touched.
   inProcess.set(key, run)
@@ -694,6 +713,23 @@ export async function setVault({ file, email, vault }) {
     const [account] = accountsMeant(store.accounts, email, file)
     account.vault = resolve(vault)
     return account
+  })
+}
+
+/**
+ * Say what an account may see and change, in the place of what it might before.
+ *
+ * Every record of the address is given it: of a file merged from two backups
+ * only the first can be signed in to, and that must not hang on which it is.
+ * The devices stay signed in, and are held to it within seconds.
+ * @param {{ file: string, email: string, access: import('./access.mjs').Rule[] }} details
+ * @returns {Promise<Account>}
+ */
+export async function setAccess({ file, email, access }) {
+  return updateAccounts(file, (store) => {
+    const meant = accountsMeant(store.accounts, email, file)
+    for (const account of meant) account.access = access
+    return meant[0]
   })
 }
 
