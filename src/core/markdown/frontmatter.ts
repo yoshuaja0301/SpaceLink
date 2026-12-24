@@ -721,6 +721,28 @@ export function editPropertyName(source: string, from: string, to: string): Prop
   return wanted !== undefined && proved(block, next, from, to, wanted) ? { source: next } : refuse(UNSAFE)
 }
 
+/**
+ * `into` with the property `key` of `from` as its last, in the characters it is
+ * written in there, with the comments above it. So one of several levels or
+ * lines comes along too. One that `into` has already is refused.
+ */
+export function copyProperty(into: string, from: string, key: string): PropertyEdit {
+  const refuse: PropertyEdit = { source: into, refused: UNSAFE }
+  const theirs = readBlock(from)
+  const entries = (theirs && findEntries(theirs.lines)) ?? []
+  const mine = entries.filter((one) => one.key === key)
+  const entry = mine[0]
+  if (!theirs || !entry || mine.length > 1 || entry.anchored || hasProperty(into, key)) return refuse
+  let start = entry.start
+  while (start > 0 && theirs.lines[start - 1]!.startsWith('#')) start -= 1
+  const lines = theirs.lines.slice(start, entry.end).map(withoutEnding)
+  const block = readBlock(into)
+  if (block && !findEntries(block.lines)) return refuse
+  const added = lines.map((line) => line + endingOf(block?.open ?? '')).join('')
+  const next = block ? block.open + block.lines.join('') + added + block.rest : withNewBlock(into, lines)
+  return proved(block, next, undefined, key, own(theirs.values, key)) ? { source: next } : refuse
+}
+
 /** `editProperty` for a caller that has nobody to tell: the source, unchanged when refused. */
 export function setProperty(source: string, key: string, value: PropertyValue | undefined): string {
   return editProperty(source, key, value).source

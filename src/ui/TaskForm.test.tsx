@@ -210,6 +210,18 @@ describe('a task that is there', () => {
     expect(text('T/Move.md')).toContain('At noon.')
   })
 
+  it('saves in the task under the name an AI has given it meanwhile', async () => {
+    await open('T/Move.md')
+    fill('Description', 'By day.')
+    await store().adapter!.rename('T/Move.md', 'T/Moved.md')
+    await act(() => store().applyVaultChange({ type: 'rename', from: 'T/Move.md', to: 'T/Moved.md' }))
+    expect(field('Description').value).toBe('By day.')
+    click('Save')
+    await waitFor(() => expect(saved).toEqual(['T/Moved.md']))
+    expect(text('T/Moved.md')).toContain('By day.')
+    expect(sessionStorage.length).toBe(0)
+  })
+
   it('stays open when the task is gone', async () => {
     await open('T/Move.md')
     fill('Description', 'By day.')

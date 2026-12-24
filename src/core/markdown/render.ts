@@ -85,6 +85,21 @@ export interface RenderContext {
   /** Recursion guard used internally by embeds. */
   depth?: number
   /**
+   * Show only this part of the note: `#Heading`, or `#^id` for a block. One that
+   * is not there shows the whole note. The properties belong to no part.
+   */
+  part?: string
+  /**
+   * The note that `source` was cut out of. Its footnotes and `[name]: address`
+   * lines then count for the piece as well, wherever in the note they stand.
+   */
+  whole?: string
+  /**
+   * False leaves out what a website would be asked for: pictures, sounds and
+   * films, whose words stand in their place. For a note nobody opened.
+   */
+  web?: boolean
+  /**
    * Whether to print the frontmatter as a table above the note.
    *
    * On by default, which is what it has always done. The preview turns it off:
@@ -148,6 +163,8 @@ interface SfEnv {
   footnoteDefs: Map<string, string>
   /** True while re-parsing a footnote definition, so refs inside it stay literal. */
   inFootnoteDef: boolean
+  /** Where each definition stands, for `readBlocks`. */
+  footnotes: FootnoteText[]
 }
 
 interface RenderEnv extends Env {
@@ -167,6 +184,7 @@ function makeEnv(ctx: RenderContext, lineOffset: number, resolves: boolean): Ren
       resolves,
       footnoteDefs: new Map<string, string>(),
       inFootnoteDef: false,
+      footnotes: [],
     },
   }
 }
@@ -488,7 +506,7 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
     ...(parent.resolveFile && { resolveFile: (target, fromPath) => parent.resolveFile?.(target, fromPath) ?? null }),
     getEmbedContent: (p) => (parent.getEmbedContent ? parent.getEmbedContent(p) : null),
   }
-  const inner = renderBody(slice.text, childCtx, lineOffset)
+  const inner = renderBody(slice.text, childCtx, lineOffset, slice.text === body ? undefined : body)
 
   return (
     `<div class="embed" data-href="${escapeHtml(label)}">` +
@@ -1493,7 +1511,11 @@ function footnoteDefRule(
     next += 1
   }
 
-  sfOf(state.env).footnoteDefs.set(m[1] as string, parts.join('\n').trim())
+  const label = m[1] as string
+  const text = parts.join('\n').trim()
+  const sf = sfOf(state.env)
+  sf.footnoteDefs.set(label, text)
+  sf.footnotes.push({ label, text, from: startLine, to: next })
   state.line = next
   return true
 }
@@ -1507,7 +1529,8 @@ function footnoteRefRule(state: StateInline, silent: boolean): boolean {
   if (close === -1 || close >= state.posMax) return false
   const label = src.slice(pos + 2, close)
   if (!label || /\s/.test(label)) return false
-  if (src.charCodeAt(close + 1) === 0x3a /* : */) return false
+  // At the start of a line that is the text of a footnote; behind a word, a mark and then a colon.
+  if (src.charCodeAt(close + 1) === 0x3a /* : */ && (pos === 0 || src.charCodeAt(pos - 1) === 0x0a)) return false
 
   const sf = sfOf(state.env)
   // Block parsing runs first, so every definition is already known here.
@@ -1856,6 +1879,26 @@ const PURIFY_CONFIG: PurifyConfig = {
   ALLOW_DATA_ATTR: true,
 }
 
+/** True while a note is cleaned that may ask no website for anything (`ctx.web`). */
+let offline = false
+/** What a browser fetches by itself. A link is an address too, but only a click follows it. */
+const FETCHED = new Set(['src', 'srcset', 'poster', 'background', 'href', 'xlink:href'])
+
+if (DOMPurify.isSupported) {
+  DOMPurify.addHook('uponSanitizeAttribute', (element, attribute) => {
+    if (!offline) return
+    const { attrName: name, attrValue: value } = attribute
+    const asks = FETCHED.has(name)
+      ? element.nodeName.toLowerCase() !== 'a' && !/^\s*(?:blob:|data:|#)/i.test(value)
+      : name !== 'alt' && name !== 'title' && !name.startsWith('data-') && /url\s*\(|image|\\/i.test(value)
+    if (asks) attribute.keepAttr = false
+  })
+  DOMPurify.addHook('afterSanitizeAttributes', (element) => {
+    if (!offline || element.nodeName !== 'IMG' || element.hasAttribute('src')) return
+    if (!element.getAttribute('alt')) element.setAttribute('alt', 'Picture')
+  })
+}
+
 function sanitize(html: string): string {
   // No DOM (plain node, no jsdom) means DOMPurify is a no-op — refuse to emit
   // markup we could not clean rather than silently returning it raw.
@@ -1872,8 +1915,13 @@ function sanitize(html: string): string {
  * `java%%x%%script:` or `<scr%%x%%ipt>` must be closed before DOMPurify looks,
  * not after it. (In a link's address the gap has been percent-encoded.)
  */
-function finish(html: string): string {
-  return sanitize(html.replace(/\uFDD0|%EF%B7%90/gi, ''))
+function finish(html: string, web = true): string {
+  offline = !web
+  try {
+    return sanitize(html.replace(/\uFDD0|%EF%B7%90/gi, ''))
+  } finally {
+    offline = false
+  }
 }
 
 /**
@@ -1882,8 +1930,10 @@ function finish(html: string): string {
  * depth budget has not run out. The pop lives in `finally` to keep the stack
  * balanced if a rule throws.
  */
-function renderBody(body: string, ctx: RenderContext, lineOffset: number): string {
+function renderBody(body: string, ctx: RenderContext, lineOffset: number, whole?: string): string {
   const env = makeEnv(ctx, lineOffset, true)
+  // The names only: what the piece itself defines again is the same.
+  if (whole !== undefined) parseBlocks(whole, env)
   const path = ctx.currentPath
   if (path) embedStack.push(path)
   try {
@@ -1893,12 +1943,77 @@ function renderBody(body: string, ctx: RenderContext, lineOffset: number): strin
   }
 }
 
+/** The blocks of `body`, and into `env` the names they define. Nothing inside a block is read. */
+function parseBlocks(body: string, env: RenderEnv): Token[] {
+  const md = getMd()
+  const tokens: Token[] = []
+  md.block.parse(body.replace(/\r\n?/g, '\n'), md, env, tokens)
+  return tokens
+}
+
+/** The text of a footnote: lines from 0, `to` is the first one after it. */
+export interface FootnoteText {
+  label: string
+  text: string
+  from: number
+  to: number
+}
+
+/** What stands where in a note, by its lines, exactly as the reading view takes them. */
+export interface NoteBlocks {
+  /** As in the note, but the properties are empty lines and the comments are gone. */
+  lines: string[]
+  /** False for code, a formula, HTML, the properties and the text of a footnote. */
+  isText: boolean[]
+  /** The lines that divide the note itself (`---`, `***`), and not a quote or a list in it. */
+  rules: number[]
+  footnotes: FootnoteText[]
+}
+
+const NOT_TEXT = new Set(['fence', 'code_block', 'html_block', 'sf_math_block'])
+
+export function readBlocks(source: string): NoteBlocks {
+  const { body, bodyOffset } = parseFrontmatter(source)
+  const before = countLines(source.slice(0, bodyOffset))
+  const env = makeEnv(NEUTRAL_CTX, 0, false)
+  const shown = withoutComments(body)
+  const tokens = parseBlocks(shown, env)
+  const lines = [...new Array<string>(before).fill(''), ...shown.split(/\r\n?|\n/)]
+  const isText = lines.map((_, line) => line >= before)
+  const rules: number[] = []
+  const not = (from: number, to: number): void => void isText.fill(false, from + before, to + before)
+  for (const { type, map, level } of tokens) {
+    if (!map) continue
+    if (NOT_TEXT.has(type)) not(map[0], map[1])
+    if (type === 'hr' && level === 0) rules.push(map[0] + before)
+  }
+  const footnotes = env.sf.footnotes.map((one) => {
+    not(one.from, one.to)
+    return { ...one, from: one.from + before, to: one.to + before }
+  })
+  return { lines, isText, rules, footnotes }
+}
+
+/** The part of a note its `#Heading`, `#Heading#Below it` or `#^id` names. */
+function partOf(body: string, part: string): BodySlice | null {
+  const name = part.replace(/^#/, '')
+  for (const one of [name, name.slice(name.lastIndexOf('#') + 1)]) {
+    const slice = one.startsWith('^') ? extractBlock(body, one.slice(1)) : extractHeadingSection(body, one)
+    if (slice.text !== '') return slice
+  }
+  return null
+}
+
 /** Returns sanitized HTML. Never returns untrusted markup. */
 export function renderMarkdown(source: string, ctx: RenderContext): string {
   const { frontmatter, body, bodyOffset } = parseFrontmatter(source)
   const lineOffset = countLines(source.slice(0, bodyOffset))
-  const html = renderBody(withoutComments(body), ctx, lineOffset)
-  return finish((ctx.showProperties === false ? '' : renderFrontmatterTable(frontmatter)) + html)
+  const shown = withoutComments(body)
+  const slice = ctx.part ? partOf(shown, ctx.part) : null
+  if (slice) return finish(renderBody(slice.text, ctx, lineOffset + slice.line, shown), ctx.web)
+  const whole = ctx.whole === undefined ? undefined : withoutComments(parseFrontmatter(ctx.whole).body)
+  const html = renderBody(shown, ctx, lineOffset, whole)
+  return finish((ctx.showProperties === false ? '' : renderFrontmatterTable(frontmatter)) + html, ctx.web)
 }
 
 /** Rendered HTML for a heading-anchored table of contents. */

@@ -11,6 +11,7 @@ import { createMemoryVault } from '../core/vault/memoryVault'
 import { documentAt, openDocument, saveDocument, setDocumentText } from '../state/documents'
 import { makeNote, useAppStore } from '../state/store'
 import type { ExplorerEntry } from './FileExplorer'
+import { PREVIEW_EVENT } from './ask'
 import { FileExplorer, buildFileTree, filePathNamed } from './FileExplorer'
 import { ContextMenu } from './ContextMenu'
 import type { ContextMenuItem } from './useContextMenu'
@@ -1440,6 +1441,19 @@ describe('FileExplorer — files that are not notes', () => {
       fireEvent.click(screen.getByRole('button', { name: /^Delete/ }))
     })
     await vi.waitFor(async () => expect(await listed(vault)).toEqual(['A.md']))
+  })
+
+  it('asks for the card of a note with the space bar, and of nothing else', async () => {
+    await openVault({ 'Trip/A.md': '# A', 'B.md': '# B', 'pic.png': 'x' })
+    const heard = vi.fn()
+    window.addEventListener(PREVIEW_EVENT, heard)
+    for (const path of ['Trip', 'pic.png', 'B.md']) {
+      fireEvent.focus(row(path))
+      // The list does not scroll away either.
+      expect(fireEvent.keyDown(row(path), { key: ' ' })).toBe(false)
+    }
+    window.removeEventListener(PREVIEW_EVENT, heard)
+    expect(heard.mock.calls.map(([event]) => (event as CustomEvent).detail)).toEqual([{ target: 'B.md', from: '', anchor: row('B.md') }])
   })
 
   it('moves one that is dropped on a folder', async () => {

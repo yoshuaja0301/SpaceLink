@@ -44,6 +44,17 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   table, or a heading with its whole section — or use *Move block up/down* from
   the command palette. A block moves among its siblings, frontmatter stays put,
   and one move is one undo
+- **Templates**: *Insert template* puts a note of your template folder at the
+  cursor, with its properties, the title and today's date filled in. New notes and
+  daily notes can start from one
+- **Merge and split**: join a note to another, or move the selection to a note of
+  its own. Links to a merged note follow it, and nothing is deleted before the text
+  is safely in its new place
+- *New unique note* makes a note named after the date and time, for a thought that
+  has no name yet
+- Move a section by dragging its heading in the outline, or with `Alt` and the arrow
+  keys there. Footnotes are listed below it, and *Insert a footnote* goes to the
+  text and back
 
 **Properties**
 - A page header on every note: an emoji icon, a cover image, and the
@@ -52,6 +63,8 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   file and can be typed by hand
 - Editing a value keeps the kind it was: a list stays a list, a number stays a
   number while it still reads as one
+- All properties of the vault in one list below the tags, with how many notes have each. Give one
+  another name in all of them at once, bases included, and take that back
 
 **A folder as a table**
 - Right-click a folder → *Open as a table*: its notes are the rows, their
@@ -67,11 +80,22 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - PDF, audio and video open in tabs and in notes. HTML is only offered for download
 - Guide, also in Bahasa Indonesia: [docs/BASES.md](docs/BASES.md)
 
+**Canvases: notes, pictures and thoughts on one sheet**
+- Cards with text, notes, files and web addresses, joined by arrows and groups, on a
+  sheet without edges. By mouse, by finger or by keyboard
+- An open `.canvas` file that other apps read too. What they wrote and SpaceLink does
+  not know stays in it
+- Two devices can work on one canvas at once; `![[Plan.canvas]]` shows it in a note
+- Guide, also in Bahasa Indonesia: [docs/CANVAS.md](docs/CANVAS.md)
+
 **Linking**
 - `[[Note]]`, `[[Note|alias]]`, `[[Note#Heading]]`, `[[Note#^block]]` and
   `![[Note]]` transclusion
 - Backlinks panel with source context, plus **unlinked mentions** you can
   convert into real links with one click
+- **Outgoing links** of a note, and the names of other notes in it that could be links
+- Rest the mouse on a link to see the note, or only the part it leads to, in a card.
+  It asks no website for anything
 - Renaming a note rewrites every link that pointed at it
 - Clicking an unresolved link creates the note
 
@@ -84,9 +108,16 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 
 **Finding things**
 - Full-text search with operators: `tag:`, `path:`, `file:`, `"exact phrase"`,
-  `-excluded`, `/regex/`
+  `-excluded`, `/regex/`, `[property]` and `[property:value]`
+- **Bookmarks** for notes, headings, blocks, folders and searches, in groups you
+  arrange. They are links in one ordinary note, `Bookmarks.md`
+- *Open a random note*, to meet an old one again
 - `Ctrl+P` quick switcher with fuzzy matching, `Ctrl+Shift+P` command palette,
   `Ctrl+Shift+O` go-to-heading
+
+**Showing it, and picking up where you were**
+- *Start presentation* shows a note as slides, divided where it has a line `---`
+- *Workspaces* keep which notes are open, in which panes, under a name
 
 **Who changed what, and undo**
 - With a sync server or the desktop app, every change to a note is kept with who
@@ -262,8 +293,8 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 321 real
-user flows — 216 of them in desktop Chromium, 89 on phone-sized screens (Pixel 7
+`npm run e2e` starts the preview server, opens a real browser and walks 428 real
+user flows — 279 of them in desktop Chromium, 133 on phone-sized screens (Pixel 7
 and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
@@ -413,6 +444,7 @@ src/
     search/engine.ts    query parsing, ranking, quick switcher
     search/fuzzy.ts     fuzzy matcher + highlighter
     history/            comparing two texts, and taking a change back out of a third
+    canvas/             reading, changing and joining canvases
     tasks.ts            the tasks shared with AI apps: reading, sorting and changing them
     vault/              memory / IndexedDB / File System Access / sync-server adapters
   ui/                   editor, preview, graph, explorer, panels, palette, shell

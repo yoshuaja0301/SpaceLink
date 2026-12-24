@@ -4,10 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { accessBy } from '../core/vault/access'
 import { createMemoryVault } from '../core/vault/memoryVault'
+import { documentRightsChanged } from '../state/documents'
 import { dropUnsaved, useAppStore } from '../state/store'
 import type { ChangeEntry, VaultAdapter, VaultHistory } from '../types'
 import { BacklinksPanel } from './BacklinksPanel'
 import { BaseView } from './bases/BaseView'
+import { BookmarksSection } from './BookmarksSection'
+import { CanvasView } from './canvas/CanvasView'
 import { ChangeDetail } from './ChangeDetail'
 import { ChangeRow } from './ChangeRow'
 import { buildCommands } from './commands'
@@ -18,6 +21,8 @@ import { HistoryPanel } from './HistoryPanel'
 import { TableView } from './TableView'
 import { TaskBoard } from './TaskBoard'
 import { setDraft } from './taskDrafts'
+import { NoteComposer } from './NoteComposer'
+import { OutgoingLinks } from './OutgoingLinks'
 import { StatusBar } from './StatusBar'
 import { Workspace } from './Workspace'
 
@@ -229,6 +234,85 @@ describe('what stands beside the text of a note', { timeout: 30_000 }, () => {
     expect(link('Trip').disabled).toBe(false)
     change({ '': 'write' })
     expect(link('Talk').disabled).toBe(false)
+  })
+
+  it('follows the rules in what a note links to and in the bookmarks', async () => {
+    await open(
+      { '': 'read', Work: 'write' },
+      { 'Bookmarks.md': '- [[Home]]\n- [[Work/Plan]]\n', 'Trip.md': '[[Nowhere]] Plan and Plan.\n' },
+    )
+    render(<><OutgoingLinks path="Trip.md" /><BookmarksSection /></>)
+    const add = () => button('Add a bookmark of what is open')
+    act(() => store().openPath('Home.md'))
+    expect([button('Create Nowhere').disabled, button(/^Link all 2/).disabled, add().disabled]).toEqual([true, true, true])
+    change({ '': 'write' })
+    expect([button('Create Nowhere').disabled, button(/^Link all 2/).disabled, add().disabled]).toEqual([false, false, false])
+  })
+
+  it('offers the notes to merge with that may be changed by now', async () => {
+    await open({ '': 'write', Work: 'read' })
+    render(<NoteComposer detail={{ mode: 'merge', path: 'Home.md' }} onClose={() => {}} />)
+    const offered = () => screen.getAllByRole('option').map((option) => option.textContent).join()
+    expect(offered()).not.toContain('Plan')
+    change({ '': 'write', Memory: 'read' })
+    expect(offered()).toContain('Plan')
+    expect(offered()).not.toContain('logo')
+  })
+
+  it('has boxes on a canvas that say why they cannot be ticked', async () => {
+    const card = (id: string, more: object, x: number) => ({ id, x, y: 0, width: 300, height: 200, ...more })
+    const nodes = [card('a', { type: 'file', file: 'Work/List.md' }, 0), card('b', { type: 'text', text: '- [ ] sweep\n\n![[List]]' }, 400)]
+    await open({ '': 'write' }, { 'Work/List.md': '- [ ] paint\n', 'Plan.canvas': JSON.stringify({ nodes, edges: [] }) })
+    render(<CanvasView path="Plan.canvas" paneId="pane-1" />)
+    await screen.findByText('sweep')
+    const boxes = () => screen.getAllByRole<HTMLInputElement>('checkbox').map(({ disabled, title }) => [disabled, title])
+    expect(boxes()).toEqual([[false, ''], [false, ''], [false, '']])
+    change({ '': 'write', Work: 'read' })
+    expect(boxes()).toEqual([[true, LOCKED], [false, ''], [true, LOCKED]])
+    const files = 'You can read this file but not change it.'
+    act(documentRightsChanged)
+    change({ '': 'read', Work: 'write' })
+    act(documentRightsChanged)
+    expect(boxes()[1]).toEqual([true, files])
+  })
+
+  it('offers for a canvas what is in the vault by now, though the list was open before', async () => {
+    await open({ '': 'write' }, { 'Plan.canvas': '' })
+    render(<CanvasView path="Plan.canvas" paneId="pane-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Note' }))
+    expect(screen.getByRole('option', { name: /^Logo/ })).toBeTruthy()
+    // As it is told when the folder is hidden.
+    await act(() => store().applyVaultChange({ type: 'remove', path: 'Memory/Tasks/Logo.md' }))
+    expect(screen.queryByRole('option', { name: /^Logo/ })).toBeNull()
+    expect(screen.getByRole('option', { name: /^Home/ })).toBeTruthy()
+  })
+
+  it('asks for no name for a card as a note where no note may be made', async () => {
+    const nodes = [{ id: 'a', type: 'text', text: 'Shoes', x: 0, y: 0, width: 300, height: 200 }]
+    await open({ '': 'write' }, { 'Plan.canvas': JSON.stringify({ nodes, edges: [] }) })
+    render(<CanvasView path="Plan.canvas" paneId="pane-1" />)
+    const convert = async () => {
+      fireEvent.contextMenu(await screen.findByText('Shoes'))
+      const item = await screen.findByRole('menuitem', { name: 'Convert to a note' })
+      const said = [item.getAttribute('aria-disabled'), item.title]
+      fireEvent.keyDown(item, { key: 'Escape' })
+      return said
+    }
+    expect(await convert()).toEqual(['false', ''])
+    change({ '': 'read', 'Plan.canvas': 'write' })
+    act(documentRightsChanged)
+    expect(await convert()).toEqual(['true', 'You are not allowed to make notes in the top folder.'])
+  })
+
+  it('offers no new canvas where no file may be made', async () => {
+    await open({ '': 'write', Work: 'read' })
+    render(<FileExplorer />)
+    fireEvent.contextMenu(screen.getByText('Work'))
+    const item = screen.getByRole('menuitem', { name: 'New canvas here' })
+    expect([item.getAttribute('aria-disabled'), item.title]).toEqual(['true', 'You are not allowed to make files in "Work".'])
+    expect(command('canvas:new')).toBe(true)
+    change({ '': 'read', Work: 'write' })
+    expect(command('canvas:new')).toBe(false)
   })
 
   it('has buttons for the way it is shown, and only the one for reading lit', async () => {

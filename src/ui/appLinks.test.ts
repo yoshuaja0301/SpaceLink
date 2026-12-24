@@ -1,0 +1,22 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { useAppStore } from '../state/store'
+import { openAppLink } from './appLinks'
+
+describe('a link into the app', () => {
+  beforeEach(() => useAppStore.setState({ searchQuery: '', toasts: [], sidebarPanel: 'files' }))
+
+  it('searches for words', () => {
+    expect(openAppLink(`spacelink:search?q=${encodeURIComponent('tag:plan a/b')}`)).toBe(true)
+    expect(useAppStore.getState().searchQuery).toBe('tag:plan a/b')
+    expect(useAppStore.getState().sidebarPanel).toBe('search')
+  })
+
+  it('does not run a pattern somebody wrote into a note', () => {
+    expect(openAppLink(`spacelink:search?q=${encodeURIComponent('plan /(a+)+$/')}`)).toBe(true)
+    expect(useAppStore.getState().searchQuery).toBe('')
+    expect(useAppStore.getState().toasts.at(-1)?.message).toBe(
+      'This link holds a search pattern. SpaceLink runs those only when you type them.',
+    )
+  })
+})

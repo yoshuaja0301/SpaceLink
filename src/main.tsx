@@ -16,6 +16,8 @@ import './styles/bases.css'
 import './styles/base-layouts.css'
 import './styles/media.css'
 import './styles/canvas.css'
+import './styles/writing.css'
+import './styles/finding.css'
 import './styles/tools.css'
 
 // Before anything reads a setting: this app used to file everything under

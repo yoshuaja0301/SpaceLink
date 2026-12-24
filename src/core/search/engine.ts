@@ -11,7 +11,15 @@
  *   path:daily/          substring of the vault path
  *   file:index           substring of the file name
  *   /^#{1,2}\s/i         a regular expression
+ *   [status]             has this property
+ *   [status:done]        has it with this value; in a list, one item is enough
+ *   [rating:>3]          also `<`, `>=`, `<=`, for numbers and dates
+ *   [status:null]        has it, with nothing in it
+ *   -[status:done]       notes with this are dropped
  * ```
+ *
+ * Names and values of properties take quotes: `["due date":"next week"]`. A `[`
+ * that begins none of these forms is searched for as text.
  *
  * `parseQuery` lowercases everything it extracts *except* regex sources — a
  * pattern is user code, and folding it would change what it means. Case
@@ -23,7 +31,7 @@
  *
  * ## How a note is matched
  *
- * 1. `tag:` / `path:` / `file:` filters are applied first — they are cheap and
+ * 1. `tag:` / `path:` / `file:` / `[property]` filters are applied first — they are cheap and
  *    throw most of the vault away before any text is scanned.
  * 2. Every remaining term, phrase and the regex must be present somewhere in
  *    the note (its text, its title or its path), and no excluded term may be.
@@ -44,6 +52,19 @@ import type {
 } from '../../types'
 import { fuzzyMatch } from './fuzzy'
 
+/** What a `[name:value]` asks of a property. */
+export type PropertyTest =
+  | { is: 'there' }
+  | { is: 'empty' }
+  | { is: 'like'; text: string }
+  | { is: '<' | '<=' | '>' | '>='; than: string }
+
+export interface PropertyFilter {
+  /** In small letters. */
+  name: string
+  test: PropertyTest
+}
+
 export interface SearchFilters {
   terms: string[]
   phrases: string[]
@@ -51,6 +72,8 @@ export interface SearchFilters {
   tags: string[]
   paths: string[]
   files: string[]
+  properties: PropertyFilter[]
+  excludedProperties: PropertyFilter[]
   regex: RegExp | null
   /** Every `/pattern/` in the query; `regex` is the first, kept for callers that read one. */
   regexes: RegExp[]
@@ -163,6 +186,39 @@ function readRegex(query: string, start: number): { body: string; flags: string;
   return { body, flags, end: i }
 }
 
+const PROPERTY = /\[\s*(?:"([^"]+)"|([^\s"[\]:][^[\]:]*?))\s*(?:(:)\s*(?:"([^"]*)"|([^"\s[\]][^[\]]*?)?)\s*)?\](?=\s|$)/y
+/** `2026-01-31`, and with a time behind it. */
+const DAY = /^\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?/
+
+/** Read a `[name:value]` token. Null for any other use of a bracket. */
+function readProperty(query: string, start: number): { filter: PropertyFilter; end: number } | null {
+  PROPERTY.lastIndex = start
+  const found = PROPERTY.exec(query)
+  const name = (found?.[1] ?? found?.[2] ?? '').trim().toLowerCase()
+  if (!found || !name) return null
+  const [, , , colon, inQuotes, bare = ''] = found
+  return { filter: { name, test: testOf(colon ? inQuotes : undefined, bare) }, end: PROPERTY.lastIndex }
+}
+
+function testOf(inQuotes: string | undefined, bare: string): PropertyTest {
+  if (inQuotes !== undefined) return inQuotes === '' ? { is: 'empty' } : { is: 'like', text: inQuotes }
+  // `[status:` with its value still to come is about the property.
+  if (bare === '') return { is: 'there' }
+  if (bare.toLowerCase() === 'null') return { is: 'empty' }
+  const [, sign, than] = /^([<>]=?)\s*(.+)$/.exec(bare) ?? []
+  if (than !== undefined && (isNumber(than) || DAY.test(than))) return { is: sign as '<', than }
+  return { is: 'like', text: bare }
+}
+
+const isNumber = (text: string): boolean => text.trim() !== '' && Number.isFinite(Number(text))
+
+/** The query that finds the notes with this property. Null for a name no query can say. */
+export function propertyQuery(name: string): string | null {
+  const query = `["${name}"]`
+  const read = readProperty(query, 0)
+  return read?.end === query.length && read.filter.name === name.trim().toLowerCase() ? query : null
+}
+
 /**
  * Lower-case for matching — unless lower-casing changes the text's length,
  * which it does for `İ` (one code unit to two): the needle is then a
@@ -199,6 +255,8 @@ function parseQueryInternal(query: string, fold: boolean): SearchFilters {
     tags: [],
     paths: [],
     files: [],
+    properties: [],
+    excludedProperties: [],
     regex: null,
     regexes: [],
   }
@@ -238,6 +296,15 @@ function parseQueryInternal(query: string, fold: boolean): SearchFilters {
       // No closing slash: fall through and treat it as an ordinary token.
     }
 
+    if (query[i] === '[') {
+      const found = readProperty(query, i)
+      if (found) {
+        i = found.end
+        ;(negated ? filters.excludedProperties : filters.properties).push(found.filter)
+        continue
+      }
+    }
+
     const token = readToken(query, i)
     i = token.end
     if (!token.text) continue
@@ -274,7 +341,7 @@ function parseQueryInternal(query: string, fold: boolean): SearchFilters {
   return filters
 }
 
-/** Parse `tag:x path:y file:z "exact phrase" -excluded /re/` into filters. */
+/** Parse `tag:x path:y file:z [name:value] "exact phrase" -excluded /re/` into filters. */
 export function parseQuery(query: string): SearchFilters {
   return parseQueryInternal(query, true)
 }
@@ -433,7 +500,59 @@ function hasTag(tags: string[], wanted: string): boolean {
   return false
 }
 
-function passesFilters(note: Note, filters: SearchFilters): boolean {
+/** The single values in a value: the items of a list, and what is in the levels below. */
+function* singleValues(value: unknown): Generator<unknown> {
+  if (typeof value !== 'object' || value === null) yield value
+  else for (const inner of Object.values(value)) yield* singleValues(inner)
+}
+
+function isEmpty(value: unknown): boolean {
+  for (const single of singleValues(value)) if (single !== null && single !== '') return false
+  return true
+}
+
+function compares(value: unknown, { is, than }: { is: '<' | '<=' | '>' | '>='; than: string }): boolean {
+  let order: number
+  if (isNumber(than)) {
+    if (typeof value !== 'number' && !(typeof value === 'string' && isNumber(value))) return false
+    order = Number(value) - Number(than)
+  } else {
+    if (typeof value !== 'string' || !DAY.test(value)) return false
+    // As exactly as was asked: a time on the day itself is not after that day.
+    const wanted = than.replace(' ', 'T')
+    const day = value.replace(' ', 'T').slice(0, wanted.length)
+    order = day < wanted ? -1 : day > wanted ? 1 : 0
+  }
+  return is === '<' ? order < 0 : is === '<=' ? order <= 0 : is === '>' ? order > 0 : order >= 0
+}
+
+function hasProperty(note: Note, { name, test }: PropertyFilter, caseSensitive: boolean): boolean {
+  const { frontmatter } = note.parsed
+  for (const key of Object.keys(frontmatter)) {
+    if (key.toLowerCase() !== name) continue
+    const value = frontmatter[key]
+    if (test.is === 'there') return true
+    if (test.is === 'empty') {
+      if (isEmpty(value)) return true
+      continue
+    }
+    for (const single of singleValues(value)) {
+      if (test.is !== 'like') {
+        if (compares(single, test)) return true
+      } else if (typeof single === 'number') {
+        // 3 is not in 13.
+        if (isNumber(test.text) && Number(test.text) === single) return true
+      } else if (typeof single === 'boolean') {
+        if (test.text.toLowerCase() === String(single)) return true
+      } else if (typeof single === 'string') {
+        if (caseSensitive ? single.includes(test.text) : single.toLowerCase().includes(test.text.toLowerCase())) return true
+      }
+    }
+  }
+  return false
+}
+
+function passesFilters(note: Note, filters: SearchFilters, caseSensitive: boolean): boolean {
   if (filters.tags.length > 0) {
     const tags = note.parsed.allTags
     for (const tag of filters.tags) {
@@ -454,7 +573,10 @@ function passesFilters(note: Note, filters: SearchFilters): boolean {
       if (!fileName.includes(fragment) && !base.includes(fragment)) return false
     }
   }
-  return true
+  return (
+    filters.properties.every((wanted) => hasProperty(note, wanted, caseSensitive)) &&
+    !filters.excludedProperties.some((unwanted) => hasProperty(note, unwanted, caseSensitive))
+  )
 }
 
 /* ------------------------------------------------------------------ *
@@ -487,7 +609,7 @@ export function searchNotes(
   }
 
   const hasFieldFilter =
-    filters.tags.length > 0 || filters.paths.length > 0 || filters.files.length > 0
+    filters.tags.length > 0 || filters.paths.length > 0 || filters.files.length > 0 || filters.properties.length > 0
   // A query made only of exclusions has nothing positive to rank, so it is not
   // a search — same as the empty query.
   if (required.length === 0 && !hasFieldFilter) return []
@@ -495,7 +617,7 @@ export function searchNotes(
   const hits: SearchHit[] = []
 
   for (const note of notes.values()) {
-    if (!passesFilters(note, filters)) continue
+    if (!passesFilters(note, filters, caseSensitive)) continue
 
     const content = note.content
     const title = note.parsed.title || note.name

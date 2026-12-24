@@ -136,6 +136,31 @@ describe('mergeFile', () => {
   })
 })
 
+describe('mergeFile, for a canvas', () => {
+  const card = (id: string, x: number, text = id) => `{"id":"${id}","type":"text","text":"${text}","x":${x},"y":0,"width":200,"height":100}`
+  const canvas = (...cards: string[]) => `{\n\t"nodes":[\n\t\t${cards.join(',\n\t\t')}\n\t],\n\t"edges":[]\n}`
+  const before = canvas(card('a', 0), card('b', 300))
+  const after = canvas(card('a', 0, 'by the AI'), card('b', 300))
+
+  it('takes back what was done to one card, and leaves the card on the next line where it was put since', () => {
+    const merge = mergeFile('Plan.canvas', after, canvas(card('a', 0, 'by the AI'), card('b', 340)), before)
+    expect(merge.conflicts).toBe(0)
+    expect(mergedText(merge)).toBe(canvas(card('a', 0), card('b', 340)))
+  })
+
+  it('takes a new card away though one more was made behind it', () => {
+    const merge = mergeFile('Plan.canvas', canvas(card('a', 0), card('n', 600)), canvas(card('a', 0), card('n', 600), card('mine', 900)), canvas(card('a', 0)))
+    expect(mergedText(merge)).toBe(canvas(card('a', 0), card('mine', 900)))
+  })
+
+  it('asks when the same card was worked on since, and when that is a card the change made', () => {
+    const typed = canvas(card('a', 0, 'typed since'), card('b', 300))
+    expect(mergeFile('Plan.canvas', after, typed, before).conflicts).toBe(1)
+    const made = canvas(card('a', 0), card('n', 600))
+    expect(mergeFile('Plan.canvas', made, canvas(card('a', 0), card('n', 600, 'typed since')), canvas(card('a', 0))).conflicts).toBe(1)
+  })
+})
+
 describe('mergeFile, for a base', () => {
   const base = 'views:\n  - type: table\n    name: Shelf\n    order:\n      - file.name\n      - status\n    limit: 5\n'
 

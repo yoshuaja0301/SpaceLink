@@ -13,6 +13,7 @@ import { TEXT_LIMIT, TITLE_LIMIT, descriptionOf, edits, isForPerson, waitsForIts
 import type { Task, TaskPriority, TextEdit } from '../core/tasks'
 import { useAppStore } from '../state/store'
 import type { NotePath } from '../types'
+import { keyOf, nameOfKey } from './fileKeys'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 import { formDraft, keepForm } from './taskDrafts'
@@ -62,7 +63,11 @@ export interface TaskFormProps {
 }
 
 export function TaskForm({ request, onClose }: TaskFormProps): JSX.Element {
-  const { path, done } = request
+  const { path: asked, done } = request
+  // An AI may rename the task while the form is open: what is typed belongs to it under any name.
+  const [key] = useState(() => (asked === undefined ? undefined : keyOf(asked)))
+  useAppStore((state) => state.renamed)
+  const path = key === undefined ? undefined : nameOfKey(key)
   const { tasks, board, me, resolve } = useBoard()
   const id = useId()
   const labels = labelsOf(tasks.filter((task) => task.path !== path))

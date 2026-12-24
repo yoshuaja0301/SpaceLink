@@ -39,6 +39,7 @@ import { isDenied, mayMakeIn, whyNot, whyNotMake } from '../core/vault/access'
 import { extensionOf, isMarkdown, mimeTypeOf } from '../core/vault/paths'
 import { useDirtyDocuments } from '../state/documents'
 import { basename, dirname, joinPath, useAppStore } from '../state/store'
+import { askForPreview } from './ask'
 import { ContextMenu } from './ContextMenu'
 import type { ContextMenuItem } from './useContextMenu'
 import { useContextMenu } from './useContextMenu'
@@ -1046,6 +1047,12 @@ export function FileExplorer(): JSX.Element {
           else openFile(row.node, event.metaKey || event.ctrlKey)
           break
         }
+        case ' ': {
+          // Never the list scrolling away from the row.
+          event.preventDefault()
+          if (row && isMarkdown(row.node.path)) askForPreview(event.target)
+          break
+        }
         case 'F2': {
           event.preventDefault()
           if (!row) break
@@ -1278,6 +1285,7 @@ export function FileExplorer(): JSX.Element {
           tabIndex={tabbablePath === node.path ? 0 : -1}
           data-path={node.path}
           data-kind="file"
+          data-preview={isMarkdown(node.path) ? node.path : undefined}
           draggable={!isRenaming}
           style={depthStyle(depth)}
           onClick={

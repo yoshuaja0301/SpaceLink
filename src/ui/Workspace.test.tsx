@@ -245,8 +245,8 @@ describe('Workspace routing', () => {
     setPanes([pane(PANE_A, [tab('t', { kind: 'table', path: 'Notes' as NotePath })], 't')])
     render(<Workspace />)
 
+    expect(await screen.findByRole('columnheader', { name: /status/ })).toBeTruthy()
     expect(document.querySelector('.table-view')).not.toBeNull()
-    expect(screen.getByRole('columnheader', { name: /status/ })).toBeTruthy()
     expect(tabTitles()).toEqual(['Notes'])
   })
 
@@ -957,7 +957,7 @@ describe('files that are not notes', () => {
     return vault
   }
 
-  it('shows a base as a table, a canvas as text, and any other file as what it is', async () => {
+  it('shows a base as a table, a canvas as a sheet, both as text to edit, and any other file as what it is', async () => {
     await open('Books.base')
     render(<Workspace />)
     // The view is fetched first.
@@ -965,9 +965,30 @@ describe('files that are not notes', () => {
     act(() => useAppStore.getState().setViewMode('edit'))
     expect(((await screen.findByRole('textbox', { name: 'Text of Books' })) as HTMLTextAreaElement).value).toBe('views: []\n')
     act(() => useAppStore.getState().openFile('Plan.canvas'))
+    act(() => useAppStore.getState().setViewMode('preview'))
+    expect(await screen.findByRole('application', { name: /^Plan, canvas/ }, { timeout: 10_000 })).toBeTruthy()
+    act(() => useAppStore.getState().setViewMode('edit'))
     expect(((await screen.findByRole('textbox', { name: 'Text of Plan' })) as HTMLTextAreaElement).value).toBe('{}')
     act(() => useAppStore.getState().openFile('img/pic.png'))
     expect(await screen.findByRole('button', { name: 'Download' })).toBeTruthy()
+  })
+
+  it('goes on with the same field when the file is renamed on another device, and not when another file is opened', async () => {
+    const vault = await open('Books.base')
+    act(() => useAppStore.getState().setViewMode('edit'))
+    render(<Workspace />)
+    const field = (await screen.findByRole('textbox', { name: 'Text of Books' })) as HTMLTextAreaElement
+    field.focus()
+    field.setSelectionRange(3, 3)
+    await vault.rename('Books.base', 'Read.base')
+    await act(() => useAppStore.getState().applyVaultChange({ type: 'rename', from: 'Books.base', to: 'Read.base' }))
+    expect(screen.getByRole('textbox', { name: 'Text of Read' })).toBe(field)
+    expect(document.activeElement).toBe(field)
+    expect(field.selectionStart).toBe(3)
+
+    act(() => useAppStore.getState().openFile('Plan.canvas'))
+    act(() => useAppStore.getState().setViewMode('edit'))
+    expect(await screen.findByRole('textbox', { name: 'Text of Plan' })).not.toBe(field)
   })
 
   it.each([['review', 'Review']] as const)('has a name for %s, and says so when nothing here can show it', (kind, title) => {

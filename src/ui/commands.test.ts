@@ -191,7 +191,7 @@ describe('file commands', () => {
   })
 
   it('asks before deleting', async () => {
-    const deleteNote = vi.fn(async () => {})
+    const deleteNote = vi.fn(async () => 'deleted' as const)
     seed({ 'A.md': '# A' })
     useAppStore.setState({ deleteNote })
     act(() => useAppStore.getState().openPath('A.md'))

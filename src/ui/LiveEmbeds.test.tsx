@@ -169,3 +169,27 @@ describe('spacelink: links in a note', () => {
     expect(openView).toHaveBeenCalledExactlyOnceWith('graph')
   })
 })
+
+describe('a canvas in a note', () => {
+  const PLAN = JSON.stringify({
+    nodes: [
+      { id: 'a', type: 'text', text: '<img src="https://spy.test/a.png">', x: 0, y: 0, width: 200, height: 100 },
+      { id: 'b', type: 'text', text: 'Second', x: 300, y: 0, width: 200, height: 100 },
+    ],
+    edges: [{ id: 'e', fromNode: 'a', toNode: 'b' }],
+  })
+
+  it('is a picture of it that opens it, and asks no website for anything', async () => {
+    await vault.write('files/Plan.canvas', PLAN)
+    await act(async () => void (await useAppStore.getState().openVault(vault)))
+    const openFile = vi.spyOn(useAppStore.getState(), 'openFile')
+    useAppStore.setState({ openFile })
+    await show('![[Plan.canvas]]')
+    const button = await screen.findByRole('button', { name: 'Open files/Plan.canvas, 2 cards and 1 arrow' })
+    expect(button.querySelector('svg')!.textContent).toContain('Second')
+    expect(button.querySelector('image, img, a, [href]')).toBeNull()
+    fireEvent.click(button)
+    expect(openFile).toHaveBeenCalledTimes(1)
+    expect(openFile.mock.calls[0]![0]).toBe('files/Plan.canvas')
+  })
+})

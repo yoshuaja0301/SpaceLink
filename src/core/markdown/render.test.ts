@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { loadMath, readAppLink, renderInline, renderMarkdown } from './render'
+import { loadMath, readAppLink, readBlocks, renderInline, renderMarkdown } from './render'
 import type { RenderContext } from './render'
 import { extractHeadings, headingElementId, parseNote, slugOfHeadingId, slugifyHeading } from './parse'
 
@@ -1547,4 +1547,100 @@ describe('time to render a hostile note', () => {
       expect(performance.now() - from).toBeLessThan(8_000)
     })
   }
+})
+
+describe('a part of a note', () => {
+  const text = (part: string): string => (render(VAULT['Sections.md']!, { part }).textContent ?? '').replace(/\s+/g, ' ').trim()
+
+  it('is what the heading or the block holds', () => {
+    expect(text('#Two')).toBe('Two# second para # not a heading')
+    expect(text('One#Two')).toBe('Two# second para # not a heading')
+    expect(render(VAULT['Blocks.md']!, { part: '#^task1' }).textContent?.trim()).toBe('pick me')
+  })
+
+  it('is the whole note when it is not there', () => {
+    expect(text('#Four')).toContain('third para')
+    expect(text('#^none')).toContain('third para')
+  })
+
+  it('keeps the lines of the note, so that a box ticks its own task', () => {
+    const box = (note: string, part: string): string =>
+      sourceLineOf(render(VAULT[note]!, { part, currentPath: note }).querySelector('.task-checkbox')!)
+    expect(box('Chapters.md', '#Two')).toBe('- [ ] under two')
+    expect(box('Meta.md', '#Meta')).toBe('- [ ] after frontmatter')
+  })
+
+  it('has no table of properties, which are of the note', () => {
+    expect(render(VAULT['Meta.md']!, { part: '#Meta' }).querySelector('table')).toBeNull()
+  })
+
+  const NOTE = '# One\n\nA claim[^a] and [a page][site].\n\n# Two\n\nmore[^b]\n\n[^a]: Because.\n[^b]: Not here.\n\n[site]: https://example.org\n'
+
+  it('has the footnotes and the addresses that the note gives further down', () => {
+    const part = render(NOTE, { part: '#One' })
+    expect(part.querySelector('.footnote-ref')?.textContent).toBe('1')
+    expect([...part.querySelectorAll('.footnote-item')].map((item) => item.textContent)).toEqual(['Because. ↩'])
+    expect(part.querySelector('.external-link')?.getAttribute('href')).toBe('https://example.org')
+  })
+
+  it('has them in another note as well, and where a piece of a note is drawn', () => {
+    const getEmbedContent = (path: string): string | null => (path === 'A.md' ? NOTE : null)
+    expect(render('![[A#One]]', { resolveLink: () => 'A.md', getEmbedContent }).querySelector('.embed .footnote-item')?.textContent).toBe('Because. ↩')
+    const piece = render('A claim[^a]', { whole: NOTE })
+    expect(piece.querySelector('.footnote-item')?.textContent).toBe('Because. ↩')
+    expect(piece.querySelectorAll('.footnote-item')).toHaveLength(1)
+  })
+})
+
+describe('readBlocks', () => {
+  it('tells text from code, formulas, HTML, comments and properties, by line of the note', () => {
+    const note = ['---', 'a: 1', '---', 'text', '', '```', '---', '```', '$$', 'x', '$$', '', '<div>', '</div>', '', 'end %%no%%'].join('\n')
+    const { lines, isText, rules } = readBlocks(note)
+    expect(lines).toHaveLength(16)
+    expect(lines.filter((_, line) => isText[line]).filter(Boolean)).toEqual(['text', 'end'])
+    expect(rules).toEqual([])
+  })
+
+  it('finds the lines that divide the note, and the texts of the footnotes', () => {
+    const { rules, footnotes } = readBlocks('a[^x]\r\n\r\n---\r\n\r\n> ---\r\n\r\n[^x]: one\r\ntwo\r\n')
+    expect(rules).toEqual([2])
+    expect(footnotes).toEqual([{ label: 'x', text: 'one\ntwo', from: 6, to: 8 }])
+  })
+})
+
+describe('a footnote before a colon', () => {
+  it('is a mark behind a word', () => {
+    expect(render('As said[^1]: yes.\n\n[^1]: There.').querySelector('p')?.textContent).toBe('As said1: yes.')
+  })
+})
+
+describe('a note that may ask no website for anything', () => {
+  const WEB = [
+    '![A cat](https://example.org/cat.png) ![](//example.org/dog.png)',
+    '',
+    '<img src="https:example.org/x.png" srcset="https://example.org/y.png 2x"><video src="https://example.org/v.mp4" poster="https://example.org/p.png"></video>',
+    '<div style="background: url(https://example.org/b.png)">a</div><div style="background: u\\72l(https://example.org/b.png)">b</div>',
+    '<svg><image href="https://example.org/s.png"/><rect fill="url(https://example.org/f.svg#a)"/></svg>',
+    '',
+    '![[here.png]] [a page](https://example.org/page)',
+  ].join('\n')
+  const resolveAsset = (): string => 'blob:here'
+
+  it('has words where a picture from the web would be, and all else', () => {
+    const page = render(WEB, { web: false, resolveAsset })
+    expect(page.querySelector('a.external-link')?.getAttribute('href')).toBe('https://example.org/page')
+    page.querySelector('a.external-link')!.remove()
+    expect(page.innerHTML).not.toContain('example.org')
+    expect([...page.querySelectorAll('img')].map((image) => [image.getAttribute('src'), image.alt])).toEqual([
+      [null, 'A cat'],
+      [null, 'Picture'],
+      [null, 'Picture'],
+      ['blob:here', 'here.png'],
+    ])
+  })
+
+  it('is asked for: any other note shows them', () => {
+    render(WEB, { web: false })
+    expect(render(WEB).querySelector('img')?.getAttribute('src')).toBe('https://example.org/cat.png')
+  })
 })

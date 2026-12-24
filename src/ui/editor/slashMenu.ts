@@ -28,6 +28,7 @@ import type { Command } from '@codemirror/view'
 import type { EditorView } from '@codemirror/view'
 
 import { fuzzyMatch } from '../../core/search/fuzzy'
+import { insertBase, insertCanvas, insertFootnote, mayMakeFilesHere, pickTemplate } from './insertions'
 import { insertCodeBlock, insertTable } from './markdownCommands'
 
 /** The `/` and the word typed after it. No spaces: a space ends the menu. */
@@ -60,6 +61,8 @@ interface Block {
   prefix?: string
   /** Used instead of `prefix` when the block is more than a line lead. */
   command?: Command
+  /** Whether it is offered now. Always, without it. */
+  shown?: (view: EditorView | undefined) => boolean
 }
 
 const BLOCKS: readonly Block[] = [
@@ -76,6 +79,10 @@ const BLOCKS: readonly Block[] = [
   { label: 'Table', detail: '| — |', command: insertTable, also: ['grid', 'columns'] },
   { label: 'Divider', detail: '---', prefix: '---\n', also: ['hr', 'rule', 'separator'] },
   { label: 'Link to a note', detail: '[[ ]]', prefix: '[[', also: ['wikilink', 'wiki', 'mention'] },
+  { label: 'Template', detail: '{{ }}', command: pickTemplate.run, shown: pickTemplate.can, also: ['snippet', 'insert'] },
+  { label: 'Footnote', detail: '[^1]', command: insertFootnote.run, shown: insertFootnote.can, also: ['reference', 'source'] },
+  { label: 'Base', detail: '.base', command: insertBase, shown: mayMakeFilesHere, also: ['database', 'view'] },
+  { label: 'Canvas', detail: '.canvas', command: insertCanvas, shown: mayMakeFilesHere, also: ['board', 'whiteboard'] },
 ]
 
 /**
@@ -123,6 +130,7 @@ export function slashCompletion(): CompletionSource {
     const options: Completion[] = []
     const ranked: { option: Completion; rank: number }[] = []
     for (const block of BLOCKS) {
+      if (block.shown?.(context.view) === false) continue
       const rank = typed === '' ? 0 : score(typed, block)
       if (rank === null) continue
       ranked.push({

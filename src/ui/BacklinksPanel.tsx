@@ -2,7 +2,8 @@
  * SpaceLink — the backlinks pane.
  *
  * Two sections, both about the same question: what else in the vault talks
- * about this note?
+ * about this note? What this note talks about itself is below them, in
+ * `OutgoingLinks`, which is fetched when the pane is first shown.
  *
  * *Linked mentions* come straight from the link index (`backlinksFor`), grouped
  * by source note. *Unlinked mentions* are computed here, because nothing else
@@ -32,8 +33,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { BacklinkGroup, Note, NotePath } from '../types'
 import { whyNot } from '../core/vault/access'
 import { useAppStore } from '../state/store'
+import { Guard } from './Guard'
 import { Icon } from './Icon'
+import { fetched } from './lazy'
 import { openAtLine } from './openAtLine'
+
+const OutgoingLinks = fetched<{ path: NotePath }>(null, async () => ({
+  default: (await import('./findingParts')).OutgoingLinks,
+}))
 
 /* ------------------------------------------------------------------ *
  * Masking — what the unlinked scan is allowed to see
@@ -372,7 +379,7 @@ export function splitContext(context: string, targetText: string): ContextParts 
 }
 
 /** Split a context line using offsets we already know are correct. */
-function splitAt(context: string, start: number, length: number): ContextParts {
+export function splitAt(context: string, start: number, length: number): ContextParts {
   return {
     before: context.slice(0, start),
     match: context.slice(start, start + length),
@@ -420,13 +427,14 @@ function saveCollapse(state: BacklinksCollapse): void {
 
 interface SectionProps {
   title: string
-  count: number
+  /** Left out where it is not worked out before the section is open. */
+  count?: number
   collapsed: boolean
   onToggle: () => void
   children: ReactNode
 }
 
-function Section({ title, count, collapsed, onToggle, children }: SectionProps): JSX.Element {
+export function Section({ title, count, collapsed, onToggle, children }: SectionProps): JSX.Element {
   return (
     <section className={collapsed ? 'panel is-collapsed' : 'panel'}>
       <button
@@ -437,7 +445,7 @@ function Section({ title, count, collapsed, onToggle, children }: SectionProps):
         onClick={onToggle}
       >
         <span>{title}</span>
-        <span className="tag-count">{count}</span>
+        {count !== undefined && <span className="tag-count">{count}</span>}
         <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={14} />
       </button>
       <div className="panel-body">{children}</div>
@@ -469,7 +477,7 @@ interface ShowMoreProps {
 }
 
 /** The row at the end of a truncated group. Renders nothing when nothing is hidden. */
-function ShowMore({ total, showing, onClick }: ShowMoreProps): JSX.Element | null {
+export function ShowMore({ total, showing, onClick }: ShowMoreProps): JSX.Element | null {
   const hidden = total - showing
   if (hidden <= 0) return null
   const step = Math.min(hidden, CONTEXTS_PER_STEP)
@@ -602,6 +610,8 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
                 type="button"
                 className="nav-item"
                 title={group.source}
+                data-preview={group.source}
+                data-preview-from={path}
                 onClick={() => openPath(group.source)}
               >
                 <Icon name="file" size={13} />
@@ -654,6 +664,8 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
                   type="button"
                   className="nav-item"
                   title={group.source}
+                  data-preview={group.source}
+                  data-preview-from={path}
                   onClick={() => openPath(group.source)}
                 >
                   <Icon name="file" size={13} />
@@ -698,6 +710,12 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
           })
         )}
       </Section>
+
+      {visible && (
+        <Guard quiet of={path}>
+          <OutgoingLinks path={path} />
+        </Guard>
+      )}
     </div>
   )
 }

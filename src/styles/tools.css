@@ -1,1 +1,119 @@
-/* SpaceLink — the smaller tools for writing, finding and reading. */
+/* SpaceLink — reading: the card of a link, slides, workspaces, and moving
+ * sections and the footnotes in the outline. */
+
+/* Read out, and not seen. */
+.tools-spoken { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---- the card of a link: over the sidebars and the panes, under every dialog ---- */
+.hover-card {
+  position: fixed;
+  /* Under the menus of a base in it (80). */
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-modal);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-normal);
+  overflow: hidden;
+}
+.hover-card-title {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-normal);
+  font-size: var(--font-size-ui);
+  font-weight: 650;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.hover-card-title:hover { background: var(--bg-hover); }
+.hover-card-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none; }
+.hover-card .markdown-preview { max-width: none; padding: var(--space-3) var(--space-4); font-size: 14px; }
+.hover-card .markdown-preview > :first-child { margin-top: 0; }
+.hover-card .markdown-preview > :last-child { margin-bottom: 0; }
+.hover-card .task-checkbox { pointer-events: none; }
+.hover-card .heading-anchor, .slides .heading-anchor { display: none; }
+/* A picture from the web, which is not asked for: its words are there. */
+.hover-card img:not([src]) { padding: 0 var(--space-1); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12px; }
+.hover-card-empty { margin: 0; padding: var(--space-4); color: var(--text-muted); font-size: var(--font-size-ui); }
+
+/* ---- slides ---- */
+.slides { position: fixed; inset: 0; z-index: 105; display: flex; flex-direction: column; background: var(--bg-primary); color: var(--text-normal); }
+/* The menus of a base on a slide are drawn beside the slides, not in them. */
+:root:has(.slides) .base-panel { z-index: 106; }
+.slides-stage {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  overflow: hidden auto;
+  outline: none;
+  touch-action: pan-y pinch-zoom;
+}
+/* In the middle while there is room, and from the top once it is scrolled. */
+.slides-fit { width: 100%; margin: auto 0; }
+.slides .markdown-preview { width: 100%; max-width: 760px; margin: 0 auto; padding: var(--space-6); }
+.slides .markdown-preview > :first-child { margin-top: 0; }
+.slides .markdown-preview > :last-child { margin-bottom: 0; }
+.slides .markdown-preview img { max-height: 60vh; }
+.slides .task-checkbox { pointer-events: none; }
+.slides-empty { margin: 0; padding: var(--space-6); color: var(--text-muted); text-align: center; }
+.slides-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  flex: none;
+  padding: var(--space-1) var(--space-2) calc(var(--space-1) + env(safe-area-inset-bottom));
+  color: var(--text-muted);
+}
+.slides-bar .btn { width: 40px; height: 40px; padding: 0; }
+.slides-count { min-width: 64px; font-size: var(--font-size-ui); font-variant-numeric: tabular-nums; text-align: center; }
+.slides-close { position: absolute; right: var(--space-2); }
+
+/* ---- workspaces ---- */
+.workspaces-about { margin: 0 0 var(--space-3); color: var(--text-muted); font-size: var(--font-size-ui); }
+.workspaces-new { display: flex; gap: var(--space-2); }
+.workspaces-new .input { flex: 1 1 auto; min-width: 0; }
+.workspaces-said { min-height: 20px; margin: var(--space-1) 0; color: var(--text-muted); font-size: 12px; line-height: 20px; }
+.workspaces-list { margin: 0; padding: 0; list-style: none; }
+.workspaces-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding: var(--space-3) 0; border-top: 1px solid var(--divider); }
+.workspaces-name { flex: 1 1 140px; min-width: 0; font-size: var(--font-size-ui); overflow-wrap: anywhere; }
+.workspaces-name strong { display: block; font-weight: 600; }
+.workspaces-name span { color: var(--text-muted); font-size: 12px; }
+.workspaces-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.workspaces-actions .btn { padding: 0 var(--space-3); }
+
+/* ---- the outline: moving a section, and the footnotes ---- */
+.outline-row { position: relative; display: flex; align-items: center; border-radius: var(--radius-sm); }
+.outline-row .outline-item { flex: 1 1 auto; min-width: 0; }
+.outline-row.is-dragged { opacity: 0.5; }
+.outline-row.is-before::before, .outline-row.is-after::before { content: ''; position: absolute; inset: -1px 0 auto; height: 2px; background: var(--accent); pointer-events: none; }
+.outline-row.is-after::before { inset: auto 0 -1px; }
+.outline-more { position: absolute; right: 0; display: grid; place-items: center; width: 24px; height: 100%; border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text-muted); opacity: 0; cursor: pointer; }
+.outline-row:hover .outline-more, .outline-more:focus-visible, .outline-more[aria-expanded='true'] { opacity: 1; }
+.outline-more:hover { color: var(--text-normal); }
+
+.outline-footnotes { margin-top: var(--space-4); }
+.outline-footnotes h3 { margin: 0 0 var(--space-1); padding: 0 var(--space-2); color: var(--text-faint); font-size: 11px; font-weight: 600; }
+.outline-footnotes ul { margin: 0; padding: 0; list-style: none; }
+.outline-footnote { display: flex; align-items: baseline; gap: var(--space-2); width: 100%; padding: 2px var(--space-2); border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--font-size-ui); text-align: left; cursor: pointer; }
+.outline-footnote:hover { background: var(--bg-hover); color: var(--text-normal); }
+.outline-footnote-number { flex: none; min-width: 14px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.outline-footnote-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline-footnote-fault { flex: none; margin-left: auto; color: var(--text-error); font-size: 12px; }
+
+@media (hover: none), (max-width: 800px) {
+  .outline-row .outline-item, .outline-footnote { min-height: 40px; }
+  .outline-footnote { align-items: center; }
+  .outline-more { position: static; flex: none; width: 40px; height: 40px; background: none; opacity: 1; }
+  .workspaces-new .btn, .workspaces-new .input, .workspaces-actions .btn { height: 40px; }
+}

@@ -13,6 +13,8 @@
  *
  * Clicking a tag hands the query to the search panel (`tag:project`) and brings
  * that panel to the front, which is the whole point of the pane.
+ *
+ * Below the tags are the properties of all notes, in `PropertiesSection`.
  */
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useCallback, useMemo, useRef, useState } from 'react'
@@ -20,7 +22,13 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import type { TagTreeNode } from '../core/graph/index'
 import { getTagTree } from '../core/graph/index'
 import { useAppStore } from '../state/store'
+import { Guard } from './Guard'
 import { Icon } from './Icon'
+import { fetched } from './lazy'
+
+const PropertiesSection = fetched<object>(null, async () => ({
+  default: (await import('./findingParts')).PropertiesSection,
+}))
 
 /* ------------------------------------------------------------------ *
  * Tree shaping
@@ -313,6 +321,9 @@ export function TagPanel(): JSX.Element {
             })}
           </div>
         )}
+        <Guard quiet>
+          <PropertiesSection />
+        </Guard>
       </div>
     </div>
   )

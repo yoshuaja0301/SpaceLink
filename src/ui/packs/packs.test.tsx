@@ -12,6 +12,7 @@ import type { Tab } from '../../types'
 import { FileExplorer } from '../FileExplorer'
 import { Ribbon } from '../Ribbon'
 import { RightSidebar } from '../RightSidebar'
+import { SearchPanel } from '../SearchPanel'
 import { SettingsModal } from '../SettingsModal'
 import { StatusBar } from '../StatusBar'
 import { tabTitle } from '../TabBar'
@@ -43,6 +44,16 @@ describe('packs', () => {
   it('has every feature once', () => {
     expect(new Set(packs).size).toBe(packs.length)
     expect(packs).toHaveLength(10)
+  })
+
+  it('draws a button beside the search, about what is searched for', () => {
+    const run = vi.fn()
+    give({ searchActions: (query) => [{ id: 'keep', label: 'Keep this search', icon: 'star', onSelect: () => run(query) }] })
+    render(<SearchPanel />)
+    expect(screen.queryByRole('button', { name: 'Keep this search' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Search notes'), { target: { value: ' tag:trip ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Keep this search' }))
+    expect(run).toHaveBeenCalledWith('tag:trip')
   })
 
   it('draws a button of the ribbon with its number', () => {

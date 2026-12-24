@@ -480,6 +480,170 @@ async function walk(browser, { name, width, height, touch }) {
       await page.locator('.vault-picker').waitFor({ state: 'detached' })
       await holds('Plan.md', (text) => text.endsWith('Typed after the key went.'), 'what was typed was lost')
     })
+
+    /** Other rules for Rina, and the wait until `check` says that her screen goes by them. */
+    const allow = async (rules, check, what) => {
+      await command('--set-access', 'Rina', ...rules.flatMap((rule) => ['--access', rule]))
+      await eventually(check, what, 20_000)
+    }
+    /** The same where nothing on the screen tells: the wait until the vault was read again. */
+    const allowUnseen = async (rules) => {
+      const before = answers.length
+      await allow(
+        rules,
+        async () => (await Promise.all(answers.slice(before))).some((answer) => /\/api\/vault\b/.test(answer.split('\n')[0])),
+        'the new rules were not asked for',
+      )
+      await page.waitForTimeout(500)
+    }
+    const owner = async (note, body) => {
+      const made = await asOwner('PUT', file(note), { body })
+      must(made.ok, `the owner could not write ${note}: ${made.status}`)
+    }
+    const press = (button) => (touch ? button.tap() : button.click())
+    const toast = (words) => page.locator('.toast', { hasText: words }).first()
+    const dialog = page.locator('.modal')
+    const OPEN = ['write', 'Private=none']
+    const READ_WORK = ['write', 'Work=read', 'Private=none']
+    const card = (id) => page.locator(`[data-node="${id}"]`).first()
+
+    await step(at('a canvas shows a note they may only read with boxes that say why they cannot be ticked'), async () => {
+      const place = { y: 0, width: 300, height: 160 }
+      await owner('Work/List.md', '# List\n\n- [ ] paint the door\n')
+      await owner('Map.canvas', JSON.stringify({
+        nodes: [
+          { id: 'text', type: 'text', text: '- [ ] own box', x: 0, ...place },
+          { id: 'note', type: 'file', file: 'Work/List.md', x: 340, ...place },
+        ],
+        edges: [],
+      }))
+      await openNote('Map')
+      await card('note').getByText('paint the door').waitFor()
+      const box = (id) => card(id).locator('input[type="checkbox"]')
+      // The canvas is open all the while, and nothing in it is drawn for another reason.
+      await allow(READ_WORK, () => box('note').isDisabled(), 'the box of the note can still be ticked')
+      const why = await box('note').getAttribute('title')
+      must(why === 'You can read this note but not change it.', `the box says ${JSON.stringify(why)}`)
+      must(await box('text').isEnabled(), 'the box of the card itself cannot be ticked')
+      await mustFit()
+    })
+
+    await step(at('a right taken away under somebody who types in a card keeps the text, and saves it when it is back'), async () => {
+      if (touch) await press(page.getByRole('button', { name: 'Fit' }))
+      await card('text').dblclick()
+      const field = page.locator('.canvas-text-input')
+      await field.waitFor()
+      refusing = true
+      const going = command('--set-access', 'Rina', '--access', 'read', '--access', 'Inbox=write', '--access', 'Private=none')
+      let shown = ''
+      const deadline = Date.now() + 20_000
+      while ((await unsaved.count()) === 0) {
+        must(Date.now() < deadline, 'nothing says that the text is not saved')
+        await page.keyboard.type('more ')
+        shown = await field.inputValue({ timeout: 200 }).catch(() => shown)
+        await page.waitForTimeout(40)
+      }
+      await going
+      const words = shown.trimEnd().split('own box').at(-1).trim()
+      must(words.length > 0, 'nothing was typed')
+      await unsaved.getByText('You are not allowed to change this file any more. What you typed is not saved.').waitFor()
+      must((await card('text').innerText()).includes(words), 'what was typed is gone from the card')
+      await mustFit()
+      await command('--set-access', 'Rina', ...READ_WORK.flatMap((rule) => ['--access', rule]))
+      await unsaved.waitFor({ state: 'detached', timeout: 20_000 })
+      await holds('Map.canvas', (text) => JSON.parse(text).nodes[0].text.includes(words), 'the card was not saved')
+      refusing = false
+    })
+
+    await step(at('merging writes nothing when the note may not be changed by the time they say yes'), async () => {
+      await owner('Garden.md', '# Garden\n\nRoses by the gate.\n')
+      await openNote('Garden')
+      await run('Merge this note with another')
+      await page.locator('.chooser .palette-input').fill('Topics')
+      await press(page.locator('.chooser').getByRole('option', { name: 'Topics' }).first())
+      if (touch) await press(page.locator('.chooser').getByRole('button', { name: 'Add at the end' }))
+      const yes = dialog.getByRole('button', { name: 'Merge', exact: true })
+      await yes.waitFor()
+      await allow([...READ_WORK, 'Garden=read'], async () => (await locked.count()) > 0, 'the note is not shown as one to read')
+      await press(yes)
+      await dialog.getByText('Nothing was merged. You can read "Garden" but not change it.').waitFor()
+      must(!(await onDisk('Memory/Topics.md')).includes('Roses'), 'half of it was done')
+      await mustFit()
+      await press(dialog.getByRole('button', { name: 'Close', exact: true }).last())
+    })
+
+    await step(at('a property renamed everywhere gets its old name back in the notes they may still change'), async () => {
+      // More of them than are tried in a row when nothing gets through.
+      for (let n = 1; n <= 8; n += 1) await owner(`Work/Shelf ${n}.md`, '---\nstate: full\n---\n')
+      await owner('Yard.md', '---\nstate: full\n---\n')
+      await allow(OPEN, async () => (await locked.count()) === 0, 'the rules did not come')
+      const section = page.locator('.finding-section')
+      if ((await section.count()) === 0) await press(page.locator('.ribbon-btn[data-panel="tags"]'))
+      const list = page.getByRole('list', { name: 'Properties', exact: true })
+      await list.getByRole('button', { name: /^state, text, in 9 notes/ }).waitFor()
+      await press(list.getByRole('button', { name: 'More for state' }))
+      await press(page.getByRole('menuitem', { name: 'Rename everywhere…' }))
+      await dialog.getByRole('textbox').fill('phase')
+      await page.keyboard.press('Enter')
+      await dialog.getByText('Rename "state" to "phase" in 9 notes?').waitFor()
+      await press(dialog.getByRole('button', { name: 'Rename' }))
+      const undo = section.getByRole('button', { name: 'Undo', exact: true })
+      await undo.waitFor()
+      await allowUnseen(READ_WORK)
+      await press(undo)
+      await section.getByText('The old name is back in 1 note. 8 could not be changed back.').waitFor()
+      must((await page.locator('.toast', { hasText: 'Could not change' }).count()) === 0, 'it is said again for each note')
+      must((await onDisk('Yard.md')).includes('state: full'), 'the note they may change was left')
+      must((await onDisk('Work/Shelf 1.md')).includes('phase: full'), 'a note they may only read was changed')
+      await mustFit()
+      await closeDrawer()
+    })
+
+    await step(at('a list of notes that is open loses those of a folder hidden from them meanwhile'), async () => {
+      await owner('Attic/Loft.md', '# Loft\n\nOld chairs.\n')
+      await openNote('Loft')
+      await openNote('Map')
+      await press(page.getByRole('toolbar', { name: 'Canvas' }).getByRole('button', { name: 'Note', exact: true }))
+      const list = page.getByRole('listbox', { name: 'Add a note' })
+      await list.getByRole('option', { name: /^Loft/ }).waitFor()
+      await allow([...READ_WORK, 'Attic=none'], async () => (await list.getByRole('option', { name: /^Loft/ }).count()) === 0, 'the hidden note is still offered')
+      await list.getByRole('option', { name: /^Plan/ }).waitFor()
+      await page.keyboard.press('Escape')
+      await list.waitFor({ state: 'detached' })
+      await press(page.locator('.ribbon-btn[data-panel="starred"]'))
+      const recent = page.getByRole('group', { name: 'Recent files' })
+      await recent.getByText('Plan', { exact: true }).first().waitFor()
+      must((await recent.getByText('Loft').count()) === 0, 'it is among the recent files')
+      await mustFit()
+      await closeDrawer()
+    })
+
+    await step(at('their canvas follows a note they rename, and they are told of the one they may not change'), async () => {
+      const cards = { nodes: [{ id: 'a', type: 'file', file: 'Garden.md', x: 0, y: 0, width: 300, height: 160 }], edges: [] }
+      for (const board of ['Mine.canvas', 'Work/Board.canvas']) await owner(board, JSON.stringify(cards))
+      await openNote('Garden')
+      await run('Rename')
+      await dialog.getByRole('textbox').fill('Orchard')
+      await page.keyboard.press('Enter')
+      await toast('1 canvas you are not allowed to change still shows Garden.').waitFor()
+      await holds('Mine.canvas', (text) => text.includes('Orchard.md'), 'their own canvas did not follow')
+      must((await onDisk('Work/Board.canvas')).includes('Garden.md'), 'the one they may only read was changed')
+      await mustFit()
+    })
+
+    await step(at('nothing is said to be bookmarked in a note the server will not let them make, and none is kept'), async () => {
+      await openNote('Plan')
+      // The name is not told to her: the server says no when it is asked.
+      await allowUnseen(['write', 'Bookmarks=none', 'Private=none'])
+      refusing = true
+      await run('Bookmark this note')
+      await toast('You are not allowed to make "Bookmarks.md".').waitFor()
+      must((await toast('Bookmarked').count()) === 0, 'it says that it is bookmarked')
+      must((await onDisk('Bookmarks.md').catch(() => null)) === null, 'it was made')
+      must((await page.locator('.toast', { hasText: 'What you typed is not saved' }).count()) === 0, 'it speaks of typed text')
+      refusing = false
+      await nothingLeaked(toRina)
+    })
   } finally {
     listening.abort()
     await context?.close()

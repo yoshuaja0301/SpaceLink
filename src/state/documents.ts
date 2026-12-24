@@ -573,10 +573,11 @@ export async function dropUnsavedDocument(path: NotePath): Promise<void> {
   await inTurn(doc, () => refresh(doc, false))
 }
 
-export function setDocumentText(path: NotePath, text: string): void {
+/** `typed`: it was typed while it still could be, and is kept, unsaved, though the right has gone since. */
+export function setDocumentText(path: NotePath, text: string, { typed = false } = {}): void {
   const doc = docs.get(path)
   // What could never be saved is not taken: the view shows that it was not.
-  if (!doc || doc.status !== 'ready' || doc.text === text || isReadOnly(doc)) return
+  if (!doc || doc.status !== 'ready' || doc.text === text || (!typed && isReadOnly(doc))) return
   doc.text = text
   doc.dirty = true
   publish()

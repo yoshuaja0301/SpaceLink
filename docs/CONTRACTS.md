@@ -79,12 +79,27 @@ export interface RenderContext {
   getEmbedContent?(path: NotePath): string | null
   /** Recursion guard used internally by embeds. */
   depth?: number
+  /** Show only this part: `#Heading`, `#^id`. Not there: the whole note. */
+  part?: string
+  /** The note `source` was cut out of: its footnotes and `[name]: address` lines count too. */
+  whole?: string
+  /** False: no picture, sound or film of a website; its words stand there. */
+  web?: boolean
 }
 
 /** Returns sanitized HTML. Never returns untrusted markup. */
 export function renderMarkdown(source: string, ctx: RenderContext): string
 /** Rendered HTML for a heading-anchored table of contents. */
 export function renderInline(source: string): string
+
+/** What stands where in a note, by its lines, exactly as the reading view takes them. */
+export interface NoteBlocks {
+  lines: string[]      // the properties are empty lines, the comments are gone
+  isText: boolean[]    // false for code, formulas, HTML, properties and footnote texts
+  rules: number[]      // the lines that divide the note itself
+  footnotes: { label: string; text: string; from: number; to: number }[]
+}
+export function readBlocks(source: string): NoteBlocks
 ```
 
 Requirements:
@@ -224,7 +239,7 @@ export const WEEKDAY_NAMES: readonly string[]  // from Sunday
 ```ts
 export type VaultList =
   | 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
-  | 'reviewSeen' | 'tasksReminded' | 'weekWritten'
+  | 'reviewSeen' | 'tasksReminded' | 'weekWritten' | 'workspaces' | 'canvasLocked'
 export type VaultNames = readonly string[]
 export function namesOf(adapter: VaultAdapter): VaultNames
 export function loadVaultList(list: VaultList, names: VaultNames): string[]
@@ -236,9 +251,89 @@ export function firstTime(list: VaultList, names: VaultNames, entries: readonly 
 ```
 
 Lists of names this browser keeps for each vault. `names` is `listsOf` of the
-store. The last three lists are for the review, the reminders and the weekly note;
-they start empty, and only the first four are taken over from the time when all
-vaults shared them.
+store. `reviewSeen`, `tasksReminded` and `weekWritten` are for the review, the
+reminders and the weekly note; an entry of `workspaces` is a named layout as JSON,
+and one of `canvasLocked` the path of a canvas. All of these start empty, and only
+the first four are taken over from the time when all vaults shared them.
+
+## `src/core/templates.ts`
+
+```ts
+export interface TemplateValues {
+  title: string
+  now: Date
+  dateFormat: string
+  timeFormat: string
+  extra?: Record<string, string>
+}
+export function fillTemplate(text: string, values: TemplateValues): string
+```
+
+Fills in `{{title}}`, `{{date}}`, `{{time}}`, `{{date:FORMAT}}`, `{{time:FORMAT}}`
+and the names in `extra`; others stay as written, and nothing is ever run as code.
+Part of the first download, as every new note may be made from a template
+(`textOfNewNote` in the store): what only a dialog needs belongs elsewhere.
+
+## `src/core/compose.ts`, `footnotes.ts`, `slides.ts`, `sections.ts`, `workspaces.ts`
+
+Pure, texts with `\n`. Each asks `readBlocks` or the parser what is text, so a mark in
+a fence or a comment is none.
+
+- `compose.ts`: `joinNotes(into, from, where)`, `joinProperties`, `addText`, `cutOut`,
+  and `findAgain(content, start, text)`, the place of a text that may have moved.
+  A property both notes have keeps the value of `into`; the others are told as
+  `Difference`s. `ui/composeNotes.ts` does the saving, in an order that leaves the
+  text in two places rather than in none when it is stopped.
+- `footnotes.ts`: `footnotesOf(content)`, `footnoteStep(content, offset)` (from a mark to
+  its text and back, or a new one), `applied(content, changes)`.
+  `apartFrom(into, text)` gives footnotes of `text` another name where `into` has one of
+  that name; `addText` does so itself. `textsMissing(part, whole)` gives the texts of
+  the footnotes that `part` has only the marks of. All are quick on a note made to be
+  slow (`^[^[^[…`): keep them to one pass.
+- `slides.ts`: `slidesOf(content)`, divided at `rules`; `slideAt(slides, offset)`.
+- `sections.ts`: `moveSection(content, index, at)`, with `placesFor` and `stepOf` for
+  where a section may go: before another one under the same heading, or to the end.
+- `workspaces.ts`: reads and writes the stored list `workspaces` (`workspacesIn`,
+  `withWorkspace`, `withoutWorkspace`). What is no `WorkspaceLayout` is left out, so
+  `openLayout` can trust what comes from here.
+
+## `src/core/bookmarks.ts` and `src/core/properties.ts`
+
+- Bookmarks are the links in the lists of one note (`bookmarksNote`).
+  `readBookmarks(text)` reads it. `addBookmark`, `removeBookmark`, `moveBookmark`,
+  `stepBookmark` and `groupBookmark` go from text to `Edited` and fit the `edit` of
+  `changeNote`. They name a bookmark by what is written in it and its groups
+  (`BookmarkRef`), never by its line: another device may have added one above it.
+- The app goes through `ui/bookmarking.ts`, fetched when used: `bookmark(link)`,
+  `bookmarkFile`, `bookmarkFolder`, `bookmarkSearch`, `bookmarkTab`,
+  `editBookmarks(edit)` and `openBookmark(target)`, which never makes a note.
+- `listProperties(notes)`, `planRename` and the sentences of a rename are in
+  `properties.ts`. `basePropertyNames.ts` renames in a base and brings `yaml`: import
+  it lazily only. `ui/renameProperty.ts` renames in all notes and takes it back. A
+  note that could not be saved has its old name again. ```` ```base ```` blocks inside notes keep
+  the old name.
+
+## `src/core/canvas/`
+
+- `readCanvas(text)` answers `{ ok: true, model }` or the line and the sentence of what
+  is wrong. `writeCanvas(model, before)` changes only what differs in `before`; it
+  throws, with a sentence for the reader, over 5 MB.
+- A `CanvasModel` and all in it are never changed in place. `ops.ts` has the changes and
+  the steps to undo, `geometry.ts` the places, `types.ts` the limits and the readers
+  of what a file may hold: colors and addresses only through `colorOf` and `addressOf`.
+- `mergeCanvas(base, mine, theirs)` is the `MergeTexts` of a canvas; null when one card
+  was changed in two ways.
+
+On the screen, in `src/ui/canvas/`:
+
+- `useCanvasDocument(path)` for a view; `canvasAt(path)`, `changeCanvas(path, change, tag?)`
+  and `stepCanvas(path, 'undo' | 'redo')` for one that is open. **Every change goes
+  through `changeCanvas`**, or the steps to undo are cleared. `change` is asked with the
+  canvas as it is by then. Changes with one `tag` in a row are one step.
+- `<CanvasEmbed path>` is the drawing of a canvas in a note. `followMoves(moves)` lets
+  the cards of all canvases follow files with another name; the pack calls it.
+- `--canvas-red`, `-orange`, `-yellow`, `-green`, `-cyan` and `-purple` are the colors
+  `1` to `6`, for both themes (`styles/canvas.css`).
 
 ## `src/core/tasks.ts`
 
@@ -269,6 +364,7 @@ export const edits: { take, finish, answer, reopen, release, cancel, addLog, set
   together, tick, linkBox }
 export function renameInTask(content: string, path: NotePath, from: NotePath, to: NotePath,
   before: Resolve, after: Resolve): string
+export function needsWithoutItself(content: string, path: NotePath, resolve: Resolve): string
 ```
 
 What a task is and how it is written stands in [TASKS.md](TASKS.md). The AI apps
@@ -422,9 +518,13 @@ export interface SearchFilters {
   regex: RegExp | null
   /** Every `/pattern/` in the query, all required; `regex` is the first of them. */
   regexes: RegExp[]
+  properties: PropertyFilter[]
+  excludedProperties: PropertyFilter[]
 }
-/** Parse `tag:x path:y file:z "exact phrase" -excluded /re/` into filters. */
+/** Parse `tag:x path:y file:z "exact phrase" -excluded /re/ [name:value]` into filters. */
 export function parseQuery(query: string): SearchFilters
+/** The search for one property, or null for a name that cannot be written in one. */
+export function propertyQuery(name: string): string | null
 
 export interface SearchOptions {
   limit?: number
@@ -441,6 +541,9 @@ Notes:
   break on shorter path.
 - `quickSwitch` fuzzy-matches basename first, then the full path, and when
   nothing matches returns a single `create: true` item for the query.
+- `[name]` finds notes with the property, `[name:value]` and `[name:>3]` those with such
+  a value, `["a name":"a value"]` takes quotes, and `-` before any of them leaves the
+  notes out. `"[x]"` in quotes is the text.
 - Regex queries that fail to compile must be treated as literal text, not throw.
 
 ## `src/core/vault/idb.ts`
@@ -533,7 +636,7 @@ export function countLines(hunks: readonly Hunk[]): { added: number; removed: nu
 export type MergePiece = { text: string } | { conflict: { ours: string; theirs: string; base: string } }
 export interface Merge { pieces: MergePiece[]; conflicts: number }
 export function merge3(base: string, ours: string, theirs: string): Merge
-/** `merge3`, but a `.canvas` that would be no JSON, or has a conflict, is one conflict as a whole. */
+/** `merge3`, but a `.canvas` whose lines do not fit is put together card by card, or is one conflict as a whole. */
 export function mergeFile(path: string, base: string, ours: string, theirs: string): Merge
 /** Conflicts take `ours`, those numbered in `theirs` take `theirs`. */
 export function mergedText(merge: Merge, theirs?: ReadonlySet<number>): string
@@ -1002,13 +1105,14 @@ export type TextEdit = (text: string) => string | null | { refused: string }
 openFile(path: NotePath, options?: OpenFileOptions): void
 openLink(target: string, fromPath: NotePath, options?: OpenFileOptions): Promise<void>
 openView(kind: ViewKind, options?: OpenOptions): void
-editNotes(edits: ReadonlyMap<NotePath, string>): void
+editNotes(edits: ReadonlyMap<NotePath, string>, again?: boolean): void
 changeNote(path: NotePath, edit: TextEdit): Promise<'saved' | 'unchanged' | 'refused' | 'missing' | 'failed'>
 renameNote(from: NotePath, to: NotePath, marks?: ChangeMarks): Promise<void>
 renameFile(from: NotePath, to: NotePath): Promise<boolean>
 deleteFile(path: NotePath, base?: string): Promise<boolean>
 createTextFile(path: NotePath, text: string): Promise<NotePath | null>
 createTask(task: Omit<NewTask, 'by' | 'now'>): Promise<NotePath | null>
+deleteNote(path: NotePath, base?: string): Promise<'deleted' | 'changed' | 'failed'>
 
 // Functions
 export function personName(adapter: VaultAdapter | null): string  // the reader in a task: `User`, or the name of their account
@@ -1016,6 +1120,8 @@ export const linkResolver: (index: VaultIndex) => Resolve         // for `boardO
 export function resolveFileTarget(target: string, fromPath: NotePath, files: readonly { path: NotePath }[]): NotePath | null
 export function plainName(path: NotePath): string  // the name a tab shows: `Plan`, `Report.pdf`
 export function nameSettled(path: NotePath): Promise<void> | undefined
+export function textOfNewNote(template: string, title: string, extra?: Record<string, string>): string
+export function whenMoved(listener: (from: NotePath, to: NotePath) => void): () => void
 ```
 
 Tabs:
@@ -1051,7 +1157,10 @@ Tabs:
 Changes:
 
 - `editNotes` is `setNoteContent` for many notes with one rebuild of the index.
-  A path without a note, or with that text already, is passed over.
+  A path without a note, or with that text already, is passed over. With `again` the
+  caller looks after each note that could not be saved and makes the change anew: a
+  save that is refused then leaves no conflict copy of text nobody typed. Notes with
+  unsaved text of the reader keep theirs all the same.
 - `changeNote` is for a small change that is not typing: a ticked task, a
   property from a board. `edit` gets the text (with `\n`) as it is **by then** and
   may be asked several times, so it looks for its line again rather than trust a
@@ -1074,6 +1183,21 @@ Changes:
   only under a free name. The task is in `notes` when it answers. With `null`
   nothing was made and why has been said: the form keeps what was typed. Ask
   `waitsForItself` before it.
+- `createNote` keeps its text as unsaved where the server alone knows that no note
+  may be made. With `{ typed: false }`, for a text nobody typed, it does not: why is
+  said, and the answer is null.
+- `textOfNewNote` is what a new note starts with: the note at `template` (with or
+  without `.md`) filled in, or `# title`. A template that is gone is said, and the
+  note is made without it. `createNoteFromTitle` and a link to a missing note use
+  `defaultTemplate`; `openDailyNote` uses `dailyNoteTemplate`, only to make the note.
+- `whenMoved` tells of each note or file **this device** has given another name, once
+  the vault has done it: not of a refused rename, nor of another device's, which sees
+  to its own. A folder moves a file at a time, so there may be hundreds in a row.
+- It also tells of a note that was merged into another and is gone, as `(merged, into)`:
+  `into` is a note that was there before, so it may be listed already (`sayMoved`).
+- `deleteNote` with `base` deletes the note only while it is that text (`\n` for line
+  ends), here and in the vault, and says nothing of `deleted` and `changed`: the
+  caller does. Why it `failed` has been said.
 - `personName` cuts an address at its `@`, as notes are shared.
 - `renameNote` also moves `needs` and `part_of` of tasks along, which are no links
   to the index. It does so with `changeNote`, after the vault has made the rename,
@@ -1104,7 +1228,7 @@ export function useDirtyDocuments(): ReadonlySet<NotePath>
 export function documentAt(path: NotePath): TextDocument | undefined
 /** Reads the file; the returned function gives it up. The last one to leave saves. */
 export function openDocument(path: NotePath, merge?: MergeTexts): () => void
-export function setDocumentText(path: NotePath, text: string): void
+export function setDocumentText(path: NotePath, text: string, options?: { typed?: boolean }): void
 export function saveDocument(path: NotePath): Promise<void>
 export function saveAllDocuments(): Promise<void>
 export function unsavedDocuments(): { path: NotePath; text: string }[]
@@ -1120,7 +1244,8 @@ through `setDocumentText`. The other exports are for the store.
   its views have gone, and opening the file again shows that text.
 - `setDocumentText` does nothing unless the document is `ready` and not
   `readOnly`. A view that shows an input for a read-only document would lose what
-  is typed, so it must not.
+  is typed, so it must not. Text that was being typed as the right to change the
+  file went is given with `{ typed: true }`: it is kept, and shown as not saved.
 - When `outside` changes, the text was replaced or joined with another version:
   undo steps of the view are about a text that is gone.
 - A change from elsewhere is shown at once when nothing is unsaved. Otherwise
@@ -1149,11 +1274,32 @@ in `src/styles/theme.css` — never hardcode a hex value in a component.
 ### Packs, dialogs and what goes wrong in them
 
 - A feature adds to the shell through its pack, `src/ui/packs/<name>.ts` (`Pack` in
-  `packs/types.ts`): commands, menu items, buttons, status, tabs, panels of the right
-  sidebar, settings, and a component that is always mounted. Views are `lazy()`. The
+  `packs/types.ts`): commands, menu items, buttons (also beside the search field,
+  `searchActions`), status, tabs, panels of the right sidebar, settings, and a
+  component that is always mounted. Views are `lazy()`. The
   hooks of a pack (`use…`) are called on every render.
 - A dialog of a feature is one line in `OVERLAYS` (`Overlays.tsx`): the event that
-  opens it, and its view, which gets the `detail` of the event and `onClose`.
+  opens it, and its view, which gets the `detail` of the event and `onClose`. Make the
+  view with `fetched(null, …)`, so that one that could not be loaded is fetched again.
+- What leads to a note outside the reading view has `data-preview`, the target as a
+  link has it (`Plan#Risks`, `Plan#^id`, or a path), and `data-preview-from`, the note
+  it is written in, when it is in one. `previewOf(element)` in `ui/ask.ts` reads both.
+  Rows of the file list and of the search and links in a base have them. In the
+  reading view it is `.internal-link` with `data-href`, `data-heading`, `data-block`.
+  In the editor they have `data-preview` too; there the card needs Ctrl.
+- `ui/noteLinks.ts` finds where a link leads: `targetOf(link)`, `noteAt(target, from)`,
+  `openTarget(target, from, newTab)`. `ui/followLink.ts` is a click on a link outside the
+  reading view, `ui/editorOfNote.ts` the open editor of a note, so that a change made
+  elsewhere can be undone there. `ui/outgoing.ts` lists the links of a note and the
+  names in it that could be one; `nameBlock(state, pos)` in `ui/editor/blockName.ts`
+  gives the block at the cursor an `^id`.
+- A `ContextMenu` closes when anything scrolls but itself: on a phone it can be longer
+  than its place.
+- `openAppLink(link)` and `searchFor(query)` in `ui/appLinks.ts` follow a `spacelink:`
+  link and show the search, from anywhere.
+- `currentLayout()` and `openLayout(layout)` in `ui/layout.ts` take down what is open
+  and bring it back. Opening saves first, keeps the tab of a text that could not be
+  saved, leaves out files that are gone and resolves to how many those are.
 - `Guard` (`Guard.tsx`) is around every view, panel, pack and dialog: one that
   throws, or whose code cannot be fetched, shows why and "Try again" in its own
   place, and the rest of the app stays. A small part (a button, a background
@@ -1256,6 +1402,14 @@ rather than by threading props through the workspace. Both sides are binding.
 | `spacelink:open-vault-picker` | — | StatusBar, SettingsModal, commands | **App** |
 | `spacelink:open-settings` | — | commands | **App** |
 | `spacelink:task-form` | `TaskFormRequest` (`path` of the task to edit, none for a new one; `done(path)` once it is saved) | `askForTask` in `src/ui/useBoard.ts`: the board, commands | **packs/tasks** — opens the form, unless one is open already. |
+| `spacelink:insert-template` | `TemplateRequest` (`{ paneId }`) | `askForTemplate`: command, slash menu | **TemplatePicker**, through `Overlays` |
+| `spacelink:compose` | `ComposeRequest` (`{ mode: 'merge' \| 'extract'; path }`) | `askToCompose`: commands, menus | **NoteComposer**, through `Overlays` |
+| `spacelink:slides` | `SlidesRequest` (`{ path }`) | `startSlides`: command, tab menu | **Slides**, through `Overlays` |
+| `spacelink:workspaces` | — | `openWorkspaces`: command | **WorkspacesDialog**, through `Overlays` |
+| `spacelink:canvas` | `CanvasRequest` (`'picture'`) | `askCanvas` in `ui/canvas/canvasEvents.ts`: command | **CanvasView** of the active pane |
+| `spacelink:preview-link` | `PreviewRequest` (`{ target; from; anchor: Element }`) | `askForPreview(element)`: `Space` in the file list, a command in the editor | **packs/reading** — shows the card of the link beside `anchor`. |
+
+Of the last six, all but `spacelink:canvas`: their names, types and senders, are in `src/ui/ask.ts`.
 
 Rules: emit with `window.dispatchEvent(new CustomEvent(name, { detail }))`;
 every listener must ignore events for a different `path`/`paneId`, and must be

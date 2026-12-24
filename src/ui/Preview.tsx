@@ -13,14 +13,17 @@
  * drawn there by `LiveEmbeds`, which is fetched when a note first has one.
  */
 import type { JSX, MouseEvent as ReactMouseEvent, RefObject } from 'react'
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import type { NotePath } from '../types'
-import { blockElementId, headingElementId, slugOfHeadingId, slugifyHeading } from '../core/markdown/parse'
-import { readAppLink, renderMarkdown } from '../core/markdown/render'
+import { headingElementId, slugOfHeadingId, slugifyHeading } from '../core/markdown/parse'
+import type { RenderContext } from '../core/markdown/render'
+import { renderMarkdown } from '../core/markdown/render'
 import { whyNot } from '../core/vault/access'
 import { useAppStore } from '../state/store'
+import { openAppLink, searchFor } from './appLinks'
 import { Guard } from './Guard'
+import { ownerIn, showBlock } from './noteLinks'
 import { useRenderContext } from './useRenderContext'
 
 const LiveEmbeds = lazy(() => import('./LiveEmbeds'))
@@ -28,14 +31,6 @@ const LiveEmbeds = lazy(() => import('./LiveEmbeds'))
 /** The places for them in the HTML; see `renderLiveEmbed`. */
 const LIVE = '.live-embed[data-kind]'
 const LIVE_CLASS = 'class="live-embed"'
-
-/** How long the pointer must rest on a link before its preview card appears. */
-const HOVER_DELAY_MS = 400
-/** Gap between the cursor and the hover card. */
-const HOVER_GAP = 14
-/** Keeps the card off the very edge of the viewport when it has to flip. */
-const VIEWPORT_MARGIN = 8
-const HOVER_MAX_WIDTH = 360
 
 /**
  * Scroll offsets, keyed by pane + note, so switching tabs (which unmounts the
@@ -74,22 +69,6 @@ function noteElement(target: EventTarget | null): Element | null {
   return element?.closest('.live-embed-body') ? null : element
 }
 
-/** Follow a `spacelink:` link. */
-function openAppLink(link: string): void {
-  const store = useAppStore.getState()
-  const asked = readAppLink(link)
-  if (asked?.open === 'graph') store.openView('graph')
-  else if (asked?.open === 'folder') store.openTable(asked.path)
-  else if (asked) searchFor(asked.query)
-}
-
-function searchFor(query: string): void {
-  const store = useAppStore.getState()
-  // `setSidebarPanel` toggles, so only call it when search is not showing.
-  if (store.sidebarPanel !== 'search') store.setSidebarPanel('search')
-  store.setSearchQuery(query)
-}
-
 /** Attribute selector rather than `#id`: heading slugs are not CSS identifiers. */
 function idSelector(slug: string): string {
   return `[id="${headingElementId(slug).replace(/["\\]/g, '\\$&')}"]`
@@ -103,9 +82,6 @@ function detailOf(event: Event): Record<string, unknown> | null {
 
 /** Anchored headings, in document order. Only these can be reported to the outline. */
 const HEADING_SELECTOR = 'h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]'
-
-/** Renderer-emitted elements that name the note their content came from. */
-const OWNER_SELECTOR = '.task-checkbox[data-src],.embed[data-src]'
 
 /** A heading this close to the top of the scroller counts as the one being read. */
 const HEADING_TOP_SLACK = 4
@@ -184,13 +160,31 @@ function Page({ html, pageRef }: { html: string; pageRef: RefObject<HTMLDivEleme
   return <div className="markdown-preview" ref={pageRef} />
 }
 
-interface HoverCard {
-  path: NotePath
-  title: string
-  excerpt: string
-  /** Viewport coordinates of the pointer when the card was requested. */
-  x: number
-  y: number
+/** The HTML of a note, or a line that says why there is none. */
+export function noteHtml(content: string, ctx: RenderContext): string {
+  try {
+    return renderMarkdown(content, ctx)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return `<p class="preview-error">This note could not be rendered: ${escapeHtml(message)}</p>`
+  }
+}
+
+/** A rendered note with what is live in it. The reading view has one, and so have the card of a link and a slide. */
+export function NotePage({ html, pageRef }: { html: string; pageRef: RefObject<HTMLDivElement | null> }): JSX.Element {
+  return (
+    <>
+      <Page html={html} pageRef={pageRef} />
+      {html.includes(LIVE_CLASS) ? (
+        // Without it, the links with the names of the files are still there.
+        <Guard quiet>
+          <Suspense fallback={null}>
+            <LiveEmbeds pageRef={pageRef} html={html} />
+          </Suspense>
+        </Guard>
+      ) : null}
+    </>
+  )
 }
 
 export interface PreviewProps {
@@ -210,14 +204,8 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const pageRef = useRef<HTMLDivElement | null>(null)
-  const cardRef = useRef<HTMLDivElement | null>(null)
-  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const hoveredLink = useRef<Element | null>(null)
   /** Last slug reported to the outline, so an unchanged position stays quiet. */
   const reportedSlug = useRef<string | null>(null)
-
-  const [hover, setHover] = useState<HoverCard | null>(null)
-  const [placement, setPlacement] = useState<{ left: number; top: number } | null>(null)
 
   const content = note?.content ?? ''
 
@@ -229,60 +217,13 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
   // embeds, a vault-wide refresh, or a link/asset resolving differently.
   const html = useMemo(() => {
     if (!note) return ''
-    try {
-      // The page header above this shows the properties, and lets them be
-      // edited; printing them again here is the same list twice.
-      return renderMarkdown(content, { ...ctx, showProperties: false })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      return `<p class="preview-error">This note could not be rendered: ${escapeHtml(message)}</p>`
-    }
+    // The page header above this shows the properties, and lets them be
+    // edited; printing them again here is the same list twice.
+    return noteHtml(content, { ...ctx, showProperties: false })
   }, [note, content, revision, ctx])
 
-  /**
-   * The note a piece of rendered markup came from. Inside a `![[Note]]`
-   * transclusion that is the *embedded* note, not the one on screen: its tasks
-   * live in its own file and its wiki links resolved from its own folder, so a
-   * click has to act on it rather than on the host.
-   *
-   * The renderer stamps `data-src` wherever it already knows the answer (task
-   * checkboxes; see the contract in core/markdown/render.ts). For everything
-   * else the embed chain is walked outermost-first and re-resolved exactly the
-   * way `renderNoteEmbed` resolved it, each level relative to the one above.
-   * Only the renderer's own elements are trusted to carry `data-src`: a note may
-   * contain raw HTML, and `data-*` attributes survive sanitization.
-   */
-  const ownerOf = useCallback(
-    (element: Element | null): NotePath => {
-      if (!element) return path
-      const stamped = element.closest<HTMLElement>(OWNER_SELECTOR)?.dataset.src
-      if (stamped) return stamped
-
-      const chain: HTMLElement[] = []
-      for (
-        let embed = element.closest<HTMLElement>('.embed');
-        embed;
-        embed = embed.parentElement?.closest<HTMLElement>('.embed') ?? null
-      ) {
-        chain.unshift(embed)
-      }
-
-      let owner = path
-      for (const embed of chain) {
-        const href = embed.dataset.href ?? ''
-        if (!href) continue
-        let next: NotePath | null = null
-        try {
-          next = ctx.resolveLink(href, owner)
-        } catch {
-          next = null
-        }
-        if (next) owner = next
-      }
-      return owner
-    },
-    [ctx, path],
-  )
+  /** The note a piece of the page was written in. */
+  const ownerOf = useCallback((element: Element | null): NotePath => ownerIn(element, path), [path])
 
   // The renderer emits `disabled` checkboxes (a preview is not a form), and
   // browsers do not dispatch mouse events on disabled controls. Re-enable them
@@ -299,118 +240,6 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       box.title = refusal ?? ''
     })
   }, [html, ownerOf, adapter, accessEpoch])
-
-  /* ---- hover preview ------------------------------------------------ */
-
-  const cancelHoverTimer = useCallback(() => {
-    if (hoverTimer.current !== null) {
-      clearTimeout(hoverTimer.current)
-      hoverTimer.current = null
-    }
-  }, [])
-
-  const hideHover = useCallback(() => {
-    cancelHoverTimer()
-    hoveredLink.current = null
-    setHover(null)
-  }, [cancelHoverTimer])
-
-  useEffect(() => cancelHoverTimer, [cancelHoverTimer])
-
-  // Escape and any scroll anywhere in the page dismiss the card. The scroll
-  // listener is in the capture phase so it also sees this pane's own scroller.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') hideHover()
-    }
-    const onScroll = (): void => hideHover()
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('scroll', onScroll, true)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('scroll', onScroll, true)
-    }
-  }, [hideHover])
-
-  // Position the card next to the cursor, flipping it when it would overflow.
-  // Runs after the card is in the DOM so its real size is known.
-  useLayoutEffect(() => {
-    if (!hover) {
-      setPlacement(null)
-      return
-    }
-    const rect = cardRef.current?.getBoundingClientRect()
-    const width = rect?.width ?? 0
-    const height = rect?.height ?? 0
-    const viewportWidth = window.innerWidth || 0
-    const viewportHeight = window.innerHeight || 0
-
-    let left = hover.x + HOVER_GAP
-    let top = hover.y + HOVER_GAP
-    if (width > 0 && viewportWidth > 0 && left + width + VIEWPORT_MARGIN > viewportWidth) {
-      left = Math.max(VIEWPORT_MARGIN, hover.x - HOVER_GAP - width)
-    }
-    if (height > 0 && viewportHeight > 0 && top + height + VIEWPORT_MARGIN > viewportHeight) {
-      top = Math.max(VIEWPORT_MARGIN, hover.y - HOVER_GAP - height)
-    }
-    setPlacement({ left, top })
-  }, [hover])
-
-  const handleMouseOver = useCallback(
-    (event: ReactMouseEvent<HTMLDivElement>) => {
-      const link = noteElement(event.target)?.closest('.internal-link') ?? null
-      if (!link) {
-        if (hoveredLink.current) hideHover()
-        return
-      }
-      if (link === hoveredLink.current) return // already tracking this link
-
-      cancelHoverTimer()
-      setHover(null)
-      hoveredLink.current = link
-      // Nothing to preview for a link that points at a note which does not exist.
-      if (link.classList.contains('is-unresolved')) return
-
-      const href = (link as HTMLElement).dataset.href ?? ''
-      if (!href) return
-      // Resolve from the note the link was written in, which inside an embed is
-      // not the note on screen — otherwise the card previews a different file
-      // from the one the click will open.
-      const from = ownerOf(link)
-      const x = event.clientX
-      const y = event.clientY
-      hoverTimer.current = setTimeout(() => {
-        hoverTimer.current = null
-        let target: NotePath | null = null
-        try {
-          target = ctx.resolveLink(href, from)
-        } catch {
-          target = null
-        }
-        const targetNote = target ? useAppStore.getState().notes.get(target) : undefined
-        if (!targetNote) return
-        setHover({
-          path: targetNote.path,
-          title: targetNote.parsed.title,
-          excerpt: targetNote.parsed.excerpt,
-          x,
-          y,
-        })
-      }, HOVER_DELAY_MS)
-    },
-    [cancelHoverTimer, ctx, hideHover, ownerOf],
-  )
-
-  const handleMouseOut = useCallback(
-    (event: ReactMouseEvent<HTMLDivElement>) => {
-      const link = hoveredLink.current
-      const related = event.relatedTarget
-      // Moving between two children of the same link is not a real mouse-out.
-      if (link && related instanceof Node && link.contains(related)) return
-      hideHover()
-    },
-    [hideHover],
-  )
 
   /* ---- scrolling ---------------------------------------------------- */
 
@@ -483,7 +312,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
     const find = (): boolean => {
       const local = hostRef.current?.querySelector(selector) ?? null
       // Opening in another pane renders the heading in a different Preview.
-      const element = local ?? document.querySelector(`.markdown-preview ${selector}`)
+      const element = local ?? document.querySelector(`.preview-host .markdown-preview ${selector}`)
       if (!element) return false
       if (typeof element.scrollIntoView === 'function') {
         element.scrollIntoView({ block: 'start' })
@@ -499,24 +328,6 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
     },
     [scrollToSelector],
   )
-
-  /**
-   * Bring the block a `[[Note#^id]]` names into view, once its note is on
-   * screen. Two frames on: until the first one the note that was left may still
-   * be there, with a block of the same name, and in it the new one goes back to
-   * where it was last read. A note shown inside this one has names of its own.
-   */
-  const scrollToBlock = useCallback((id: string) => {
-    const selector = `[id="${blockElementId(id).replace(/["\\]/g, '\\$&')}"]`
-    const blockIn = (root: Element | null): Element | undefined =>
-      [...(root?.querySelectorAll(selector) ?? [])].find((element) => !element.closest('.embed'))
-    nextFrame(() => {
-      nextFrame(() => {
-        const block = blockIn(hostRef.current) ?? blockIn(document.querySelector('.pane.is-active .markdown-preview'))
-        block?.scrollIntoView?.({ block: 'start' })
-      })
-    })
-  }, [])
 
   /**
    * Reveal a source line. The reading view has no per-line anchors, so the
@@ -600,8 +411,6 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
     (event: ReactMouseEvent<HTMLDivElement>) => {
       const store = useAppStore.getState()
       store.setActivePane(paneId) // clicking anywhere in the pane focuses it
-      hideHover()
-
       const target = noteElement(event.target)
       if (!target) return
       const newTab = event.metaKey || event.ctrlKey
@@ -640,7 +449,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
         // The heading goes along: of a file it is the page, or the view of a base.
         const opened = store.openLink(href, ownerOf(anchor), { newTab, ...(heading ? { subpath: heading } : {}) })
         if (block) {
-          void Promise.resolve(opened).then(() => scrollToBlock(block))
+          void Promise.resolve(opened).then(() => showBlock(block, hostRef.current))
         } else if (heading) {
           void Promise.resolve(opened).then(() => scrollToHeading(slugifyHeading(heading)))
         } else {
@@ -685,7 +494,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
         }
       }
     },
-    [hideHover, ownerOf, paneId, scrollToBlock, scrollToHeading, scrollToSelector, toggleTask],
+    [ownerOf, paneId, scrollToHeading, scrollToSelector, toggleTask],
   )
 
   /* ---- output ------------------------------------------------------- */
@@ -717,40 +526,11 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       className={hostClass}
       ref={hostRef}
       data-pane={paneId}
+      data-note={path}
       onClick={handleClick}
       onScroll={handleScroll}
-      onMouseOver={handleMouseOver}
-      onMouseOut={handleMouseOut}
-      onMouseLeave={hideHover}
     >
-      <Page html={html} pageRef={pageRef} />
-      {html.includes(LIVE_CLASS) ? (
-        // Without it, the links with the names of the files are still there.
-        <Guard quiet>
-          <Suspense fallback={null}>
-            <LiveEmbeds pageRef={pageRef} html={html} />
-          </Suspense>
-        </Guard>
-      ) : null}
-      {hover ? (
-        <div
-          className="hover-preview"
-          ref={cardRef}
-          role="tooltip"
-          data-path={hover.path}
-          // Computed geometry: the card tracks the pointer, so it cannot live
-          // in the stylesheet. `fixed` keeps it out of the scroller's flow.
-          style={{
-            position: 'fixed',
-            left: placement?.left ?? hover.x + HOVER_GAP,
-            top: placement?.top ?? hover.y + HOVER_GAP,
-            maxWidth: HOVER_MAX_WIDTH,
-          }}
-        >
-          <div className="hover-preview-title">{hover.title}</div>
-          {hover.excerpt ? <div className="hover-preview-excerpt">{hover.excerpt}</div> : null}
-        </div>
-      ) : null}
+      <NotePage html={html} pageRef={pageRef} />
     </div>
   )
 }

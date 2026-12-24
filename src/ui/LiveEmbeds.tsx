@@ -20,6 +20,7 @@ import { Guard } from './Guard'
 import { ViewLoading, fetched } from './lazy'
 
 const BaseEmbed = fetched('base', async () => ({ default: (await import('./bases/BaseView')).BaseEmbed }))
+const CanvasEmbed = fetched('canvas', async () => ({ default: (await import('./canvas/CanvasEmbed')).CanvasEmbed }))
 
 /** How far from the screen one is loaded, in px. */
 const NEAR = 600
@@ -109,13 +110,7 @@ function EmbeddedFile({ embed }: { embed: Embed }): JSX.Element {
 
 function Content({ embed }: { embed: Embed }): JSX.Element {
   const { kind, path, text, subpath, from } = embed
-  if (kind === 'canvas') {
-    return (
-      <div className="file-message is-embedded">
-        <p>A canvas cannot be shown in a note yet.</p>
-      </div>
-    )
-  }
+  if (kind === 'canvas') return <CanvasEmbed path={path} />
   if (kind !== 'base') return <EmbeddedFile embed={embed} />
   return <BaseEmbed {...(path ? { path } : { text })} {...(subpath ? { viewName: subpath } : {})} self={from} />
 }

@@ -10,8 +10,11 @@
  * is already there by the time anyone opens a note to edit it — the fallbacks
  * below are for a slow connection, not for the ordinary case.
  *
- * The views of files that are not notes are small, but most vaults never need
- * them at the start: they come when such a file is opened, and not before.
+ * The table of a folder and the views of files that are not notes are small, but
+ * most vaults never need them at the start: they come when one is opened, and not
+ * before.
+ *
+ * The settings are not on the first screen either, and are prefetched with the two.
  */
 import type { ComponentType, JSX } from 'react'
 import { Suspense, lazy, useEffect, useState } from 'react'
@@ -33,10 +36,11 @@ export function ViewLoading({ label }: { label: string }): JSX.Element {
 /**
  * A view whose code comes when it is first shown. `lazy` keeps a failure for
  * good; this fetches it again the next time the view is mounted, which is what
- * "Try again" does. Whoever shows it has a `Guard` around it.
+ * "Try again" does. Whoever shows it has a `Guard` around it. With `null` for a
+ * label nothing is shown while it comes, as for a dialog.
  */
 export function fetched<Props extends object>(
-  label: string,
+  label: string | null,
   load: () => Promise<{ default: ComponentType<Props> }>,
 ): (props: Props) => JSX.Element {
   let failed = false
@@ -55,7 +59,7 @@ export function fetched<Props extends object>(
       return latest
     })
     return (
-      <Suspense fallback={<ViewLoading label={label} />}>
+      <Suspense fallback={label === null ? null : <ViewLoading label={label} />}>
         <View {...props} />
       </Suspense>
     )
@@ -69,10 +73,14 @@ export const GraphView = fetched<GraphViewProps>('graph', async () => ({ default
 export const TextFileView = fetched<TextFileViewProps>('file', async () => ({
   default: (await import('./TextFileView')).TextFileView,
 }))
+export const TableView = fetched<{ folder: NotePath; paneId: string }>('table', async () => ({ default: (await import('./TableView')).TableView }))
+export const SettingsModal = fetched<{ open: boolean; onClose: () => void }>(null, async () => ({
+  default: (await import('./SettingsModal')).SettingsModal,
+}))
 export const FileView = fetched<{ path: NotePath }>('file', async () => ({ default: (await import('./FileView')).FileView }))
 
 /**
- * Fetch both heavy chunks once the browser has nothing better to do.
+ * Fetch both heavy chunks, and the settings, once the browser has nothing better to do.
  *
  * Mounted once, at the top of the app. Failures are swallowed on purpose: this
  * is an optimisation, and if it does not happen the `Suspense` boundaries above
@@ -85,6 +93,7 @@ export function usePrefetchHeavyViews(): void {
       if (cancelled) return
       void import('./Editor').catch(() => {})
       void import('./GraphView').catch(() => {})
+      void import('./SettingsModal').catch(() => {})
     }
 
     if (typeof requestIdleCallback === 'function') {

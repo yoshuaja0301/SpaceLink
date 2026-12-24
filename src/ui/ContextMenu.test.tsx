@@ -59,4 +59,16 @@ describe('a context menu that closes by itself', () => {
     fireEvent.scroll(screen.getByTestId('list'))
     expect(document.activeElement).toBe(elsewhere)
   })
+
+  it('stays while it is scrolled itself, and brings the row of the keys into view', () => {
+    openMenu()
+    const menu = screen.getByRole('menu')
+    // A menu longer than a phone is high has a scroll of its own.
+    fireEvent.scroll(menu)
+    expect(screen.getByRole('menu')).toBe(menu)
+    const seen = vi.fn()
+    for (const row of screen.getAllByRole('menuitem')) row.scrollIntoView = () => seen(row.textContent)
+    fireEvent.keyDown(document, { key: 'End' })
+    expect(seen).toHaveBeenCalledWith(screen.getAllByRole('menuitem').at(-1)!.textContent)
+  })
 })

@@ -129,7 +129,7 @@ try {
 
   await step('the stars are each person’s own', async () => {
     const starred = page.locator('.starred-item')
-    await page.locator('.ribbon').getByRole('button', { name: 'Starred', exact: true }).click()
+    await page.locator('.ribbon').getByRole('button', { name: 'Starred and bookmarks', exact: true }).click()
     await page.waitForTimeout(400)
     must((await starred.count()) === 0, 'the second person was shown a star of the first')
     await signIn('anna', 'Home of Anna')

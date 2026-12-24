@@ -1,5 +1,5 @@
 import type { HeadingRef, Note, NotePath, ParsedNote } from '../../types'
-import { parseQuery, quickSwitch, searchNotes } from './engine'
+import { parseQuery, propertyQuery, quickSwitch, searchNotes } from './engine'
 
 /**
  * Build a `Note` without going through the markdown parser, so these tests
@@ -587,5 +587,97 @@ describe('what the third bug hunt found', () => {
     expect(parseQuery('/[^/]+/ tag:x').regex?.source).toBe('[^/]+')
     const slashed = makeNote('Paths.md', 'see a/b\n')
     expect(searchNotes('/[/]/', vault(slashed, alpha)).map((hit) => hit.path)).toEqual(['Paths.md'])
+  })
+})
+
+describe('properties', () => {
+  const noted = (path: NotePath, frontmatter: Record<string, unknown>, content = 'text\n'): Note =>
+    makeNote(path, content, { frontmatter: frontmatter as ParsedNote['frontmatter'] })
+  const notes = vault(
+    noted('a.md', { status: 'In progress', rating: 4, due: '2025-12-31', done: false }),
+    noted('b.md', { Status: ['done', 'reviewed'], rating: 13, due: '2026-01-01 09:30' }),
+    noted('c.md', { status: null, rating: '3', tags: [] }, 'see [status] here\n'),
+    noted('d.md', { 'due date': 'next week', status: [], where: { city: 'Rome' } }),
+    noted('e.md', {}, '- [x] a [[Plan]] and [status:done]\n'),
+  )
+  const found = (query: string, caseSensitive = false): string =>
+    searchNotes(query, notes, { caseSensitive })
+      .map((hit) => hit.path[0])
+      .sort()
+      .join('')
+
+  it('finds the notes that have one, in any capitals', () => {
+    expect(found('[status]')).toBe('abcd')
+    expect(found('[STATUS]')).toBe('abcd')
+    expect(found('["due date"]')).toBe('d')
+    expect(found('[due date]')).toBe('d')
+    expect(found('[nothing]')).toBe('')
+  })
+
+  it('finds a value by a part of it, in a list by one item', () => {
+    expect(found('[status:done]')).toBe('b')
+    expect(found('[status:PROG]')).toBe('a')
+    expect(found('[status:"in progress"]')).toBe('a')
+    expect(found('[status:in progress]')).toBe('a')
+    expect(found('[status:PROG]', true)).toBe('')
+    expect(found('[where:rome]')).toBe('d')
+    expect(found('[done:false]')).toBe('a')
+  })
+
+  it('takes a number as a number and compares it', () => {
+    expect(found('[rating:3]')).toBe('c')
+    expect(found('[rating:>3]')).toBe('ab')
+    expect(found('[rating:>=3]')).toBe('abc')
+    expect(found('[rating:<4]')).toBe('c')
+    expect(found('[status:>3]')).toBe('')
+  })
+
+  it('compares dates as exactly as they are asked for', () => {
+    expect(found('[due:<2026-01-01]')).toBe('a')
+    expect(found('[due:<=2026-01-01]')).toBe('ab')
+    expect(found('[due:>2026-01-01]')).toBe('')
+    expect(found('[due:>2026-01-01T09:00]')).toBe('b')
+  })
+
+  it('finds the empty ones', () => {
+    expect(found('[status:null]')).toBe('cd')
+    expect(found('[status:""]')).toBe('cd')
+    expect(found('[status:"null"]')).toBe('')
+  })
+
+  it('drops notes, beside something that is looked for', () => {
+    expect(found('[status] -[status:done]')).toBe('acd')
+    expect(found('text -[status]')).toBe('')
+    expect(found('-[status:done]')).toBe('')
+  })
+
+  it('goes with the rest of a query', () => {
+    expect(found('[status] here')).toBe('c')
+    expect(found('[rating:>3] path:b')).toBe('b')
+  })
+
+  it('leaves every other bracket to be text', () => {
+    expect(parseQuery('[[Plan]]').terms).toEqual(['[[plan]]'])
+    expect(parseQuery('[a](b)').terms).toEqual(['[a](b)'])
+    expect(parseQuery('[ ]').terms).toEqual(['[', ']'])
+    expect(parseQuery('[open').terms).toEqual(['[open'])
+    expect(parseQuery('"[status]"').phrases).toEqual(['[status]'])
+    expect(parseQuery('[]').terms).toEqual(['[]'])
+    expect(found('[[Plan]]')).toBe('e')
+    expect(found('"[status:done]"')).toBe('e')
+  })
+
+  it('gives the query for a name, when there is one', () => {
+    expect(propertyQuery('due date')).toBe('["due date"]')
+    expect(found(propertyQuery('due date')!)).toBe('d')
+    expect(propertyQuery('say "no"')).toBeNull()
+    expect(found(propertyQuery('a:b]')!)).toBe('')
+  })
+
+  it('stays quick on a long line of brackets', () => {
+    const start = performance.now()
+    parseQuery('[a '.repeat(3000))
+    parseQuery(`[${'a '.repeat(3000)}`)
+    expect(performance.now() - start).toBeLessThan(500)
   })
 })

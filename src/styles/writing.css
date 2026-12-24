@@ -1,0 +1,41 @@
+/* SpaceLink — templates, joining and splitting notes. */
+
+/* A note to be found in a list, and at the foot what can be done with it. */
+.chooser-title {
+  padding: var(--space-3) var(--space-5) 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.chooser .palette-input { padding-top: var(--space-2); }
+.chooser .palette-empty p { margin: 0 0 var(--space-3); }
+.chooser-foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--divider);
+}
+.chooser-foot .btn { gap: var(--space-2); padding-inline: var(--space-2); font-size: 12px; }
+.chooser-cancel { margin-left: auto; }
+
+.compose-differences { margin: 0; padding-left: var(--space-5); color: var(--text-normal); overflow-wrap: anywhere; }
+.compose-differences li + li { margin-top: var(--space-1); }
+
+.writing-format { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.writing-wrong { margin: 0; color: var(--text-error); font-size: 12px; }
+
+@media (max-width: 800px) {
+  /* No keys to press: each button is a row, big enough for a thumb. */
+  .chooser-foot { display: grid; grid-template-columns: 1fr 1fr; }
+  .chooser-foot .btn { justify-content: center; min-height: 44px; border-color: var(--border); font-size: 14px; }
+  .chooser-foot .palette-shortcut { display: none; }
+  .chooser-cancel { margin-left: 0; }
+  .chooser .palette-item { min-height: 44px; }
+  .compose-dialog .btn { min-height: 44px; }
+  /* Beside a field there is no room left for what it is about. */
+  .writing-settings .settings-row { flex-direction: column; align-items: stretch; gap: var(--space-2); }
+  .writing-settings .settings-row-control { display: grid; }
+  .writing-settings .input, .writing-settings .select { width: 100%; max-width: none; min-height: 40px; }
+}

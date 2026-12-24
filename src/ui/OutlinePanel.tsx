@@ -11,15 +11,25 @@
  * events carrying `{ path, slug }`. Until one arrives (or when it names another
  * note) nothing is highlighted, which is the honest answer.
  *
+ * A section can be moved, with all that is under it: dragged, with Alt and the
+ * arrow keys, or from the menu of its row, which is the way by touch. Below the
+ * headings are the footnotes of the note, and what is wrong with them.
+ *
  * Clicking a heading fires `spacelink:reveal-heading` for the editor/preview to
  * act on, and brings the pane showing that note back to the front so the
  * keyboard lands where the reader is now looking.
  */
-import type { JSX } from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { ButtonHTMLAttributes, JSX } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 
+import { isDenied } from '../core/vault/access'
 import type { HeadingRef, NotePath } from '../types'
 import { useAppStore } from '../state/store'
+import { Guard } from './Guard'
+import { isNarrowViewport } from './useNarrowLayout'
+
+const MovableHeadings = lazy(() => import('./OutlineTools').then((module) => ({ default: module.MovableHeadings })))
+const OutlineFootnotes = lazy(() => import('./OutlineTools').then((module) => ({ default: module.OutlineFootnotes })))
 
 /** Stable identity for "this note has no headings", so memos do not churn. */
 const NO_HEADINGS: readonly HeadingRef[] = []
@@ -82,6 +92,8 @@ export function OutlinePanel({ path }: OutlinePanelProps): JSX.Element {
       const tab = pane.tabs.find((candidate) => candidate.kind === 'note' && candidate.path === path)
       if (!tab) continue
       if (pane.activeTabId !== tab.id || state.activePaneId !== pane.id) state.setActiveTab(pane.id, tab.id)
+      // On a narrow screen the sidebar lies over it.
+      if (isNarrowViewport()) state.toggleRightSidebar(false)
       focusPaneElement(pane.id)
       return
     }
@@ -105,6 +117,29 @@ export function OutlinePanel({ path }: OutlinePanelProps): JSX.Element {
   )
 
   const trimmed = filter.trim()
+
+  const canMove = useAppStore(({ adapter, notes }) => adapter?.writable === true && notes.has(path) && !isDenied(adapter, path))
+  // Nearly every note has none, and then nothing is fetched for them.
+  const hasFootnotes = note !== undefined && (note.content.includes('[^') || note.content.includes('^['))
+
+  const row = (heading: HeadingRef, more?: ButtonHTMLAttributes<HTMLButtonElement>): JSX.Element => {
+    const isActive = activeSlug !== null && heading.slug === activeSlug
+    return (
+      <button
+        type="button"
+        key={`${heading.line}:${heading.slug}`}
+        className={isActive ? 'outline-item is-active' : 'outline-item'}
+        data-level={heading.level}
+        data-slug={heading.slug}
+        aria-current={isActive ? 'true' : undefined}
+        title={heading.text}
+        onClick={() => reveal(heading)}
+        {...more}
+      >
+        {heading.text}
+      </button>
+    )
+  }
 
   return (
     <div className="outline-panel panel">
@@ -143,25 +178,23 @@ export function OutlinePanel({ path }: OutlinePanelProps): JSX.Element {
             <p>No headings match “{trimmed}”.</p>
           </div>
         ) : (
-          <div className="outline-list">
-            {visible.map((heading) => {
-              const isActive = activeSlug !== null && heading.slug === activeSlug
-              return (
-                <button
-                  type="button"
-                  key={`${heading.line}:${heading.slug}`}
-                  className={isActive ? 'outline-item is-active' : 'outline-item'}
-                  data-level={heading.level}
-                  data-slug={heading.slug}
-                  aria-current={isActive ? 'true' : undefined}
-                  title={heading.text}
-                  onClick={() => reveal(heading)}
-                >
-                  {heading.text}
-                </button>
-              )
-            })}
-          </div>
+          // Dragging and the rest comes a moment later: it is not needed to read the outline.
+          <Guard quiet of={path}>
+            <Suspense fallback={<div className="outline-list">{visible.map((heading) => row(heading))}</div>}>
+              {canMove ? (
+                <MovableHeadings path={path} headings={headings} visible={visible} row={row} />
+              ) : (
+                <div className="outline-list">{visible.map((heading) => row(heading))}</div>
+              )}
+            </Suspense>
+          </Guard>
+        )}
+        {hasFootnotes && (
+          <Guard quiet of={path}>
+            <Suspense fallback={null}>
+              <OutlineFootnotes path={path} focusPane={focusPane} />
+            </Suspense>
+          </Guard>
         )}
       </div>
     </div>

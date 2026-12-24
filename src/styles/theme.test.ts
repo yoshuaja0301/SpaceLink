@@ -13,6 +13,7 @@ const read = (name: string): string => readFileSync(new URL(name, import.meta.ur
 const appCss = read('./app.css')
 const markdownCss = read('./markdown.css')
 const themeCss = read('./theme.css')
+const toolsCss = read('./tools.css')
 
 /* -- colour maths ------------------------------------------------------- */
 
@@ -219,17 +220,13 @@ describe('rules for classes the components already emit', () => {
   // Finding 37: the wiki-link hover card had no rule at all, so it rendered as
   // transparent body text over the note.
   it('styles the wiki-link hover card as a floating surface', () => {
-    const card = declarations(ruleBody(appCss, '.hover-preview') as string)
+    const card = declarations(ruleBody(toolsCss, '.hover-card') as string)
     expect(card.background).toBe('var(--bg-modal)')
     expect(card['box-shadow']).toBe('var(--shadow-lg)')
     expect(card.border).toContain('var(--border-strong)')
-    expect(card['border-radius']).toBe('var(--radius-md)')
-    expect(card.padding).toBeDefined()
     // above the panes and mobile sidebars, below the command palette (100)
     expect(Number(card['z-index'])).toBeGreaterThan(60)
     expect(Number(card['z-index'])).toBeLessThan(100)
-    expect(declarations(ruleBody(appCss, '.hover-preview-title') as string)['font-weight']).toBe('650')
-    expect(declarations(ruleBody(appCss, '.hover-preview-excerpt') as string).color).toBe('var(--text-muted)')
   })
 
   // Finding 33: drag-and-drop computed these classes and showed nothing.

@@ -17,9 +17,10 @@ import type { VaultAdapter } from '../types'
 import { accountKey, connectionOf } from './vault/remoteVault'
 
 /**
- * The lists there are, each the end of its storage key. The last three are
- * markers rather than names: what the review has shown, the tasks a reminder
- * was given for, and the week last written up.
+ * The lists there are, each the end of its storage key. Three are markers
+ * rather than names: what the review has shown, the tasks a reminder was given
+ * for, and the week last written up. An entry of `workspaces` is a layout as
+ * JSON, and one of `canvasLocked` a canvas this browser does not change.
  */
 export type VaultList =
   | 'starred'
@@ -29,6 +30,8 @@ export type VaultList =
   | 'reviewSeen'
   | 'tasksReminded'
   | 'weekWritten'
+  | 'workspaces'
+  | 'canvasLocked'
 
 /** The lists every vault once shared; the later ones never were. */
 const SHARED_LISTS: readonly VaultList[] = ['starred', 'starredOrder', 'recentSearches', 'explorer.open']

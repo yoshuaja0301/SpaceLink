@@ -105,6 +105,10 @@ useAppStore.subscribe((state, before) => {
         : draft,
   )
   if (moved.some((draft, nth) => draft !== drafts[nth])) keep(moved)
+  const form = read(keyOf(`taskForm:${from}`))
+  if (form === null) return
+  write(keyOf(`taskForm:${to}`), form)
+  write(keyOf(`taskForm:${from}`), null)
 })
 
 /** What the form held for a task, or for a new one, when it went without being saved or closed. */

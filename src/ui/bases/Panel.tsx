@@ -4,7 +4,7 @@
  *
  * It hangs on the body, because a pane cuts off what sticks out of it.
  */
-import type { JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type { JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode, SyntheticEvent } from 'react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -20,6 +20,9 @@ export interface PanelProps {
   onClose(): void
   children: ReactNode
 }
+
+/** For React it is inside a slide or a card of a canvas, and what is pressed here would be pressed there too. */
+const keep = (event: SyntheticEvent): void => event.stopPropagation()
 
 export function Panel({ title, anchor, narrow, onClose, children }: PanelProps): JSX.Element {
   const box = useRef<HTMLDivElement | null>(null)
@@ -44,12 +47,17 @@ export function Panel({ title, anchor, narrow, onClose, children }: PanelProps):
     return () => window.removeEventListener('resize', put)
   }, [anchor, narrow])
 
+  // Until it has its place it is not seen, and cannot have the focus.
+  const isSeen = narrow || place !== null
   useEffect(() => {
-    if (!box.current?.contains(document.activeElement)) {
+    if (isSeen && !box.current?.contains(document.activeElement)) {
       // On a phone a field would bring up the keyboard over half of what was asked for.
       const first = narrow ? null : box.current?.querySelector<HTMLElement>('[data-first]') ?? box.current?.querySelector<HTMLElement>(STOPS)
       ;(first ?? box.current)?.focus({ preventScroll: true })
     }
+  }, [isSeen, narrow])
+
+  useEffect(() => {
     const away = (event: PointerEvent): void => {
       const target = event.target as Element
       // Menus and questions that were opened from here stand beside it in the page.
@@ -103,6 +111,10 @@ export function Panel({ title, anchor, narrow, onClose, children }: PanelProps):
       tabIndex={-1}
       style={narrow ? undefined : (place ?? { left: 0, top: 0, visibility: 'hidden' })}
       onKeyDown={onKeyDown}
+      onPointerDown={keep}
+      onClick={keep}
+      onDoubleClick={keep}
+      onContextMenu={keep}
     >
       <div className="base-panel-head">
         <h3>{title}</h3>

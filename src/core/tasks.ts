@@ -1221,3 +1221,16 @@ export function renameInTask(
   }
   return text
 }
+
+/** A task without `needs` and `part_of` that lead to itself, as two that were joined can have: it would wait for ever. */
+export function needsWithoutItself(content: string, path: NotePath, resolve: Resolve): string {
+  const { frontmatter } = parseFrontmatter(content)
+  if (!isTask(frontmatter)) return content
+  let text = content
+  for (const key of ['needs', 'part_of']) {
+    const links = Object.hasOwn(frontmatter, key) ? linksIn(frontmatter[key]) : []
+    const left = links.filter((link) => resolve(targetOf(link), path) !== path)
+    if (left.length < links.length) text = editProperty(text, key, left.length === 0 ? undefined : left).source
+  }
+  return text
+}

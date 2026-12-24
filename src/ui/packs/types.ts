@@ -62,6 +62,8 @@ export interface Pack {
   fileMenu?(node: ExplorerFileNode): ContextMenuItem[]
   folderMenu?(node: ExplorerFolderNode): ContextMenuItem[]
   tabMenu?(tab: Tab): ContextMenuItem[]
+  /** Buttons beside the field of the search, about what is searched for now. */
+  searchActions?(query: string): ContextMenuItem[]
   /** Hooks: called on every render, in a fixed order. null: not shown. */
   useRibbon?(): PackButton[] | null
   useStatus?(): PackStatus[] | null

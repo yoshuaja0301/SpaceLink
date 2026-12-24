@@ -119,6 +119,11 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
   // menu wins over whatever had focus before it opened.
   useEffect(() => {
     if (!menu) return undefined
+    const select = (index: number): void => {
+      setSelected(index)
+      const row = items[index] && document.getElementById(`${baseId}-${items[index].id}`)
+      if (row) row.scrollIntoView?.({ block: 'nearest' })
+    }
     const onKeyDown = (event: KeyboardEvent): void => {
       switch (event.key) {
         case 'Escape': {
@@ -129,19 +134,19 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
         }
         case 'ArrowDown':
           event.preventDefault()
-          setSelected((current) => stepIndex(items, current, 1))
+          select(stepIndex(items, selected, 1))
           break
         case 'ArrowUp':
           event.preventDefault()
-          setSelected((current) => stepIndex(items, current, -1))
+          select(stepIndex(items, selected, -1))
           break
         case 'Home':
           event.preventDefault()
-          setSelected(stepIndex(items, -1, 1))
+          select(stepIndex(items, -1, 1))
           break
         case 'End':
           event.preventDefault()
-          setSelected(stepIndex(items, -1, -1))
+          select(stepIndex(items, -1, -1))
           break
         case 'Enter':
         case ' ': {
@@ -163,7 +168,7 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
     }
     document.addEventListener('keydown', onKeyDown, true)
     return () => document.removeEventListener('keydown', onKeyDown, true)
-  }, [menu, items, selected, activate, leave])
+  }, [menu, items, selected, baseId, activate, leave])
 
   // Dismiss on anything that invalidates the anchor point.
   useEffect(() => {
@@ -176,13 +181,17 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
     document.addEventListener('mousedown', onPointerDown, true)
     document.addEventListener('contextmenu', onPointerDown, true)
     // Capture phase: scrolling happens on inner containers, not just the window.
-    window.addEventListener('scroll', leave, true)
+    // The menu can be one of them: its last rows are reached by scrolling it.
+    const onScroll = (event: Event): void => {
+      if (event.target !== ref.current) leave()
+    }
+    window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', leave)
     window.addEventListener('blur', leave)
     return () => {
       document.removeEventListener('mousedown', onPointerDown, true)
       document.removeEventListener('contextmenu', onPointerDown, true)
-      window.removeEventListener('scroll', leave, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', leave)
       window.removeEventListener('blur', leave)
     }

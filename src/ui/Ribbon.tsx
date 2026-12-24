@@ -26,7 +26,7 @@ const PANELS: PanelButton[] = [
   { panel: 'files', icon: 'files', label: 'Files' },
   { panel: 'search', icon: 'search', label: 'Search' },
   { panel: 'tags', icon: 'tag', label: 'Tags' },
-  { panel: 'starred', icon: 'star', label: 'Starred' },
+  { panel: 'starred', icon: 'star', label: 'Starred and bookmarks' },
 ]
 
 /** The theme actually on screen — `system` resolves through the media query. */

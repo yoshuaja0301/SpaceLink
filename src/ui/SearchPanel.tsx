@@ -28,6 +28,7 @@ import { searchNotes } from '../core/search/engine'
 import { highlight } from '../core/search/fuzzy'
 import { Icon } from './Icon'
 import { openAtLine } from './openAtLine'
+import { fromPacks } from './packs'
 
 /** How long the input has to be quiet before the vault is searched. */
 export const DEBOUNCE_MS = 120
@@ -69,6 +70,10 @@ const SYNTAX: readonly { example: string; description: string }[] = [
   { example: '#project', description: 'Shorthand for tag:project.' },
   { example: 'path:daily/', description: 'Substring of the note’s vault path.' },
   { example: 'file:index', description: 'Substring of the file name.' },
+  { example: '[status]', description: 'Notes that have this property. [status:null]: with nothing in it.' },
+  { example: '[status:done]', description: 'Notes with this value in it, or in one item of its list.' },
+  { example: '[rating:>3]', description: 'Also <, >= and <=, for numbers and dates.' },
+  { example: '["due date":"next week"]', description: 'Quotes for a name or a value with a space.' },
   { example: '/^#{1,2}\\s/i', description: 'A regular expression. Flags are honoured, ^ and $ mean line edges, and a pattern that does not compile is searched for literally.' },
   { example: 'tag:"my tag"', description: 'Quotes work after a field prefix. A token that starts with a quote is always a phrase, never a field.' },
 ]
@@ -83,6 +88,7 @@ const SYNTAX: readonly { example: string; description: string }[] = [
 export function noteNameFromQuery(query: string): string {
   const cleaned = query
     .replace(/\/(?:\\.|[^/\\])+\/[a-zA-Z]*/g, ' ')
+    .replace(/(^|\s)-?\[[^\]]*\]/g, ' ')
     .replace(/(^|\s)-\S+/g, ' ')
     .replace(/(^|\s)(?:tag|path|file):(?:"[^"]*"|\S*)/gi, ' ')
     .replace(/(^|\s)#\S+/g, ' ')
@@ -377,6 +383,7 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
         className={classes('search-match', index === selected && 'is-selected')}
         aria-current={index === selected ? true : undefined}
         title={`Line ${match.line}`}
+        data-preview={row.hit.path}
         onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
           setSelected(index)
           openRow(row, event.metaKey || event.ctrlKey)
@@ -408,6 +415,7 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
           className={classes('search-result-title', index === selected && 'is-selected')}
           aria-current={index === selected ? true : undefined}
           title={hit.path}
+          data-preview={hit.path}
           onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
             setSelected(index)
             openRow(row, event.metaKey || event.ctrlKey)
@@ -450,6 +458,13 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
             <Icon name="close" size={14} />
           </button>
         ) : null}
+        {trimmed.length > 0
+          ? fromPacks((pack) => pack.searchActions?.(trimmed)).map(({ id, label, icon, onSelect }) => (
+              <button key={id} type="button" className="search-clear" aria-label={label} title={label} onClick={onSelect}>
+                {icon ? <Icon name={icon} size={14} /> : label}
+              </button>
+            ))
+          : null}
       </div>
 
       <div className="search-chips" role="group" aria-label="Quick filters">

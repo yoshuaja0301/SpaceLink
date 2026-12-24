@@ -29,6 +29,9 @@ export function registerEditor(paneId: string, view: EditorView | null): void {
   lastRegisteredPane = paneId
 }
 
+/** The editor of one pane, for what was asked for there. */
+export const editorOf = (paneId: string): EditorView | null => editors.get(paneId) ?? null
+
 /**
  * The editor a command should act on: whichever one has DOM focus, falling back
  * to the most recently registered/focused pane (the palette steals focus while

@@ -625,6 +625,40 @@ export interface Settings {
   taskReminders: boolean
   /** The same as a notification of the system, where the browser may show one. */
   taskNotifications: boolean
+  /** Folder the templates to insert are looked for in. */
+  templateFolder: string
+  /** What `{{date}}` and `{{time}}` of a template give, in the tokens of `formatMoment`. */
+  templateDateFormat: string
+  templateTimeFormat: string
+  /** Paths of the notes new ones are made from; '' for none. */
+  defaultTemplate: string
+  dailyNoteTemplate: string
+  uniqueNoteTemplate: string
+  composerTemplate: string
+  uniqueNoteFolder: string
+  /** In the tokens of `formatMoment`. */
+  uniqueNoteFormat: string
+  /** What stays where a selection was taken out into another note. */
+  composerLeaves: 'link' | 'embed' | 'nothing'
+  /** The note that holds the bookmarks. */
+  bookmarksNote: string
+  /** When resting on a link shows the note it leads to. */
+  hoverPreview: 'always' | 'ctrl' | 'never'
+}
+
+/** What is open and where, to come back to later. It belongs to a screen, and is kept in this browser. */
+export interface WorkspaceLayout {
+  panes: {
+    tabs: Omit<Tab, 'id'>[]
+    /** Which of `tabs` is in front. */
+    active: number
+  }[]
+  /** Which of `panes` is used. */
+  activePane: number
+  /** Widths of the panes in px; empty when they share the room equally. */
+  widths: number[]
+  sidebar: { panel: SidebarPanel; width: number }
+  rightSidebar: { open: boolean; width: number; tab: string }
 }
 
 /**

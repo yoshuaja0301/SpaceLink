@@ -189,6 +189,17 @@ describe('a right that is taken away while somebody types', () => {
     expect(store().activeNote()?.path).toBe('Mine.md')
   })
 
+  it('leaves no name of a hidden note among the recent files', async () => {
+    await open({ '': 'write' })
+    for (const path of ['Private/Diary.md', 'Home.md']) store().openPath(path)
+    expect(store().recent).toContain('Private/Diary.md')
+    // It is not told of a folder that is hidden: the notes in it are gone.
+    await rules({ '': 'write', Private: 'none' })
+    streams.at(-1)!.onopen!()
+    await vi.waitFor(() => expect(store().notes.has('Private/Diary.md')).toBe(false), 3000)
+    expect(store().recent).toEqual(['Home.md'])
+  })
+
   it('takes a hidden note off the screen once its text is given up', async () => {
     await open({ '': 'write' })
     store().openPath('Private/Diary.md')
@@ -301,6 +312,14 @@ describe('what a reader may only read, or not see', () => {
     expect(await names()).not.toContain('Private/New.md')
     // The name of the refused one is no rule for the notes beside it.
     expect(isDenied(store().adapter, 'Home.md')).toBe(false)
+  })
+
+  it('keeps none that nobody typed, and says once that it was not made', async () => {
+    await open(READER)
+    expect(await store().createNote('Private/New.md', 'made up', { typed: false })).toBeNull()
+    expect(toasts()).toEqual(['You are not allowed to make "New.md".'])
+    expect(text('Private/New.md')).toBeUndefined()
+    expect(store().dirty.size).toBe(0)
   })
 
   it('leaves a note that could not be moved into a hidden folder free to be changed', async () => {

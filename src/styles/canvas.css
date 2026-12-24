@@ -1,1 +1,225 @@
 /* SpaceLink — canvases. */
+
+/* ---- the six colours of the format, as this app paints them ---------------- */
+
+:root {
+  --canvas-red: #c43d4b;
+  --canvas-orange: #b8621b;
+  --canvas-yellow: #94780a;
+  --canvas-green: #2c8350;
+  --canvas-cyan: #1b7f96;
+  --canvas-purple: #7a4fd0;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --canvas-red: #f07f88;
+    --canvas-orange: #eb9a58;
+    --canvas-yellow: #dcc04f;
+    --canvas-green: #6fcf95;
+    --canvas-cyan: #62c4dc;
+    --canvas-purple: #b699ff;
+  }
+}
+:root[data-theme='dark'] {
+  --canvas-red: #f07f88;
+  --canvas-orange: #eb9a58;
+  --canvas-yellow: #dcc04f;
+  --canvas-green: #6fcf95;
+  --canvas-cyan: #62c4dc;
+  --canvas-purple: #b699ff;
+}
+.is-color-1 { --canvas-color: var(--canvas-red); }
+.is-color-2 { --canvas-color: var(--canvas-orange); }
+.is-color-3 { --canvas-color: var(--canvas-yellow); }
+.is-color-4 { --canvas-color: var(--canvas-green); }
+.is-color-5 { --canvas-color: var(--canvas-cyan); }
+.is-color-6 { --canvas-color: var(--canvas-purple); }
+
+/* ---- the sheet ------------------------------------------------------------- */
+
+.canvas { position: relative; flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg-primary); }
+.canvas-sheet { position: absolute; inset: 0; overflow: hidden; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.canvas-sheet:focus-visible::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--accent); pointer-events: none; }
+.canvas-sheet.is-space, .canvas-sheet.is-space * { cursor: grab; }
+.canvas-layer, .canvas-overlay { position: absolute; top: 0; left: 0; width: 0; height: 0; transform-origin: 0 0; }
+/* Kept as a picture while it moves, which any computer can do quickly. */
+.canvas-sheet.is-moving .canvas-layer { will-change: transform; }
+.canvas-spoken { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.canvas-hint { position: absolute; inset: 0; display: grid; place-content: center; margin: 0; padding: var(--space-6); color: var(--text-muted); text-align: center; pointer-events: none; }
+.canvas-faint { margin: 0; color: var(--text-muted); font-size: var(--font-size-ui); }
+
+/* A card that scrolls would let the browser take the finger from the sheet. Fields and tables keep theirs. */
+.canvas-scroll, .canvas-scroll * { touch-action: none; }
+.canvas-card.is-chosen :is(.base, .file-plain), .canvas-card.is-chosen .base *, .canvas-text-input { touch-action: auto; }
+
+/* ---- cards ----------------------------------------------------------------- */
+
+.canvas-card, .canvas-group { position: absolute; top: 0; left: 0; box-sizing: border-box; border: 1px solid var(--border-strong); border-radius: var(--radius-md); }
+.canvas-card { display: flex; flex-direction: column; contain: layout paint style; overflow: hidden; background: var(--bg-primary); box-shadow: var(--shadow-sm); cursor: default; }
+.canvas-card.has-color { border-color: var(--canvas-color); background: color-mix(in srgb, var(--canvas-color) 10%, var(--bg-primary)); }
+.canvas-card.is-unknown { background: var(--bg-tertiary); }
+.canvas-card.is-elsewhere, .canvas-group.is-elsewhere { outline: 3px solid var(--text-success); outline-offset: 2px; transition: outline-color 0.3s; }
+.canvas-scroll { flex: 1 1 auto; min-height: 0; padding: var(--space-3) var(--space-4); overflow: hidden; }
+/* A card that is not chosen lets the wheel and the finger move the sheet. */
+.canvas-card.is-chosen > .canvas-scroll { overflow: auto; overscroll-behavior: contain; }
+.canvas-card-title { flex: none; padding: var(--space-2) var(--space-4) 0; overflow: hidden; color: var(--text-muted); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-say { padding: var(--space-3) var(--space-4); overflow-wrap: anywhere; }
+.canvas-scroll > .canvas-say { padding: 0; }
+.canvas-page { font-size: 14px; line-height: 1.5; }
+.canvas-page :is(h1, h2, h3) { margin-top: 0.9em; }
+.canvas-page h1 { font-size: 1.5em; }
+.canvas-page h2 { font-size: 1.3em; }
+.canvas-page :is(p, ul, ol, blockquote, pre, table) { margin-block: 0 0.7em; }
+.canvas-page .heading-anchor { display: none; }
+
+.canvas-scroll.is-media { display: flex; flex-direction: column; padding: var(--space-2); }
+.canvas-scroll.is-picture > img { width: 100%; height: 100%; object-fit: contain; }
+.canvas-scroll.is-media .file-video { width: 100%; height: 100%; }
+.canvas-scroll.is-media .file-audio { width: 100%; margin: auto 0; }
+.canvas-scroll.is-media .file-plain { flex: none; padding: var(--space-2); font-size: 12px; overflow: visible; }
+
+.canvas-link { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); padding: var(--space-3) var(--space-4); overflow: hidden; }
+.canvas-link .canvas-faint { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-link .btn { margin-top: var(--space-2); }
+
+/* The name of a card that is too small to read. The layer is small there, so the letters are large. */
+/* A line of one pixel would be gone there. */
+.canvas-layer.is-far :is(.canvas-card, .canvas-group) { border-width: 4px; }
+.canvas-layer.is-far .canvas-edge-line { stroke-width: 6; }
+.canvas-far { display: -webkit-box; flex: 1 1 auto; padding: 8px 12px; overflow: hidden; color: var(--text-normal); font-size: 30px; font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+
+.canvas-text-input { flex: 1 1 auto; width: 100%; min-height: 0; margin: 0; padding: var(--space-3) var(--space-4); border: 0; outline: none; resize: none; background: transparent; color: var(--text-normal); font: 14px/1.5 var(--font-editor); user-select: text; -webkit-user-select: text; }
+.canvas-card.is-editing { outline: 2px solid var(--accent); outline-offset: -1px; }
+.canvas-line-input { width: 100%; min-width: 9em; padding: 2px var(--space-2); border: 1px solid var(--accent); border-radius: var(--radius-sm); outline: none; background: var(--bg-primary); color: var(--text-normal); font: inherit; user-select: text; -webkit-user-select: text; }
+
+/* ---- groups ---------------------------------------------------------------- */
+
+.canvas-group { border-style: dashed; background: color-mix(in srgb, var(--bg-tertiary) 45%, transparent); }
+.canvas-group.has-color { border-color: var(--canvas-color); background: color-mix(in srgb, var(--canvas-color) 7%, transparent); }
+/* Thousands of dashed frames, which a file from anybody can have, take seconds to draw. */
+.canvas-layer.has-many .canvas-group { border-style: solid; }
+.canvas-group.is-chosen { cursor: move; }
+.canvas-group-label { position: relative; box-sizing: border-box; min-height: 34px; padding: 6px var(--space-3); overflow: hidden; color: var(--text-muted); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; cursor: move; }
+.canvas-group.has-color > .canvas-group-label { color: color-mix(in srgb, var(--canvas-color) 75%, var(--text-normal)); }
+.canvas-group-label/* A line of one pixel would be gone there. */
+.canvas-layer.is-far :is(.canvas-card, .canvas-group) { border-width: 4px; }
+.canvas-layer.is-far .canvas-edge-line { stroke-width: 6; }
+.canvas-far { display: block; font-size: 36px; }
+.canvas-background { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; object-fit: cover; opacity: 0.6; }
+.canvas-background.is-whole { object-fit: contain; }
+
+/* ---- arrows ---------------------------------------------------------------- */
+
+.canvas-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
+.canvas-edge { --canvas-ink: var(--text-faint); }
+.canvas-edge.has-color { --canvas-ink: var(--canvas-color); }
+.canvas-edge.is-chosen, .canvas-edges.is-new { --canvas-ink: var(--accent); }
+.canvas-edge-line { fill: none; stroke: var(--canvas-ink); stroke-width: 2; }
+.canvas-edge.is-chosen .canvas-edge-line { stroke-width: 4; }
+.canvas-edge-head { fill: var(--canvas-ink); }
+.canvas-edge-reach { fill: none; stroke: transparent; stroke-width: 22; pointer-events: stroke; cursor: pointer; }
+/* Over the cards: between two that are close there is no room for it. */
+.canvas-edge-label { position: absolute; z-index: 1; top: 0; left: 0; width: max-content; max-width: 260px; padding: 1px var(--space-2); border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-normal); font-size: 13px; text-align: center; overflow-wrap: anywhere; cursor: pointer; }
+.canvas-edge-label.is-chosen { outline: 2px solid var(--accent); }
+
+/* ---- what lies over it ------------------------------------------------------ */
+
+.canvas-overlay { --canvas-zoom: 1; --canvas-px: calc(1px / var(--canvas-zoom)); }
+.canvas-overlay > * { position: absolute; top: 0; left: 0; box-sizing: border-box; pointer-events: none; }
+.canvas-outline { border-radius: var(--radius-md); outline: calc(2 * var(--canvas-px)) solid var(--accent); outline-offset: calc(1 * var(--canvas-px)); }
+.canvas-outline.is-target { outline-width: calc(3 * var(--canvas-px)); outline-style: dashed; }
+.canvas-area { border: var(--canvas-px) solid var(--accent); background: var(--accent-soft); }
+.canvas-guide { background: var(--accent); }
+.canvas-guide.is-x { width: var(--canvas-px); }
+.canvas-guide.is-y { height: var(--canvas-px); }
+
+.canvas-handle { position: absolute; pointer-events: auto; touch-action: none; }
+.canvas-handle:is(.is-n, .is-s) { right: 0; left: 0; height: calc(10 * var(--canvas-px)); cursor: ns-resize; }
+.canvas-handle:is(.is-e, .is-w) { top: 0; bottom: 0; width: calc(10 * var(--canvas-px)); cursor: ew-resize; }
+.canvas-handle.is-n { top: calc(-7 * var(--canvas-px)); }
+.canvas-handle.is-s { bottom: calc(-7 * var(--canvas-px)); }
+.canvas-handle.is-e { right: calc(-7 * var(--canvas-px)); }
+.canvas-handle.is-w { left: calc(-7 * var(--canvas-px)); }
+.canvas-handle:is(.is-nw, .is-ne, .is-se, .is-sw) { width: calc(20 * var(--canvas-px)); height: calc(20 * var(--canvas-px)); }
+.canvas-handle:is(.is-nw, .is-ne, .is-se, .is-sw)::after { content: ''; position: absolute; inset: 25%; box-sizing: border-box; border: calc(1.5 * var(--canvas-px)) solid var(--accent); border-radius: calc(2 * var(--canvas-px)); background: var(--bg-primary); }
+.canvas-handle.is-nw { top: calc(-10 * var(--canvas-px)); left: calc(-10 * var(--canvas-px)); cursor: nwse-resize; }
+.canvas-handle.is-ne { top: calc(-10 * var(--canvas-px)); right: calc(-10 * var(--canvas-px)); cursor: nesw-resize; }
+.canvas-handle.is-se { right: calc(-10 * var(--canvas-px)); bottom: calc(-10 * var(--canvas-px)); cursor: nwse-resize; }
+.canvas-handle.is-sw { bottom: calc(-10 * var(--canvas-px)); left: calc(-10 * var(--canvas-px)); cursor: nesw-resize; }
+
+.canvas-overlay > .canvas-dot { width: 24px; height: 24px; border-radius: 50%; pointer-events: auto; touch-action: none; cursor: crosshair; }
+.canvas-dot::after { content: ''; position: absolute; inset: 6px; box-sizing: border-box; border: 2px solid var(--bg-primary); border-radius: 50%; background: var(--accent); }
+.canvas-dot:hover::after { inset: 3px; }
+
+/* ---- the bar ---------------------------------------------------------------- */
+
+.canvas-bar { position: absolute; right: var(--space-3); bottom: var(--space-3); left: var(--space-3); display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-2); pointer-events: none; container-type: inline-size; }
+/* As wide as the pane, which can be half of the window or a third. */
+@container (max-width: 700px) { .canvas-tool-words { display: none; } }
+.canvas-bar-part { display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-modal); box-shadow: var(--shadow-md); pointer-events: auto; }
+.canvas-bar-part.is-right { margin-left: auto; }
+.canvas-bar-note { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-modal); color: var(--text-muted); font-size: var(--font-size-ui); }
+.canvas-tool { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-width: 32px; height: 32px; padding: 0 var(--space-2); border-radius: var(--radius-sm); color: var(--text-normal); font-size: var(--font-size-ui); white-space: nowrap; cursor: pointer; }
+.canvas-tool:hover { background: var(--bg-hover); }
+.canvas-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.canvas-tool[aria-disabled='true'] { color: var(--text-faint); opacity: 0.55; cursor: default; }
+.canvas-tool[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent-text); }
+.canvas-tool .icon { flex: none; }
+.canvas-zoom { min-width: 48px; font-variant-numeric: tabular-nums; }
+
+/* ---- menus and questions ----------------------------------------------------- */
+
+.canvas-menu .context-menu { max-height: calc(100dvh - 16px); overflow-y: auto; }
+.canvas-menu [id*='canvas-color-']::before { content: ''; flex: none; width: 14px; height: 14px; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--canvas-color, transparent); }
+.canvas-menu [id$='canvas-color-1'] { --canvas-color: var(--canvas-red); }
+.canvas-menu [id$='canvas-color-2'] { --canvas-color: var(--canvas-orange); }
+.canvas-menu [id$='canvas-color-3'] { --canvas-color: var(--canvas-yellow); }
+.canvas-menu [id$='canvas-color-4'] { --canvas-color: var(--canvas-green); }
+.canvas-menu [id$='canvas-color-5'] { --canvas-color: var(--canvas-cyan); }
+.canvas-menu [id$='canvas-color-6'] { --canvas-color: var(--canvas-purple); }
+
+.canvas-picker { display: flex; flex-direction: column; gap: var(--space-3); }
+.canvas-picker-list { max-height: min(46dvh, 380px); overflow-y: auto; }
+.canvas-picker-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); cursor: pointer; }
+.canvas-picker-row[aria-selected='true'] { background: var(--accent-soft); }
+.canvas-picker-row > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.canvas-picker-row > .canvas-faint { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.canvas-keys { margin: 0; }
+.canvas-keys > div { display: flex; gap: var(--space-4); padding: var(--space-1) 0; }
+.canvas-keys dt { flex: 0 0 12.5em; color: var(--text-muted); }
+.canvas-keys dd { margin: 0; }
+
+/* ---- in a note ---------------------------------------------------------------- */
+
+.canvas-embed { display: block; width: 100%; padding: 0; border: 0; background: var(--bg-primary); cursor: pointer; }
+.canvas-embed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.canvas-embed svg { display: block; width: 100%; height: auto; max-height: var(--embed-height, min(60vh, 480px)); }
+.canvas-card .canvas-embed svg { max-height: none; }
+
+/* ---- a phone, and any screen that is touched ----------------------------------- */
+
+@media (max-width: 800px) {
+  .canvas-bar { right: var(--space-1); bottom: var(--space-2); left: var(--space-1); gap: var(--space-1); }
+  .canvas-tool { min-width: 40px; height: 40px; padding: 0; }
+  .canvas-bar-part { padding: 1px; gap: 0; }
+  .canvas-picker-row { min-height: 40px; align-items: center; }
+  .canvas-keys > div { flex-direction: column; gap: 0; }
+  .canvas-keys dt { flex: none; }
+  /* The menu comes from below, where the thumb is. Over the place it gives itself beside the pointer. */
+  .canvas-menu.is-from-below .context-menu { top: auto !important; right: 0; bottom: 0; left: 0 !important; max-width: none; max-height: 70dvh; padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom)); border-radius: var(--radius-lg) var(--radius-lg) 0 0; animation: none; }
+  .canvas-menu.is-from-below .context-menu-item { min-height: 44px; }
+}
+@media (pointer: coarse) {
+  /* As large as before, and easier to hit. */
+  .canvas-dot::before { content: ''; position: absolute; inset: -8px; border-radius: 50%; }
+  .canvas-dot::after { inset: 0; }
+  .canvas-handle:is(.is-nw, .is-ne, .is-se, .is-sw) { width: calc(40 * var(--canvas-px)); height: calc(40 * var(--canvas-px)); }
+  .canvas-handle.is-nw { top: calc(-26 * var(--canvas-px)); left: calc(-26 * var(--canvas-px)); }
+  .canvas-handle.is-ne { top: calc(-26 * var(--canvas-px)); right: calc(-26 * var(--canvas-px)); }
+  .canvas-handle.is-se { right: calc(-26 * var(--canvas-px)); bottom: calc(-26 * var(--canvas-px)); }
+  .canvas-handle.is-sw { bottom: calc(-26 * var(--canvas-px)); left: calc(-26 * var(--canvas-px)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas-card.is-elsewhere, .canvas-group.is-elsewhere { transition: none; }
+}

@@ -206,6 +206,25 @@ describe('what the person does', () => {
     expect(toasts()).toEqual([])
   })
 
+  it.each([['answer', 'Your answer'], ['result', 'What came of it?']])('leaves whoever types the %s at it when an AI renames the task', async (_, label) => {
+    await open()
+    if (label !== 'Your answer') {
+      fireEvent.click(title('More actions for "Choose a logo"'))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as done…' }))
+    }
+    const field = (): HTMLTextAreaElement => screen.getByRole('textbox', { name: label })
+    act(() => field().focus())
+    fireEvent.change(field(), { target: { value: 'Green, as' } })
+    const before = field()
+    await store().adapter!.rename('Memory/Tasks/Logo.md', 'Memory/Tasks/Sign.md')
+    await act(() => store().applyVaultChange({ type: 'rename', from: 'Memory/Tasks/Logo.md', to: 'Memory/Tasks/Sign.md' }))
+    expect(field()).toBe(before)
+    expect(document.activeElement).toBe(before)
+    fireEvent.change(field(), { target: { value: 'Green, as the door' } })
+    fireEvent.click(screen.getByRole('button', { name: label === 'Your answer' ? 'Send answer' : 'Mark as done' }))
+    await waitFor(() => expect(text('Memory/Tasks/Sign.md')).toContain('Green, as the door'))
+  })
+
   it('keeps a half typed answer in sight when the task moves, is renamed or goes', async () => {
     await open()
     const field = () => screen.getByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement

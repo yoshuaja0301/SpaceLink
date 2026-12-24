@@ -37,6 +37,7 @@ import { memoryFolder, newTask, renameInTask, taskPath } from '../core/tasks'
 import type { NewTask, Resolve } from '../core/tasks'
 import { adoptSharedLists, loadVaultList, namesOf, saveVaultList } from '../core/vaultLists'
 import type { VaultNames } from '../core/vaultLists'
+import { fillTemplate } from '../core/templates'
 import { reconnectFailure } from '../core/vault/remoteConnection'
 import {
   asOneChange,
@@ -114,6 +115,18 @@ export const DEFAULT_SETTINGS: Settings = {
   graphChargeStrength: -180,
   taskReminders: true,
   taskNotifications: false,
+  templateFolder: 'Templates',
+  templateDateFormat: 'YYYY-MM-DD',
+  templateTimeFormat: 'HH:mm',
+  defaultTemplate: '',
+  dailyNoteTemplate: '',
+  uniqueNoteTemplate: '',
+  composerTemplate: '',
+  uniqueNoteFolder: '',
+  uniqueNoteFormat: 'YYYYMMDDHHmm',
+  composerLeaves: 'link',
+  bookmarksNote: 'Bookmarks.md',
+  hoverPreview: 'always',
 }
 
 const SETTINGS_KEY = 'spacelink.settings'
@@ -151,7 +164,7 @@ function saveJSON(key: string, value: unknown): void {
 }
 
 let tabSeq = 0
-const newId = (prefix: string): string => `${prefix}-${(tabSeq += 1).toString(36)}`
+export const newId = (prefix: string): string => `${prefix}-${(tabSeq += 1).toString(36)}`
 
 /**
  * Build a note from a file's text.
@@ -317,6 +330,52 @@ function placeOfLink(target: string, fromPath: NotePath, state: AppState): { fol
   const wanted = parts.join('/').toLowerCase()
   const there = [...state.notes.keys()].find((path) => dirname(path).toLowerCase() === wanted)
   return { folder: there === undefined ? parts.join('/') : dirname(there), name }
+}
+
+/**
+ * The text a new note called `title` starts with: that of the note at
+ * `template`, filled in, or its name as a heading when no template is set. One
+ * that is not there is said, and the note is made without it. `extra`: values
+ * of other `{{names}}`.
+ */
+export function textOfNewNote(template: string, title: string, extra?: Record<string, string>): string {
+  const { notes, settings, pushToast } = useAppStore.getState()
+  const plain = `# ${title}\n\n`
+  const wanted = template.trim()
+  if (wanted === '') return plain
+  const path = isNotePath(wanted) ? wanted : `${wanted}.md`
+  const text = notes.get(path)?.content
+  if (text === undefined) {
+    pushToast(`The template "${path}" is not in this vault.`, 'error')
+    return plain
+  }
+  const { templateDateFormat: dateFormat, templateTimeFormat: timeFormat } = settings
+  return fillTemplate(text, { title, now: new Date(), dateFormat, timeFormat, ...(extra && { extra }) })
+}
+
+const movedListeners = new Set<(from: NotePath, to: NotePath) => void>()
+
+/**
+ * Hear of every file, note or not, that this device has given another name, once
+ * the vault has done it. Not of one it refused, nor of another device's: that
+ * one sees to what has to follow. A folder is moved a file at a time.
+ */
+export function whenMoved(listener: (from: NotePath, to: NotePath) => void): () => void {
+  movedListeners.add(listener)
+  return () => void movedListeners.delete(listener)
+}
+
+/** Tell them. Also of a note that was joined to another and is gone: its text is in `to` now. */
+export function sayMoved(from: NotePath, to: NotePath, vaultEpoch: number): void {
+  // What would follow is in the vault that was open then.
+  if (useAppStore.getState().vaultEpoch !== vaultEpoch) return
+  for (const listener of [...movedListeners]) {
+    try {
+      listener(from, to)
+    } catch (error) {
+      console.error(error)
+    }
+  }
 }
 
 export function formatDate(pattern: string, date: Date): string {
@@ -487,9 +546,11 @@ export interface AppState {
   setNoteContent: (path: NotePath, content: string, options?: { typed?: boolean }) => void
   /**
    * `setNoteContent` for many notes with one rebuild of the index: a rename of
-   * a property, or of a file that notes link to.
+   * a property, or of a file that notes link to. With `again` the caller looks
+   * at each note once it is saved and makes the change anew where another device
+   * was first: no copy is kept then of a text that nobody typed.
    */
-  editNotes: (edits: ReadonlyMap<NotePath, string>) => void
+  editNotes: (edits: ReadonlyMap<NotePath, string>, again?: boolean) => void
   saveNote: (path: NotePath) => Promise<void>
   /** Notes and documents (`documents.ts`). */
   saveAll: () => Promise<void>
@@ -512,12 +573,19 @@ export interface AppState {
   /**
    * Make a note; returns the name it got. Null when another vault was opened
    * before it could be made: it is then made in neither, and the caller, which
-   * may not open it, says so.
+   * may not open it, says so. A text that was not `typed` is not kept as
+   * unsaved where the server alone knows that no note may be made: that is said
+   * here, and the answer is null.
    */
-  createNote: (path: NotePath, content?: string) => Promise<NotePath | null>
+  createNote: (path: NotePath, content?: string, options?: { typed?: boolean }) => Promise<NotePath | null>
   /** Make a note and open it. Null when another vault was opened meanwhile, which the reader has been told. */
   createNoteFromTitle: (title: string, folder?: string) => Promise<NotePath | null>
-  deleteNote: (path: NotePath) => Promise<void>
+  /**
+   * With `base`, the note is deleted only while it is that text, here and in the
+   * vault, and the caller says what came of it: `changed` when it is another by
+   * now. Without it the reader is told here.
+   */
+  deleteNote: (path: NotePath, base?: string) => Promise<'deleted' | 'changed' | 'failed'>
   /** Write attachment bytes into the vault; returns how many landed. */
   restoreAttachments: (entries: readonly [NotePath, Blob][]) => Promise<number>
   /** Put a pasted or dropped file in the vault; returns what to type in the note. */
@@ -666,6 +734,9 @@ function baseOf(path: NotePath): string | null {
   const { dirty, notes } = useAppStore.getState()
   return (dirty.has(path) ? editBase.get(path) : notes.get(path)?.content) ?? null
 }
+
+/** The text `editNotes` gave a note, where its caller makes it again when the vault holds another by then. */
+const madeAgain = new Map<NotePath, string>()
 
 /**
  * Notes a save of which failed without saying whether the vault has it. Text
@@ -1326,7 +1397,7 @@ export async function dropUnsaved(path: NotePath): Promise<void> {
 }
 
 /** The work of `createNote`, which counts all of it as one change under way. */
-async function makeNewNote(path: NotePath, content: string): Promise<NotePath | null> {
+async function makeNewNote(path: NotePath, content: string, typed: boolean): Promise<NotePath | null> {
   const { getState: get, setState: set } = useAppStore
   // The vault it was asked for. Asking whether the name is free takes a while
   // on a slow connection, and a note begun in one person's vault used to be
@@ -1373,8 +1444,19 @@ async function makeNewNote(path: NotePath, content: string): Promise<NotePath | 
   // taken along if another address of the vault is opened first.
   set((s) => ({ notes: next, index, dirty: adapter?.writable ? new Set(s.dirty).add(target) : s.dirty }))
   editBase.delete(target)
+  if (typed) {
+    await get().saveNote(target)
+    return target
+  }
+  // Only the server knows of a folder that is hidden from this reader. Nothing
+  // that anybody typed would be lost with the note, so it is not kept.
+  lockedText.add(target)
   await get().saveNote(target)
-  return target
+  lockedText.delete(target)
+  if (!get().dirty.has(target) || !isDenied(get().adapter, target) || get().notes.get(target)?.content !== content) return target
+  get().pushToast(whyNotMake(get().adapter, target)!, 'error')
+  await dropUnsaved(target)
+  return null
 }
 
 /** Said when a note, or a file for one, was on its way as another vault was opened. */
@@ -2107,6 +2189,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         passedOver.clear()
         onlyCopies.clear()
         maybeSaved.clear()
+        madeAgain.clear()
         localRenames.clear()
         namedBy.clear()
         localDeletes.clear()
@@ -2430,6 +2513,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           // swallows every keystroke — there is no note to put them in. Blank
           // it, as deleteNote and openVault do.
           panes: s.panes.map((pane) => closeTabsFor(pane, path)),
+          recent: s.recent.filter((p) => p !== path),
           revision: s.revision + 1,
         }
       })
@@ -2584,7 +2668,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     armAutosave(path)
   },
 
-  editNotes(edits) {
+  editNotes(edits, again = false) {
     const { notes, dirty } = get()
     const settled = settleParses(notes)
     const next = new Map(settled)
@@ -2593,7 +2677,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       const previous = settled.get(path)
       if (!previous || previous.content === content || isDenied(get().adapter, path)) continue
       next.set(path, makeNote(path, content, previous.mtime, previous.lineEnding))
-      if (!dirty.has(path)) editBase.set(path, previous.content)
+      if (!dirty.has(path)) {
+        editBase.set(path, previous.content)
+        if (again) madeAgain.set(path, content)
+      }
       changed.push(path)
     }
     if (changed.length === 0) return
@@ -2683,6 +2770,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       const landedLate = (saveLanded.get(path) ?? 0) > sequence
       if (!landedLate) saveLanded.set(path, sequence)
+      madeAgain.delete(path)
       set((s) => {
         const dirty = new Set(s.dirty)
         // Only this write's text is saved: anything typed since is still dirty,
@@ -2779,8 +2867,14 @@ export const useAppStore = create<AppState>((set, get) => ({
           await get().applyVaultChange({ type: 'upsert', path })
           return
         }
-        get().pushToast(error.message, 'info')
-        if (copy) onlyCopies.add(copy)
+        // Of no use to anyone: whoever made this text makes it again.
+        if (copy && madeAgain.get(path) === kept) {
+          await adapter.remove(copy, kept).catch(() => {})
+          void get().applyVaultChange({ type: 'remove', path: copy })
+        } else {
+          get().pushToast(error.message, 'info')
+          if (copy) onlyCopies.add(copy)
+        }
         set((s) => {
           const dirty = new Set(s.dirty)
           dirty.delete(path)
@@ -2811,15 +2905,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     return asOneChange(get().adapter, inTurn(change.path, () => makePutBack(change, marks, retype)))
   },
 
-  createNote(path, content = '') {
-    return asOneChange(get().adapter, makeNewNote(path, content))
+  createNote(path, content = '', { typed = true } = {}) {
+    return asOneChange(get().adapter, makeNewNote(path, content, typed))
   },
 
   async createNoteFromTitle(title, folder) {
     const { vaultEpoch, settings } = get()
     const name = sanitizeFileName(title)
     const dir = folder ?? settings.newNoteFolder
-    const path = await get().createNote(joinPath(dir, `${name}.md`), `# ${name}\n\n`)
+    const path = await get().createNote(joinPath(dir, `${name}.md`), textOfNewNote(settings.defaultTemplate, name))
     if (path === null && get().vaultEpoch !== vaultEpoch) sayNotMade(name)
     // Made, and then another vault opened while it was saved: nothing to open.
     if (path === null || get().vaultEpoch !== vaultEpoch) return null
@@ -2930,13 +3024,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     return null
   },
 
-  async deleteNote(path) {
+  async deleteNote(path, base) {
     const { adapter, notes } = get()
-    if (!notes.has(path)) return
+    if (!notes.has(path)) return 'deleted'
     if (isDenied(adapter, path)) {
       get().pushToast(`You are not allowed to delete "${basename(path)}".`, 'error')
-      return
+      return 'failed'
     }
+    const isOther = (): boolean => base !== undefined && get().notes.get(path)?.content !== base
+    if (isOther()) return 'changed'
     if (adapter?.writable) {
       // Remove the file first: a workspace that has forgotten a note the vault
       // still holds reads as data loss the moment the note comes back.
@@ -2952,28 +3048,38 @@ export const useAppStore = create<AppState>((set, get) => ({
       try {
         const sent = changeSent.get(path)
         if (sent) await sent.catch(() => {})
+        if (isOther()) {
+          settle()
+          return 'changed'
+        }
+        // A backend that does not compare is asked what it holds.
+        if (base !== undefined && !adapter.change && (await adapter.read(path)).replace(/\r\n?/g, '\n') !== base) {
+          settle()
+          if (get().adapter === adapter) await get().applyVaultChange({ type: 'upsert', path })
+          return 'changed'
+        }
         await adapter.remove(path, baseOf(path))
         settle()
       } catch (error) {
         settle()
         // Another vault was opened meanwhile, and its note of that name stays.
-        if (get().adapter !== adapter) return
+        if (get().adapter !== adapter) return 'failed'
         if (error instanceof Error && error.name === 'RemoteDeleteConflict') {
           // Changed on another device since this one last saw it. The note
           // stays, and the reader sees the newer version before deciding
           // again — unless it has unsaved edits here, which are not thrown
           // away for a delete that did not happen.
-          get().pushToast(error.message, 'info')
+          if (base === undefined) get().pushToast(error.message, 'info')
           if (!get().dirty.has(path)) await get().applyVaultChange({ type: 'upsert', path })
-          return
+          return 'changed'
         }
         // Not there any more: that is what was asked for.
         if (!isNotFound(error)) {
           get().pushToast(`Could not delete ${path}: ${reasonOf(error, adapter, 'delete')}`, 'error')
-          return
+          return 'failed'
         }
       }
-      if (get().adapter !== adapter) return
+      if (get().adapter !== adapter) return 'deleted'
     }
     // Settled before clearPendingIndex forgets who still owes a parse.
     const settled = settleParses(get().notes)
@@ -3001,8 +3107,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         panes: s.panes.map((pane) => closeTabsFor(pane, path)),
       }
     })
-    get().pushToast(`Deleted ${path}`, 'info')
+    if (base === undefined) get().pushToast(`Deleted ${path}`, 'info')
     if (heardOf) void get().applyVaultChange({ type: 'upsert', path })
+    return 'deleted'
   },
 
   async renameNote(from, to, marks) {
@@ -3154,6 +3261,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (sent) await sent.catch(() => {})
         await moveFile(adapter, from, target, marks)
         settle()
+        sayMoved(from, target, vaultEpoch)
         if (get().adapter !== adapter) {
           await tasksFollow()
           return true
@@ -3242,6 +3350,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => fileMoved(s, from, to))
     documentRenamed(from, to)
     settle()
+    sayMoved(from, to, vaultEpoch)
 
     // The links to it, in the notes as they are now.
     const edits = new Map<NotePath, string>()
@@ -3360,7 +3469,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (get().vaultEpoch !== vaultEpoch) return sayNotMade(name)
     if (get().adapter !== adapter) return get().openDailyNote()
-    const made = await get().createNote(path, `# ${name}\n\n`)
+    const made = await get().createNote(path, textOfNewNote(settings.dailyNoteTemplate, name))
     if (get().vaultEpoch !== vaultEpoch) return made === null ? sayNotMade(name) : undefined
     if (made === null) return
     get().openPath(path, { mode: 'edit' })
@@ -3449,7 +3558,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
     const { folder, name } = placeOfLink(target, fromPath, state)
-    const path = await get().createNote(joinPath(folder, `${name}.md`), `# ${name}\n\n`)
+    const path = await get().createNote(joinPath(folder, `${name}.md`), textOfNewNote(state.settings.defaultTemplate, name))
     if (get().vaultEpoch !== state.vaultEpoch) return path === null ? sayNotMade(name) : undefined
     if (path === null) return
     get().openPath(path, { ...options, mode: 'edit' })

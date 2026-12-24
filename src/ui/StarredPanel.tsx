@@ -1,5 +1,6 @@
 /**
- * SpaceLink — starred notes and recent files.
+ * SpaceLink — starred notes, bookmarks and recent files. The stars are of this
+ * browser, and the bookmarks are a note of the vault (`BookmarksSection`).
  *
  * The store owns *which* notes are starred (`starred`, persisted for each
  * vault); it has no action for re-ordering them, so the order the user drags
@@ -17,7 +18,13 @@ import type { NotePath } from '../types'
 import { loadVaultList, saveVaultList } from '../core/vaultLists'
 import type { VaultNames } from '../core/vaultLists'
 import { basename, useAppStore } from '../state/store'
+import { Guard } from './Guard'
 import { Icon } from './Icon'
+import { fetched } from './lazy'
+
+const BookmarksSection = fetched<object>(null, async () => ({
+  default: (await import('./findingParts')).BookmarksSection,
+}))
 
 /** How many entries the "Recent files" section shows. */
 export const RECENT_LIMIT = 15
@@ -257,11 +264,14 @@ export function StarredPanel(): JSX.Element {
   return (
     <div className="starred-panel">
       <div className="sidebar-header">
-        <div className="sidebar-title">Starred</div>
-        <span className="nav-file-count">{ordered.length}</span>
+        <div className="sidebar-title">Starred and bookmarks</div>
       </div>
 
       <div className="sidebar-body">
+        <div className="panel-header">
+          <span>Starred</span>
+          <span className="nav-file-count">{ordered.length}</span>
+        </div>
         {ordered.length === 0 ? (
           <div className="empty-state">
             <p>Nothing starred yet.</p>
@@ -275,6 +285,10 @@ export function StarredPanel(): JSX.Element {
             {ordered.map(renderStarred)}
           </div>
         )}
+
+        <Guard quiet>
+          <BookmarksSection />
+        </Guard>
 
         <div className="panel starred-recent">
           <div className="panel-header">

@@ -30,6 +30,7 @@ import {
 import type { NotePath } from '../../types'
 import { blockDrag } from './blockDrag'
 import { editorAppearance, editorHighlighting, editorTheme } from './editorTheme'
+import { linkHover } from './linkHover'
 import { flashLineHighlight, markdownDecorations } from './markdownDecorations'
 import { slashCompletion } from './slashMenu'
 import { wikilinkCompletion } from './wikilinkComplete'
@@ -127,6 +128,7 @@ export function createEditorExtensions(opts: EditorSetupOptions): Extension[] {
     EditorState.allowMultipleSelections.of(true),
     EditorState.tabSize.of(2),
     markdownDecorations({ resolve: opts.resolveLink, hideSyntax: opts.liveSyntaxHiding }),
+    linkHover(),
     flashLineHighlight,
     editorTheme,
     editorHighlighting,

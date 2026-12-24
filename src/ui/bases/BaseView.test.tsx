@@ -641,6 +641,23 @@ describe('the filter', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Change the filter' }))
     expect(screen.getByRole('dialog', { name: 'Filter' })).toBeTruthy()
   })
+
+  it('has the focus once it is seen, and gives it back', async () => {
+    // As in a browser: what is not seen cannot have the focus.
+    const focus = HTMLElement.prototype.focus
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement) {
+      if (!this.closest('[style*="hidden"]')) focus.call(this)
+    })
+    await open()
+    const button = screen.getByRole('button', { name: /^Filter/ })
+    button.focus()
+    fireEvent.click(button)
+    expect(screen.getByRole('dialog', { name: 'Filter' }).contains(document.activeElement)).toBe(true)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Filter' })).toBeNull()
+    expect(document.activeElement).toBe(button)
+    vi.restoreAllMocks()
+  })
 })
 
 describe('the properties', () => {

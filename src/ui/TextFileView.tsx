@@ -6,11 +6,12 @@
  * (`state/documents.ts`), which saves what is typed here.
  */
 import type { JSX } from 'react'
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { documentChanged, openDocument, setDocumentText, useDocument } from '../state/documents'
 import { plainName, useAppStore } from '../state/store'
 import type { NotePath, ViewMode } from '../types'
+import { textChanges } from './editor/textChanges'
 
 export interface TextFileViewProps {
   path: NotePath
@@ -30,6 +31,47 @@ function show(paneId: string, mode: ViewMode): void {
   // `setViewMode` is about the active pane, so claim it first.
   store.setActivePane(paneId)
   store.setViewMode(mode)
+}
+
+/** Where the place `at` of the text `was` is in `now`: before the same words. */
+function placeIn(was: string, now: string, at: number): number {
+  let moved = 0
+  for (const { from, to, insert } of textChanges(was, now)) {
+    if (from > at || (from === at && to > at)) break
+    // In the middle of what was replaced: behind what stands there now.
+    moved += insert.length - (Math.min(to, at) - from)
+  }
+  return at + moved
+}
+
+/** The text of the file. A change made elsewhere leaves the caret at the words it was at; the browser puts it at the end. */
+function TextField({ name, text, readOnly, onText }: { name: string; text: string; readOnly: boolean; onText(text: string): void }): JSX.Element {
+  const field = useRef<HTMLTextAreaElement | null>(null)
+  const caret = useRef<[number, number, HTMLTextAreaElement['selectionDirection']] | null>(null)
+  const { current } = field
+  // Read before React puts the new text in, which moves it.
+  if (current && current.value !== text && document.activeElement === current) {
+    const place = (at: number): number => placeIn(current.value, text, at)
+    caret.current = [place(current.selectionStart), place(current.selectionEnd), current.selectionDirection]
+  }
+  useLayoutEffect(() => {
+    if (caret.current) field.current!.setSelectionRange(...caret.current)
+    caret.current = null
+  })
+  return (
+    <textarea
+      ref={field}
+      className="file-text-input"
+      aria-label={`Text of ${name}`}
+      value={text}
+      readOnly={readOnly}
+      spellCheck={false}
+      autoCapitalize="off"
+      autoCorrect="off"
+      autoComplete="off"
+      onChange={(event) => onText(event.currentTarget.value)}
+    />
+  )
 }
 
 export function TextFileView({ path, paneId, problem, hasView = false }: TextFileViewProps): JSX.Element {
@@ -87,17 +129,7 @@ export function TextFileView({ path, paneId, problem, hasView = false }: TextFil
         )}
       </div>
       {ready ? (
-        <textarea
-          className="file-text-input"
-          aria-label={`Text of ${name}`}
-          value={doc.text}
-          readOnly={doc.readOnly}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          autoComplete="off"
-          onChange={(event) => setDocumentText(path, event.currentTarget.value)}
-        />
+        <TextField name={name} text={doc.text} readOnly={doc.readOnly} onText={(text) => setDocumentText(path, text)} />
       ) : (
         <div className="view-loading" role="status" aria-live="polite">
           <span>Loading “{name}”…</span>

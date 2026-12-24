@@ -46,7 +46,16 @@ function InnerLink({ target, from, children }: { target: string; from: NotePath;
     void useAppStore.getState().openLink(target, from, newTab ? { newTab } : undefined)
   }
   return (
-    <button type="button" className="base-link" tabIndex={-1} title={target} onClick={open} onAuxClick={open}>
+    <button
+      type="button"
+      className="base-link"
+      tabIndex={-1}
+      title={target}
+      data-preview={target}
+      data-preview-from={from}
+      onClick={open}
+      onAuxClick={open}
+    >
       {children}
     </button>
   )

@@ -366,6 +366,8 @@ describe('the picker over an open vault', () => {
 describe('text on its way to a vault that was just left', () => {
   it('is asked about when the page is closed, and by a question on top of the settings', async () => {
     await boot()
+    // Here already, as it is soon after the start: its code cannot come while the clock is a false one.
+    await import('./ui/SettingsModal')
     const store = useAppStore.getState
     /** Whether the browser would ask before it closes the page. */
     const asks = (): boolean => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))

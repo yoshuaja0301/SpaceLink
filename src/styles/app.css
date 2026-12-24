@@ -1009,34 +1009,6 @@ ul, ol { margin: 0; padding: 0; }
   background: var(--bg-primary);
 }
 
-/* ---- wiki-link hover card ---------------------------------------------- *
- * `Preview` renders this next to the pointer and owns its geometry inline
- * (`position: fixed`, left/top/max-width), so only the surface lives here.
- * It floats above the panes and the mobile sidebars (50) and the ribbon
- * tooltips (60), but below the command palette (100) and everything above it.
- * `pointer-events: none` keeps the card from stealing the hover that is
- * keeping it open. */
-.hover-preview {
-  z-index: 90;
-  width: max-content;
-  padding: var(--space-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--bg-modal);
-  box-shadow: var(--shadow-lg);
-  color: var(--text-normal);
-  font-size: var(--font-size-ui);
-  line-height: 1.55;
-  pointer-events: none;
-}
-.hover-preview-title { font-weight: 650; }
-.hover-preview-excerpt {
-  margin-top: var(--space-1);
-  color: var(--text-muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
 /* ======================================================================= *
  * 8. Panels — backlinks, outline, note info
  * ======================================================================= */

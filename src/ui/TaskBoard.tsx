@@ -20,6 +20,7 @@ import { isDenied, whyNotMake } from '../core/vault/access'
 import { taskFolder, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { ContextMenu } from './ContextMenu'
+import { keyOf } from './fileKeys'
 import { Icon } from './Icon'
 import { TaskBoxes } from './TaskBoxes'
 import { LostDraft, TaskCard } from './TaskCard'
@@ -145,10 +146,11 @@ function Tasks(): JSX.Element {
 
   /* ---- the focus ------------------------------------------------------- */
 
-  const [last, setLast] = useState<NotePath | null>(null)
+  // By key, and not by path: an AI may rename a task while somebody is at its card.
+  const [last, setLast] = useState<string | null>(null)
   const onScreen = columns.flatMap(({ id }) => lists[id])
   /** The card the Tab key stops at: where the focus was, else the first. */
-  const active = (onScreen.find(({ task }) => task.path === last) ?? onScreen[0])?.task.path ?? null
+  const active = (onScreen.find(({ task }) => keyOf(task.path) === last) ?? onScreen[0])?.task.path ?? null
 
   const element = (path: NotePath | null | undefined): HTMLElement | undefined =>
     path == null
@@ -195,7 +197,7 @@ function Tasks(): JSX.Element {
       }
     }
     if (!to) return true
-    setLast(to.task.path)
+    setLast(keyOf(to.task.path))
     // It may be in a tab that is not drawn yet.
     if (!focusCard(to.task.path)) setMove({ path: to.task.path })
     return true
@@ -212,7 +214,7 @@ function Tasks(): JSX.Element {
     },
     [tabs],
   )
-  const [finishing, setFinishing] = useState<NotePath | null>(null)
+  const [finishing, setFinishing] = useState<string | null>(null)
   const { menu, open: openMenu, close: closeMenu } = useContextMenu()
   const name = me
 
@@ -265,7 +267,7 @@ function Tasks(): JSX.Element {
   const startFinish = (card: Card): void => {
     const refusal = finishRefusal(card)
     if (refusal !== null) return store().pushToast(refusal, 'error')
-    setFinishing(card.task.path)
+    setFinishing(keyOf(card.task.path))
     setMove({ path: card.task.path, field: 'result' })
   }
   const finish = async (card: Card, result: string): Promise<void> => {
@@ -318,7 +320,7 @@ function Tasks(): JSX.Element {
     ]
   }
   const showMenu = (card: Card, at: { clientX: number; clientY: number }): void => {
-    setLast(card.task.path)
+    setLast(keyOf(card.task.path))
     openMenu(at, itemsFor(card))
   }
 
@@ -328,7 +330,7 @@ function Tasks(): JSX.Element {
     askForTask({
       done: (path) => {
         say(`"${store().notes.get(path)?.name ?? 'The task'}" is on the board.`)
-        setLast(path)
+        setLast(keyOf(path))
         setMove({ path, made: true })
       },
     })
@@ -431,7 +433,7 @@ function Tasks(): JSX.Element {
             const { path, project } = card.task
             return (
               <TaskCard
-                key={path}
+                key={keyOf(path)}
                 card={card}
                 me={me}
                 today={today}
@@ -439,7 +441,7 @@ function Tasks(): JSX.Element {
                 locked={locked(path)}
                 active={path === active}
                 projectNote={hasNote(project)}
-                finishing={finishing === path}
+                finishing={finishing === keyOf(path)}
                 answer={draftOf(drafts, path, 'answer')}
                 result={draftOf(drafts, path, 'result')}
                 actions={actions}
@@ -463,7 +465,7 @@ function Tasks(): JSX.Element {
       onKeyDown={onKeyDown}
       onFocus={(event) => {
         const path = event.target.closest<HTMLElement>('[data-card]')?.dataset.card
-        if (path !== undefined) setLast(path)
+        if (path !== undefined) setLast(keyOf(path))
       }}
     >
       <header className="task-bar">

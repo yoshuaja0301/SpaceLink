@@ -396,97 +396,6 @@ describe('Preview — task toggling', () => {
   })
 })
 
-describe('Preview — hover preview', () => {
-  it('shows a card after the delay and hides it on Escape', () => {
-    vi.useFakeTimers()
-    seed({
-      'A.md': 'See [[Target]].',
-      'Target.md': '# Target Note\n\nA short body about targets.\n',
-    })
-
-    const { container } = render(<Preview path="A.md" paneId={PANE_ID} />)
-    const link = container.querySelector('a.internal-link') as HTMLElement
-
-    fireEvent.mouseOver(link, { clientX: 40, clientY: 60 })
-    act(() => {
-      vi.advanceTimersByTime(399)
-    })
-    expect(container.querySelector('.hover-preview')).toBeNull()
-
-    act(() => {
-      vi.advanceTimersByTime(1)
-    })
-    const card = container.querySelector('.hover-preview') as HTMLElement
-    expect(card).not.toBeNull()
-    expect(card.textContent).toContain('Target Note')
-    expect(card.textContent).toContain('A short body about targets.')
-    expect(card.style.left).toBe('54px')
-    expect(card.style.top).toBe('74px')
-
-    act(() => {
-      fireEvent.keyDown(window, { key: 'Escape' })
-    })
-    expect(container.querySelector('.hover-preview')).toBeNull()
-  })
-
-  it('cancels the card when the pointer leaves before the delay', () => {
-    vi.useFakeTimers()
-    seed({ 'A.md': 'See [[Target]].', 'Target.md': '# Target Note\n\nBody.\n' })
-
-    const { container } = render(<Preview path="A.md" paneId={PANE_ID} />)
-    const link = container.querySelector('a.internal-link') as HTMLElement
-
-    fireEvent.mouseOver(link, { clientX: 10, clientY: 10 })
-    act(() => {
-      vi.advanceTimersByTime(200)
-    })
-    fireEvent.mouseOut(link, { relatedTarget: container })
-    act(() => {
-      vi.advanceTimersByTime(1000)
-    })
-
-    expect(container.querySelector('.hover-preview')).toBeNull()
-  })
-
-  it('never previews an unresolved link', () => {
-    vi.useFakeTimers()
-    seed({ 'A.md': 'See [[Nowhere]].' })
-
-    const { container } = render(<Preview path="A.md" paneId={PANE_ID} />)
-    fireEvent.mouseOver(container.querySelector('a.internal-link') as HTMLElement, {
-      clientX: 10,
-      clientY: 10,
-    })
-    act(() => {
-      vi.advanceTimersByTime(1000)
-    })
-
-    expect(container.querySelector('.hover-preview')).toBeNull()
-  })
-
-  it('flips the card back on screen near the right/bottom edge', () => {
-    vi.useFakeTimers()
-    seed({ 'A.md': 'See [[Target]].', 'Target.md': '# Target Note\n\nBody.\n' })
-
-    const { container } = render(<Preview path="A.md" paneId={PANE_ID} />)
-    // jsdom reports a zero-sized card, so give it a measurable box.
-    const rect = { width: 300, height: 120 } as DOMRect
-    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(rect)
-
-    fireEvent.mouseOver(container.querySelector('a.internal-link') as HTMLElement, {
-      clientX: window.innerWidth - 20,
-      clientY: window.innerHeight - 20,
-    })
-    act(() => {
-      vi.advanceTimersByTime(400)
-    })
-
-    const card = container.querySelector('.hover-preview') as HTMLElement
-    expect(parseFloat(card.style.left)).toBe(window.innerWidth - 20 - 14 - 300)
-    expect(parseFloat(card.style.top)).toBe(window.innerHeight - 20 - 14 - 120)
-  })
-})
-
 describe('Preview — scrolling', () => {
   it('follows editor scroll events from its own pane only', () => {
     seed({ 'A.md': 'Body.\n' })
@@ -665,21 +574,6 @@ describe('Preview — embedded notes', () => {
     expect(openLink).toHaveBeenLastCalledWith('Note', 'b/Embedded.md', { newTab: false })
   })
 
-  it('previews the note an embedded link actually resolves to', () => {
-    vi.useFakeTimers()
-    seed(LINKED)
-
-    const { container } = render(<Preview path="a/Host.md" paneId={PANE_ID} />)
-    const { embedded } = internalLinks(container)
-
-    fireEvent.mouseOver(embedded, { clientX: 20, clientY: 20 })
-    act(() => {
-      vi.advanceTimersByTime(400)
-    })
-
-    expect(container.querySelector('.hover-preview-title')?.textContent).toBe('B note')
-  })
-
   it('still opens an embed title from the note that wrote the embed', () => {
     const openLink = vi.fn(async () => {})
     seed(LINKED, { openLink })
@@ -839,30 +733,6 @@ describe('Preview — scroll memory', () => {
 
     const back = render(<Preview path="Long.md" paneId={pane} />)
     expect(host(back.container).scrollTop).toBe(250)
-  })
-})
-
-describe('Preview — hover card', () => {
-  it('emits the classes the stylesheet targets and takes the card down on unmount', () => {
-    vi.useFakeTimers()
-    seed({ 'A.md': 'See [[Target]].', 'Target.md': '# Target Note\n\nA short body.\n' })
-
-    const { container, unmount } = render(<Preview path="A.md" paneId={PANE_ID} />)
-    fireEvent.mouseOver(container.querySelector('a.internal-link') as HTMLElement, {
-      clientX: 10,
-      clientY: 10,
-    })
-    act(() => {
-      vi.advanceTimersByTime(400)
-    })
-
-    const card = container.querySelector('.hover-preview') as HTMLElement
-    expect(card.getAttribute('role')).toBe('tooltip')
-    expect(card.querySelector('.hover-preview-title')?.textContent).toBe('Target Note')
-    expect(card.querySelector('.hover-preview-excerpt')?.textContent).toContain('A short body.')
-
-    unmount()
-    expect(document.querySelector('.hover-preview')).toBeNull()
   })
 })
 
@@ -1060,26 +930,5 @@ describe('Preview — rendered markup is not rebuilt on every render', () => {
     // Same node, not an equal-looking replacement.
     expect(container.querySelector('.markdown-preview .internal-link')).toBe(link)
     expect(link!.isConnected).toBe(true)
-  })
-
-  it('shows the hover card once the delay elapses', async () => {
-    vi.useFakeTimers()
-    try {
-      seed({ 'a.md': 'See [[b]].\n', 'b.md': '# B note\n\nThe body of B.\n' })
-      const { container } = render(<Preview path="a.md" paneId={PANE_ID} />)
-      const link = container.querySelector('.markdown-preview .internal-link')!
-
-      await act(async () => {
-        fireEvent.mouseOver(link, { bubbles: true })
-      })
-      expect(container.querySelector('.hover-preview')).toBeNull()
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(500)
-      })
-      expect(container.querySelector('.hover-preview-title')?.textContent).toBe('B note')
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })

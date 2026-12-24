@@ -105,13 +105,13 @@ await step('hover card appears over a resolved link', async () => {
   await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
   await page.waitForTimeout(1000)
   const card = await page.evaluate(() => {
-    const el = document.querySelector('.hover-preview')
-    return el ? { title: el.querySelector('.hover-preview-title')?.textContent, bg: getComputedStyle(el).backgroundColor } : null
+    const el = document.querySelector('.hover-card')
+    return el ? { title: el.querySelector('.hover-card-title')?.textContent, bg: getComputedStyle(el).backgroundColor } : null
   })
   must(card, 'no hover card')
   must(card.bg !== 'rgba(0, 0, 0, 0)', 'hover card is transparent')
   await page.mouse.move(5, 5); await page.waitForTimeout(500)
-  must(!(await page.locator('.hover-preview').count()), 'hover card did not dismiss')
+  must(!(await page.locator('.hover-card').count()), 'hover card did not dismiss')
   return card.title
 })
 

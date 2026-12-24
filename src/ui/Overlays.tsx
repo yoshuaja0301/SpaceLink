@@ -6,11 +6,13 @@
  * listen for it. So this listens for all of them, and gives the dialog what
  * came with its event (`detail`) and the way to close itself.
  */
-import type { ComponentType, JSX, LazyExoticComponent } from 'react'
+import type { ComponentType, JSX } from 'react'
 import { Suspense, useEffect, useState } from 'react'
 
 import { useAppStore } from '../state/store'
+import { COMPOSE_EVENT, SLIDES_EVENT, TEMPLATE_EVENT, WORKSPACES_EVENT } from './ask'
 import { Guard } from './Guard'
+import { fetched } from './lazy'
 
 export interface OverlayProps {
   /** `detail` of the event that opened it. */
@@ -21,11 +23,17 @@ export interface OverlayProps {
 export interface Overlay {
   /** `spacelink:…` */
   event: string
-  view: LazyExoticComponent<ComponentType<OverlayProps>>
+  /** Loaded when it is shown: `fetched`, which tries again the next time when it could not be. */
+  view: ComponentType<OverlayProps>
 }
 
 /** One line for each dialog. */
-const OVERLAYS: readonly Overlay[] = []
+const OVERLAYS: readonly Overlay[] = [
+  { event: TEMPLATE_EVENT, view: fetched(null, () => import('./TemplatePicker')) },
+  { event: COMPOSE_EVENT, view: fetched(null, () => import('./NoteComposer')) },
+  { event: SLIDES_EVENT, view: fetched(null, () => import('./Slides')) },
+  { event: WORKSPACES_EVENT, view: fetched(null, () => import('./WorkspacesDialog')) },
+]
 
 /** `overlays` never changes while the app runs. */
 export function Overlays({ overlays = OVERLAYS }: { overlays?: readonly Overlay[] }): JSX.Element {

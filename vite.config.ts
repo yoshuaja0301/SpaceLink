@@ -10,6 +10,20 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // What the first screen shares with the views fetched later, in one
+          // file: each small one of its own costs an import and packs worse.
+          groups: [
+            {
+              name: 'shared',
+              test: /src\/(ui\/(Guard|Icon|lazy|ask|openAtLine|editor\/activeEditor|bases\/baseEvents)|core\/(mediaKinds|search\/(fuzzy|engine)|vault\/access|markdown\/parse))\.tsx?$/,
+            },
+          ],
+        },
+      },
+    },
   },
   test: {
     environment: 'jsdom',

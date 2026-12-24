@@ -122,6 +122,7 @@ describe('noteNameFromQuery', () => {
     expect(noteNameFromQuery('tag:project Zettel Notes -draft')).toBe('Zettel Notes')
     expect(noteNameFromQuery('path:daily/ file:index Weekly Review')).toBe('Weekly Review')
     expect(noteNameFromQuery('#method "Exact Phrase"')).toBe('Exact Phrase')
+    expect(noteNameFromQuery('[status:"in progress"] -[done] Garden Plan [due]')).toBe('Garden Plan')
     expect(noteNameFromQuery('/^#{1,2}\\s/i Headings')).toBe('Headings')
   })
 

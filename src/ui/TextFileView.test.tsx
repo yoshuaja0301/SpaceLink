@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createMemoryVault } from '../core/vault/memoryVault'
-import { documentAt } from '../state/documents'
+import { documentAt, documentChanged } from '../state/documents'
 import { useAppStore } from '../state/store'
 import type { VaultAdapter } from '../types'
 import { TextFileView } from './TextFileView'
@@ -59,6 +59,20 @@ describe('TextFileView', () => {
     await waitFor(() => expect(box().value).toBe(TEXT))
     expect(box().readOnly).toBe(true)
     expect(screen.getByText('This vault is read-only.')).toBeTruthy()
+  })
+
+  it('leaves the caret at its words when the file is changed elsewhere', async () => {
+    await open()
+    render(<TextFileView path="Lists/Books.base" paneId={paneId()} />)
+    await waitFor(() => expect(box().value).toBe(TEXT))
+    box().focus()
+    const at = TEXT.indexOf('table')
+    box().setSelectionRange(at, at + 5)
+
+    await vault.write('Lists/Books.base', `# Read\n${TEXT}    name: All\n`)
+    await act(() => documentChanged({ type: 'upsert', path: 'Lists/Books.base' }))
+    expect(box().value).toBe(`# Read\n${TEXT}    name: All\n`)
+    expect(box().value.slice(box().selectionStart, box().selectionEnd)).toBe('table')
   })
 
   it('says that a file is gone', async () => {

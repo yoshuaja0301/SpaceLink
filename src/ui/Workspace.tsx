@@ -19,12 +19,12 @@ import { documentAt, dropUnsavedDocument, useDirtyDocuments } from '../state/doc
 import { dropUnsaved, moveUnsaved, plainName, sanitizeFileName, useAppStore } from '../state/store'
 import type { NotePath, Pane, Tab } from '../types'
 import { Guard } from './Guard'
-import { Editor, FileView, GraphView, TextFileView, ViewLoading } from './lazy'
+import { keyOf } from './fileKeys'
+import { Editor, FileView, GraphView, TableView, TextFileView, ViewLoading } from './lazy'
 import { packTab } from './packs'
 import { PageHeader } from './PageHeader'
 import { Preview } from './Preview'
 import { SearchPanel } from './SearchPanel'
-import { TableView } from './TableView'
 import { TabBar, tabTitle } from './TabBar'
 import { push as pushHistory, rename as renameHistory, reset as resetHistory } from './paneHistory'
 
@@ -79,6 +79,14 @@ function savePaneSizes(sizes: readonly number[]): void {
   } catch {
     /* private mode / quota — the layout simply does not persist */
   }
+}
+
+const widthListeners = new Set<(sizes: number[]) => void>()
+
+/** Give the panes these widths from outside, as a stored layout does. None: equal shares. */
+export function setPaneSizes(sizes: readonly number[]): void {
+  savePaneSizes(sizes)
+  for (const listener of [...widthListeners]) listener([...sizes])
 }
 
 interface ResizeDrag {
@@ -217,12 +225,13 @@ function TabView({ tab, paneId }: { tab: Tab | null; paneId: string }): JSX.Elem
   if (added && !(isText && tab.mode === 'edit')) {
     return (
       <Suspense fallback={<ViewLoading label="view" />}>
-        <added.view key={tab.path} tab={tab} paneId={paneId} />
+        {/* A canvas goes on by itself when it is drawn anew (`canvas/useCanvasDocument.ts`). */}
+        <added.view key={tab.kind === 'base' && tab.path !== null ? keyOf(tab.path) : tab.path} tab={tab} paneId={paneId} />
       </Suspense>
     )
   }
   if (tab.path !== null && isText) {
-    return <TextFileView key={tab.path} path={tab.path} paneId={paneId} hasView={added !== undefined} />
+    return <TextFileView key={keyOf(tab.path)} path={tab.path} paneId={paneId} hasView={added !== undefined} />
   }
   if (tab.path !== null && tab.kind === 'file') return <FileView key={tab.path} path={tab.path} />
   if (tab.kind === 'graph') return <GraphView />
@@ -334,6 +343,11 @@ export function Workspace(): JSX.Element {
   useEffect(() => {
     setSizes((current) => (current.length === panes.length ? current : loadPaneSizes(panes.length)))
   }, [panes.length])
+
+  useEffect(() => {
+    widthListeners.add(setSizes)
+    return () => void widthListeners.delete(setSizes)
+  }, [])
 
   useEffect(() => {
     if (!drag) return undefined
