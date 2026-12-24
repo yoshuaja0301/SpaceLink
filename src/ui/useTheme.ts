@@ -92,6 +92,18 @@ function applyTheme(theme: ThemeName): void {
 export function useTheme(): void {
   const theme = useAppStore((s) => s.settings.theme)
 
+  // Paper is white: the pale letters of the dark theme cannot be read on it.
+  useEffect(() => {
+    const onPaper = (): void => document.documentElement.setAttribute('data-theme', 'light')
+    const back = (): void => applyTheme(theme)
+    window.addEventListener('beforeprint', onPaper)
+    window.addEventListener('afterprint', back)
+    return () => {
+      window.removeEventListener('beforeprint', onPaper)
+      window.removeEventListener('afterprint', back)
+    }
+  }, [theme])
+
   useEffect(() => {
     applyTheme(theme)
     // A pinned theme never changes underneath us; only 'system' needs a listener.

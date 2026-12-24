@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use crate::dates::Zone;
+use crate::links::{path_in, plain_address, shown};
 use crate::value::{Object, Text, Value, is_space, number_text, trim, value_of};
 
 /// A list in a list in a list: no deeper than the app reads YAML.
@@ -113,14 +114,17 @@ pub fn links_of(
     for (_, value) in properties.iter() {
         links_in(value, &mut links);
     }
-    links.extend(written.links.iter().map(|target| clean_target(target)));
+    links.extend(written.links.iter().map(|target| path_in(target)));
     links.extend(written.urls.iter().map(|url| target_of_url(url)));
-    let embeds = written.embeds.iter().map(|target| clean_target(target)).collect();
+    let embeds = written.embeds.iter().map(|target| path_in(target)).collect();
     let led = |targets: Vec<String>| {
         let mut seen = HashSet::new();
         // An empty one leads to the note itself.
         let targets = targets.into_iter().filter(|target| !target.is_empty());
-        targets.map(|target| lead(&target).unwrap_or(target)).filter(|to| seen.insert(to.clone())).collect()
+        targets
+            .map(|target| lead(&target).unwrap_or_else(|| shown(&target).to_string()))
+            .filter(|to| seen.insert(to.clone()))
+            .collect()
     };
     (led(links), led(embeds))
 }
@@ -141,7 +145,7 @@ fn links_in(value: &Value, found: &mut Vec<String>) {
                 rest = &rest[at + 2..];
                 let end = rest.find(['[', ']', '\n']).unwrap_or(rest.len());
                 if end > 0 && rest[end..].starts_with("]]") {
-                    found.push(clean_target(&rest[..end]));
+                    found.push(path_in(&rest[..end]));
                     rest = &rest[end + 2..];
                 } else if rest.starts_with('[') {
                     // `[[[Note]]`: the last two of them are the ones.
@@ -155,29 +159,8 @@ fn links_in(value: &Value, found: &mut Vec<String>) {
     }
 }
 
-/// The part of a link that names a file: without what is shown for it, without a heading or a block.
-pub fn clean_target(target: &str) -> String {
-    let text = trim(target);
-    let text = text.split('|').next().unwrap_or_default();
-    let text = text.split(['#', '^']).next().unwrap_or_default();
-    let text = trim(text).replace('\\', "/");
-    trim(text.strip_prefix("./").unwrap_or(&text).trim_start_matches('/')).to_string()
-}
-
 /// `Notes/My%20plan.md#Next` as a link in double brackets would say it.
 fn target_of_url(url: &str) -> String {
     let path = url.split(['#', '?']).next().unwrap_or_default();
-    decoded(path).unwrap_or_else(|| path.to_string())
-}
-
-fn decoded(path: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(path.len());
-    let mut parts = path.split('%');
-    bytes.extend_from_slice(parts.next()?.as_bytes());
-    for part in parts {
-        let digits = part.get(..2).filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))?;
-        bytes.push(u8::from_str_radix(digits, 16).ok()?);
-        bytes.extend_from_slice(&part.as_bytes()[2..]);
-    }
-    String::from_utf8(bytes).ok()
+    plain_address(path)
 }

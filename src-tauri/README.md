@@ -32,7 +32,7 @@ Tailscale. Never forward the share port on a router.
   keeps the notes, and `http://127.0.0.1:<port>/` when it uses another PC's
   notes. The web app accepts a `#token=` only on a loopback origin
   (src/core/vault/remoteConnection.ts). The window has no Tauri IPC
-  capability. It navigates only within its own origin (plus `about:`, `blob:`,
+  capability, but for printing on macOS (below). It navigates only within its own origin (plus `about:`, `blob:`,
   `data:`), sends web and mail links to the default browser, and saves
   downloads to the Downloads folder without overwriting.
 - **Sharing** adds a second listener on `0.0.0.0:<share port>` (default 4899)
@@ -116,6 +116,16 @@ unsigned for now; that workflow's header says what signing would take.
   Cargo refuses two crates that link gtk-3.
 - **`gen/schemas/` is committed**, as Tauri recommends: the capability file's
   `$schema` points into it, and a permission change shows up in review.
+- **Printing on macOS** is the one thing the web app may ask Tauri for. The web
+  view there cannot print by itself, so Tauri puts a call of its command
+  `plugin:webview|print` in the place of `window.print()`, and refuses that call
+  to a page without a capability for it. `may_print` in `src/app.rs` gives one:
+  `core:webview:allow-print` alone, for the main window alone, and for
+  `http://127.0.0.1:<port>` with the port the server has. It is added while the app
+  runs because a file in `capabilities/` could only name every port. A **Print**
+  entry in the menu would need no capability, but it would print the window as it
+  is, and in the editor only the lines in view are drawn: the web app has to show
+  the whole note first, and only it knows when that is done.
 - **macOS** builds are ad-hoc signed (`signingIdentity: "-"`), so an unsigned
   download opens after the reader allows it in Privacy & Security, instead of
   being reported as damaged. `Info.plist` allows local networking and explains

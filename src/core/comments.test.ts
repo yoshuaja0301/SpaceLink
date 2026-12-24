@@ -44,6 +44,41 @@ const only = (text: string): Comment => {
   return found[0]!
 }
 
+/** Numbers that are the same every time, and in the tests of the memory. */
+function randomFrom(seed: number): (below: number) => number {
+  let state = seed | 0
+  return (below) => {
+    state = (state + 0x6d2b79f5) | 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) % below
+  }
+}
+
+/** A note of random signs, what somebody says in it, and where. */
+function talk(nth: number, { seed, starts, signs, names } = cases.random): { note: string; entry: Entry; which: number; line: number } {
+  const random = randomFrom(seed + nth)
+  const some = (from: readonly string[], most: number): string => Array.from({ length: 1 + random(most) }, () => from[random(from.length)]!).join('')
+  const note = starts[random(starts.length)]! + some(signs, 24)
+  const entry = { name: some(names, 4), time: random(8) === 0 ? '' : '2026-12-24 15:00', text: some(signs, 10) }
+  return { note, entry, which: random(1_000), line: 1 + random(note.split(/\r\n?|\n/).length) }
+}
+
+/** What is read in it, and what comes of an answer and of a new comment, in one text. */
+function outcome(nth: number, of: typeof cases.random): string {
+  const { note, entry, which, line } = talk(nth, of)
+  const became = (made: unknown): string => (made === null ? 'nothing' : typeof made === 'string' ? made : (made as { refused: string }).refused)
+  const comments = readComments(note)
+  const said = comments.map(({ line: from, end, nth: which, about, entries }) =>
+    [from, end, which, about, ...entries.flatMap(({ name, time, text }) => [name, time, text])].join('\u0001'),
+  )
+  const parts = [said.join('\u0002')]
+  if (comments.length > 0) parts.push(became(answerComment(comments[which % comments.length]!, entry)(note)))
+  const block = blockAt(note, line)
+  if (block) parts.push(`${block.line} ${block.about}`, became(addComment(line, block.about, entry)(note)))
+  return parts.join('\u0003')
+}
+
 describe('the cases the AI apps share', () => {
   it.each(cases.reading)('$name', ({ text, comments, without }) => {
     expect(readComments(text)).toEqual(comments)
@@ -53,6 +88,30 @@ describe('the cases the AI apps share', () => {
   it.each(cases.answering)('answered: $name', ({ text, comment, entry, result }) => {
     expect(answerComment(readComments(text)[comment]!, entry)(text)).toBe(result)
   })
+
+  it.each(cases.writing)('written: $name', ({ entry, added, answered }) => {
+    const text = 'One\n\n> [!comment] Rina\n> Hm\n\nTwo\n'
+    expect(addComment(6, 'Two', entry)(text)).toBe(added)
+    expect(answerComment(readComments(text)[0]!, entry)(text)).toBe(answered)
+  })
+
+  // The digest of every thousand texts is in the file: whoever changes what is read
+  // or written changes it for both, or one of the two tests says so.
+  it.each([
+    ['random texts', cases.random, 24],
+    ['random texts with much that is hidden', cases.hidden, 6],
+  ])('reads and writes %s the same', (_, of, blocks) => {
+    const digests = of.digests.map((_, block) => {
+      let digest = 2_166_136_261
+      for (let nth = block * 1_000; nth < (block + 1) * 1_000; nth += 1) {
+        const text = outcome(nth, of)
+        for (let at = 0; at < text.length; at += 1) digest = Math.imul(digest ^ text.charCodeAt(at), 16_777_619)
+      }
+      return digest >>> 0
+    })
+    expect(digests).toHaveLength(blocks)
+    expect(digests).toEqual(of.digests)
+  }, 60_000)
 })
 
 describe('a new comment', () => {
@@ -369,6 +428,126 @@ describe('against the renderer', () => {
  * Size
  * ------------------------------------------------------------------ */
 
+describe('what is typed stays in its place', () => {
+  const page = (text: string): string => renderMarkdown(text, { currentPath: 'A.md', resolveLink: () => null, resolveAsset: () => null })
+  /** The page without its comments. */
+  function outside(text: string): string {
+    const root = document.createElement('div')
+    root.innerHTML = page(text)
+    for (const box of root.querySelectorAll('[data-callout="comment"]')) box.remove()
+    return root.innerHTML.replace(/\s+/g, ' ')
+  }
+  const note = 'See [price][p] and the foot[^1].\n\nThe last words ^end\n\n[^1]: The foot\n\n- one\n- two\n'
+
+  it.each([
+    ['a tag that is never closed', 'Look at <style> and <textarea>'],
+    ['a tag at the start', '<!-- <script>\nalert(1)'],
+    ['an end of what is around it', 'x </div></blockquote></p>'],
+    ['a declaration', 'x <!DOCTYPE html> <![CDATA[ <?php'],
+    ['a tag in what looks like a formula', 'a $b\n$c<style>$ d'],
+    ['a tag over two lines', 'x <style\n> y'],
+    ['where a link leads', '[p]: https://elsewhere.example'],
+    ['where a link leads, in a list', '- [p]: https://elsewhere.example'],
+    ['a footnote', '[^1]: Another foot'],
+    ['the name of a paragraph', 'Yes ^end'],
+    ['a formula with a tag in it, under a new line that begins HTML', '<br/>\n$a<b$ x'],
+  ])('%s', (_, typed) => {
+    const before = outside(note)
+    const made = commentAt(note, 1, { ...rina, text: typed })
+    expect(outside(made)).toBe(before)
+    const [comment] = readComments(made)
+    const answered = done(answerComment(comment!, { ...budi, text: typed }), made)
+    expect(outside(answered)).toBe(before)
+    expect(readComments(answered)).toHaveLength(1)
+    // All of it can be read in the comment.
+    const root = document.createElement('div')
+    root.innerHTML = page(made)
+    const words = (text: string): string => text.replace(/\s+/g, '')
+    expect(words(root.querySelector('[data-callout="comment"]')!.textContent!)).toContain(words(typed.replace(/^[->] ?/gm, '')))
+  })
+
+  it('random signs change no more of the note than a plain word does', () => {
+    /** Without the footnotes, which stand at the end of the page, and the numbers of the lines. */
+    const rest = (text: string): string => {
+      const root = document.createElement('div')
+      root.innerHTML = page(text)
+      for (const box of root.querySelectorAll('[data-callout="comment"], .footnotes')) box.remove()
+      for (const mark of root.querySelectorAll('.footnote-ref')) mark.textContent = ''
+      return root.innerHTML.replace(/ (?:data-line|id|href)="[^"]*"/g, '').replace(/\s+/g, ' ')
+    }
+    let some = 0
+    for (let nth = 0; nth < 1_500; nth += 1) {
+      const { note, entry, which, line } = talk(nth)
+      const block = blockAt(note, line)
+      const comments = readComments(note)
+      const answered = comments[which % Math.max(1, comments.length)]
+      for (const put of [block && ((said: Entry) => addComment(line, block.about, said)), answered && ((said: Entry) => answerComment(answered, said))]) {
+        const [plain, typed] = put ? [put({ ...entry, name: 'PLAIN', text: 'x' })(note), put(entry)(note)] : []
+        if (typeof plain !== 'string' || typeof typed !== 'string') continue
+        const before = rest(plain)
+        // In some notes the page has no box where we see a comment, in HTML for one.
+        if (before.includes('PLAIN')) continue
+        some += 1
+        expect({ typed, rest: rest(typed) }).toEqual({ typed, rest: before })
+      }
+    }
+    expect(some).toBeGreaterThan(900)
+  }, 60_000)
+
+  it.each(['---', '===', 'Two words\n---\nand more', 'One\n==='])('a line drawn under the name does not make it a heading: %j', (typed) => {
+    const made = commentAt(note, 1, { ...rina, text: typed })
+    const root = document.createElement('div')
+    root.innerHTML = page(made)
+    expect(root.querySelectorAll('[data-callout="comment"]')).toHaveLength(1)
+    expect(root.querySelector('h1, h2')?.textContent ?? '').not.toContain('Rina')
+    const [comment] = readComments(made)
+    root.innerHTML = page(done(answerComment(comment!, { ...budi, text: typed }), made))
+    expect(root.querySelectorAll('[data-callout="comment"]')).toHaveLength(1)
+    expect(root.innerHTML).toContain('<strong>Budi, 2026-12-24 14:20:</strong>')
+    for (const heading of root.querySelectorAll('h1, h2')) expect(heading.textContent).not.toContain('Budi')
+  })
+
+  it.each(['if $a<b$ then', '`<style>` is code', 'one<br>two', 'at <https://ok.example>', 'a < b and b > a', '```html\n<style>\n```'])('what does no harm is kept as it was typed: %j', (typed) => {
+    expect(readComments(commentAt(note, 1, { ...rina, text: typed }))[0]!.entries[0]!.text).toBe(typed)
+  })
+})
+
+describe('one that is put back after others changed the note', () => {
+  const text = '# Plan\n\nThe bank pays for the oven.\n\n- one\n- two\n\nThe end.\n'
+  /** Takes the comment at `line` out, has somebody make `change`, and puts it back. */
+  function back(line: number, change: (text: string) => string): string {
+    const made = commentAt(text, line)
+    const comment = readComments(made)[0]!
+    const without = done(removeComment(comment), made)
+    expect(without).toBe(text)
+    return done(restoreComment(comment, sourceOf(made, comment), without), change(without))
+  }
+  const box = '> [!comment] Rina, 2026-12-24 14:05\n> Is this still the price?\n'
+
+  it('stands under its paragraph, also when that says something else', () => {
+    expect(back(3, (now) => now.replace('the oven', 'the new oven'))).toContain(`The bank pays for the new oven.\n\n${box}\n- one`)
+    expect(back(3, (now) => now.replace('# Plan', '# The plan').replace('the oven', 'half of the oven').replace('The end', 'An end'))).toContain(`half of the oven.\n\n${box}\n- one`)
+    expect(back(6, (now) => now.replace('- two', '- two, or three'))).toContain(`- two, or three\n  ${box.trimEnd().replace('\n', '\n  ')}\n`)
+  })
+
+  it('stands where its paragraph was when that is gone, and in a note that is empty', () => {
+    expect(readComments(back(3, (now) => now.replace('The bank pays for the oven.\n\n', '')))[0]).toMatchObject({ about: '# Plan' })
+    expect(back(3, () => '')).toContain('> Is this still the price?')
+    expect(readComments(back(8, () => 'Something else.\n'))).toHaveLength(1)
+  })
+})
+
+it('is read for "Undo" also when lines came above it meanwhile', () => {
+  const made = commentAt('One\n', 1)
+  const [comment] = readComments(made)
+  expect(sourceOf(`Zero\n\n${made}`, comment!)).toBe('> [!comment] Rina, 2026-12-24 14:05\n> Is this still the price?')
+})
+
+it('a name that turns the words behind it around is written without that', () => {
+  const [comment] = readComments(commentAt('One\n', 1, { ...rina, name: '\u202eaniR\u2066 \u200f' }))
+  expect(comment!.entries[0]!.name).toBe('aniR')
+})
+
 describe('texts made to be slow', () => {
   const one = '> [!comment] Rina, 2026-12-24 14:05\n> Hm\n\n'
   it.each<[string, string]>([
@@ -399,7 +578,7 @@ describe('texts made to be slow', () => {
 
   it('a long line that is typed', () => {
     const start = performance.now()
-    for (const part of ['%', '%%`', '`', '$$ <!--', '**a, ']) typedLong(part)
+    for (const part of ['%', '%%`', '`', '$$ <!--', '**a, ', '$a', '$a<b', '<a ', '[a', ' ^a']) typedLong(part)
     expect(performance.now() - start).toBeLessThan(3_000)
   })
   const typedLong = (part: string): void => void addComment(1, 'One', { ...rina, text: part.repeat(40_000) })('One\n')

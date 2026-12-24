@@ -473,6 +473,54 @@ describe('VaultPicker', () => {
       expect(document.querySelector('.vault-connect')?.textContent).toContain('--add-account')
     })
 
+    describe('at the address of a server', () => {
+      const served = (service: string) =>
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ service })))
+      const address = () => screen.getByLabelText<HTMLInputElement>('Server address').value
+      const open = () => act(async () => void fireEvent.click(card('remote')))
+      afterEach(() => {
+        vi.restoreAllMocks()
+        delete (window as { isTauri?: boolean }).isTauri
+      })
+
+      it('fills in that address, which is the one meant', async () => {
+        const fetched = served('spacelink')
+        await show()
+        await open()
+        expect(address()).toBe(location.origin)
+        expect(fetched.mock.calls.map(([url]) => url)).toEqual([`${location.origin}/api/health`])
+      })
+
+      it('lets what is typed take its place when somebody is in the field already', async () => {
+        let answer: (response: Response) => void = () => undefined
+        vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise((resolve) => void (answer = resolve)))
+        await show()
+        await open()
+        const field = screen.getByLabelText<HTMLInputElement>('Server address')
+        field.focus()
+        await act(async () => answer(new Response(JSON.stringify({ service: 'spacelink' }))))
+        expect(field.value).toBe(location.origin)
+        // All of it is selected: a pasted address does not come before or behind it.
+        expect([field.selectionStart, field.selectionEnd]).toEqual([0, location.origin.length])
+      })
+
+      it('fills in nothing on a page some other program serves', async () => {
+        served('something else')
+        await show()
+        await open()
+        expect(address()).toBe('')
+      })
+
+      it('fills in nothing in the desktop app, where it is another PC that is meant', async () => {
+        const fetched = served('spacelink')
+        ;(window as { isTauri?: boolean }).isTauri = true
+        await show()
+        await open()
+        expect(address()).toBe('')
+        expect(fetched).not.toHaveBeenCalled()
+      })
+    })
+
     it('is one tab stop, and the arrows move within it', async () => {
       await show()
       await act(async () => {

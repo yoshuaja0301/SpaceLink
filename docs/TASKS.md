@@ -147,8 +147,9 @@ dismisses.
 Whether two sentences can both be true is for somebody who can read. SpaceLink does
 not do that, and it does not start an AI app. Say to a [connected
 one](DESKTOP.md#ai-memory): **"Check my notes for contradictions."** It is given pairs
-of lines from the memory folder that seem to be about the same thing, judges each, and
-files what it found. That is on your screen a moment later, under *Found by your
+of lines that seem to be about the same thing, from all notes it may read or only from
+the memory folder, judges each, and files what it found. If it says that there is nothing,
+ask it to look "in all my notes, not only in the memory folder". That is on your screen a moment later, under *Found by your
 AIs*, with its name and its reason. It changes nothing in the notes themselves.
 
 What it judged to be fine is remembered too, so the next AI app does not start from
@@ -279,7 +280,7 @@ kesalahan, karena mungkin catatan itu memang belum Anda tulis.
   dari daftar di semua perangkat, **Undo** mengembalikannya, dan **Make a task**
   menjadikannya tugas.
 - **Pertentangan antarcatatan** hanya bisa dinilai oleh AI. Katakan pada aplikasi AI yang
-  tersambung: "Periksa catatan saya, apakah ada yang bertentangan." Hasilnya muncul di
+  tersambung: "Periksa semua catatan saya, bukan hanya folder memori, apakah ada yang bertentangan." Hasilnya muncul di
   *Found by your AIs*, beserta nama AI dan alasannya. AI itu tidak mengubah catatannya.
 - **Catatan mingguan:** nyalakan *Settings → Tasks and review → Write a review note every
   week*. Mulai Senin, SpaceLink menulis ringkasan minggu yang baru lewat di
@@ -321,7 +322,7 @@ For [the review](#the-review) it has two more:
 
 | Tool | What it does |
 |---|---|
-| `review` | Gives pairs of lines from the memory folder that may contradict each other, or one of which may be out of date |
+| `review` | Gives pairs of lines that may contradict each other, or one of which may be out of date: from the memory folder, or with `folder` from another one. `/` is all notes |
 | `file_review` | Files what it concluded about them: `contradiction`, `outdated` or `fine`, with a reason. Also about notes it came across otherwise, by their names |
 
 A pair is two lines with several uncommon words in common; two with different numbers, or

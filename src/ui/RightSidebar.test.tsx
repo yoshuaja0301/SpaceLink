@@ -88,6 +88,7 @@ describe('RightSidebar tablist', () => {
       'Outline:false:-1',
       'Local graph:false:-1',
       'Info:false:-1',
+      'Comments:false:-1',
     ])
 
     const first = tabs()[0]!
@@ -107,8 +108,11 @@ describe('RightSidebar tablist', () => {
     fireEvent.keyDown(tabs()[2]!, { key: 'ArrowRight' })
     expect(tabState()[3]).toBe('Info:true:0')
 
-    // ...and wraps back round to the first.
     fireEvent.keyDown(tabs()[3]!, { key: 'ArrowRight' })
+    expect(tabState()[4]).toBe('Comments:true:0')
+
+    // ...and wraps back round to the first.
+    fireEvent.keyDown(tabs()[4]!, { key: 'ArrowRight' })
     expect(tabState()[0]).toBe('Backlinks:true:0')
     expect(document.activeElement).toBe(tabs()[0])
   })
@@ -119,16 +123,16 @@ describe('RightSidebar tablist', () => {
     first.focus()
 
     fireEvent.keyDown(first, { key: 'ArrowLeft' })
-    expect(tabState()[3]).toBe('Info:true:0')
-    expect(document.activeElement).toBe(tabs()[3])
+    expect(tabState()[4]).toBe('Comments:true:0')
+    expect(document.activeElement).toBe(tabs()[4])
 
-    fireEvent.keyDown(tabs()[3]!, { key: 'Home' })
+    fireEvent.keyDown(tabs()[4]!, { key: 'Home' })
     expect(tabState()[0]).toBe('Backlinks:true:0')
     expect(document.activeElement).toBe(tabs()[0])
 
     fireEvent.keyDown(tabs()[0]!, { key: 'End' })
-    expect(tabState()[3]).toBe('Info:true:0')
-    expect(document.activeElement).toBe(tabs()[3])
+    expect(tabState()[4]).toBe('Comments:true:0')
+    expect(document.activeElement).toBe(tabs()[4])
   })
 
   it('leaves exactly one tab in the tab order', () => {

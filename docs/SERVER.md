@@ -141,8 +141,9 @@ Now the banner also lists the addresses your Mac answers on:
   same network   http://192.168.1.20:4899/
 ```
 
-Open that on the other device, choose **Connect to a server**, enter the
-address, and either sign in with an account or paste the token. macOS may ask
+Open that on the other device. It shows some sample notes first. Click the vault
+name in the bottom-left corner, choose **Connect to a server**, check that the
+address is there, and either sign in with an account or paste the token. macOS may ask
 you to allow incoming connections the first time — say yes.
 
 ---
@@ -176,8 +177,8 @@ Then start the server as usual — accounts need no flag to switch on:
 npm run server -- --vault ~/Notes --host 0.0.0.0
 ```
 
-On each device, open the server's address, choose **Connect to a server**, leave
-it on **Sign in**, and enter that email and password. The Mac, the Windows
+On each device, open the server's address, click the vault name in the
+bottom-left corner, choose **Connect to a server**, leave it on **Sign in**, and enter that email and password. The Mac, the Windows
 laptop and the iPhone end up looking at the same folder, live.
 
 Each device gets its own session, good for 30 days. **Sign out** in the same
@@ -794,6 +795,9 @@ What it gives you, once it is on:
 - **In the search**, a list under the notes with your words, **Close in meaning**.
   The list above it stays as it is. Only plain words are asked: a
   search with an operator, such as `tag:` or `"…"`, means exactly what it says.
+  **Bookmark this search by meaning**, beside that heading, keeps such a search. It is
+  written `meaning:"broken car"`, which you can type too: then there is one list, by
+  meaning only, and other parts such as `path:Work` or `-draft` narrow it.
 - **Beside a note**, under *Backlinks*, **Related notes**: those that are about
   the same and that no link leads to yet. **Link** copies one for you to paste.
 - **Your AI apps** find what they remembered in other words

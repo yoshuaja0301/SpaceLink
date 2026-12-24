@@ -10,9 +10,10 @@ import type { ComponentType, JSX } from 'react'
 import { Suspense, useEffect, useState } from 'react'
 
 import { useAppStore } from '../state/store'
-import { COMPOSE_EVENT, LOOK_EVENT, SAVE_EVENT, SLIDES_EVENT, TEMPLATE_EVENT, WEBSITE_EVENT, WORKSPACES_EVENT } from './ask'
+import { COMMENT_EVENT, COMPOSE_EVENT, LOOK_EVENT, SAVE_EVENT, SLIDES_EVENT, TEMPLATE_EVENT, WEBSITE_EVENT, WORKSPACES_EVENT } from './ask'
 import { Guard } from './Guard'
 import { fetched } from './lazy'
+import { loadComments } from './packs/comments'
 
 export interface OverlayProps {
   /** `detail` of the event that opened it. */
@@ -36,6 +37,7 @@ const OVERLAYS: readonly Overlay[] = [
   { event: SAVE_EVENT, view: fetched(null, () => import('./outside/SaveDialog')) },
   { event: WEBSITE_EVENT, view: fetched(null, () => import('./publish/WebsiteDialog')) },
   { event: LOOK_EVENT, view: fetched(null, () => import('./look/LookDialog')) },
+  { event: COMMENT_EVENT, view: fetched(null, async () => ({ default: (await loadComments()).AskComment })) },
 ]
 
 /** `overlays` never changes while the app runs. */

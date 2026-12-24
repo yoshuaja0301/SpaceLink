@@ -97,7 +97,8 @@ export function RightSidebar(): JSX.Element {
   const tabs = [...TABS, ...added]
   // A tab that is not there for this vault is still the one to show in the next.
   const tab = tabs.some((entry) => entry.id === chosen) ? chosen : 'backlinks'
-  const Added = added.find((panel) => panel.id === tab)?.view
+  const more = added.find((panel) => panel.id === tab)
+  const Added = more?.view
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<Drag | null>(null)
   const tablistRef = useRef<HTMLDivElement | null>(null)
@@ -228,13 +229,13 @@ export function RightSidebar(): JSX.Element {
 
       <div className="right-sidebar-body sidebar-body" role="tabpanel" aria-label={label}>
         <Guard of={`${tab} ${path}`}>
-          {path === null ? (
+          {Added && (path !== null || (more?.onCanvas && activeTab?.kind === 'canvas')) ? (
+            <Added />
+          ) : path === null ? (
             <div className="empty-state">
               <p>No note open.</p>
               <p>Open a note to see its backlinks, outline, local graph and properties.</p>
             </div>
-          ) : Added ? (
-            <Added />
           ) : tab === 'backlinks' ? (
             <BacklinksPanel path={path} />
           ) : tab === 'outline' ? (

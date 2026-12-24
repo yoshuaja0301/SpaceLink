@@ -122,6 +122,7 @@ describe('noteNameFromQuery', () => {
     expect(noteNameFromQuery('tag:project Zettel Notes -draft')).toBe('Zettel Notes')
     expect(noteNameFromQuery('path:daily/ file:index Weekly Review')).toBe('Weekly Review')
     expect(noteNameFromQuery('#method "Exact Phrase"')).toBe('Exact Phrase')
+    expect(noteNameFromQuery('meaning:"broken car" Garage')).toBe('Garage')
     expect(noteNameFromQuery('[status:"in progress"] -[done] Garden Plan [due]')).toBe('Garden Plan')
     expect(noteNameFromQuery('/^#{1,2}\\s/i Headings')).toBe('Headings')
   })
@@ -512,6 +513,7 @@ describe('SearchPanel chrome', () => {
     expect(examples).toContain('-draft')
     expect(examples).toContain('#project')
     expect(examples).toContain('tag:"my tag"')
+    expect(examples).toContain('meaning:"broken car"')
   })
 
   it('marks the wide tab layout and drops the sidebar header', () => {

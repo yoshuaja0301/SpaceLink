@@ -43,7 +43,8 @@ other editor and everything still works.
 
 > [!note] You are in the demo vault
 > This vault lives in memory, so edits disappear when you reload. When you are
-> ready to keep something, open the vault picker and choose **a browser vault**
+> ready to keep something, click **Demo vault** in the bottom-left corner, which
+> opens the vault picker, and choose **a browser vault**
 > (stored in IndexedDB, survives reloads) or **open a folder** on disk, which
 > writes real files through the File System Access API.
 

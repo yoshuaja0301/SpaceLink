@@ -193,6 +193,8 @@ export function useGestures(sheet: Sheet, viewport: Viewport, root: RefObject<HT
         if (press.pointer === 'touch') {
           // The first finger of a touch. One before it whose card went away under it was never seen to lift.
           if (event.isPrimary) {
+            // Its menu would come under this one.
+            stop()
             fingers.clear()
             pinch = null
           }

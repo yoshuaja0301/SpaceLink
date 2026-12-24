@@ -439,6 +439,38 @@ button.danger {
   color: var(--error-text);
 }
 
+/* Only for a screen reader. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#import-lines {
+  margin: 4px 0 10px;
+  padding-left: 1.3em;
+  overflow-wrap: anywhere;
+}
+
+#import-found .banner,
+#import-work,
+#import-done {
+  margin: 10px 0;
+}
+
+#import-done {
+  overflow-wrap: anywhere;
+}
+
+progress {
+  flex: 1 1 200px;
+  accent-color: var(--accent);
+}
+
 .status-on {
   color: inherit;
   font-weight: 600;

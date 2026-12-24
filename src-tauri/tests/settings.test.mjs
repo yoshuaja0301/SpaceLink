@@ -41,7 +41,13 @@ async function invoke(command, args) {
     if (refuse) throw refuse
     about[command](rules, args)
   }
-  const { saves, token, sent, ...state } = app
+  if (Object.hasOwn(bring, command)) {
+    app.bring.asked.push(command)
+    if (refuse) throw refuse
+    bring[command](app.bring)
+    return structuredClone(app.bring.step)
+  }
+  const { saves, token, sent, bring: _, ...state } = app
   if (command === 'add_key') return { made: { name: args.name, ai: args.ai, token: 'slk_secret' }, state: structuredClone(state) }
   return structuredClone(state)
 }
@@ -56,6 +62,19 @@ const about = {
   set_key_rules: (rules, { id, may }) => (rules.keys.find((one) => one.id === id).may = may),
   remove_key: (rules, { id }) => (rules.keys = rules.keys.filter((one) => one.id !== id)),
   set_history_limits: (_, limits) => (app.history = limits),
+}
+
+/** What each command about bringing in notes does, as src-tauri/src/import.rs has it. */
+const looked = {
+  step: 'found', title: 'Obsidian folder: 2 notes', folder: 'Imported/Obsidian 2026-12-24', lines: ['One <b>.', 'Two.'],
+  warning: 'AI apps can read these too.', remedy: 'Hide the folder first.',
+}
+const bring = {
+  import_step: () => {},
+  choose_import: (it) => (it.step = { step: 'looking' }),
+  start_import: (it) => (it.step = { step: 'copying', copied: 0, of: 1200, folder: looked.folder }),
+  stop_import: (it) => (it.step = it.step.step === 'copying' ? it.step : { step: 'none' }),
+  open_import_report: () => {},
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(1000)
@@ -105,6 +124,7 @@ async function open(assistant = {}, role = 'host', change = () => {}) {
     history: { days: 90, megabytes: 1000 },
     saves: [],
     sent: [],
+    bring: { step: { step: 'none' }, asked: [] },
     token: assistant.hasToken ? 'saved token' : '',
   }
   document.documentElement.innerHTML = read('../ui/index.html').replace(/^[\s\S]*?<html[^>]*>|<\/html>[\s\S]*$/g, '')
@@ -601,4 +621,97 @@ it('has a name for everything that can be used', async () => {
   }
   const ids = [...document.querySelectorAll('[id]')].map((one) => one.id)
   expect(new Set(ids).size).toBe(ids.length)
+})
+
+const shown = (id) => !$(id).closest('[hidden]')
+
+it('copies notes of another app only after what was found was shown, and tells how far it is', async () => {
+  await open()
+  expect(shown('import-choose')).toBe(true)
+  expect(shown('import-start')).toBe(false)
+  $('import-choose').focus()
+  $('import-choose').click()
+  await settle()
+  expect($('import-far').textContent).toBe('Looking through the folder. Nothing is copied yet.')
+  expect(document.activeElement).toBe($('import-stop'))
+
+  app.bring.step = looked
+  await settle()
+  // On no button: whoever just pressed Stop would else begin the copying with it.
+  expect(document.activeElement).toBe($('import-title'))
+  expect($('import-start').getAttribute('aria-describedby').split(' ').map((id) => $(id).textContent)).toEqual(
+    [looked.warning, looked.remedy],
+  )
+  expect([...$('import-lines').children].map((line) => line.textContent)).toEqual(looked.lines)
+  expect($('import-found').textContent).toContain('AI apps can read these too. Hide the folder first.')
+  expect(app.bring.asked).not.toContain('start_import')
+
+  $('import-start').click()
+  await settle()
+  expect(document.activeElement).toBe($('import-stop'))
+  // Seen at once, and read out every five seconds only.
+  const told = new Set()
+  for (let copied = 0; copied <= 1200; copied += 60) {
+    app.bring.step = { ...app.bring.step, copied }
+    await vi.advanceTimersByTimeAsync(500)
+    told.add($('import-told').textContent)
+    expect($('import-far').textContent).toBe(`Copying: ${copied.toLocaleString('en')} of 1,200.`)
+    expect($('import-bar').value).toBe(copied)
+  }
+  expect(told.size).toBeLessThanOrEqual(4)
+
+  app.bring.step = { step: 'done', said: 'Done. 1,200 files.', report: 'Imported/Import report.md' }
+  await settle()
+  expect($('import-done').textContent).toBe('Done. 1,200 files.')
+  expect(document.activeElement).toBe($('import-report'))
+  $('import-report').click()
+  await settle()
+  expect(app.bring.asked.at(-1)).toBe('open_import_report')
+  // Nothing is asked for ever once it is done.
+  const asked = app.bring.asked.length
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(app.bring.asked.length).toBe(asked)
+})
+
+it('finds an import on its way when the window is opened again, and lets it be stopped', async () => {
+  await open({}, 'host', (it) => (it.bring.step = { step: 'copying', copied: 5, of: 9, folder: 'x' }))
+  expect($('import-far').textContent).toBe('Copying: 5 of 9.')
+  expect(shown('import-choose')).toBe(false)
+  $('import-stop').click()
+  await settle()
+  expect(app.bring.asked).toContain('stop_import')
+  app.bring.step = { step: 'done', said: 'Stopped.', report: null }
+  await settle()
+  expect($('import-done').textContent).toBe('Stopped.')
+  expect(shown('import-report')).toBe(false)
+  expect(shown('import-choose')).toBe(true)
+})
+
+it('keeps what was found while the folder is hidden from AI apps, and does not call that useless', async () => {
+  await open({ unmatched: [] }, 'host', (it) => (it.bring.step = looked))
+  app.assistant.unmatched = [looked.folder]
+  await settle()
+  window.dispatchEvent(new Event('focus'))
+  await settle()
+  expect(shown('import-start')).toBe(true)
+  expect(shown('assistant-unmatched')).toBe(false)
+  $('import-cancel').click()
+  await settle()
+  expect(shown('import-start')).toBe(false)
+  expect(shown('assistant-unmatched')).toBe(true)
+})
+
+it('says why notes could not be brought in, and where they can be', async () => {
+  await open()
+  refuse = 'This folder is not there. Choose another.'
+  $('import-choose').click()
+  await settle()
+  expect($('import-error').textContent).toBe(refuse)
+  expect(shown('import-choose')).toBe(true)
+  refuse = null
+  await open({}, 'client')
+  expect(shown('import-elsewhere')).toBe(true)
+  expect(shown('import-choose')).toBe(false)
+  await open({}, 'host', (it) => (it.firstRun = true))
+  expect(shown('import-heading')).toBe(false)
 })

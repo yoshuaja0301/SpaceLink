@@ -424,7 +424,10 @@ describe('RightSidebar', () => {
     seed(SHELL_VAULT)
     const { container } = render(<RightSidebar />)
 
+    // Round to the last one, which a pack gives, and on to the one before.
     fireEvent.keyDown(screen.getByRole('tab', { name: 'Backlinks' }), { key: 'ArrowLeft' })
+    expect(loadRightSidebarTab()).toBe('comments')
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Comments' }), { key: 'ArrowLeft' })
     expect(container.querySelector('.note-info')).not.toBeNull()
     expect(loadRightSidebarTab()).toBe('info')
   })

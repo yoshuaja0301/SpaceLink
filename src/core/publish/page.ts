@@ -5,7 +5,7 @@
  */
 import type { Note, NotePath } from '../../types'
 import { withoutCommentCallouts } from '../comments'
-import { cleanTarget, resolveLinkTarget } from '../graph'
+import { cleanTarget, leadOf, resolveLinkTarget } from '../graph'
 import { renderMarkdown, withoutComments } from '../markdown/render'
 import type { RenderContext } from '../markdown/render'
 import { blockElementId, headingElementId, parseFrontmatter, slugifyHeading } from '../markdown/parse'
@@ -132,7 +132,7 @@ export function drawNote(site: Site, note: Note): DrawnNote {
 /** Where `target`, typed in `from`, leads: in the whole vault, so that a private note never gives way to another one of its name. */
 function whereTo(source: SiteSource, target: string, from: NotePath): { note?: NotePath; file?: NotePath } | null {
   const note = resolveLinkTarget(target, from, source.index)
-  if (note !== null) return { note }
+  if (note !== null && note === leadOf(target, from, source.index, source.files)) return { note }
   const file = fileAt(source, target, from)
   return file === null ? null : { file }
 }

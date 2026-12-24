@@ -268,6 +268,18 @@ describe('undo of a new, a deleted and a renamed note', () => {
     expect((await history.list({ path: 'Plan.md' })).entries[0]).toMatchObject({ action: 'rename', undoes: [entry.id] })
   })
 
+  it('writes every kind of link as it was', async () => {
+    const ways = '---\nup: "[[../Plan|p]]"\n---\n[a](../Plan.md#Part) [[../Plan]] [r]\n\n[r]: ../Plan.md\n'
+    await store().createTextFile('Home/Ways.md', ways)
+    await shows('Plan.md', PLAN)
+    expect(await store().renameNote('Plan.md', 'Archive/Old plan.md')).toBeTruthy()
+    expect((await server.disk())['Home/Ways.md']).toBe(
+      '---\nup: "[[../Archive/Old plan|p]]"\n---\n[a](../Archive/Old%20plan.md#Part) [[../Archive/Old plan]] [r]\n\n[r]: ../Archive/Old%20plan.md\n',
+    )
+    expect(await undoChange(history, await newest('Archive/Old plan.md'))).toMatchObject({ is: 'undone', path: 'Plan.md' })
+    expect(await server.disk()).toEqual({ 'Plan.md': PLAN, 'Home.md': 'See [[Plan]].\n', 'Home/Ways.md': ways })
+  })
+
   it('leaves the name alone when another note has it', async () => {
     await server.ai.rename('Plan.md', 'Old plan.md')
     const entry = await newest()
@@ -450,6 +462,26 @@ describe('everything an AI did', () => {
     expect(await server.disk()).toEqual({ ...before, 'Plan.md': plan({ 6: 'Codex' }) })
   })
 
+  it('is taken back too where only the links in it have followed a name', async () => {
+    const before = await server.disk()
+    await server.ai.write('Home.md', 'See [[Plan]].\nBy the AI: [[Plan]].\n')
+    await server.ai.write('New.md', 'By the AI: [[Plan]].\n')
+    await server.ai.rename('Plan.md', 'Project.md')
+    // Its links followed in the window of somebody else.
+    await server.ai.write('Home.md', 'See [[Project]].\nBy the AI: [[Project]].\n', 'Codex')
+    await server.ai.write('New.md', 'By the AI: [[Project]].\n', 'Codex')
+    for (const path of ['Home.md', 'New.md', 'Project.md']) await store().applyVaultChange({ type: 'upsert', path })
+    await store().applyVaultChange({ type: 'remove', path: 'Plan.md' })
+
+    const all = await listAll(history, {})
+    const steps = undoPlan(all.filter((entry) => entry.actor.id === 'claude-code'), all)
+    const seen: number[] = []
+    const carried = await carryOut(history, steps, { stopped: () => false, onStep: (done) => seen.push(done) })
+    expect(carried).toEqual({ undone: 3, left: [], rest: 0 })
+    expect(seen).toEqual([1, 2, 3])
+    expect(await server.disk()).toEqual(before)
+  })
+
   it('leaves out what has to be asked, and tells it', async () => {
     await server.ai.write('Plan.md', plan({ 3: 'AI' }))
     await server.ai.write('Home.md', 'AI\n')
@@ -483,6 +515,29 @@ describe('everything an AI did', () => {
     expect(carriedSentence(carried)).toBe(
       'Undid 0 changes. The server cannot be reached. Try again in a moment. 2 changes were left as they are.',
     )
+  })
+})
+
+describe('a folder that got another name', () => {
+  it('is as it was after one undo, to the letter', async () => {
+    const files = {
+      'Docs/a.md': '![](img/p.pdf) [b](sub/b.md) [[Docs/sub/b]]\n',
+      'Docs/sub/b.md': '[a](../a.md) [top](../../Top.md)\n',
+      'Docs/img/p.pdf': 'p',
+      'Top.md': '[a](Docs/a.md) [[b]] [[Docs/img/p.pdf]]\n',
+    }
+    for (const [path, text] of Object.entries(files)) await server.ai.write(path, text)
+    for (const path of Object.keys(files)) await store().applyVaultChange({ type: 'upsert', path })
+    const [before, since] = [await server.disk(), (await newest()).id]
+    await store().moveTogether(async () => {
+      for (const path of ['Docs/a.md', 'Docs/sub/b.md']) await store().renameNote(path, path.replace('Docs', 'Guide'))
+      await store().renameFile('Docs/img/p.pdf', 'Guide/img/p.pdf')
+    })
+    expect((await server.disk())['Guide/a.md']).toBe(files['Docs/a.md'].replace('[[Docs', '[[Guide'))
+    const all = await listAll(history, {})
+    const carried = await carryOut(history, undoPlan(all.filter(({ id }) => id > since), all), { stopped: () => false, onStep() {} })
+    expect(carried).toMatchObject({ left: [], rest: 0 })
+    expect(await server.disk()).toEqual(before)
   })
 })
 

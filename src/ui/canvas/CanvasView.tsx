@@ -27,6 +27,7 @@ import type { CardProps } from './CanvasCard'
 import { CanvasEdges, edgesNear } from './CanvasEdges'
 import { CanvasMenu, besideCard, itemsFor } from './CanvasMenu'
 import type { MenuRequest } from './CanvasMenu'
+import { withTallComments } from './comments'
 import { CanvasOverlay } from './CanvasOverlay'
 import { CanvasPicker } from './CanvasPicker'
 import { CanvasToolbar } from './CanvasToolbar'
@@ -300,7 +301,7 @@ function Board({ path, paneId, wanted }: BoardProps): JSX.Element {
   const { shown } = gestures
   const change = shown?.change
   // Made to the canvas as it is now, so what others do meanwhile is seen, and stays.
-  const nodes = useMemo(() => (change ? change(model).nodes : model.nodes), [change, model])
+  const nodes = useMemo(() => withTallComments((change ? change(model) : model).nodes), [change, model])
 
   // A sheet is as large as its pane, and still shows the middle of what it showed.
   useLayoutEffect(() => {

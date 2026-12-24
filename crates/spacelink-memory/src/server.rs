@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 
 use crate::memory::{Answer, Memory, Source};
+use crate::table::Asked;
 use crate::tasks::NewTask;
 
 /// Told to the assistant once, by the apps that pass it on. The first line has
@@ -69,6 +70,7 @@ fn tools() -> Vec<Tool> {
     let max_tokens = || number("About how many tokens the answer may have.");
     let path = || text("The note's path, such as `Work/Plan.md`, or its name alone.");
     let project = || text("Only this project.");
+    let word = || json!({ "type": "string" });
     vec![
         tool(
             "memory_overview",
@@ -83,7 +85,9 @@ fn tools() -> Vec<Tool> {
             "Recall",
             "Search the user's notes and past work, before answering about them or going on with a project. Returns the passages that answer best, within a size limit, with the notes linked to them. `yesterday`, `today` and `last session` give the work of that time. Finds other words for the same thing too, when the user has turned search by meaning on.",
             json!({
-                "query": text("Key words, such as `children names`, not a whole question; in the language of the notes."),
+                "query": text(
+                    "Key words, such as `children names`, not a whole question; in the language of the notes. `[status:open]`, `-[status:done]`, `[due:<2027-01-01]` and `tag:x` take or leave out notes, as in the app; `saved:Name` runs a search the user bookmarked.",
+                ),
                 "folder": text("Only in this folder."),
                 "max_tokens": max_tokens(),
             }),
@@ -115,7 +119,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "read_note",
             "Read a note",
-            "Returns a note's text and its version. A long note comes in parts.",
+            "Returns a note's text and its version. A long note comes in parts. Also reads a `.canvas` (its cards and arrows) and a `.base`.",
             json!({
                 "path": path(),
                 "offset": number("Where to go on, as the last answer said."),
@@ -127,14 +131,15 @@ fn tools() -> Vec<Tool> {
         tool(
             "edit_note",
             "Edit a note",
-            "Replaces a piece of a note's text and leaves the rest. With an empty `new_text` it takes the piece out: use that to forget something.",
+            "Replaces a piece of a note's text and leaves the rest. An empty `new_text` takes it out: use that to forget something.",
             json!({
                 "path": path(),
-                "old_text": text("The text to replace, exactly as read_note shows it. It must be there once."),
+                "old_text": text("The text there, as read_note shows it. It must be there once."),
                 "new_text": text("What to put there."),
-                "replace_all": { "type": "boolean", "description": "Replace it everywhere in the note." },
+                "comment": text("Instead of `new_text`: a comment on it, or an answer to one."),
+                "replace_all": { "type": "boolean", "description": "Replace it everywhere." },
             }),
-            &["path", "old_text", "new_text"],
+            &["path", "old_text"],
             Kind::Changes,
         ),
         tool(
@@ -155,11 +160,59 @@ fn tools() -> Vec<Tool> {
             "The notes, the one changed last first.",
             json!({
                 "folder": text("Only this folder."),
-                "limit": number("How many, 50 when left out, 200 at most."),
+                "limit": number("How many: 50, or up to 200."),
                 "offset": number("How many to skip."),
             }),
             &[],
             Kind::Reads,
+        ),
+        tool(
+            "table",
+            "See notes as a table",
+            "Get notes as rows by their properties: open invoices, books by rating, what is due. For counting and comparing. Give a `.base` file, a filter, or both.",
+            json!({
+                "base": text("A `.base` file, with `#View` for one of its views."),
+                "filter": text("Such as `file.inFolder(\"Work\") && status == \"open\" && due < today() + \"7d\"`. Also `file.hasTag(\"x\")`, `file.hasLink(\"Note\")`, `||`, `!`, `due.isEmpty()`."),
+                "columns": text("Separated by commas: `status, due, price * 2`. `file.name` is always there."),
+                "sort": text("Such as `due` or `rating desc`."),
+                "offset": number("How many rows to skip."),
+                "max_tokens": max_tokens(),
+            }),
+            &[],
+            Kind::Reads,
+        ),
+        tool(
+            "edit_canvas",
+            "Change a canvas",
+            "Put cards and arrows on a canvas, or change them; those of one call are saved together. Read it first with read_note. Makes the `.canvas` file when there is none.",
+            json!({
+                "path": text("Such as `Work/Plan.canvas`."),
+                "changes": {
+                    "type": "array",
+                    "description": "In order. `add` takes one of text (Markdown), file, url or group (a frame's name); `id` names the new card for later changes in this call. SpaceLink finds the place: beside `near`, inside the group `in`. `connect` draws an arrow. `comment` puts a remark beside the card `id`, or answers the one that is there. `remove` never deletes a note.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "do": { "type": "string", "enum": ["add", "change", "connect", "comment", "remove"] },
+                            "id": word(),
+                            "text": word(),
+                            "file": word(),
+                            "url": word(),
+                            "group": word(),
+                            "near": word(),
+                            "in": word(),
+                            "from": word(),
+                            "to": word(),
+                            "label": word(),
+                            "color": text("`red` to `purple`, or `none`."),
+                        },
+                        "required": ["do"],
+                    },
+                },
+                "version": text("The version you read, to change or remove what is there."),
+            }),
+            &["path", "changes"],
+            Kind::Changes,
         ),
         tool(
             "links",
@@ -174,7 +227,7 @@ fn tools() -> Vec<Tool> {
             "See the tasks",
             "See what work is open, claimed or waiting, for you, the other AI apps and the user.",
             json!({
-                "show": text("`open` (default), `mine`, `waiting`, `done`, `all`, or `checkboxes` for unticked `- [ ]` lines in all notes."),
+                "show": text("`open` (default), `mine`, `waiting`, `done`, `all`, `comments` for remarks in notes and on canvases that wait for an answer, or `checkboxes` for unticked `- [ ]` lines in all notes."),
                 "project": project(),
                 "max_tokens": max_tokens(),
             }),
@@ -227,9 +280,10 @@ fn tools() -> Vec<Tool> {
         tool(
             "review",
             "Check the notes",
-            "Check the notes, when the user asks, for statements that contradict each other or are out of date.",
+            "Gives, when the user asks, pairs of statements that may contradict or be out of date.",
             json!({
-                "limit": number("How many pairs, 10 when left out, 30 at most."),
+                "folder": text("`/`: all notes. Else only the memory folder."),
+                "limit": number("How many pairs: 10, or up to 30."),
                 "max_tokens": max_tokens(),
             }),
             &[],
@@ -238,7 +292,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "file_review",
             "File what you found",
-            "File what you concluded about pairs from review, or a contradiction you came across in the notes.",
+            "File what you concluded about pairs from review, or a contradiction you came across.",
             json!({
                 "findings": {
                     "type": "array",
@@ -275,6 +329,12 @@ fn tidy(arguments: &mut JsonObject) -> Result<(), String> {
                 let titles = titles.ok_or("`needs` must be text: titles, one per line.")?;
                 *value = json!(titles.join("\n"));
             }
+            // The same of columns: `["status", "due"]`.
+            "columns" | "sort" if value.is_array() => {
+                let names: Option<Vec<&str>> = value.as_array().into_iter().flatten().map(Value::as_str).collect();
+                let names = names.ok_or_else(|| format!("`{name}` must be text, separated by commas."))?;
+                *value = json!(names.join(", "));
+            }
             "max_tokens" | "offset" | "limit" | "hours" => {
                 let text = value.as_str().map(str::trim);
                 if text == Some("") {
@@ -293,8 +353,8 @@ fn tidy(arguments: &mut JsonObject) -> Result<(), String> {
                 None if value.is_boolean() || value.is_null() => {}
                 _ => return Err("`replace_all` must be true or false.".into()),
             },
-            // A list, one finding, or text that holds either: `file_review` tells them apart.
-            "findings" => {}
+            // A list, one of it, or text that holds either: the tool tells them apart.
+            "findings" | "changes" => {}
             _ if value.is_number() || value.is_boolean() => *value = json!(value.to_string()),
             _ if value.is_string() || value.is_null() => {}
             _ => return Err(format!("`{name}` must be text.")),
@@ -315,6 +375,7 @@ struct Arguments {
     path: Option<String>,
     old_text: Option<String>,
     new_text: Option<String>,
+    comment: Option<String>,
     replace_all: Option<bool>,
     content: Option<String>,
     version: Option<String>,
@@ -333,13 +394,24 @@ struct Arguments {
     status: Option<String>,
     claim: Option<String>,
     hours: Option<usize>,
+    base: Option<String>,
+    filter: Option<String>,
+    columns: Option<String>,
+    sort: Option<String>,
     #[serde(default)]
     findings: Value,
+    #[serde(default)]
+    changes: Value,
 }
 
 /// A name that can only mean one argument, for a tool that takes that one and
 /// not this: what models write instead.
-const MEANT: [(&str, &str); 25] = [
+const MEANT: [(&str, &str); 30] = [
+    ("filter", "query"),
+    ("filter", "where"),
+    ("base", "path"),
+    ("columns", "fields"),
+    ("sort", "order_by"),
     ("folder", "path"),
     ("topic", "title"),
     ("title", "name"),
@@ -405,6 +477,16 @@ fn known(tool: &Tool, arguments: &mut JsonObject) -> (Vec<String>, Vec<String>) 
             arguments.insert(meant.into(), value);
         }
     }
+    // A view belongs behind the base: left out, the rows of another would come.
+    if tool.name == "table"
+        && let (Some(base), Some(view)) =
+            (arguments.get("base").and_then(Value::as_str), arguments.get("view").and_then(Value::as_str))
+        && !(base.trim().is_empty() || view.trim().is_empty() || base.contains('#'))
+    {
+        let both = format!("{}#{}", base.trim().trim_start_matches("[[").trim_end_matches("]]"), view.trim());
+        arguments.insert("base".into(), json!(both));
+        arguments.remove("view");
+    }
     takes.sort();
     let mut unknown: Vec<String> = arguments.keys().filter(|name| !takes.contains(name)).cloned().collect();
     arguments.retain(|name, _| takes.contains(name));
@@ -444,6 +526,14 @@ fn answer(memory: &Memory, name: &str, mut arguments: JsonObject) -> Answer {
         "remember" => memory.remember(&need(&a.text, "text")?, a.topic.as_deref()),
         "save_conversation" => memory.save_conversation(&need(&a.title, "title")?, &need(&a.summary, "summary")?),
         "read_note" => memory.read_note(&need(&a.path, "path")?, a.offset.unwrap_or(0), a.max_tokens),
+        "edit_note" if some(&a.comment).is_some() => match some(&a.new_text) {
+            Some(_) => Err("Give `new_text` or `comment`, not both.".into()),
+            None => memory.comment_note(
+                &need(&a.path, "path")?,
+                &need(&a.old_text, "old_text")?,
+                a.comment.as_deref().unwrap_or_default(),
+            ),
+        },
         "edit_note" => memory.edit_note(
             &need(&a.path, "path")?,
             &need(&a.old_text, "old_text")?,
@@ -452,6 +542,17 @@ fn answer(memory: &Memory, name: &str, mut arguments: JsonObject) -> Answer {
         ),
         "write_note" => memory.write_note(&need(&a.path, "path")?, &need(&a.content, "content")?, a.version.as_deref()),
         "list_notes" => memory.list_notes(folder, a.offset.unwrap_or(0), a.limit.unwrap_or(50)),
+        "table" => memory.table(
+            &Asked {
+                base: a.base.as_deref().unwrap_or_default(),
+                filter: a.filter.as_deref().unwrap_or_default(),
+                columns: a.columns.as_deref().unwrap_or_default(),
+                sort: a.sort.as_deref().unwrap_or_default(),
+                offset: a.offset.unwrap_or(0),
+            },
+            a.max_tokens,
+        ),
+        "edit_canvas" => memory.edit_canvas(&need(&a.path, "path")?, &a.changes, a.version.as_deref()),
         "links" => memory.links(&need(&a.path, "path")?),
         "tasks" => memory.tasks(
             &some(&a.show).unwrap_or_default().trim().to_lowercase(),
@@ -476,7 +577,7 @@ fn answer(memory: &Memory, name: &str, mut arguments: JsonObject) -> Answer {
             some(&a.owner).as_deref(),
             some(&a.claim).as_deref(),
         ),
-        "review" => memory.review(a.limit, a.max_tokens),
+        "review" => memory.review_in(folder, a.limit, a.max_tokens),
         "file_review" => memory.file_review(&a.findings),
         _ => Err(format!("There is no tool \"{name}\".")),
     }
@@ -675,6 +776,7 @@ mod tests {
                     assert_eq!(why, r#"`findings` must be a list such as [{"id": "p-…", "verdict": "fine"}]."#)
                 }
                 Some(first) => assert_eq!(why, format!("`{}` is missing.", first.as_str().unwrap())),
+                None if tool.name == "table" => assert_eq!(why, "Give a base, a filter, or both."),
                 None => assert_eq!(why, "off"),
             }
         }
@@ -774,6 +876,13 @@ mod tests {
                 json!({ "title": "x", "depends_on": "y", "deadline": "z", "parent": "w" }),
                 json!({ "title": "x", "needs": "y", "due": "z", "part_of": "w" }),
             ),
+            ("table", json!({ "query": "x", "fields": "y" }), json!({ "filter": "x", "columns": "y" })),
+            (
+                "table",
+                json!({ "path": "x", "where": "y", "order_by": "z" }),
+                json!({ "base": "x", "filter": "y", "sort": "z" }),
+            ),
+            ("table", json!({ "base": "[[Books]]", "view": "Unread" }), json!({ "base": "Books#Unread" })),
             ("update_task", json!({ "task": "x", "claim_id": "y" }), json!({ "task": "x", "claim": "y" })),
             ("claim_task", json!({ "id": "x" }), json!({ "task": "x" })),
             ("claim_task", json!({ "path": "x" }), json!({ "task": "x" })),
@@ -789,6 +898,11 @@ mod tests {
         let Value::Object(mut needs) = json!({ "needs": ["A", "B, C"] }) else { unreachable!() };
         tidy(&mut needs).unwrap();
         assert_eq!(needs["needs"], "A\nB, C");
+        let Value::Object(mut columns) = json!({ "columns": ["status", "price * 2"], "sort": [1] }) else {
+            unreachable!()
+        };
+        assert_eq!(tidy(&mut columns).unwrap_err(), "`sort` must be text, separated by commas.");
+        assert_eq!(columns["columns"], "status, price * 2");
         for (said, meant) in [
             ("In Progress", "doing"),
             ("in_progress", "doing"),
@@ -816,6 +930,8 @@ mod tests {
             ("recall", "before answering"),
             ("remember", "for later conversations"),
             ("save_conversation", "when a piece of work is finished"),
+            ("table", "open invoices, books by rating, what is due"),
+            ("edit_canvas", "Put cards and arrows on a canvas"),
             ("tasks", "what work is open"),
             ("create_task", "for another AI app or for the user"),
             ("claim_task", "before you start on it"),
@@ -838,7 +954,7 @@ mod tests {
         let tasks: usize = tools().iter().filter(|tool| tool.name.contains("task")).map(size).sum();
         let review: usize = tools().iter().filter(|tool| tool.name.contains("review")).map(size).sum();
         println!("{all}, of it {tasks} for the tasks and {review} for the review");
-        assert!(all < 10_400 && tasks < 3150 && review < 1400, "{all}, {tasks}, {review}");
+        assert!(all < 13_241 && tasks < 3240 && review < 1400, "{all}, {tasks}, {review}");
     }
 
     #[tokio::test]

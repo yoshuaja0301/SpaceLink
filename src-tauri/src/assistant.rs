@@ -184,15 +184,18 @@ pub fn lock(settings: &Path) -> PathBuf {
 }
 
 /// The settings file, without Tauri, where Tauri's `app_config_dir` puts it.
-fn config_path() -> Result<PathBuf, String> {
+pub(crate) fn config_path() -> Result<PathBuf, String> {
     let folder = dirs::config_dir().ok_or("This PC has no folder for app settings.")?;
     Ok(folder.join(IDENTIFIER).join(FILE_NAME))
 }
 
-/// Runs the `mcp` or `memory` command, if `arguments` are one. Returns the exit
-/// code.
+/// Runs the `mcp` or `memory` command, if `arguments` are one, or says which there
+/// are. Returns the exit code.
 pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<i32> {
     let command = arguments.next()?;
+    if let Some(text) = about(&command) {
+        return Some(i32::from(writeln!(std::io::stdout(), "{text}").is_err()));
+    }
     let source = Box::new(|| settings(&config_path()?));
     let done = if command == MCP {
         spacelink_memory::serve(source, env!("CARGO_PKG_VERSION"), &app_of(arguments)).map(|()| String::new())
@@ -211,6 +214,22 @@ pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<i32> {
             1
         }
     })
+}
+
+/// What the program says of itself, when that is all that is asked.
+fn about(word: &OsString) -> Option<String> {
+    let name = concat!("SpaceLink ", env!("CARGO_PKG_VERSION"));
+    match word.to_str()? {
+        "--version" | "-V" => Some(name.to_string()),
+        "--help" | "-h" => Some(format!(
+            "{name}\n\n\
+             spacelink-desktop                  opens the app\n\
+             spacelink-desktop memory --help    reads and changes notes, as AI apps do\n\
+             spacelink-desktop import --help    brings in the notes of an Obsidian folder\n\
+             spacelink-desktop mcp              what an AI app starts to reach your notes"
+        )),
+        _ => None,
+    }
 }
 
 /// The app `--app` names among what follows `mcp`; empty when nothing does, as in

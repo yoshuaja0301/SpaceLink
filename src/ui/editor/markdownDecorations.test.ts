@@ -267,6 +267,23 @@ describe('live syntax hiding', () => {
     expect(slices(aliased, hidden).sort()).toEqual(['Long Note Name|', '[[', ']]'])
   })
 
+  it('hides the size of a picture, and leaves its name', () => {
+    const sized = '![[Pictures/hall.png|300x200]]'
+    const ranges = run(sized, { hideSyntax: true, selection: [{ from: 100, to: 100 }] })
+    expect(slices(sized, of(ranges, 'syntax')).sort()).toEqual(['![[', ']]', '|300x200'])
+    expect(of(ranges, 'picture')).toEqual([
+      { kind: 'picture', from: 0, to: sized.length, value: 'Pictures/hall.png', size: '300x200', hidden: true },
+    ])
+  })
+
+  it('reads a link of Markdown as its words, also one with brackets in the address', () => {
+    const link = 'the [**old** hall](https://example.com/a_(b)) and [](x.md)'
+    const ranges = run(link, { hideSyntax: true, selection: [{ from: 0, to: 0 }] })
+    expect(of(ranges, 'link').map(({ value }) => value)).toEqual(['https://example.com/a_(b)', 'x.md'])
+    expect(slices(link, of(ranges, 'syntax'))).toEqual(['[', '**', '**', '](https://example.com/a_(b))'])
+    expect(of(ranges, 'bold')).toHaveLength(1)
+  })
+
   it('works in absolute coordinates', () => {
     const hidden = of(run(text, { from: 50, hideSyntax: true, selection: [{ from: 55, to: 55 }] }), 'syntax')
     expect(hidden.every((m) => m.hidden === false)).toBe(true)
@@ -405,6 +422,52 @@ describe('markdownDecorations plugin', () => {
       view.dispatch({ effects: refreshDecorations.of(null) })
       expect(view.dom.querySelectorAll('.cm-hidden-syntax')).toHaveLength(0)
       expect(view.dom.querySelectorAll('.cm-syntax-marker').length).toBeGreaterThan(0)
+    } finally {
+      view.destroy()
+    }
+  })
+})
+
+describe('pictures in the text', () => {
+  const doc = 'Top\n\n![[hall.png|300]] and ![garden](My%20garden.png)\n![[Note]]\n'
+  const pictures: Record<string, string> = { 'hall.png': 'blob:hall', 'My%20garden.png': 'blob:garden' }
+  function mount(hideSyntax: boolean): EditorView {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [
+          markdownDecorations({ resolve: () => 'x', hideSyntax: () => hideSyntax, picture: (target) => pictures[target] ?? null }),
+        ],
+      }),
+    })
+    document.body.appendChild(view.dom)
+    return view
+  }
+
+  it('shows each one where it stands, and what is written while the cursor is in it', () => {
+    const view = mount(true)
+    try {
+      const shown = () => [...view.dom.querySelectorAll<HTMLImageElement>('img.cm-picture')]
+      expect(shown().map((img) => [img.getAttribute('src'), img.getAttribute('width')])).toEqual([
+        ['blob:hall', '300'],
+        ['blob:garden', null],
+      ])
+      expect(view.contentDOM.textContent).not.toContain('hall.png')
+      expect(view.contentDOM.textContent).toContain('![[Note]]')
+
+      view.dispatch({ selection: { anchor: 8 } })
+      expect(view.contentDOM.textContent).toContain('![[hall.png|300]]')
+      expect(shown()).toHaveLength(2)
+      expect(view.state.doc.toString()).toBe(doc)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('shows none to somebody who wants to see the signs of Markdown', () => {
+    const view = mount(false)
+    try {
+      expect(view.dom.querySelector('img')).toBeNull()
     } finally {
       view.destroy()
     }

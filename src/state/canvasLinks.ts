@@ -14,10 +14,10 @@ import { linksOfCanvas } from '../core/canvas/links'
 import type { CanvasLink } from '../core/canvas/links'
 import { MOST_BYTES } from '../core/canvas/types'
 import type { CanvasModel } from '../core/canvas/types'
-import { resolveLinkTarget } from '../core/graph/index'
+import { leadOf } from '../core/graph/index'
 import type { NotePath, VaultFile, VaultIndex } from '../types'
 import { documentAt, onDocuments } from './documents'
-import { fileName, resolveFileTarget, useAppStore } from './store'
+import { useAppStore } from './store'
 
 export type { CanvasLink } from '../core/canvas/links'
 
@@ -215,13 +215,10 @@ type Files = readonly { path: NotePath }[]
 /** What a card leads to, as the notes and files are now, or null. A card can show a file that is not there; that is told too. */
 export function endOfLink({ kind, target, canvas }: CanvasLink, index: VaultIndex, files: Files): NotePath | null {
   if (kind === 'file') return target
-  return resolveLinkTarget(target, canvas, index) ?? resolveFileTarget(target, canvas, files)
+  return leadOf(target, canvas, index, files)
 }
 
 /** The links that lead to the note or file at `path`. */
-export function leadTo(links: readonly CanvasLink[], path: NotePath, index: VaultIndex, attachments: Files): CanvasLink[] {
-  const named = fileName(path).toLowerCase()
-  // Only those of that name can be meant, and a vault can have thousands of others.
-  const files = attachments.filter((file) => fileName(file.path).toLowerCase() === named)
+export function leadTo(links: readonly CanvasLink[], path: NotePath, index: VaultIndex, files: Files): CanvasLink[] {
   return links.filter((link) => endOfLink(link, index, files) === path)
 }

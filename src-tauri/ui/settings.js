@@ -1,7 +1,8 @@
 // The settings window. Plain JavaScript, no build step: it asks the app for
 // its state, shows it, and sends each change back through the app's own
 // commands (src-tauri/src/app.rs). Only this window may call them
-// (src-tauri/capabilities/settings.json). Who may do what is in rules.js.
+// (src-tauri/capabilities/settings.json). Who may do what is in rules.js, and
+// bringing in notes in import.js.
 'use strict'
 
 const $ = (id) => document.getElementById(id)
@@ -57,6 +58,8 @@ function render(next) {
 
   for (const input of document.querySelectorAll('input[name="role"]')) input.checked = input.value === role
   show('client-help', role === 'client')
+
+  renderImport()
 
   const share = state.share
   show('share', !first && role === 'host')
@@ -117,7 +120,8 @@ function render(next) {
   $('assistant-access').value = assistant.access
   fill('assistant-folder', assistant.folder)
   fill('assistant-hidden', assistant.hidden.join('\n'))
-  const unmatched = assistant.unmatched.map((path) => `"${path}"`).join(', ')
+  // The folder that notes are about to come into is hidden before it is there.
+  const unmatched = assistant.unmatched.filter((path) => path !== importing.folder).map((path) => `"${path}"`).join(', ')
   say(
     'assistant-unmatched',
     unmatched && `There is no ${unmatched} in your notes now, so this hides nothing. Write one folder on each line, as the notes show it.`,
@@ -221,6 +225,7 @@ async function load() {
 function refresh() {
   queue = queue.then(load)
   queue.then(lookForApps)
+  if (!atWork()) queue.then(askImport)
 }
 
 async function copyText(text, button) {
@@ -405,4 +410,5 @@ $('open-main').addEventListener('click', () => invoke('open_main').catch((error)
 window.addEventListener('focus', refresh)
 
 startRules()
+startImport()
 refresh()

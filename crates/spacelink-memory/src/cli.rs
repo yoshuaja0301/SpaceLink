@@ -17,14 +17,22 @@ pub const USAGE: &str = r#"SpaceLink's memory for AI apps, from the command line
   memory read "Memory/About me.md"         a note, in parts if it is long
   memory list "Memory/Conversations"       the notes in a folder, or all of them
   memory links "Memory/About me.md"        the notes it links to, and those that link to it
+  memory table "Work/Invoices.base#Open"   notes as rows: those of a base, of a --filter, or both
+  memory table --filter 'status == "open"' --columns "status, due" --sort "due"
+  memory canvas "Work/Plan.canvas" --version 9f2c41d0a1b2
+                                           change a canvas: a list such as
+                                           [{"do": "add", "text": "Call Dewi"}], from
+                                           standard input or as the next word
   memory edit "Memory/About me.md" --old "text there" --new "text instead" [--replace-all]
+  memory edit "Work/Offer.md" --old "text there" --comment "what you say about it"
+                                           a comment under it, or an answer to the one it is in
 
   memory tasks [--show mine]               the tasks the user and their AI apps share
   memory task-add "Title" "all that someone needs to know" --owner "Codex" --due 2026-12-30
   memory task-claim ["Title"]              take it, or the next free one, before starting on it
   memory task-update "Title" "what was done" --status done --claim c3fa21b9e
 
-  memory review [--limit 5]                pairs of statements that may contradict each other
+  memory review --folder "/" [--limit 5]   pairs of statements that may contradict each other
   echo '[{"id": "p-…", "verdict": "fine"}]' | memory file-review -
                                            what was concluded: contradiction, outdated or
                                            fine, with "why" for the first two
@@ -32,17 +40,18 @@ pub const USAGE: &str = r#"SpaceLink's memory for AI apps, from the command line
 Options:
   --as "OpenBot"      the AI app that asks; it is written beside what it saves
   --app openbot       its id, when that is not its name in small letters
-  --max-tokens 1500   the size of an answer (overview, recall, read, tasks, review)
-  --offset 0          where to go on (read, list)
-  --folder "Work"     look only there (recall)
-  --show waiting      open, mine, waiting, done, all, or checkboxes (tasks)
+  --max-tokens 1500   the size of an answer (overview, recall, read, table, tasks, review)
+  --offset 0          where to go on (read, list, table)
+  --folder "Work"     look only there (recall, review); "/" is all notes. Without it
+                      review looks in the memory folder
+  --show waiting      open, mine, waiting, done, all, comments or checkboxes (tasks)
   --project "Shop"    only its tasks (tasks, task-claim), or what it belongs to (task-add)
   --owner, --due, --priority high, --needs "Title", --part-of "Title"   (task-add)
   --hours 8           how long it may take, 1 to 72, 4 when left out (task-claim)
   --status waiting    doing, done, waiting, todo or cancelled (task-update)
   --claim             what task-claim gave; --owner is for whom it is now (task-update)
 
-The text of `remember`, `save`, `task-add`, `task-update` and `file-review` is read
+The text of `remember`, `save`, `canvas`, `task-add`, `task-update` and `file-review` is read
 from standard input when it is `-`. Use that where the shell takes quotes away.
 Errors go to standard error, with exit code 1."#;
 
@@ -61,8 +70,12 @@ fn command(name: &str) -> Option<Command> {
         "save" => ("save_conversation", &["title", "summary"], &[]),
         "read" => ("read_note", &["path"], &[SIZE, FROM]),
         "list" => ("list_notes", &["folder"], &[FROM, ("--limit", "limit")]),
+        "table" => {
+            ("table", &["base"], &[SIZE, FROM, ("--filter", "filter"), ("--columns", "columns"), ("--sort", "sort")])
+        }
+        "canvas" => ("edit_canvas", &["path", "changes"], &[("--version", "version")]),
         "links" => ("links", &["path"], &[]),
-        "edit" => ("edit_note", &["path"], &[("--old", "old_text"), ("--new", "new_text")]),
+        "edit" => ("edit_note", &["path"], &[("--old", "old_text"), ("--new", "new_text"), ("--comment", "comment")]),
         "tasks" => ("tasks", &[], &[SIZE, PROJECT, ("--show", "show")]),
         "task-add" => (
             "create_task",
@@ -78,7 +91,7 @@ fn command(name: &str) -> Option<Command> {
         ),
         "task-claim" => ("claim_task", &["task"], &[PROJECT, ("--hours", "hours")]),
         "task-update" => ("update_task", &["task", "text"], &[OWNER, ("--status", "status"), ("--claim", "claim")]),
-        "review" => ("review", &[], &[SIZE, ("--limit", "limit")]),
+        "review" => ("review", &[], &[SIZE, ("--limit", "limit"), ("--folder", "folder")]),
         "file-review" => ("file_review", &["findings"], &[]),
         _ => return None,
     })
@@ -157,11 +170,14 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
     for (nth, argument) in takes.iter().enumerate() {
         let last = nth + 1 == takes.len();
         let mut text = words.drain(..if last { words.len() } else { words.len().min(1) }).collect::<Vec<_>>().join(" ");
-        if text == "-" && matches!(*argument, "text" | "summary" | "description" | "findings") {
+        // A list seldom goes through a shell whole, so it is read from there without a sign too.
+        let is_list = matches!(*argument, "findings" | "changes");
+        let from_input = text == "-" || (text.is_empty() && *argument == "changes" && given.contains_key("path"));
+        if from_input && (is_list || matches!(*argument, "text" | "summary" | "description")) {
             let mut read = Vec::new();
             input.read_to_end(&mut read).map_err(|error| format!("Could not read the text: {error}."))?;
             text = String::from_utf8_lossy(&read).into_owned();
-            if *argument == "findings" {
+            if is_list {
                 // `echo` of `cmd` keeps the outer quotes, and PowerShell may add a mark in front.
                 text = text.trim_matches(|c: char| c.is_whitespace() || "\u{feff}'".contains(c)).to_string();
             }
@@ -201,7 +217,12 @@ mod tests {
             &["list"],
             &["list", "Work", "--limit", "5", "--offset", "5"],
             &["links", "A.md"],
+            &["table", "Work/Invoices.base#Open", "--offset", "5", "--max-tokens=500"],
+            &["table", "--filter", "status == \"open\"", "--columns", "status, due", "--sort", "due"],
+            &["canvas", "Plan", r#"[{"do":"add","text":"x"}]"#, "--version", "9f2c41d0"],
+            &["tasks", "--show", "comments"],
             &["edit", "A.md", "--old", "a", "--new", ""],
+            &["edit", "A.md", "--old", "a", "--comment", "b"],
             &["edit", "A.md", "--replace-all", "--old", "a", "--new", "b"],
             &["remember", "--", "-h"],
             &["remember", "df", "-h", "shows the space"],
@@ -253,6 +274,10 @@ mod tests {
             (&["tasks", "mine"], "takes no \"mine\""),
             (&["review", "all"], "takes no \"all\""),
             (&["review", "--limit", "all"], "`limit` must be a whole number"),
+            (&["table"], "Give a base, a filter, or both."),
+            (&["canvas"], "`path` is missing"),
+            (&["canvas", "Plan"], "`changes` must be"),
+            (&["canvas", "Plan.md", "[]"], "is a note"),
             (&["file-review"], "`findings` must be a list"),
             // Standard input holds "from input" here.
             (&["file-review", "-"], "`findings` must be a list"),

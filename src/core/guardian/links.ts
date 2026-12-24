@@ -7,6 +7,7 @@
  */
 import type { LinkEdge, Note, NotePath, VaultIndex, WikiLink } from '../../types'
 import { cleanTarget, resolveLinkTarget } from '../graph/index'
+import { pathIn } from '../graph/paths'
 import { slugifyHeading } from '../markdown/parse'
 import { displayName, mimeTypeOf } from '../vault/paths'
 
@@ -44,7 +45,7 @@ export function brokenIn(
   const found: BrokenLink[] = []
   for (const link of links) {
     if (link.embed && isFile(link.target)) {
-      if (hasFile && !hasFile(cleanTarget(link.target), note.path)) {
+      if (hasFile && !hasFile(pathIn(link.target), note.path)) {
         found.push({ path: note.path, link, why: 'file', to: null, instead: null })
       }
       continue

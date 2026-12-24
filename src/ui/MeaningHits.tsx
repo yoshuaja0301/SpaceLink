@@ -1,5 +1,7 @@
 /**
- * SpaceLink — "Close in meaning", under what the search found by its words.
+ * SpaceLink — "Close in meaning", under what the search found by its words. For
+ * a query with `meaning:` in it these are all there is, and when there can be
+ * none it says why, as nothing else would.
  *
  * Its rows go to the panel (`onRows`), which puts them after its own in the
  * list the keys walk. So an answer that comes late never moves what is chosen.
@@ -7,10 +9,14 @@
 import type { JSX, Ref } from 'react'
 import { useId, useLayoutEffect, useMemo, useRef } from 'react'
 
+import { parseQuery, searchNotes } from '../core/search/engine'
 import { useAppStore } from '../state/store'
-import type { Note, NotePath, SearchHit } from '../types'
+import type { MeaningState, Note, NotePath, SearchHit } from '../types'
+import { Icon } from './Icon'
+import { whyNoBookmarks } from './packs/finding'
 import type { ResultRow } from './SearchPanel'
-import { openMeaningSettings, plainWords, useAskedState, useCloseNotes } from './useMeaning'
+import { asWords, askedBy, canAnswer, openMeaningSettings, useAskedState, useCloseNotes, useIsSilent } from './useMeaning'
+import type { Fitting } from './useMeaning'
 
 /** Typing has rested for `DEBOUNCE_MS` of the panel already: together 300 ms. */
 const WAIT_MS = 180
@@ -39,14 +45,41 @@ export interface MeaningHitsProps {
 
 const NONE: readonly ResultRow[] = []
 
+/** Why a search by meaning finds nothing, in words; null when it can be made, or the server is still to say. */
+function whyNone(state: MeaningState | null | undefined, isOutOfReach: boolean): string | null {
+  if (isOutOfReach) return 'This search needs the server, which cannot be reached now.'
+  if (state === undefined || canAnswer(state)) return null
+  if (state?.state === 'downloading') return 'This search goes by meaning, which is still being made ready. Try again in a moment, or search for the words.'
+  if (state?.state === 'failed') return 'This search goes by meaning, which does not work now. Settings say why. Until then, search for the words.'
+  // Who cannot turn it on is not sent to look for it.
+  return state?.mayChange
+    ? 'This search goes by meaning, which is off. Turn it on in Settings, or search for the words.'
+    : 'This search goes by meaning, which is off here. You can search for the words.'
+}
+
+/** Bookmarks it as it is, so that it finds the same way when it is opened. */
+async function bookmarkMeaning(words: string): Promise<void> {
+  try {
+    await (await import('./findingParts')).bookmarking.bookmarkSearch(`meaning:"${words}"`)
+  } catch {
+    useAppStore.getState().pushToast('That could not be loaded. Check the connection and try again.', 'error')
+  }
+}
+
 export function MeaningHits({ query, notes, results, offset, selected, register, onRows, onOpen }: MeaningHitsProps): JSX.Element | null {
   const meaning = useAppStore((state) => state.adapter?.meaning)
-  const words = plainWords(query)
+  const words = askedBy(query)
+  const byMeaning = useMemo(() => parseQuery(query).meaning !== null, [query])
   const state = useAskedState(meaning, words)
   const found = useMemo(() => new Set(results.map((hit) => hit.path)), [results])
   // Somebody is typing on: what they search for is not what the list shows yet.
-  const typing = useAppStore((store) => plainWords(store.searchQuery) !== words)
-  const answer = useCloseNotes(meaning, words, notes, found, WAIT_MS, typing)
+  const typing = useAppStore((store) => askedBy(store.searchQuery) !== words)
+  const fitting = useMemo<Fitting | undefined>(
+    () => (byMeaning ? (some) => new Set(searchNotes(query, new Map(some), { limit: some.size, maxMatchesPerNote: 1 }).map(({ path }) => path)) : undefined),
+    [byMeaning, query],
+  )
+  const answer = useCloseNotes(meaning, words, notes, found, WAIT_MS, typing, fitting)
+  const isSilent = useIsSilent(meaning)
   const title = useId()
 
   const rows = useMemo(
@@ -70,7 +103,25 @@ export function MeaningHits({ query, notes, results, offset, selected, register,
   }, [onRows, rows, offset])
   useLayoutEffect(() => () => onRows(NONE), [onRows])
 
-  if (results.length === 0 && words !== null && state?.state === 'off' && state.mayChange) {
+  if (byMeaning) {
+    const why = whyNone(meaning === undefined ? null : state, isSilent || (answer?.failed ?? false))
+    if (why !== null) {
+      return (
+        <div className="empty-state meaning-none" role="status">
+          <p>{why}</p>
+          {state?.state === 'off' && state.mayChange && (
+            <button type="button" className="empty-state-action" onClick={openMeaningSettings}>
+              Open settings
+            </button>
+          )}
+          <button type="button" className="empty-state-action" onClick={() => useAppStore.getState().setSearchQuery(asWords(query))}>
+            Search for the words
+          </button>
+        </div>
+      )
+    }
+    if (answer?.complete && rows.length === 0) return <p className="empty-state">No notes are close to this in meaning.</p>
+  } else if (results.length === 0 && words !== null && state?.state === 'off' && state.mayChange) {
     return (
       <div className="meaning-hint">
         <p>Search by meaning can find notes that use other words.</p>
@@ -85,7 +136,15 @@ export function MeaningHits({ query, notes, results, offset, selected, register,
     <>
       {rows.length > 0 && (
         <section className="meaning-hits" aria-labelledby={title}>
-          <h3 id={title}>Close in meaning</h3>
+          <div className="meaning-title">
+            <h3 id={title}>Close in meaning</h3>
+            {!byMeaning && whyNoBookmarks() === null && (
+              <button type="button" title="Bookmark this search by meaning" onClick={() => void bookmarkMeaning(words!)}>
+                <Icon name="bookmark" size={13} />
+                Bookmark this search by meaning
+              </button>
+            )}
+          </div>
           {rows.map((row, at) => {
             const index = offset + at
             const chosen = index === selected

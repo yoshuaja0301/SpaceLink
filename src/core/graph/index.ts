@@ -35,6 +35,7 @@ import type {
   NotePath,
   VaultIndex,
 } from '../../types'
+import { folderOf, indexOfFiles, isRelative, joinFrom, nameOf, pathIn, resolveFileTarget, wayTo, wholePaths } from './paths'
 
 /* ------------------------------------------------------------------ *
  * Tunables
@@ -82,15 +83,9 @@ export const isCanvasNode = ({ id, unresolved }: Pick<GraphNode, 'id' | 'unresol
  * ------------------------------------------------------------------ */
 
 /** Basename without the `.md` extension. Mirrors `basename()` in the store. */
-function basenameOf(path: NotePath): string {
+export function basenameOf(path: NotePath): string {
   const file = path.slice(path.lastIndexOf('/') + 1)
   return file.toLowerCase().endsWith('.md') ? file.slice(0, -3) : file
-}
-
-/** Folder containing `path`; `''` for vault-root files. */
-function dirnameOf(path: NotePath): string {
-  const i = path.lastIndexOf('/')
-  return i === -1 ? '' : path.slice(0, i)
 }
 
 /** Append to a `Map<K, V[]>`, creating the bucket on first use. */
@@ -103,17 +98,11 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 /**
  * A link target as written, reduced to the part that names a note: a
  * `|display` suffix and `#heading` / `^block` fragments removed, `\` folded to
- * `/`, leading `./` and `/` dropped. Case is preserved.
+ * `/`, leading `./` and `/` dropped. Case is preserved. Only to compare and to
+ * show: where a link leads goes by `pathIn`, which keeps the `./`.
  */
 export function cleanTarget(target: string): string {
-  if (!target) return ''
-  let text = target.trim()
-  const pipe = text.indexOf('|')
-  if (pipe !== -1) text = text.slice(0, pipe)
-  const fragment = text.search(/[#^]/)
-  if (fragment !== -1) text = text.slice(0, fragment)
-  // One at the end is no part of a name: it stood before the `|` of a link in a table.
-  return text.trim().replace(/\\$/, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').trim()
+  return target ? pathIn(target).replace(/^\.\//, '').replace(/^\/+/, '').trim() : ''
 }
 
 /**
@@ -121,19 +110,44 @@ export function cleanTarget(target: string): string {
  * `to`, where `find` tells what a link finds from the place it stands in. A bare
  * name stays one while it finds it; then the whole path, and last with `.md`:
  * `[[Plan]]` for a note at the top finds the one of that name next door, and
- * `[[Plan.md]]` does not. Null when nothing finds it.
+ * `[[Plan.md]]` does not. A path that no link can say, as `#inbox/Plan`, is
+ * left for the bare name too. Null when nothing finds it.
+ *
+ * A path that starts at the folder of the note goes on doing so: `folder` is the
+ * one the note is in now. `isNear`: it does, without saying so by a `./`.
  */
-export function spellLink(to: NotePath, written: string, find: (target: string) => NotePath | null): string | null {
-  const clean = cleanTarget(written)
-  const short = /\.md$/i.test(clean) ? to : to.replace(/\.md$/i, '')
+export function spellLink(
+  to: NotePath,
+  written: string,
+  find: (target: string) => NotePath | null,
+  folder?: string,
+  isNear = false,
+): string | null {
+  // In a link to a note a `#` begins a part of it, though an alias may be the name before it.
+  const isNote = /\.md$/i.test(to)
+  const path = isNote ? pathIn(written) : written.trim().replace(/\\/g, '/')
+  const short = /\.md$/i.test(path) ? to : to.replace(/\.md$/i, '')
   const forms = [short, to]
-  if (!clean.includes('/')) forms.unshift(short.slice(short.lastIndexOf('/') + 1))
-  return forms.find((form) => find(form) === to) ?? null
+  if (path.startsWith('/')) forms.unshift(`/${short}`)
+  else if (folder !== undefined && isRelative(path)) forms.unshift(wayTo(short, folder), wayTo(to, folder))
+  else if (folder !== undefined && isNear && to.startsWith(`${folder}/`)) forms.unshift(short.slice(folder.length + 1))
+  else if (!path.includes('/')) forms.unshift(nameOf(short))
+  // For what is in a folder like `#inbox`.
+  forms.push(nameOf(short), nameOf(to))
+  // Where a note `a.png.md` stands in the way of `a.png`, only the way there tells them apart.
+  if (folder !== undefined) forms.push(wayTo(short, folder), wayTo(to, folder), folder.replace(/[^/]+/g, '..') + `/${to}`)
+  return forms.find((form) => (!isNote || pathIn(form) === form) && find(form) === to) ?? null
 }
 
 /** `cleanTarget`, lowercased — the exact key shape stored in `byName`. */
 function normalizeTarget(target: string): string {
   return cleanTarget(target).toLowerCase()
+}
+
+/** What a link in `from` that leads to nothing is counted under: `./Later` is another note in each folder. */
+function missingKey(target: string, from: NotePath): string {
+  const path = pathIn(target)
+  return (isRelative(path) && joinFrom(folderOf(from), path)?.toLowerCase()) || normalizeTarget(target)
 }
 
 /**
@@ -200,8 +214,8 @@ function compareCandidates(a: NotePath, b: NotePath, dir: string, key: string, b
   const aAlias = aTier === ALIAS_TIER ? 1 : 0
   const bAlias = bTier === ALIAS_TIER ? 1 : 0
   if (aAlias !== bAlias) return aAlias - bAlias
-  const aLocal = dirnameOf(a) === dir ? 0 : 1
-  const bLocal = dirnameOf(b) === dir ? 0 : 1
+  const aLocal = folderOf(a) === dir ? 0 : 1
+  const bLocal = folderOf(b) === dir ? 0 : 1
   if (bare && aLocal !== bLocal) return aLocal - bLocal
   if (aTier !== bTier) return aTier - bTier
   if (aLocal !== bLocal) return aLocal - bLocal
@@ -212,7 +226,7 @@ function compareCandidates(a: NotePath, b: NotePath, dir: string, key: string, b
 /** Best candidate for `key` under `compareCandidates`, or null when there is none. */
 function pickCandidate(candidates: NotePath[], fromPath: NotePath, key: string): NotePath | null {
   if (candidates.length === 0) return null
-  const dir = dirnameOf(fromPath)
+  const dir = folderOf(fromPath)
   // A key without a slash was written as a bare name, not as a path.
   const bare = !key.includes('/')
   let best = candidates[0]!
@@ -310,11 +324,20 @@ export function buildIndex(notes: Map<NotePath, Note>): VaultIndex {
       }
       push(index.outgoing, path, edge)
       if (to !== null) push(index.incoming, to, edge)
-      else push(index.unresolved, normalizeTarget(link.target), edge)
+      else push(index.unresolved, missingKey(link.target, path), edge)
     }
   }
 
   return index
+}
+
+/** The note at the whole path `place`, in small letters and with or without its `.md`. */
+function noteAt(place: string, fromPath: NotePath, index: VaultIndex): NotePath | null {
+  const named = index.byName.get(place)
+  if (!named) return null
+  // An alias may have a `/` in it, and is no place.
+  const there = named.filter((path) => tierOf(path, place) < 2)
+  return there.length === 0 ? null : pickCandidate(there, fromPath, place)
 }
 
 /**
@@ -324,6 +347,10 @@ export function buildIndex(notes: Map<NotePath, Note>): VaultIndex {
  *   2. path + `.md` (`[[notes/Alpha]]`)
  *   3. basename (`[[Alpha]]`)
  *   4. frontmatter alias
+ *
+ * Where a path starts, and that one that leaves the vault leads nowhere, is in
+ * `paths.ts`: `[[../Alpha]]` is the note at that place, seen from `fromPath`,
+ * and only when there is none another of that name.
  *
  * Fragments (`#heading`, `^block`) and a `|display` suffix are stripped first;
  * a link that is *only* a fragment (`[[#Heading]]`) points inside the note it
@@ -341,6 +368,22 @@ export function resolveLinkTarget(target: string, fromPath: NotePath, index: Vau
   const key = normalizeTarget(target)
   if (!key) return fromPath
 
+  // A slash in the heading or the words makes no path.
+  const path = target.includes('/') || target.includes('\\') ? pathIn(target) : ''
+  if (path.includes('/')) {
+    // Most say the whole path as it is.
+    const isPlain = !/(?:^|\/)\.?\.?(?:\/|$)/.test(path)
+    const whole = isPlain ? noteAt(key, fromPath, index) : null
+    if (whole !== null) return whole
+    const places = wholePaths(path, fromPath)
+    // It leaves the vault.
+    if (places === null) return null
+    for (const place of places) {
+      const there = noteAt(place.toLowerCase(), fromPath, index)
+      if (there !== null) return there
+    }
+  }
+
   for (const candidateKey of lookupKeys(key)) {
     const candidates = index.byName.get(candidateKey)
     if (!candidates || candidates.length === 0) continue
@@ -349,6 +392,27 @@ export function resolveLinkTarget(target: string, fromPath: NotePath, index: Vau
   }
 
   return null
+}
+
+/**
+ * Where a link in the note `from` leads: to a note, or to a file that is none.
+ * `isPicture`: it shows a picture, so the files come first.
+ */
+export function leadOf(
+  target: string,
+  from: NotePath,
+  index: VaultIndex,
+  files: readonly { path: NotePath }[],
+  isPicture = false,
+): NotePath | null {
+  if (isPicture) return resolveFileTarget(target, from, files) ?? resolveLinkTarget(target, from, index)
+  const note = resolveLinkTarget(target, from, index)
+  if (note === null) return resolveFileTarget(target, from, files)
+  const path = pathIn(target)
+  // The file that is at the very place comes before the note `Plan.pdf.md`, which only the name finds.
+  const place = isRelative(path) ? joinFrom(folderOf(from), path)?.toLowerCase() : undefined
+  if (!place || note.toLowerCase() === place) return note
+  return indexOfFiles(files).byPath.get(place) ?? note
 }
 
 /* ------------------------------------------------------------------ *
@@ -543,7 +607,7 @@ export function buildGraphData(
         continue
       }
       if (!options.showUnresolved) continue
-      const key = normalizeTarget(edge.targetText)
+      const key = missingKey(edge.targetText, path)
       if (!key) continue
       const id = `?${key}`
       if (!nodes.has(id)) nodes.set(id, makeNode(id, cleanTarget(edge.targetText) || key, true, []))

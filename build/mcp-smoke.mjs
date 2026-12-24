@@ -4,9 +4,10 @@
  * thing shows, above all on Windows, where a program without a console still
  * has to talk over pipes: that it starts, remembers into a real folder, and
  * recalls it again; that it takes a task and finishes it; that it judges notes
- * that contradict each other; that the history says which app did it; that a folder its rules hide stays hidden while the app is
- * closed, and that a change it may only suggest waits; and that the `memory`
- * command tells the same.
+ * that contradict each other; that it shows notes as a table and puts a card on
+ * a canvas; that the history says which app did it; that a folder its rules hide
+ * stays hidden while the app is closed, and that a change it may only suggest
+ * waits; and that the `memory` command tells the same.
  *
  * It writes SpaceLink's settings file for the test, so it is for CI and stops
  * when there is one already.
@@ -143,7 +144,31 @@ for (const given of process.argv.slice(2)) {
     for (const answer of memory(program, ['tasks', '--show', 'done'])) {
       if (!answer.includes('Sort the photos')) throw new Error(`tasks said ${JSON.stringify(answer)}`)
     }
-    // Last, so that the history above is not longer for it.
+    // From here on, so that the history above is not longer for it.
+    const invoice = '---\nstatus: open\namount: 450\n---\n'
+    writeFileSync(join(notes, 'Memory', 'Invoice.md'), invoice)
+    writeFileSync(join(notes, 'Private', 'Invoice.md'), invoice)
+    const plan = 'Memory/Plan.canvas'
+    const [, rows, drawn, seen] = await talk(program, [
+      ['initialize', hello],
+      ['notifications/initialized', undefined],
+      ['tools/call', { name: 'table', arguments: { filter: 'status == "open"', columns: 'amount * 2' } }],
+      ['tools/call', { name: 'edit_canvas', arguments: { path: plan, changes: [{ do: 'add', id: 'a', text: 'Pay it' }] } }],
+      ['tools/call', { name: 'read_note', arguments: { path: plan } }],
+    ])
+    const table = '1 of 1 row.\n\n| file | amount * 2 |\n| --- | --- |\n| Memory/Invoice.md | 900 |'
+    if (rows.result.content[0].text !== table) throw new Error(JSON.stringify(rows))
+    if (!/^Saved Memory\/Plan\.canvas .*New cards: a = /.test(drawn.result.content[0].text)) throw new Error(JSON.stringify(drawn))
+    if (!/\[[0-9a-f]{4}\] text: Pay it/.test(seen.result.content[0].text)) throw new Error(JSON.stringify(seen))
+    const cards = JSON.parse(readFileSync(join(notes, plan), 'utf8')).nodes
+    if (cards.length !== 1 || cards[0].text !== 'Pay it') throw new Error(JSON.stringify(cards))
+    // The list of changes goes through a pipe, as no two shells take quotes the same way.
+    const add = JSON.stringify([{ do: 'add', text: 'Second' }])
+    const added = execFileSync(program, ['memory', 'canvas', plan, '-'], { input: add, encoding: 'utf8', timeout: PATIENCE, windowsHide: true })
+    if (!added.startsWith('Saved Memory/Plan.canvas')) throw new Error(`canvas said ${JSON.stringify(added)}`)
+    for (const answer of memory(program, ['table', '--filter', 'amount > 400', '--columns', 'status'])) {
+      if (!answer.includes('| Memory/Invoice.md | open |') || answer.includes('Private')) throw new Error(`table said ${JSON.stringify(answer)}`)
+    }
     for (const [name, text] of DISAGREE) writeFileSync(join(notes, 'Memory', name), text)
     const [, given] = await talk(program, [
       ['initialize', hello],
@@ -165,7 +190,7 @@ for (const given of process.argv.slice(2)) {
     const input = JSON.stringify([{ notes: ['Servers'], verdict: 'outdated', why: 'It moved again.' }])
     const piped = execFileSync(program, ['memory', 'file-review', '-', '--as', 'Smoke'], { input, encoding: 'utf8', timeout: PATIENCE, windowsHide: true })
     if (piped.trim() !== 'Filed 1: 1 outdated.') throw new Error(`file-review said ${JSON.stringify(piped)}`)
-    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a contradiction filed, a hidden folder kept, a change waiting, by commands too.`)
+    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a table, a canvas, a contradiction filed, a hidden folder kept, a change waiting, by commands too.`)
   } finally {
     rmSync(join(settings, '..'), { recursive: true, force: true })
     rmSync(notes, { recursive: true, force: true })

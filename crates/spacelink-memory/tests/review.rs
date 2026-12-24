@@ -789,6 +789,71 @@ fn what_is_no_statement_of_the_memory_is_not_given() {
     );
 }
 
+/// "Check my notes" is said of all notes, and most facts stand outside the memory.
+#[test]
+fn notes_outside_the_memory_are_compared_when_asked_and_filed() {
+    let bench = Bench::new();
+    bench.put("Projects/Wedding.md", "# Wedding\n\n## Budget\nThe hall costs 1,200 for two evenings.\n");
+    bench.put("Budget.md", "The hall costs 950 for two evenings.\n");
+    bench.put("Private/Budget.md", "The hall costs 700 for two evenings.\n");
+    bench.put("Archive/Budget.md", "The hall costs 800 for two evenings.\n");
+    bench.set(Level::Full, &["Private"]);
+    let claude = bench.ai("claude-code");
+    assert_eq!(claude.review(None, None).unwrap(), NONE);
+    let told = claude.review_in(Some("/"), None, None).unwrap();
+    let pair = ids(&told);
+    assert!(pair.len() == 1 && told.contains("costs 950") && told.contains("costs 1,200"), "{told}");
+    assert!(!told.contains("700") && !told.contains("800"), "{told}");
+    assert_eq!(claude.review_in(Some("Projects"), None, None).unwrap(), NONE);
+    let filed = json!([{ "id": pair[0], "verdict": "contradiction", "why": "Two prices for one hall." }]);
+    assert_eq!(claude.file_review(&filed).unwrap(), "Filed 1: 1 contradiction.");
+    let review = bench.get(REVIEW);
+    assert!(review.contains("contradiction: Two prices for one hall. [[") && review.contains("Wedding"), "{review}");
+    assert_eq!(claude.review_in(Some("/"), None, None).unwrap(), NONE);
+}
+
+/// In a folder a word can say much that is in too many lines of all the notes, and what
+/// is among the newest there is not among the newest of all.
+#[test]
+fn every_pair_of_a_folder_can_be_filed() {
+    let bench = Bench::new();
+    let rent = |sum: usize| format!("office rent costs {sum} monthly");
+    let costs = |from: usize| (0..60).map(|n| format!("- {}\n", rent(from + n))).collect::<String>();
+    bench.put("Memory/Costs.md", &costs(9_000));
+    bench.put("Home/Costs.md", &costs(8_000));
+    for folder in ["Work", "Work/Deep", "Memory/Work", "Archief/A"] {
+        bench.put(&format!("{folder}/Old.md"), "The bakery on the corner opens at 500 in winter\n");
+        bench.put(&format!("{folder}/New.md"), "The bakery on the corner opens at 700 in winter\n");
+        // Said elsewhere too, and of so much that these words say nothing any more.
+        bench.put(
+            "Home/Shops.md",
+            &(0..60).map(|n| format!("- The bakery corner opens winter {n}\n")).collect::<String>(),
+        );
+        bench.put("Memory/Shops.md", &bench.get("Home/Shops.md").replace("corner", "corner street"));
+        let claude = bench.ai("claude-code");
+        let told = claude.review_in(Some(folder), None, None).unwrap();
+        let [id] = &ids(&told)[..] else { panic!("{told}") };
+        // Not told of a note that may not be read.
+        bench.set(Level::Full, &[&format!("{folder}/Old.md")]);
+        let fine = json!({ "id": id, "verdict": "fine" });
+        assert!(claude.file_review(&fine).unwrap_err().contains("not a pair review gives"));
+        bench.set(Level::Full, &[]);
+        // Nor does it matter what was written there since.
+        bench.put(&format!("{folder}/Shops.md"), &bench.get("Home/Shops.md").replace("corner", "corner house"));
+        assert_eq!(claude.file_review(&fine).unwrap(), "Filed 1: 1 fine.", "{folder}");
+        fs::remove_file(bench.at(&format!("{folder}/Shops.md"))).unwrap();
+        let line = bench.get(REVIEW).lines().find(|line| line.ends_with(&format!("^{id}"))).unwrap().to_string();
+        assert!(line.contains(&format!("[[{folder}/Old]]")) && line.contains(&format!("[[{folder}/New]]")), "{line}");
+        assert_eq!(claude.review_in(Some(folder), None, None).unwrap(), NONE);
+        // It is another pair once one of the two says something else.
+        fs::remove_file(bench.at(REVIEW)).unwrap();
+        bench.put(&format!("{folder}/Old.md"), "The bakery on the corner opens at 501 in winter\n");
+        assert!(claude.file_review(&fine).unwrap_err().contains("not a pair review gives"));
+        fs::remove_file(bench.at(&format!("{folder}/Old.md"))).unwrap();
+        fs::remove_file(bench.at(&format!("{folder}/New.md"))).unwrap();
+    }
+}
+
 /// What is settled there is not shown to the person again: an AI app may add to it what it
 /// concluded, and nothing else, by whatever tool and under whatever name.
 #[test]

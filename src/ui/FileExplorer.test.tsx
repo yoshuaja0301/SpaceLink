@@ -745,6 +745,36 @@ describe('FileExplorer — rename', () => {
     ])
   })
 
+  it.each([
+    ['A.md', 'C# notes', '[[Links]] cannot point to "C# notes" because of the "#" in its name.'],
+    ['A.md', 'x [y]', '[[Links]] cannot point to "x [y]" because of the "[" in its name.'],
+    ['Notes', '#inbox', '[[Links]] cannot name the folder "#inbox" because of the "#" in it. They find its notes by their names alone.'],
+    ['A.md', 'Plain (1) & more', null],
+  ])('says of %s that is named %s what links can do with it', async (path, name, message) => {
+    seed({ 'A.md': '# A', 'Notes/B.md': '# B' })
+    render(<FileExplorer />)
+    const input = startRename(path)
+    fireEvent.change(input, { target: { value: name } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect([...useAppStore.getState().notes.keys()]).toContain(path === 'Notes' ? `${name}/B.md` : `${name}.md`)
+    expect(useAppStore.getState().toasts.map((toast) => [toast.kind, toast.message])).toEqual(message === null ? [] : [['info', message]])
+  })
+
+  it('says nothing of the name of a folder that nothing went to', async () => {
+    seed({ 'Notes/A.md': '# A' })
+    stubAction('renameNote', async () => false)
+    render(<FileExplorer />)
+    const input = startRename('Notes')
+    fireEvent.change(input, { target: { value: '#inbox' } })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(useAppStore.getState().toasts).toEqual([])
+  })
+
   it('rejects a folder name that collides with a sibling folder', () => {
     seed({ 'Notes/A.md': '# A', 'Archive/B.md': '# B' })
     const renameNote = stubAction('renameNote')
@@ -1127,6 +1157,19 @@ describe('FileExplorer — context menu', () => {
 
     expect(queryRow('Fresh')).not.toBeNull()
     expect(paths('folder')).toEqual(['Fresh'])
+  })
+
+  it('says what links can do with a new folder of such a name', () => {
+    seed({ 'A.md': '# A' })
+    render(<FileExplorer />)
+    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+    const input = screen.getByLabelText('New folder name')
+    fireEvent.change(input, { target: { value: 'a|b' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(queryRow('a|b')).not.toBeNull()
+    expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual([
+      '[[Links]] cannot name the folder "a|b" because of the "|" in it. They find its notes by their names alone.',
+    ])
   })
 
   it('rejects a new folder that already exists', () => {

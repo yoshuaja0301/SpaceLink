@@ -582,7 +582,7 @@ function buildMask(body: string): string {
   return out.join('')
 }
 
-interface ScanContext {
+export interface ScanContext {
   readonly body: string
   /** The body without its `%%comments%%`, offset for offset. */
   readonly shown: string
@@ -605,7 +605,7 @@ function computeLineStarts(text: string): number[] {
  */
 let contextCache: ScanContext | null = null
 
-function getContext(body: string): ScanContext {
+export function getContext(body: string): ScanContext {
   if (contextCache && contextCache.body === body) return contextCache
   const shown = hideComments(body)
   const ctx: ScanContext = { body, shown, mask: buildMask(shown), lineStarts: computeLineStarts(body) }
@@ -703,7 +703,7 @@ export function extractWikiLinks(body: string, bodyOffset: number): WikiLink[] {
 /** A url is external when it carries a scheme (`https:`, `mailto:`, …) or is protocol-relative. */
 const EXTERNAL_URL = /^[a-z][a-z0-9+.-]*:/i
 
-function isInternalUrl(url: string): boolean {
+export function isInternalUrl(url: string): boolean {
   const trimmed = url.trim()
   if (trimmed.startsWith('//')) return false
   return !EXTERNAL_URL.test(trimmed)
@@ -808,22 +808,29 @@ function behindLinks(mask: string) {
   }
 }
 
+/** A `[text](address)` in the mask: from the `[` to behind the `)`, and where its text and address are. */
+interface Address {
+  start: number
+  end: number
+  textEnd: number
+  from: number
+  to: number
+  /** `![…](…)` */
+  picture: boolean
+}
+
 /**
- * `[text](url)`, `[text](<url with spaces>)` and `[text](url "title")`.
- *
- * Image syntax (`![alt](src)`) and wiki links are deliberately skipped —
- * `MarkdownLink` has no way to express "this is an embed", and wiki links are
- * reported by `extractWikiLinks`.
+ * `[text](url)`, `[text](<url with spaces>)` and `[text](url "title")`, and with
+ * `pictures` also `![alt](src)`, those in the text of a link too.
  */
-export function extractMarkdownLinks(body: string, bodyOffset: number): MarkdownLink[] {
-  const { shown, mask, lineStarts } = getContext(body)
-  const out: MarkdownLink[] = []
-  const wikiAt = /\[\[[^[\]\n]*\]\]/y
-  const closeOf = matchBrackets(mask)
+export function findAddresses({ shown, mask }: ScanContext, pictures: boolean): Address[] {
+  const out: Address[] = []
   // Every link ends in `)`, so once the last one is behind us there is nothing
   // left to find — and no reason to re-scan the tail from every `[`.
   const lastParen = mask.lastIndexOf(')')
   if (lastParen === -1 || !mask.includes('](')) return out
+  const wikiAt = /\[\[[^[\]\n]*\]\]/y
+  const closeOf = matchBrackets(mask)
   const { next, skipBlanks, addressEnd } = behindLinks(mask)
 
   let i = 0
@@ -833,7 +840,8 @@ export function extractMarkdownLinks(body: string, bodyOffset: number): Markdown
       continue
     }
     // `![...]` is an image, not a link.
-    if (i > 0 && mask[i - 1] === '!') {
+    const picture = i > 0 && mask[i - 1] === '!' && !(pictures && isEscaped(mask, i - 1))
+    if (picture && !pictures) {
       i += 1
       continue
     }
@@ -889,21 +897,35 @@ export function extractMarkdownLinks(body: string, bodyOffset: number): Markdown
       continue
     }
 
-    const end = k + 1
-    const url = dropGaps(shown.slice(from, to))
-    out.push({
-      raw: body.slice(i, end),
-      text: dropGaps(shown.slice(i + 1, textEnd)),
-      url,
-      internal: isInternalUrl(url),
-      start: i + bodyOffset,
-      end: end + bodyOffset,
-      line: lineAt(lineStarts, i),
-    })
-    i = end
+    out.push({ start: i, end: k + 1, textEnd, from, to, picture })
+    // `[![](a.png)](b.md)` is a link with a picture for its words.
+    const shot = pictures && !picture ? mask.indexOf('![', i + 1) : -1
+    i = shot !== -1 && shot < textEnd ? shot : k + 1
   }
 
   return out
+}
+
+/**
+ * Image syntax (`![alt](src)`) and wiki links are deliberately skipped —
+ * `MarkdownLink` has no way to express "this is an embed", and wiki links are
+ * reported by `extractWikiLinks`.
+ */
+export function extractMarkdownLinks(body: string, bodyOffset: number): MarkdownLink[] {
+  const context = getContext(body)
+  const { shown, lineStarts } = context
+  return findAddresses(context, false).map(({ start, end, textEnd, from, to }) => {
+    const url = dropGaps(shown.slice(from, to))
+    return {
+      raw: body.slice(start, end),
+      text: dropGaps(shown.slice(start + 1, textEnd)),
+      url,
+      internal: isInternalUrl(url),
+      start: start + bodyOffset,
+      end: end + bodyOffset,
+      line: lineAt(lineStarts, start),
+    }
+  })
 }
 
 /* ------------------------------------------------------------------ *

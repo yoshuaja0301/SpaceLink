@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { makeNote, resolveFileTarget } from '../../state/store'
+import { makeNote } from '../../state/store'
 import type { Note, NotePath } from '../../types'
 import { buildIndex } from '../graph'
 import { compile, propertyValue, STEPS } from './evaluate'
@@ -18,7 +18,7 @@ function input(entries: Record<string, string>, self: string | null = null): Que
     // Most need only properties, written here as they are between the fences.
     notes.set(path, makeNote(path, text.startsWith('=') ? text.slice(1) : `---\n${text}\n---\n`, 0))
   }
-  return queryInput({ notes, files: [], index: buildIndex(notes), resolveFile: resolveFileTarget }, self, NOW)
+  return queryInput({ notes, files: [], index: buildIndex(notes) }, self, NOW)
 }
 
 function base(view: Partial<BaseViewModel>, more: Partial<BaseModel> = {}): BaseModel {

@@ -111,7 +111,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo +1.92 check -p spacelink-server -p spacelink-memory -p spacelink-bases --all-targets --locked
+      - run: cargo +1.92 check -p spacelink-server -p spacelink-memory -p spacelink-bases -p spacelink-import --all-targets --locked
       - run: cargo +1.94 check -p spacelink-desktop --all-targets --locked
       # The Rust server has to pass the same HTTP suite as the Node server it
       # replaces, run against the built program from outside. The example is the

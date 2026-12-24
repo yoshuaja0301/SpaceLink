@@ -19,6 +19,11 @@ const COMMANDS: &[&str] = &[
     "set_history_limits",
     "new_token",
     "open_main",
+    "choose_import",
+    "import_step",
+    "start_import",
+    "stop_import",
+    "open_import_report",
 ];
 
 fn main() {

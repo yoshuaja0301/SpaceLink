@@ -115,6 +115,14 @@ Everything here can be changed later in settings: **File → Settings…**
 (`Ctrl+,`) on Windows and Linux, **SpaceLink → Settings…** (`Cmd+,`) on macOS,
 or **Settings…** in the tray menu.
 
+### Notes you have in Obsidian
+
+An Obsidian folder can be your notes folder as it is: pick it with **Choose…**.
+If you have notes in SpaceLink already and want both side by side, the settings
+have **Bring in notes from another app** under *Notes folder*: it copies the
+Obsidian folder into a new one in your notes, with its links kept right, and
+changes nothing you have. [IMPORT.md](IMPORT.md) says how, and what cannot come.
+
 ## The two roles
 
 **This PC keeps the notes.** The notes live in the folder on this PC, and the
@@ -416,6 +424,17 @@ sound**. [RECORDING.md](RECORDING.md) says how it works.
   record, **Record sound** says so. Open SpaceLink in your browser instead
   ([SERVER.md](SERVER.md)).
 
+## Printing
+
+*Print current note, or save it as a PDF* in the command palette opens the print
+window of your system. SpaceLink first waits until all in the note is there, for 5
+seconds at most, and says so when something is still missing then. Afterwards the
+note is shown again the way it was.
+
+On **macOS** this is the only thing the notes window may ask of the app itself. If
+the print window cannot be opened, SpaceLink says so, and nothing was printed. Then
+open SpaceLink in your browser ([SERVER.md](SERVER.md)) and print there.
+
 ---
 
 ## How many PCs
@@ -610,8 +629,8 @@ other notes.
 
 ### Having your notes checked
 
-Say to an AI app: **"Check my notes for contradictions."** It is given lines from the
-memory folder that seem to be about the same thing, says of each two whether both can be
+Say to an AI app: **"Check my notes for contradictions."** It is given lines from your
+notes, or only from the memory folder, that seem to be about the same thing, says of each two whether both can be
 true now, and files what it found. You see that in SpaceLink under **Review**, with the
 name of the app and its reason, beside what SpaceLink finds by itself: dates that have
 passed, links that lead nowhere, notes that are there twice. Nothing in your notes is
@@ -622,16 +641,18 @@ changed by it. [TASKS.md](TASKS.md#the-review) has the rest.
 | Tool | What it does |
 |---|---|
 | `memory_overview` | Who you are, the latest work by any AI app, and the topics, for the start of a conversation |
-| `recall` | Searches the notes and returns the best passages within a size limit, and the notes linked to them |
+| `recall` | Searches the notes and returns the best passages within a size limit, and the notes linked to them. It can keep to notes with a property (`[status:open]`), a tag or a folder, and run a search you bookmarked |
+| `table` | Notes as rows by their properties: those of a [base](BASES.md#for-ai-apps), of a filter such as `status == "open"`, or both |
 | `remember` | Adds one dated line to a topic, such as *About me* |
 | `save_conversation` | Saves a summary in `Memory/Conversations/` |
 | `read_note`, `list_notes`, `links` | Read a note, list notes, follow `[[links]]` both ways |
-| `edit_note`, `write_note` | Change a piece of a note; create a note, or replace one |
-| `tasks` | Lists the [tasks](TASKS.md) that are open, taken, waiting for you or done, and the open checkboxes in the notes |
+| `edit_note`, `write_note` | Change a piece of a note, or put a [comment](COMMENTS.md) on it or an answer to one; create a note, or replace one. A base too |
+| `edit_canvas` | Puts cards, arrows and comments on a [canvas](CANVAS.md), changes them, or takes them away. `read_note` reads one |
+| `tasks` | Lists the [tasks](TASKS.md) that are open, taken, waiting for you or done, the open checkboxes in the notes, and the [comments](COMMENTS.md) that wait for an answer |
 | `create_task` | Leaves a task for another AI app, for you or for anyone |
 | `claim_task` | Takes a task before starting on it, or the next one that is free |
 | `update_task` | Reports on a task: progress, the result, a question to you, or hands it back |
-| `review` | Gives pairs of lines from the memory that may [contradict each other](TASKS.md#contradictions-ask-an-ai-app), when you ask for it |
+| `review` | Gives pairs of lines from the memory, or from all notes, that may [contradict each other](TASKS.md#contradictions-ask-an-ai-app), when you ask for it |
 | `file_review` | Files what it concluded about them, for you to see under **Review** |
 
 It has no tool for deleting a note. It replaces a note only when it has read all
@@ -640,6 +661,14 @@ meanwhile, it has to read it again first. Changing a piece of a note, or adding
 to it, leaves the rest as it is. Whose a task is, and whether it is done, it can
 change with the tools for tasks only, and what was concluded about your notes with
 `file_review` only.
+
+On a canvas it says which card a new one goes beside or in which group, and SpaceLink
+finds a free place: nothing of yours is moved to make room. It can change or remove a
+card only as it has read it: did you change that card meanwhile, it has to read the canvas
+again. All changes it sends together are one entry in the history, and are undone together.
+
+You can ask for all this in your own words: "Which invoices are open, by date?", "Put the
+three risks on the canvas Plan, beside the budget", "Answer the comments that wait for you".
 
 Apps that offer the prompts of an MCP server in a menu have four of them there:
 *Start with what SpaceLink remembers*, *Save this conversation in SpaceLink*,
@@ -681,20 +710,26 @@ with the right path (*An app without MCP*):
 ```
 spacelink-desktop memory overview --as "OpenBot"
 spacelink-desktop memory recall "shop login" --as "OpenBot"
+spacelink-desktop memory table "Work/Invoices.base#Open" --as "OpenBot"
+spacelink-desktop memory table --filter "status == 'open'" --columns "status, due" --sort "due desc" --as "OpenBot"
+spacelink-desktop memory read "Work/Plan.canvas" --as "OpenBot"
+echo '[{"do": "add", "text": "Call the hall"}]' | spacelink-desktop memory canvas "Work/Plan.canvas" - --as "OpenBot"
 spacelink-desktop memory remember "Pays by card" --topic "About me" --as "OpenBot"
 spacelink-desktop memory save "Shop" "Login works. Open: payment." --as "OpenBot"
 spacelink-desktop memory tasks --show mine --as "OpenBot"
+spacelink-desktop memory tasks --show comments --as "OpenBot"
 spacelink-desktop memory task-add "Test the payment" "With a real card." --owner "Codex" --due 2026-12-30 --as "OpenBot"
 spacelink-desktop memory task-claim "Test the payment" --as "OpenBot"
 spacelink-desktop memory task-update "Test the payment" "Works." --status done --claim c3fa21b9e --as "OpenBot"
-spacelink-desktop memory review --limit 5 --as "OpenBot"
+spacelink-desktop memory review --folder "/" --limit 5 --as "OpenBot"
 echo '[{"id": "p-3f9a1c2b7d4e5061", "verdict": "fine"}]' | spacelink-desktop memory file-review - --as "OpenBot"
 spacelink-desktop memory help
 ```
 
 `--as` is the name the app goes by in what it saves and in the history. Each
 command is a program of its own and remembers nothing of the one before it, so
-`task-update` needs the claim that `task-claim` gave. `file-review` takes its list from
+`task-update` needs the claim that `task-claim` gave, and `canvas` needs `--version`, which
+`read` gave, to change or remove a card that is there. `canvas` and `file-review` take their list from
 standard input, as above: PowerShell on Windows takes the quotation marks out of a list
 that is written behind the command.
 
@@ -911,6 +946,11 @@ Saat pertama dibuka, pilih folder catatan (usulannya `Documents/SpaceLink`) dan
 peran PC ini, lalu klik **Start SpaceLink**. Pengaturan bisa dibuka lagi lewat
 **File → Settings…** (`Ctrl+,`, di Mac `Cmd+,`) atau menu tray.
 
+Folder Obsidian bisa langsung dipilih sebagai folder catatan. Jika Anda sudah
+punya catatan di SpaceLink dan ingin menaruh keduanya berdampingan, pakai **Bring
+in notes from another app** di pengaturan. Caranya ada di
+[IMPORT.md](IMPORT.md#panduan-singkat-bahasa-indonesia).
+
 ### Satu PC berbagi
 
 1. Pilih **This PC keeps the notes**.
@@ -995,6 +1035,13 @@ Settings → Privacy & Security → Microphone**, lalu buka lagi SpaceLink. Di W
 tempatnya di **Settings → Privacy & security → Microphone**. Di sebagian PC Linux
 perekaman tidak bisa dipakai di aplikasi ini; pakai SpaceLink lewat browser.
 
+### Mencetak
+
+Pilih *Print current note, or save it as a PDF* di palet perintah. SpaceLink
+menunggu sampai semua isi catatan termuat, paling lama 5 detik, dan memberi tahu
+kalau masih ada yang belum termuat. Setelah itu catatan tampil lagi seperti semula.
+Kalau jendela cetak tidak bisa dibuka, SpaceLink memberi tahu; cetaklah lewat browser.
+
 ### Jangan buka port ke internet
 
 **Jangan pernah meneruskan (*port forward*) port 4899 di router, dan jangan
@@ -1067,9 +1114,18 @@ sudah dicoba hanya bahasa Indonesia dan Inggris. Dari catatan yang tidak memuat 
 kata yang dicari, AI diberi paling banyak lima kutipan dan nama 15 catatan lain, supaya
 jawabannya tetap pendek.
 
-**Memeriksa catatan.** Minta AI: "Periksa catatan saya, apakah ada yang bertentangan."
+**Memeriksa catatan.** Minta AI: "Periksa semua catatan saya, bukan hanya folder memori, apakah ada yang bertentangan."
 Hasilnya muncul di SpaceLink pada tombol **Review**, tanpa mengubah catatan Anda. Penjelasannya
 ada di [TASKS.md](TASKS.md#memeriksa-catatan-review).
+
+**Tabel, canvas, dan komentar.** AI juga bisa menampilkan catatan sebagai tabel menurut
+propertinya, dari sebuah [base](BASES.md) atau dari saringan: "Faktur mana yang belum
+dibayar, urut tanggal?". Ia bisa membaca canvas, lalu menambah, mengubah, atau menghapus
+kartu dan panah di sana. Kartu baru ditaruh di tempat yang kosong, jadi kartu Anda tidak
+digeser. Kartu yang Anda ubah sesudah AI membacanya tidak ditimpa: AI harus membaca
+canvas itu lagi. Minta juga "Jawab komentar yang menunggu", dan AI menjawab
+[komentar](COMMENTS.md) di catatan dan canvas. Aplikasi tanpa MCP memakai perintah
+`memory table`, `memory canvas`, dan `memory tasks --show comments`.
 
 Di PC yang memakai catatan PC lain, isi juga alamat dan token PC itu di bagian
 yang sama. Ingatannya berupa file Markdown biasa di folder `Memory`, bisa Anda

@@ -264,6 +264,14 @@ situsnya, misalnya `Picture from example.com. Show`. Satu klik menampilkan semua
 seperti itu di base tersebut, juga yang dari situs lain, sampai aplikasi ditutup atau
 rumusnya berubah.
 
+### Aplikasi AI
+
+Aplikasi AI yang terhubung ke SpaceLink bisa membaca base sebagai tabel, tetapi hanya
+catatan yang boleh ia baca. Ada dua hal yang bisa berbeda dari tabel Anda: urutan teks
+(browser Anda mengikuti aturan bahasa Anda, tabel untuk AI memakai satu urutan untuk
+semua bahasa) dan zona waktu (`today()` mengikuti jam di PC tempat aplikasi AI berjalan).
+Pencarian yang Anda simpan hanya ditemukan jika ada di catatan `Bookmarks.md`.
+
 ### PDF, suara, dan video
 
 PDF, gambar, suara, dan video bisa dibuka di tab, atau ditampilkan di catatan dengan
@@ -429,6 +437,25 @@ For the last row of a table; in groups, each group has its own as well.
 They count all notes that pass the filters, also those that *Limit results* leaves
 out, and **Search** does not change them. One of your own is made in the text, as
 `Half` above, and is then in the same menu.
+
+### For AI apps
+
+An AI app that is [connected to SpaceLink](DESKTOP.md#ai-memory) can read a base as
+rows, and ask for rows by a filter of its own without a base. It gets only notes it
+[may read](RULES.md), so its table can have fewer rows than yours. It can also write a
+base, by the same rules as a note. The desktop app works its tables out in a program of
+its own, by the rules on this page, with two differences:
+
+- **The order of texts.** Your browser sorts by the rules of your language: in Swedish
+  `ä` comes after `z`. The table for an AI app goes by one order for all languages, in
+  which `ä` stands beside `a`.
+- **The time zone.** `today()`, `now()` and times without a zone go by the clock of the
+  PC the AI app runs on. For you they go by the clock of the device you look at. The two
+  can be a day apart.
+
+An AI app can also run a search you bookmarked, by its name. It looks for it in the
+note `Bookmarks.md`. If your bookmarks are in a note of another name, it does
+not find them.
 
 ### In a note
 

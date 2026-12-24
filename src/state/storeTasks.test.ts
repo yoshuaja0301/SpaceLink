@@ -54,8 +54,8 @@ describe('renaming a note that a task needs', () => {
     const wanted = task('needs:\n  - "[[Buy it]]" # first\npart_of: "[[T/Buy it]]"', 'See [[Buy it]].\n')
     expect(text('T/Move.md')).toBe(wanted)
     expect(await adapter.read('T/Move.md')).toBe(wanted)
-    // The properties of other notes are nobody's links.
-    expect(await adapter.read('Plain.md')).toBe('---\nneeds: "[[Buy]]"\n---\nNot a task: [[Buy it]]\n')
+    // Those in the properties of other notes are links like any.
+    expect(await adapter.read('Plain.md')).toBe('---\nneeds: "[[Buy it]]"\n---\nNot a task: [[Buy it]]\n')
     expect(store().dirty.size).toBe(0)
     expect(toasts()).toEqual(['Updated 2 links to Buy it'])
 

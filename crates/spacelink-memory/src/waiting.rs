@@ -2,12 +2,14 @@
 //! app is told when one is kept, while it waits, and when it was turned down.
 //! None of it counts as saved.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use chrono::Utc;
 
 use crate::client::{Suggestion, VaultError};
-use crate::memory::{View, day, with_md};
+use crate::memory::{View, day, with_ending};
+use crate::table::{is_base, is_canvas};
 use crate::tasks::quotable;
 use crate::text;
 
@@ -37,7 +39,7 @@ fn change(suggestion: &Suggestion) -> String {
 impl View<'_> {
     /// What this app suggested and may still know of. Not worth failing for: what
     /// was asked is answered all the same.
-    fn suggested(&self, waiting: bool, path: Option<&str>) -> Vec<Suggestion> {
+    pub(crate) fn suggested(&self, waiting: bool, path: Option<&str>) -> Vec<Suggestion> {
         if !self.about.as_ref().is_some_and(|about| about.keeps_suggestions()) {
             return Vec::new();
         }
@@ -63,11 +65,24 @@ impl View<'_> {
 
     /// Why there is no such note, when it is one this app suggested.
     pub(crate) fn maybe_waits(&self, path: &str, why: String) -> String {
-        let path = with_md(path);
+        let path = with_ending(path);
         if self.suggested(true, Some(&path)).is_empty() {
             return why;
         }
-        format!("There is no note \"{path}\" you can read. You suggested it, and it waits for the user's approval.")
+        let what = if is_base(&path) || is_canvas(&path) { "file" } else { "note" };
+        format!("There is no {what} \"{path}\" you can read. You suggested it, and it waits for the user's approval.")
+    }
+
+    /// Said under a table, when this app suggested changes to what is in it.
+    pub(crate) fn waits_for_rows(&self, paths: &HashSet<&str>) -> Option<String> {
+        let waiting = self.suggested(true, None);
+        Some(match waiting.iter().filter(|one| paths.contains(one.path.as_str())).count() {
+            0 => return None,
+            1 => "(1 change you suggested to these notes is waiting for approval. The rows are without it.)".into(),
+            n => format!(
+                "({n} changes you suggested to these notes are waiting for approval. The rows are without them.)"
+            ),
+        })
     }
 
     /// What waits, and what was turned down lately and why: for a new conversation,

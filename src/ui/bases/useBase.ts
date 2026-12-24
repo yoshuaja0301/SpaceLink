@@ -27,7 +27,7 @@ import { editProperty, hasProperty, lockedProperties, readProperties } from '../
 import type { PropertyValue } from '../../core/markdown/frontmatter'
 import { whyNot, whyNotMake } from '../../core/vault/access'
 import { documentAt, openDocument, setDocumentText, useDocument } from '../../state/documents'
-import { basename, dirname, joinPath, plainName, resolveFileTarget, sanitizeFileName, useAppStore } from '../../state/store'
+import { basename, dirname, joinPath, plainName, sanitizeFileName, useAppStore } from '../../state/store'
 import type { AppState } from '../../state/store'
 import type { Note, NotePath, ParsedNote } from '../../types'
 import { valueToText } from '../PageHeader'
@@ -353,7 +353,7 @@ export function useBase(options: UseBase): Base {
 
   const inputOf = useCallback(
     ({ notes, attachments, index }: Vault, now?: Date) =>
-      queryInput({ notes, files: attachments, index, resolveFile: resolveFileTarget }, self, now),
+      queryInput({ notes, files: attachments, index }, self, now),
     [self],
   )
   // `day` is not read: a new one is what makes `now` another.

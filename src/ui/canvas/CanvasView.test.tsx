@@ -527,6 +527,9 @@ describe('the pointer', () => {
     await settle(50)
     expect(scale()).toBe(before)
     expect(layer.style.transform).not.toBe(place)
+    // Longer than a finger has to be held for the menu: the one of the card that went is not opened.
+    await settle(700)
+    expect(document.querySelector('.context-menu')).toBeNull()
   })
 })
 

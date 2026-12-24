@@ -14,6 +14,7 @@ import type { CanvasEdge, CanvasNode } from '../../core/canvas/types'
 import { mayMakeIn, whyNotMake } from '../../core/vault/access'
 import { dirname, joinPath, useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
+import { askToComment } from '../ask'
 import { ContextMenu } from '../ContextMenu'
 import type { ContextMenuItem, ContextMenuState } from '../useContextMenu'
 import { keptPart } from './clipboard'
@@ -215,6 +216,7 @@ function cardItems({ sheet, request, open, onInto }: MenuParts, cards: readonly 
       label: 'Narrow to a heading',
       onSelect: () => sheet.pickHeading(one.id),
     },
+    one && canChange && { id: 'comment', label: 'Comment…', onSelect: () => askToComment({ path: sheet.path, card: one.id }) },
     one && canChange && { id: 'connect', label: 'Connect to', icon: 'arrow-right', onSelect: () => sheet.pickTarget(one.id) },
     count > 0 && one && { id: 'go', label: 'Go to connected card', onSelect: () => sheet.pickConnected(one.id) },
     count > 0 && canChange && { id: 'arrows', label: `Arrows (${count})…`, onSelect: next('edges') },

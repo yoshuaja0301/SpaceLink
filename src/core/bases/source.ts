@@ -9,7 +9,8 @@
  * link still leads to the same place.
  */
 import type { Note, NotePath, VaultFile, VaultIndex } from '../../types'
-import { cleanTarget, resolveLinkTarget } from '../graph'
+import { leadOf, resolveLinkTarget } from '../graph'
+import { pathIn, plainAddress } from '../graph/paths'
 import { baseName, dirName, extensionOf, stemOf } from '../vault/paths'
 import type { FileFacts, PropertyId } from './types'
 import type { QueryInput } from './query'
@@ -17,15 +18,11 @@ import { valueOf } from './values'
 
 type Resolve = (target: string, from: NotePath) => NotePath | null
 
-/** `resolveFileTarget` of the store: the file that is not a note a link names. */
-export type ResolveFile = (target: string, from: NotePath, files: readonly VaultFile[]) => NotePath | null
-
 export interface VaultView {
   notes: ReadonlyMap<NotePath, Note>
   /** The files that are not notes. */
   files: readonly VaultFile[]
   index: VaultIndex
-  resolveFile: ResolveFile
 }
 
 /* ------------------------------------------------------------------ *
@@ -54,19 +51,9 @@ const WIKI_LINK = /(!?)\[\[([^[\]\n]+)\]\]/g
 /** The targets of the links written in the properties, which the index of the vault leaves out. */
 function linksInProperties(value: unknown, found: string[]): void {
   if (typeof value === 'string') {
-    if (value.includes('[[')) for (const match of value.matchAll(WIKI_LINK)) found.push(cleanTarget(match[2]!))
+    if (value.includes('[[')) for (const match of value.matchAll(WIKI_LINK)) found.push(pathIn(match[2]!))
   } else if (value !== null && typeof value === 'object') {
     for (const item of Object.values(value)) linksInProperties(item, found)
-  }
-}
-
-/** `Notes/My%20plan.md#Next` as the target of a wiki link would say it. */
-function targetOfUrl(url: string): string {
-  const path = url.replace(/[#?].*$/, '')
-  try {
-    return decodeURIComponent(path)
-  } catch {
-    return path
   }
 }
 
@@ -80,8 +67,8 @@ function writtenLinks(note: Note): Written {
   const links: string[] = []
   linksInProperties(note.parsed.frontmatter, links)
   const embeds: string[] = []
-  for (const link of note.parsed.links) (link.embed ? embeds : links).push(cleanTarget(link.target))
-  for (const link of note.parsed.markdownLinks) if (link.internal) links.push(targetOfUrl(link.url))
+  for (const link of note.parsed.links) (link.embed ? embeds : links).push(pathIn(link.target))
+  for (const link of note.parsed.markdownLinks) if (link.internal) links.push(plainAddress(link.url.replace(/[#?].*$/, '')))
   const once = (targets: string[]): string[] => [...new Set(targets)].filter((target) => target !== '')
   return { links: once(links), embeds: once(embeds) }
 }
@@ -89,7 +76,7 @@ function writtenLinks(note: Note): Written {
 /** Where the targets lead, or the target as written when that is nowhere. */
 function led(targets: readonly string[], from: NotePath, resolve: Resolve): string[] {
   if (targets.length === 0) return []
-  return [...new Set(targets.map((target) => resolve(target, from) ?? target))]
+  return [...new Set(targets.map((target) => resolve(target, from) ?? target.replace(/^\.\//, '').replace(/^\/+/, '')))]
 }
 
 const sameList = (a: readonly string[], b: readonly string[]): boolean =>
@@ -179,26 +166,11 @@ function sameNames(a: VaultIndex, b: VaultIndex): boolean {
   return true
 }
 
-function build({ notes, files, index, resolveFile }: VaultView, was: typeof last): Built {
-  // Asked for by name: going through every file for every link would take the square of the vault.
-  const byName = new Map<string, VaultFile[]>()
-  for (const file of files) {
-    const name = baseName(file.path).toLowerCase()
-    const same = byName.get(name)
-    if (same) same.push(file)
-    else byName.set(name, [file])
-  }
-  const resolve: Resolve = (target, from) => {
-    const note = resolveLinkTarget(target, from, index)
-    if (note !== null) return note
-    // As written too, as `resolveFileTarget` tries it: `C# notes.pdf` names a file.
-    const names = new Set([cleanTarget(target), target.trim()].map((name) => baseName(name).toLowerCase()))
-    const candidates = [...names].flatMap((name) => byName.get(name) ?? [])
-    return candidates.length === 0 ? null : resolveFile(target, from, candidates)
-  }
+function build({ notes, files, index }: VaultView, was: typeof last): Built {
+  const resolve: Resolve = (target, from) => leadOf(target, from, index, files)
 
   // Mostly one note was typed in, and looking up the links of the others again would be felt.
-  const still = was !== null && was.vault.files === files && was.vault.resolveFile === resolveFile
+  const still = was !== null && was.vault.files === files
   const before = still && sameNames(was.vault.index, index) ? was : null
   const facts: FileFacts[] = []
   for (const [path, note] of notes) {
@@ -242,10 +214,10 @@ function build({ notes, files, index, resolveFile }: VaultView, was: typeof last
  * so a filter being typed is run on the very same facts each time.
  */
 export function queryInput(vault: VaultView, self: NotePath | null, now: Date = new Date()): QueryInput {
-  const { notes, files, index, resolveFile } = vault
+  const { notes, files, index } = vault
   const was = last?.vault
-  if (was?.notes !== notes || was.files !== files || was.index !== index || was.resolveFile !== resolveFile) {
-    last = { vault: { notes, files, index, resolveFile }, built: build(vault, last) }
+  if (was?.notes !== notes || was.files !== files || was.index !== index) {
+    last = { vault: { notes, files, index }, built: build(vault, last) }
   }
   const { built } = last!
   return { ...built, self: self === null ? null : built.facts(self), now }

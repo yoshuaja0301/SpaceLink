@@ -23,13 +23,14 @@ use url::Url;
 use crate::assistant::{self, Assistant, AssistantView};
 use crate::config::{self, Config, History, Role};
 use crate::host::{AiApp, Host, HostOptions, ShareError};
+use crate::import::{Importing, Step};
 use crate::links;
 use crate::net::{self, ShareAddress};
 use crate::rules::{self, MadeKey, May, RulesView};
 
 /// The window that shows the web app, from the loopback server.
 const MAIN: &str = "main";
-/// The bundled settings page (src-tauri/ui), the only window with IPC.
+/// The bundled settings page (src-tauri/ui), the only window with IPC, but for `may_print`.
 const SETTINGS: &str = "settings";
 /// Given by the login item: start in the tray, without a window, when sharing.
 const HIDDEN_ARG: &str = "--hidden";
@@ -59,6 +60,8 @@ struct AppState {
     server_error: Mutex<Option<String>>,
     /// Something to tell the reader once (a broken settings file).
     notice: Mutex<Option<String>>,
+    /// The notes of another app, on their way in.
+    importing: Arc<Importing>,
 }
 
 impl AppState {
@@ -74,6 +77,7 @@ impl AppState {
             share_error: Mutex::new(None),
             server_error: Mutex::new(None),
             notice: Mutex::new(notice),
+            importing: Arc::default(),
         }
     }
 
@@ -174,6 +178,11 @@ pub fn run() {
             set_history_limits,
             new_token,
             open_main,
+            choose_import,
+            import_step,
+            start_import,
+            stop_import,
+            open_import_report,
         ])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main_or_settings(app),
@@ -185,7 +194,7 @@ pub fn run() {
             setup(app.handle())?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("SpaceLink could not start");
 
     app.run(|app, event| match event {
@@ -203,6 +212,10 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+fn context() -> tauri::Context {
+    tauri::generate_context!()
 }
 
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -386,6 +399,7 @@ fn quit_on_signal(app: &AppHandle) {
 /// Quitting: stop sharing, then the server, within a bound.
 fn shutdown(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else { return };
+    state.importing.stop();
     tauri::async_runtime::block_on(async {
         let _turn = turn(&state, EXIT_GRACE / 2).await;
         let _ = tokio::time::timeout(EXIT_GRACE, async {
@@ -485,6 +499,7 @@ fn reload_main(app: &AppHandle) {
         let target = serde_json::to_string(target.as_str()).unwrap_or_default();
         let _ = window.eval(format!("location.replace({target}); location.reload();"));
     } else {
+        allow_printing(app, &target);
         let _ = window.navigate(target);
     }
 }
@@ -495,7 +510,33 @@ fn reveal<R: Runtime>(window: &WebviewWindow<R>) {
     let _ = window.set_focus();
 }
 
+/// Lets the web app print on macOS, where Tauri puts a call to itself in the place
+/// of `window.print()` (tauri/src/webview/scripts/print.js): the web view there has
+/// no printing of its own. That one command and no other, only for the main window
+/// and only while it shows this app's own address. Elsewhere it needs nothing.
+#[cfg(any(target_os = "macos", test))]
+fn may_print(port: u16) -> tauri::ipc::CapabilityBuilder {
+    tauri::ipc::CapabilityBuilder::new(format!("print-{port}"))
+        .local(false)
+        .remote(format!("http://127.0.0.1:{port}"))
+        .window(MAIN)
+        .permission("core:webview:allow-print")
+}
+
+/// Has to be done again when the port moved.
+fn allow_printing(app: &AppHandle, url: &Url) {
+    #[cfg(target_os = "macos")]
+    if let Some(port) = url.port_or_known_default()
+        && let Err(error) = app.add_capability(may_print(port))
+    {
+        eprintln!("SpaceLink: this window cannot print ({error}).");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, url);
+}
+
 fn build_main(app: &AppHandle, url: Url, visible: bool) -> tauri::Result<WebviewWindow> {
+    allow_printing(app, &url);
     let state = app.state::<AppState>();
     let port = Arc::clone(&state.port);
     let navigating = app.clone();
@@ -1060,9 +1101,102 @@ fn open_main(app: AppHandle) {
     show_main_or_settings(&app);
 }
 
+/// Asks for the folder of another app and begins to look through it. Nothing is
+/// copied before [`start_import`].
+#[tauri::command]
+async fn choose_import(app: AppHandle) -> Result<Step, String> {
+    let state = app.state::<AppState>();
+    keeps_notes(&state)?;
+    let mut dialog = app.dialog().file().set_title("Choose your Obsidian folder");
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        dialog = dialog.set_parent(&window);
+    }
+    if let Some(from) = dialog.blocking_pick_folder().and_then(|picked| picked.into_path().ok()) {
+        state.importing.look(state.config_path.clone(), from);
+    }
+    Ok(state.importing.step())
+}
+
+#[tauri::command]
+fn import_step(app: AppHandle) -> Step {
+    app.state::<AppState>().importing.step()
+}
+
+#[tauri::command]
+fn start_import(app: AppHandle) -> Result<Step, String> {
+    let state = app.state::<AppState>();
+    keeps_notes(&state)?;
+    state.importing.start(state.config_path.clone());
+    Ok(state.importing.step())
+}
+
+#[tauri::command]
+fn stop_import(app: AppHandle) -> Step {
+    let state = app.state::<AppState>();
+    state.importing.stop();
+    state.importing.step()
+}
+
+/// Shows the report in the main window, as a link to it would.
+#[tauri::command]
+fn open_import_report(app: AppHandle) {
+    let Some(report) = app.state::<AppState>().importing.report() else { return };
+    let path = percent_encoding::utf8_percent_encode(&report, percent_encoding::NON_ALPHANUMERIC);
+    open_link(&app, &format!("spacelink://open?path={path}"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_window_may_print_and_nothing_else() {
+        use tauri::ipc::Origin;
+        let mut context = context();
+        context.runtime_authority_mut().add_capability(may_print(4898)).unwrap();
+        let page = |address: &str| Origin::Remote { url: Url::parse(address).unwrap() };
+        let mut may = |command: &str, window: &str, from: Origin| {
+            context.runtime_authority_mut().resolve_access(command, window, window, &from).is_some()
+        };
+        let print = "plugin:webview|print";
+        for address in
+            ["http://127.0.0.1:4898/", "http://127.0.0.1:4898/#token=a", "http://127.0.0.1:4898/?a=1#/Plan.md"]
+        {
+            assert!(may(print, MAIN, page(address)), "{address}");
+        }
+        for address in [
+            "http://127.0.0.1:4899/",
+            "http://127.0.0.1/",
+            "https://127.0.0.1:4898/",
+            "http://localhost:4898/",
+            "http://127.0.0.1.example.com:4898/",
+            "http://example.com:4898/",
+            "http://127.0.0.1:4898@example.com/",
+        ] {
+            assert!(!may(print, MAIN, page(address)), "{address}");
+        }
+        let here = || page("http://127.0.0.1:4898/");
+        assert!(!may(print, SETTINGS, here()));
+        assert!(!may(print, MAIN, Origin::Local));
+        for command in [
+            "get_state",
+            "new_token",
+            "set_folder",
+            "plugin:webview|create_webview_window",
+            "plugin:webview|webview_close",
+            "plugin:webview|clear_all_browsing_data",
+            "plugin:webview|internal_toggle_devtools",
+            "plugin:window|close",
+            "plugin:event|listen",
+            "plugin:path|resolve_directory",
+            "plugin:dialog|open",
+            "plugin:opener|open_path",
+            "plugin:opener|open_url",
+            "plugin:autostart|enable",
+        ] {
+            assert!(!may(command, MAIN, here()), "{command}");
+        }
+    }
 
     fn state_in(folder: &Path) -> AppState {
         let mut config = Config::fresh();

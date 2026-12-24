@@ -89,6 +89,25 @@ await step('undo restores the note', async () => {
   must(!text.includes('roundtrip'), 'undo left test text behind')
 })
 
+await step('signs that are folded away take no room, and properties do not look like a heading', async () => {
+  await page.keyboard.press('Control+N'); await page.waitForTimeout(500)
+  const ask = page.locator('[role=dialog] input')
+  if (await ask.count()) { await ask.first().fill('Room'); await page.keyboard.press('Enter'); await page.waitForTimeout(700) }
+  await mode(page, 'Edit')
+  await page.locator('.cm-content').first().click(); await page.keyboard.press('Control+A')
+  const lines = ['---', 'status: open', '---', '', 'plain', '**bold**', '[[A long folder/Another folder/Note|short]]', '- item', '', 'end']
+  // Put in at once: typed line by line, the editor would go on with the list.
+  await page.keyboard.insertText(lines.join('\n')); await page.waitForTimeout(500)
+  const seen = await page.evaluate(() => [...document.querySelectorAll('.cm-line')].map((line) => ({
+    text: line.textContent, height: line.getBoundingClientRect().height,
+    weight: Number(getComputedStyle(line.querySelector('span') ?? line).fontWeight),
+  })))
+  const of = (start) => seen.find((line) => line.text.startsWith(start))
+  for (const start of ['**bold', '[[A long', '- item'])
+    must(of(start).height <= of('plain').height + 2, `${start} is ${of(start).height} px high, a plain line ${of('plain').height}`)
+  must(of('status').weight <= 400, `the properties have the weight ${of('status').weight}`)
+})
+
 await step('split right creates a second pane', async () => {
   await page.locator('[aria-label="Split right"]').first().click(); await page.waitForTimeout(900)
   const panes = await page.locator('.pane').count()

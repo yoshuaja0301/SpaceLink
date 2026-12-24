@@ -7,6 +7,7 @@ import type { TabKind } from '../../types'
 import { bases } from './bases'
 import { canvas } from './canvas'
 import { changes } from './changes'
+import { comments } from './comments'
 import { finding } from './finding'
 import { look } from './look'
 import { meaning } from './meaning'
@@ -21,7 +22,7 @@ import type { Pack, PackPanel, PackSettings, PackTab } from './types'
 import { writing } from './writing'
 
 export const packs: readonly Pack[] = [
-  changes, tasks, review, meaning, bases, media, canvas, writing, finding, reading, look, outside, publish, recorder,
+  changes, comments, tasks, review, meaning, bases, media, canvas, writing, finding, reading, look, outside, publish, recorder,
 ]
 
 /** Who draws tabs of this kind, if a pack does. */

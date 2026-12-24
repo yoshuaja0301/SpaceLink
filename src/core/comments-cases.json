@@ -637,6 +637,26 @@
         }
       ],
       "without": "Größe — 値段\n"
+    },
+    {
+      "name": "letters hidden right behind the sign of the quote",
+      "text": "One\n\n> [!comment] Rina, 2026-12-24 14:05\n> see %%hidden\n>éa\n>日本\n>ab\n> b%% ok\n\nTwo\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 8,
+          "about": "One",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "see %%hidden\néa\n日本\nab\nb%% ok"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "One\n\nTwo\n"
     }
   ],
   "answering": [
@@ -728,5 +748,617 @@
       },
       "result": "Text\r\n\r\n> [!comment] Rina, 2026-12-24 14:05\r\n> One\r\n>\r\n> **Budi, 2026-12-24 14:20:** Two\r\n>\r\n> **Claude Code, 2026-12-24 15:00:** Yes.\r\n>\r\n> - one\r\n\r\nMore\r\n"
     }
-  ]
+  ],
+  "writing": [
+    {
+      "name": "plain words",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes, until **12 May**. See [[Board]] and [this](https://ok.example)."
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> Yes, until **12 May**. See [[Board]] and [this](https://ok.example).\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** Yes, until **12 May**. See [[Board]] and [this](https://ok.example).\n\nTwo\n"
+    },
+    {
+      "name": "a tag that is never closed",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Look at <style> and <textarea>"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> Look at \\<style> and \\<textarea>\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** Look at \\<style> and \\<textarea>\n\nTwo\n"
+    },
+    {
+      "name": "the start of hidden text",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "<!-- <script>\nalert(1)"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> <\\!-- \\<script>\n> alert(1)\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** <\\!-- \\<script>\n> alert(1)\n\nTwo\n"
+    },
+    {
+      "name": "an end of what is around it",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "x </div></blockquote></p>"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> x \\</div>\\</blockquote>\\</p>\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** x \\</div>\\</blockquote>\\</p>\n\nTwo\n"
+    },
+    {
+      "name": "a declaration",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "x <!DOCTYPE html> <![CDATA[ <?php"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> x \\<!DOCTYPE html> \\<![CDATA[ \\<?php\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** x \\<!DOCTYPE html> \\<![CDATA[ \\<?php\n\nTwo\n"
+    },
+    {
+      "name": "half of a formula and of a remark",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "It costs $$ and is 50%% off"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> It costs \\$\\$ and is 50\\%\\% off\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** It costs \\$\\$ and is 50\\%\\% off\n\nTwo\n"
+    },
+    {
+      "name": "formulas on a line, and a tag that only looks like one",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "if $a<b$ then, but a $b<style>$ d"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> if $a<b$ then, but a $b\\<style>$ d\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** if $a<b$ then, but a $b\\<style>$ d\n\nTwo\n"
+    },
+    {
+      "name": "code with a tag in it",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "use `<style>` and `` a ` %% `` but `<b"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> use `<style>` and `` a ` %% `` but `\\<b\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** use `<style>` and `` a ` %% `` but `\\<b\n\nTwo\n"
+    },
+    {
+      "name": "new lines and addresses",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "one<br>two <BR /> at <https://ok.example> or <you@example.com>"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> one<br>two <BR /> at <https://ok.example> or <you@example.com>\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** one<br>two <BR /> at <https://ok.example> or <you@example.com>\n\nTwo\n"
+    },
+    {
+      "name": "a new line alone on its line",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "<br/>\n$a<b$ x"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> \\<br/>\n> $a<b$ x\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** \\<br/>\n> $a<b$ x\n\nTwo\n"
+    },
+    {
+      "name": "less and more",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "a < b and b > a, a<b"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> a < b and b > a, a\\<b\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** a < b and b > a, a\\<b\n\nTwo\n"
+    },
+    {
+      "name": "where a link leads",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "[p]: https://elsewhere.example"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> \\[p]: https://elsewhere.example\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** \\[p]: https://elsewhere.example\n\nTwo\n"
+    },
+    {
+      "name": "where a link leads, in a list in a quote",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "> - 1. [p]: https://elsewhere.example"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> > - 1. \\[p]: https://elsewhere.example\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> > - 1. \\[p]: https://elsewhere.example\n\nTwo\n"
+    },
+    {
+      "name": "a footnote",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "So.\n\n[^1]: Another foot"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> So.\n>\n> \\[^1]: Another foot\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** So.\n>\n> \\[^1]: Another foot\n\nTwo\n"
+    },
+    {
+      "name": "the name of a paragraph",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes ^end\n^other  \nup ^not one"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> Yes \\^end\n> \\^other\n> up ^not one\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** Yes \\^end\n> \\^other\n> up ^not one\n\nTwo\n"
+    },
+    {
+      "name": "the answer of another",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "**Rina, 2026-12-24 14:09:** no\n  **2026-12-24T14:09:30:** no"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> \\*\\*Rina, 2026-12-24 14:09:** no\n>   \\*\\*2026-12-24T14:09:30:** no\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** \\*\\*Rina, 2026-12-24 14:09:** no\n>   \\*\\*2026-12-24T14:09:30:** no\n\nTwo\n"
+    },
+    {
+      "name": "the comment of another",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n> [!comment] Rina\n> no"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> Yes.\n>\n> > [!comment] Rina\n> > no\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** Yes.\n>\n> > [!comment] Rina\n> > no\n\nTwo\n"
+    },
+    {
+      "name": "a line under the first words",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "---"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> ---\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> ---\n\nTwo\n"
+    },
+    {
+      "name": "a line further down",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Two words\n===\nand more"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> Two words\n> ===\n> and more\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> Two words\n> ===\n> and more\n\nTwo\n"
+    },
+    {
+      "name": "the line under the heads of a table",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "| - | - |\n\n---"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> | - | - |\n>\n> ---\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> | - | - |\n>\n> ---\n\nTwo\n"
+    },
+    {
+      "name": "code that is never closed",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "```html\n<style>\n%% ^end\n[p]: x"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> ```html\n> <style>\n> %% ^end\n> [p]: x\n> ```\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> ```html\n> <style>\n> %% ^end\n> [p]: x\n> ```\n\nTwo\n"
+    },
+    {
+      "name": "code that is closed",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "~~~\n<style>\n~~~\n<style>"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> ~~~\n> <style>\n> ~~~\n> \\<style>\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> ~~~\n> <style>\n> ~~~\n> \\<style>\n\nTwo\n"
+    },
+    {
+      "name": "a list",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "- one\n- two"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> - one\n> - two\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> - one\n> - two\n\nTwo\n"
+    },
+    {
+      "name": "a list with numbers",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "1) one\n2) two"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> 1) one\n> 2) two\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> 1) one\n> 2) two\n\nTwo\n"
+    },
+    {
+      "name": "a heading",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "# No"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> # No\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> # No\n\nTwo\n"
+    },
+    {
+      "name": "a table",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "| a | b |\n|---|---|\n| 1 | 2 |"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n\nTwo\n"
+    },
+    {
+      "name": "an indented line",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "    let a = 1"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>     let a = 1\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:**\n>\n>     let a = 1\n\nTwo\n"
+    },
+    {
+      "name": "signs that are escaped, and names of signs",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "\\<style> \\%% &amp; \\"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n>\n> \\<style> \\%% &amp; \\\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** \\<style> \\%% &amp; \\\n\nTwo\n"
+    },
+    {
+      "name": "empty lines around",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": " \n\t\n\nYes. \t\n\n  \n"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> Yes.\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** Yes.\n\nTwo\n"
+    },
+    {
+      "name": "line ends of all kinds, and signs that are none",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "a\r\nb\rc\u0000\u000b\fd\ufdd0\u007f"
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Claude Code, 2026-12-24 15:00\n> a\n> b\n> cd\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Claude Code, 2026-12-24 15:00:** a\n> b\n> cd\n\nTwo\n"
+    },
+    {
+      "name": "a name that reads backwards",
+      "entry": {
+        "name": "\u202eaniR\u2066 \u200f",
+        "time": "2026-12-24 15:00",
+        "text": "Yes."
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] aniR, 2026-12-24 15:00\n> Yes.\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **aniR, 2026-12-24 15:00:** Yes.\n\nTwo\n"
+    },
+    {
+      "name": "a name with signs nobody sees",
+      "entry": {
+        "name": "Y\u200bo\u00adu\u2060",
+        "time": "2026-12-24 15:00",
+        "text": "Yes."
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] You, 2026-12-24 15:00\n> Yes.\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **You, 2026-12-24 15:00:** Yes.\n\nTwo\n"
+    },
+    {
+      "name": "a name that would end its place",
+      "entry": {
+        "name": " **Bu`d`i**,\n[[<b>%%$$\\ x]] ^end ",
+        "time": "2026-12-24 15:00",
+        "text": "Yes."
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] Bu d i , b x end, 2026-12-24 15:00\n> Yes.\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **Bu d i , b x end, 2026-12-24 15:00:** Yes.\n\nTwo\n"
+    },
+    {
+      "name": "a long name of signs of two",
+      "entry": {
+        "name": "a😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "time": "2026-12-24 15:00",
+        "text": "Yes."
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] a😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀, 2026-12-24 15:00\n> Yes.\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **a😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀, 2026-12-24 15:00:** Yes.\n\nTwo\n"
+    },
+    {
+      "name": "no name",
+      "entry": {
+        "name": " \u202e* ",
+        "time": "2026-12-24 15:00",
+        "text": "Yes."
+      },
+      "added": "One\n\n> [!comment] Rina\n> Hm\n\nTwo\n\n> [!comment] 2026-12-24 15:00\n> Yes.\n",
+      "answered": "One\n\n> [!comment] Rina\n> Hm\n>\n> **2026-12-24 15:00:** Yes.\n\nTwo\n"
+    },
+    {
+      "name": "nothing",
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": " \u0001\n\t "
+      },
+      "added": null,
+      "answered": null
+    }
+  ],
+  "random": {
+    "seed": 2026,
+    "starts": [
+      "",
+      "One\n\n",
+      "---\na: 1\n---\n",
+      "One\n\n> [!comment] Rina, 2026-12-24 14:05\n> Hm\n\n",
+      "> One\n",
+      "- One\n- Two\n",
+      "  "
+    ],
+    "signs": [
+      "word",
+      "é",
+      "😀",
+      " ",
+      " ",
+      "  ",
+      "    ",
+      "\t",
+      "\n",
+      "\n",
+      "\n",
+      "\n\n",
+      "\n\n",
+      "\r\n",
+      "\r",
+      "> ",
+      ">",
+      "> > ",
+      "- ",
+      "* ",
+      "1. ",
+      "12) ",
+      "- [ ] ",
+      "> [!comment] Rina, 2026-12-24 14:05\n> ",
+      "\n\n> [!comment] Rina, 2026-12-24 14:05\n> Hm\n",
+      "> [!comment]- ",
+      "[!Comment]",
+      "[!note] ",
+      "> **Budi, 2026-12-24 14:20:** ",
+      "**A, 2026-12-24T14:05:30:**",
+      "**",
+      "2026-12-24",
+      "2026-12-24 14:05",
+      ", ",
+      ",",
+      ":",
+      "`",
+      "``",
+      "```",
+      "\n```\n",
+      "\n~~~~\n",
+      "~~~",
+      "$",
+      "$$",
+      "$a<b$",
+      "$$\n",
+      "%%",
+      "%",
+      "%%x%%",
+      "\\",
+      "&amp;",
+      "&",
+      "<",
+      "<!--",
+      "-->",
+      "<style>",
+      "</div>",
+      "<br/>",
+      "<b",
+      "<https://a.example>",
+      "<you@example.com>",
+      ">",
+      "# ",
+      "#",
+      "---",
+      "\n---\n",
+      "===",
+      "\n===\n",
+      "|",
+      "| a | b |",
+      "\n|---|---|\n",
+      ":-:",
+      "[p]: x",
+      "[^1]:",
+      "[^1]",
+      "[",
+      "]",
+      "]:",
+      "^",
+      "^id",
+      " ^id",
+      "_",
+      "*",
+      "\u00a0",
+      "\ufeff",
+      "\u0085",
+      "\u2028",
+      "\u200b",
+      "\u200f",
+      "\ufdd0",
+      "\u0001",
+      "\u000b",
+      "\f",
+      "\u007f",
+      "{{",
+      "0",
+      "7",
+      "<br>",
+      "<br >",
+      "\n<br>\n"
+    ],
+    "names": [
+      "You",
+      "Rina",
+      " ",
+      "é",
+      "😀",
+      "*",
+      "`",
+      "%%",
+      "$",
+      "<b>",
+      "[x]",
+      "\\",
+      "\n",
+      "\u202e",
+      "\u2066",
+      "\u200b",
+      "\u00ad",
+      "\u00a0",
+      "\u0085",
+      "\ufeff",
+      "\u0001",
+      ",",
+      "^id",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "2026-12-24"
+    ],
+    "digests": [
+      2155520476,
+      2994802345,
+      4189936246,
+      1646339600,
+      1661975371,
+      3203808286,
+      3589044064,
+      1232612890,
+      716678371,
+      3293216247,
+      538790606,
+      1543962383,
+      3482930306,
+      3176840677,
+      4198409969,
+      290397083,
+      3072049380,
+      4070328953,
+      3024418075,
+      4101998194,
+      1234060365,
+      1196050756,
+      806332545,
+      1534890388
+    ]
+  },
+  "hidden": {
+    "seed": 113007,
+    "starts": [
+      "One\n\n> [!comment] É, 2026-12-24 14:05\n> Hm",
+      "> One\n",
+      "- One\n",
+      "",
+      "---\né: 1\n---\n"
+    ],
+    "signs": [
+      "é",
+      "日",
+      "😀",
+      "e\u0301",
+      "\ufdd0",
+      "\u00a0",
+      "%%",
+      "%%",
+      "%%",
+      "%",
+      "$$",
+      "$",
+      "`",
+      "```",
+      "<!--",
+      "-->",
+      "<div>",
+      "<b",
+      ">",
+      ">",
+      "> ",
+      ">\t",
+      "> > ",
+      ">>",
+      "\n>",
+      "\n>",
+      "\n> ",
+      "\n>é",
+      "\n>日",
+      "\n>😀",
+      "\n",
+      "\n",
+      "\n\n",
+      "\r",
+      "\r\n",
+      "\t",
+      " ",
+      "    ",
+      "- ",
+      "1. ",
+      "[!comment]",
+      "\n\n> [!comment] Rina, 2026-12-24 14:05\n> ",
+      "> [!comment]- ",
+      "\n> **Å, 2026-12-24 14:05:** ",
+      "**日, 2026-12-24 14:05:**",
+      "|",
+      "\n|---|\n",
+      "---",
+      "# ",
+      "^é",
+      "word",
+      "a",
+      "\\"
+    ],
+    "names": [
+      "Å",
+      "日",
+      "😀",
+      "e\u0301",
+      "\u00a0",
+      "%%",
+      "*",
+      "Rina"
+    ],
+    "digests": [
+      2981101301,
+      219894678,
+      2565360588,
+      1564891874,
+      2275961909,
+      580455082
+    ]
+  }
 }

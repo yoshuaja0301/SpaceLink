@@ -13,9 +13,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 pub use file::{Canvas, Unreadable, read};
-pub use ops::{Asked, Change, Edited, Ids, MOST_CHANGES, Read, changes_from, edit, is_comment};
+pub use ops::{Asked, Change, Edited, Ids, MOST_CHANGES, Read, changes_from, edit, ignored, is_comment};
+pub(crate) use place::Placed;
 
 use crate::memory::many;
+use crate::tasks::quotable;
 use crate::text;
 use file::{Arrow, Card, Item, Kind};
 use ops::{COLORS, is_color};
@@ -205,6 +207,45 @@ fn in_order(cards: &[Card]) -> Vec<(usize, usize)> {
     order
 }
 
+/// A comment on a canvas: a text card that is one.
+#[derive(Debug, Clone)]
+pub(crate) struct Remark {
+    /// As it is shown.
+    pub(crate) id: String,
+    /// The card its arrow leads to: `b2d9 (Work/Budget.md)`.
+    pub(crate) about: Option<String>,
+    pub(crate) text: String,
+}
+
+/// The most letters of a card that say which one is meant.
+const NAME: usize = 60;
+
+pub(crate) fn remarks(canvas: &Canvas<'_>) -> Vec<Remark> {
+    let is_one = |card: &&Card| card.kind == Kind::Text && is_comment(card.item.word("text"));
+    if !canvas.cards.iter().any(|card| is_one(&card)) {
+        return Vec::new();
+    }
+    let shorts = shorts(canvas);
+    let short = |card: &Card| shorts.get(card.item.id.as_str()).cloned().unwrap_or_default();
+    let called = |card: &Card| {
+        let said = match card.kind {
+            Kind::Text => quotable(card.item.word("text"), NAME),
+            Kind::File => one_line(card.item.word("file")),
+            Kind::Link => one_line(card.item.word("url")),
+            Kind::Group | Kind::Other => quotable(card.item.word("label"), NAME),
+        };
+        let quoted = if matches!(card.kind, Kind::File | Kind::Link) { said } else { format!("\"{said}\"") };
+        format!("{} ({quoted})", short(card))
+    };
+    let about = |id: &str| {
+        let arrow = canvas.arrows.iter().find(|arrow| arrow.from == id)?;
+        canvas.cards.iter().find(|card| card.item.id == arrow.to).map(called)
+    };
+    let remark =
+        |card: &Card| Remark { id: short(card), about: about(&card.item.id), text: card.item.word("text").into() };
+    canvas.cards.iter().filter(is_one).map(remark).collect()
+}
+
 /// Every id as it is shown: the shortest beginning, 4 letters or more, that no
 /// other card or arrow has. In quotes, as JSON writes it, when it has other
 /// letters than most ids have.
@@ -328,13 +369,30 @@ mod tests {
         })
     }
 
+    /// Whose name may stand there is not for the canvas to say.
+    fn as_it_is(_: &str, now: &str) -> String {
+        now.to_string()
+    }
+
     fn run(one: &Value) -> Result<Edited, String> {
         let files: Vec<&str> = one["files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let changes = changes_from(&one["changes"])?;
         let canvas = read(one["canvas"].as_str().unwrap()).map_err(|why| why.said("Plan.canvas"))?;
         let ids = ids(changes.len());
         let file = |path: &str| files.contains(&path).then(|| path.to_string());
-        edit(canvas, &changes, &Asked { ids: &ids, read: Read::All, file: &file, by: "Rina", time: "2026-12-24 14:05" })
+        edit(
+            canvas,
+            &changes,
+            &Asked {
+                ids: &ids,
+                read: Read::All,
+                file: &file,
+                waits: &[],
+                words: &as_it_is,
+                by: "Rina",
+                time: "2026-12-24 14:05",
+            },
+        )
     }
 
     /// What a case says comes out, as this side has it.
@@ -429,7 +487,15 @@ mod tests {
     fn change(text: &str, changes: Value, read_so_far: Read<'_>) -> Result<Edited, String> {
         let changes = changes_from(&changes)?;
         let ids = ids(changes.len());
-        let asked = Asked { ids: &ids, read: read_so_far, file: &budget, by: "Rina", time: "2026-12-24 14:05" };
+        let asked = Asked {
+            ids: &ids,
+            read: read_so_far,
+            file: &budget,
+            waits: &[],
+            words: &as_it_is,
+            by: "Rina",
+            time: "2026-12-24 14:05",
+        };
         edit(read(text).unwrap(), &changes, &asked)
     }
 

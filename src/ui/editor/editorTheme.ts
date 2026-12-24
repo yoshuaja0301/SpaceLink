@@ -73,6 +73,14 @@ export const editorTheme: Extension = EditorView.theme({
     border: '1px solid var(--border)',
     borderRadius: 'var(--radius-sm)',
   },
+  // As the other fields and buttons of the app, not as CodeMirror draws them.
+  '.cm-panel.cm-search': { padding: 'var(--space-2) var(--space-6) var(--space-2) var(--space-3)' },
+  '.cm-panel.cm-search input, .cm-panel.cm-search button, .cm-panel.cm-search label': { fontSize: 'inherit' },
+  '.cm-panel.cm-search .cm-button': { backgroundImage: 'none', padding: '3px 10px', cursor: 'pointer' },
+  '.cm-panel.cm-search .cm-button:hover': { backgroundColor: 'var(--bg-hover)' },
+  '.cm-panel.cm-search .cm-textfield': { padding: '3px 8px' },
+  '.cm-panel.cm-search label': { display: 'inline-flex', alignItems: 'center', gap: '4px' },
+  '.cm-panel.cm-search [name=close]': { top: 'var(--space-2)', right: 'var(--space-3)', border: '0', fontSize: '18px', lineHeight: '1', cursor: 'pointer' },
   '.cm-searchMatch': { backgroundColor: 'var(--highlight)', borderRadius: '2px' },
   '.cm-searchMatch-selected': { backgroundColor: 'var(--accent-soft)', outline: '1px solid var(--accent)' },
 
@@ -126,7 +134,6 @@ export const markdownHighlightStyle: HighlightStyle = HighlightStyle.define([
   { tag: tags.url, color: 'var(--link)', textDecoration: 'underline' },
   { tag: tags.monospace, color: 'var(--code-text)', fontFamily: 'var(--font-mono)' },
   { tag: tags.quote, color: 'var(--text-muted)', fontStyle: 'italic' },
-  { tag: tags.list, color: 'var(--text-faint)' },
   { tag: tags.contentSeparator, color: 'var(--border-strong)' },
   // `processingInstruction` is what lezer-markdown calls the `#`, `*`, `>` and
   // fence characters — dim them so the prose leads.

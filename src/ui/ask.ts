@@ -14,6 +14,7 @@ export const PREVIEW_EVENT = 'spacelink:preview-link'
 export const SAVE_EVENT = 'spacelink:save-to-notes'
 export const WEBSITE_EVENT = 'spacelink:website'
 export const LOOK_EVENT = 'spacelink:look'
+export const COMMENT_EVENT = 'spacelink:comment'
 /** Somebody followed `#/safe` in a window that is open: the look of their own goes off in it. */
 export const SAFE_EVENT = 'spacelink:safe'
 
@@ -56,6 +57,11 @@ export interface LookRequest {
   path: NotePath
 }
 
+/** On the block the cursor is in, or on a card of a canvas. */
+export type CommentRequest = {
+  path: NotePath
+} & ({ paneId: string } | { card: string })
+
 const say = (event: string, detail?: unknown): void => void window.dispatchEvent(new CustomEvent(event, { detail }))
 
 export const askForTemplate = (request: TemplateRequest): void => say(TEMPLATE_EVENT, request)
@@ -66,6 +72,7 @@ export const askForWebsite = (request: WebsiteRequest): void => say(WEBSITE_EVEN
 export const lookAtCss = (request: LookRequest): void => say(LOOK_EVENT, request)
 export const takeLookOff = (): void => say(SAFE_EVENT)
 export const openWorkspaces = (): void => say(WORKSPACES_EVENT)
+export const askToComment = (request: CommentRequest): void => say(COMMENT_EVENT, request)
 
 /** What `target`, or what it is in, leads to: an element with `data-preview`. Null when it leads nowhere. */
 export function previewOf(target: EventTarget | null): PreviewRequest | null {

@@ -5,7 +5,7 @@ mod common;
 
 use chrono::{Local, TimeZone};
 use common::{Files, HERE};
-use spacelink_bases::{Base, Facts, Moment, Object, Value, asked, explained, read_base, run};
+use spacelink_bases::{Base, Facts, Moment, Object, Value, asked, explained, properties_in, read_base, run};
 
 fn files() -> Files {
     let file = |path: &str, properties: &[(&str, Value)]| Facts {
@@ -118,4 +118,20 @@ fn says_what_to_write_instead() {
     // A name as long as a formula may be is not measured against all others.
     let long = format!("Unknown function \"{}\".", "é".repeat(9_000));
     assert_eq!(explained(&long), long);
+}
+
+#[test]
+fn the_properties_a_filter_names() {
+    for (filter, named) in [
+        ("status == \"open\" && file.inFolder(\"Work\")", &["status"][..]),
+        ("note.due < today() || due.isEmpty()", &["due"]),
+        ("price.round(2) * note.price > formula.x.total", &["price"]),
+        ("tags.filter(value != \"a\" && index > 0).length > 1 && !this.file", &["tags"]),
+        ("list({a: b}).length > 0", &["b"]),
+        // What cannot be read names nothing. It is refused with a reason before.
+        ("status = 1", &[]),
+        ("\"", &[]),
+    ] {
+        assert_eq!(properties_in(filter), named, "{filter}");
+    }
 }

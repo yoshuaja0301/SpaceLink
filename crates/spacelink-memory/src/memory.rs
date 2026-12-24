@@ -3,25 +3,31 @@
 //! counts at once.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Local as Zone, NaiveDate, Utc};
+use serde_json::Value;
 use spacelink_server::HistoryOptions;
 use spacelink_server::common::util::random_base64url;
 use spacelink_server::vault::windows_refuses;
 
 use crate::access::{Access, clean, fold, key};
 use crate::app::App;
-use crate::client::{About, Over, Text, Vault, VaultError, too_large};
+use crate::canvas::{Seen, canvas_path, changes_from};
+use crate::client::{About, Meanings, Over, Text, Vault, VaultError, too_large};
+use crate::comments::{self, Entry};
+use crate::files::{Meant, Remarks, only_a_base};
+use crate::filters::{self, Query};
 use crate::index::{Hit, Index, Note, answers, asked, day_of, strip_md, title};
 use crate::local::Local;
 use crate::meaning::{self, Off};
 use crate::review::{is_of_the_week, is_review};
-use crate::tasks::{Claims, NewTask, is_task, touches_a_claim};
+use crate::table::{Asked, is_base, is_canvas, with_room};
+use crate::tasks::{Claims, NewTask, is_task, quotable, touches_a_claim};
 use crate::waiting::not_saved_yet;
 use crate::{text, turn};
 
@@ -63,6 +69,8 @@ pub type Answer = Result<String, String>;
 
 /// Who the reader is and what they prefer. Always told first.
 pub const ABOUT: &str = "About me";
+/// Where the app keeps its bookmarks, and with them the searches that were saved.
+const BOOKMARKS: &str = "Bookmarks.md";
 const GENERAL: &str = "General";
 const CONVERSATIONS: &str = "Conversations";
 
@@ -74,6 +82,7 @@ const RECALL: usize = 2000;
 const OVERVIEW: usize = 2000;
 pub(crate) const READ: usize = 4000;
 const TASKS: usize = 2000;
+const TABLE: usize = 2000;
 const LARGEST: usize = 4200;
 const SMALLEST: usize = 200;
 /// The most passages recall shows of notes that have none of the words, and the most
@@ -97,6 +106,11 @@ const OF_THE_REVIEW: &str = "Use file_review for Review.md. Nothing was saved.";
 
 /// After an answer that a search by meaning had a part in, before it was ready.
 const STILL_READING: &str = "Search by meaning is still reading the notes, so some may be missing.";
+
+/// Whoever writes the whole file anew loses cards.
+const OF_A_CANVAS: &str = "Use edit_canvas for a canvas.";
+/// Behind what was done, when a comment is not as the assistant wrote it.
+const MENDED: &str = "What you wrote in a comment was changed so that it stays in its place, or under your own name: read the note before you change it again. edit_note with `comment` does this by itself.";
 
 const STOPPED: &str = "Stopped. Nothing was saved.";
 
@@ -127,6 +141,8 @@ struct State {
     local: Option<Local>,
     index: Index,
     shown: RefCell<HashMap<String, Shown>>,
+    drawn: RefCell<HashMap<String, (String, Seen)>>,
+    remarks: RefCell<Remarks>,
     claims: RefCell<Claims>,
     off: Off,
 }
@@ -144,6 +160,10 @@ pub(crate) struct View<'a> {
     pub(crate) access: Access,
     pub(crate) index: &'a Index,
     shown: &'a RefCell<HashMap<String, Shown>>,
+    /// The same of canvases: the version, and which of its cards were read.
+    pub(crate) drawn: &'a RefCell<HashMap<String, (String, Seen)>>,
+    /// The comments on canvases, as far as those were looked at.
+    pub(crate) remarks: &'a RefCell<Remarks>,
     /// The tasks this assistant has taken: the note's path, and what says that
     /// it is theirs.
     pub(crate) claims: &'a RefCell<Claims>,
@@ -152,7 +172,7 @@ pub(crate) struct View<'a> {
     /// The app's name, empty when it says none, and its id.
     pub(crate) by: &'a str,
     pub(crate) id: &'a str,
-    stopped: &'a dyn Fn() -> bool,
+    pub(crate) stopped: &'a dyn Fn() -> bool,
     /// The notes' folder, when it is on this PC.
     root: Option<PathBuf>,
     /// What the server says of itself; `None` when it knows no such question.
@@ -227,8 +247,9 @@ impl Memory {
             Place::Elsewhere { .. } => None,
         };
         let (index, shown, claims, off) = (&state.index, &state.shown, &state.claims, &state.off);
+        let (drawn, remarks) = (&state.drawn, &state.remarks);
         let (by, id) = (self.app.name.as_str(), self.app.told().0);
-        act(&View { vault, access, index, shown, claims, off, by, id, stopped, root, about })
+        act(&View { vault, access, index, shown, drawn, remarks, claims, off, by, id, stopped, root, about })
     }
 
     pub fn overview(&self, max_tokens: Option<usize>) -> Answer {
@@ -237,11 +258,9 @@ impl Memory {
     }
 
     pub fn recall(&self, query: &str, folder: Option<&str>, max_tokens: Option<usize>) -> Answer {
-        if text::words(query).is_empty() {
-            return Err("Say what to look for in `query`, in a few words.".into());
-        }
+        let asked = filters::read(query, true);
         let budget = budget(max_tokens, RECALL);
-        self.reading(|view| view.recall(query, folder, budget))
+        self.reading(|view| view.look_up(query, asked, folder, budget))
     }
 
     pub fn remember(&self, what: &str, topic: Option<&str>) -> Answer {
@@ -271,6 +290,33 @@ impl Memory {
         self.changing(|view| view.edit_note(path, old, new, every))
     }
 
+    /// A comment about the block that holds `at`, or an answer when that is in a comment.
+    pub fn comment_note(&self, path: &str, at: &str, text: &str) -> Answer {
+        if at.trim().is_empty() {
+            return Err("`old_text` is empty. Copy a piece of what the comment is about, or of the comment to answer, from read_note.".into());
+        }
+        if comments::says_nothing(text) {
+            return Err("`comment` is empty.".into());
+        }
+        self.changing(|view| view.comment_note(path, at, text))
+    }
+
+    /// Notes as rows: those of a base, those a filter takes, or those of both.
+    pub fn table(&self, asked: &Asked<'_>, max_tokens: Option<usize>) -> Answer {
+        if asked.base.trim().is_empty() && asked.filter.trim().is_empty() {
+            return Err("Give a base, a filter, or both.".into());
+        }
+        let budget = budget(max_tokens, TABLE);
+        with_room(|| self.reading(|view| view.table(asked, budget)))
+    }
+
+    /// `changes` is a list of them as JSON, or text that holds one.
+    pub fn edit_canvas(&self, path: &str, changes: &Value, version: Option<&str>) -> Answer {
+        let path = canvas_path(path)?;
+        let changes = changes_from(changes)?;
+        self.changing(|view| view.edit_canvas(&path, &changes, version))
+    }
+
     pub fn list_notes(&self, folder: Option<&str>, offset: usize, limit: usize) -> Answer {
         self.reading(|view| view.list_notes(folder, offset, limit.clamp(1, 200)))
     }
@@ -290,8 +336,8 @@ impl Memory {
         self.changing(|view| view.save_conversation(&name, text_start(&whole, 300), summary))
     }
 
-    /// `show` is one of `open`, `mine`, `waiting`, `done`, `all` and `checkboxes`;
-    /// empty is `open`.
+    /// `show` is one of `open`, `mine`, `waiting`, `done`, `all`, `checkboxes` and
+    /// `comments`; empty is `open`.
     pub fn tasks(&self, show: &str, project: Option<&str>, max_tokens: Option<usize>) -> Answer {
         let budget = budget(max_tokens, TASKS);
         self.reading(|view| view.tasks(show, project, budget))
@@ -395,7 +441,9 @@ impl View<'_> {
         // Tasks are told of in one line: forty of them would leave no room.
         let (tasks, notes): (Vec<&Note>, Vec<&Note>) =
             self.index.by_date().into_iter().partition(|note| is_task(&note.path, &note.text));
-        let tasks_line = if tasks.is_empty() { None } else { self.tasks_line() };
+        let lines = [if tasks.is_empty() { None } else { self.tasks_line() }, self.comments_line()];
+        let tasks_line =
+            Some(lines.into_iter().flatten().collect::<Vec<_>>().join("\n")).filter(|line| !line.is_empty());
         // Nor is what was found in the notes and settled something that is remembered.
         let (reviews, notes): (Vec<&Note>, Vec<&Note>) = notes.into_iter().partition(|note| self.repeats(note));
         let (mut talks, topics): (Vec<&Note>, Vec<&Note>) =
@@ -521,7 +569,7 @@ impl View<'_> {
     }
 
     /// The saved conversations, newest first.
-    fn talks(&self, inside: &Filter) -> Vec<&Note> {
+    fn talks(&self, inside: &dyn Fn(&str) -> bool) -> Vec<&Note> {
         let mut talks: Vec<&Note> =
             self.index.by_date().into_iter().filter(|note| self.is_talk(&note.path) && inside(&note.path)).collect();
         by_day(&mut talks);
@@ -531,7 +579,7 @@ impl View<'_> {
     /// What was done last, or on a day: the conversations, what was remembered
     /// on it, and the notes named after it. `else_last` tells of the latest work
     /// when there is nothing of that day.
-    fn lately(&self, day: Option<NaiveDate>, else_last: bool, inside: &Filter, budget: usize) -> String {
+    fn lately(&self, day: Option<NaiveDate>, else_last: bool, inside: &dyn Fn(&str) -> bool, budget: usize) -> String {
         let talks = self.talks(inside);
         let mut out = String::new();
         let Some(day) = day else {
@@ -594,7 +642,7 @@ impl View<'_> {
     /// The newest conversations about what is asked, when it asks how far that
     /// is, or is the name of some. However well an older one fits, the newest
     /// has what is done and what is open now.
-    fn last_about(&self, query: &str, inside: &Filter) -> Vec<&Note> {
+    fn last_about(&self, query: &str, inside: &dyn Fn(&str) -> bool) -> Vec<&Note> {
         let words = asked(query);
         let rest: Vec<&str> = words.iter().map(String::as_str).filter(|word| !LATELY.contains(word)).collect();
         if rest.is_empty() {
@@ -615,7 +663,25 @@ impl View<'_> {
         talks
     }
 
-    fn recall(&self, query: &str, folder: Option<&str>, budget: usize) -> Answer {
+    /// Takes a query apart: what a saved search says, what leaves notes out, and what
+    /// is looked for in the rest.
+    fn look_up(&self, query: &str, mut asked: Query, folder: Option<&str>, budget: usize) -> Answer {
+        let mut above: Vec<String> = Vec::new();
+        let saved = asked.saved.take();
+        let is_saved = saved.is_some();
+        if let Some(name) = saved {
+            let (name, saved) = self.saved_search(&name)?;
+            above.push(format!("Search \"{}\": {}", quotable(&name, 100), quotable(&saved, 500)));
+            asked = filters::read(&saved, false).and(asked);
+        }
+        let has_words = !text::words(&asked.words).is_empty();
+        if !has_words && !asked.filters() && asked.meaning.is_none() {
+            return Err(if is_saved {
+                format!("{}. It has no words to look for.", above.join("\n"))
+            } else {
+                "Say what to look for in `query`, in a few words.".into()
+            });
+        }
         let inside = folder_filter(folder)?;
         if let Some(folder) = folder.map(str::trim)
             && self.index.len() > 0
@@ -625,8 +691,120 @@ impl View<'_> {
                 "There are no notes in \"{folder}\" you can read. Leave `folder` out to look everywhere."
             ));
         }
+        let by_meaning = asked.meaning.take();
+        if asked.has_pattern {
+            above.push("(A pattern is searched for by its words here.)".into());
+        }
+        if asked.has_phrase {
+            above.push("(Words in quotes are searched for one by one here.)".into());
+        }
+        if let Some((name, value)) = &asked.bare
+            && self
+                .index
+                .notes()
+                .any(|note| note.own().properties.iter().any(|(own, _)| own.eq_ignore_ascii_case(name)))
+        {
+            let said = quotable(&format!("{name}:{value}"), 60);
+            above.push(format!("({said} was taken as words. For the property write [{said}].)"));
+        }
+        if let Some(said) = &asked.bare_out {
+            above.push(format!(
+                "(-{} leaves out notes that say so in their text. For notes without a tag or outside a folder use table, with a filter such as !file.hasTag(\"x\").)",
+                quotable(said, 60)
+            ));
+        }
+        // Whoever only looks for words finds what was found before there were filters.
+        let is_plain = !(is_saved || asked.filters() || asked.has_pattern || by_meaning.is_some());
+        let mut words = if is_plain { query.to_string() } else { asked.words.clone() };
+        let mut meaning = None;
+        if let Some(close) = by_meaning {
+            let knows = self.about.as_ref().is_some_and(About::knows_meaning);
+            meaning = if knows { self.off.ask(&self.vault, &close) } else { None };
+            if meaning.is_none() {
+                above.push("Search by meaning is off, so this went by words.".into());
+                words = format!("{words} {close}").trim().to_string();
+            } else {
+                // The rest of the words have to be there.
+                asked.need(&words);
+                words = close;
+            }
+        }
+        let above = above.join("\n");
+        let room = budget.saturating_sub(text::tokens(&above) + 1).max(SMALLEST / 2);
+        let fits: Option<HashSet<&str>> = asked.filters().then(|| {
+            let fits = self.index.notes().filter(|note| inside(&note.path) && asked.fits(note));
+            fits.map(|note| note.path.as_str()).collect()
+        });
+        let filter = |path: &str| fits.as_ref().map_or_else(|| inside(path), |fits| fits.contains(path));
+        let answer = if words.is_empty() {
+            self.fitting(&asked, &filter, room)
+        } else {
+            let place = match (&fits, folder.map(str::trim)) {
+                (Some(_), _) => "the notes that fit",
+                (None, Some(folder)) if !folder.is_empty() => "that folder",
+                _ => "the notes",
+            };
+            self.recall(&words, meaning, place, &filter, room)?
+        };
+        Ok(if above.is_empty() { answer } else { format!("{above}\n\n{answer}") })
+    }
+
+    /// The name and the query of a search among the bookmarks. The name of the note is
+    /// the app's usual one: another is a setting this program does not see.
+    fn saved_search(&self, name: &str) -> Result<(String, String), String> {
+        let note = self.index.get(BOOKMARKS).or_else(|| {
+            let wanted = key(BOOKMARKS);
+            self.index.notes().find(|note| key(&note.path) == wanted)
+        });
+        let mut saved = note.map(|note| filters::saved(&note.text)).unwrap_or_default();
+        let same = |one: &str| one.to_lowercase() == name.to_lowercase();
+        let at = saved.iter().position(|(one, _)| one == name).or_else(|| saved.iter().position(|(one, _)| same(one)));
+        if let Some(at) = at {
+            return Ok(saved.swap_remove(at));
+        }
+        let others = saved.iter().take(20).map(|(name, _)| quotable(name, 60)).collect::<Vec<_>>().join(", ");
+        let others = if others.is_empty() { others } else { format!(" There is: {others}.") };
+        Err(format!("There is no saved search \"{}\" in {BOOKMARKS}.{others}", quotable(name, 100)))
+    }
+
+    /// The notes that fit when no words were asked for, the one changed last first.
+    fn fitting(&self, asked: &Query, inside: &dyn Fn(&str) -> bool, budget: usize) -> String {
+        let notes: Vec<&Note> = self.index.by_date().into_iter().filter(|note| inside(&note.path)).collect();
+        if notes.is_empty() {
+            return self.none_fit(&asked.properties(), |own, named| own.to_lowercase() == named);
+        }
+        let (mut out, mut shown) = (String::new(), 0);
+        for note in &notes {
+            let said = asked.said(note);
+            let said = if said.is_empty() { said } else { format!(" {said}") };
+            let line = format!("- {} ({}){said}\n", note.path, day(note.mtime));
+            if shown > 0 && text::tokens(&out) + text::tokens(&line) + 35 > budget {
+                break;
+            }
+            out.push_str(&line);
+            shown += 1;
+        }
+        let fit = if notes.len() == 1 { "1 note fits".into() } else { format!("{} notes fit", notes.len()) };
+        let part = if shown < notes.len() { format!(", {shown} of them are above") } else { String::new() };
+        format!("{out}\n{fit}{part}. table gives them as rows with other properties.")
+    }
+
+    /// `meaning` is what was found when only that counts, and not the words.
+    fn recall(
+        &self,
+        query: &str,
+        meaning: Option<Meanings>,
+        place: &str,
+        inside: &dyn Fn(&str) -> bool,
+        budget: usize,
+    ) -> Answer {
         let now = Zone::now();
-        let hits = self.index.search(query, &self.access, now.timestamp_millis(), &inside);
+        let only_meaning = meaning.is_some();
+        let hits = if only_meaning {
+            Vec::new()
+        } else {
+            self.index.search(query, &self.access, now.timestamp_millis(), inside)
+        };
         let best = hits.first().map_or(0.0, |hit| hit.score);
         // Those that only repeat what others say come after them, also for `join`.
         let (mut repeats, mut hits): (Vec<Hit>, Vec<Hit>) = hits.into_iter().partition(|hit| self.repeats(hit.note));
@@ -635,15 +813,15 @@ impl View<'_> {
         hits.retain(|hit| hit.score >= own_best * 0.2);
         repeats.retain(|hit| hit.score >= best * 0.2);
         hits.append(&mut repeats);
-        let time = about_time(query, now.date_naive());
+        let time = about_time(query, now.date_naive()).filter(|_| !only_meaning);
         // A time alone says nothing that a note could be close to.
         let asks = time.is_none_or(|(_, more)| more) && self.about.as_ref().is_some_and(About::knows_meaning);
-        let meanings = if asks { self.off.ask(&self.vault, query.trim()) } else { None };
+        let meanings = meaning.or_else(|| asks.then(|| self.off.ask(&self.vault, query.trim())).flatten());
         let still = meanings.as_ref().is_some_and(|found| !found.complete);
         let budget = if still { budget - text::tokens(STILL_READING) } else { budget };
         let told = |out: String| Ok(if still { format!("{}\n\n{STILL_READING}", out.trim_end()) } else { out });
         let (mut hits, by_meaning) = match &meanings {
-            Some(found) => meaning::join(self.index, hits, &found.hits, &self.access, now.timestamp_millis(), &inside),
+            Some(found) => meaning::join(self.index, hits, &found.hits, &self.access, now.timestamp_millis(), inside),
             None => (hits.into_iter().map(meaning::Place::of).collect(), false),
         };
         hits.sort_by_key(|place| self.repeats(place.hit.note));
@@ -653,9 +831,9 @@ impl View<'_> {
         if let Some((day, more)) = time
             && (day.is_some() || !more)
         {
-            out = self.lately(day, !more || hits.is_empty(), &inside, some);
-        } else {
-            let talks = self.last_about(query, &inside);
+            out = self.lately(day, !more || hits.is_empty(), inside, some);
+        } else if !only_meaning {
+            let talks = self.last_about(query, inside);
             if !talks.is_empty() {
                 let _ = writeln!(out, "# Latest work on this, newest first");
                 if self.latest(&mut out, &talks, 3, some) == 0 {
@@ -670,10 +848,8 @@ impl View<'_> {
             if !out.is_empty() {
                 return told(out);
             }
-            let place =
-                if folder.is_some_and(|folder| !folder.trim().is_empty()) { "that folder" } else { "the notes" };
             let _ = write!(out, "Nothing about \"{}\" in {place}. Other words may find it.", query.trim());
-            let talks: Vec<&str> = self.talks(&inside).iter().take(3).map(|note| note.path.as_str()).collect();
+            let talks: Vec<&str> = self.talks(inside).iter().take(3).map(|note| note.path.as_str()).collect();
             if !talks.is_empty() {
                 let _ = write!(out, "\nThe latest work is in: {}.", talks.join(", "));
             }
@@ -819,8 +995,10 @@ impl View<'_> {
 
     fn remember(&self, what: &str, topic: &str) -> Answer {
         let path = self.topic(topic)?;
-        let topic = title(&path);
+        let topic = comments::contained_title(title(&path));
         let today = Zone::now().format("%Y-%m-%d").to_string();
+        let mended = comments::mended("", what, self.me());
+        let what = mended.as_deref().unwrap_or(what);
         let entry = entry(what, &today, self.by);
         self.not_the_review(&path, &[])?;
         let mut known = false;
@@ -849,6 +1027,9 @@ impl View<'_> {
             let _ = write!(time, ", {}", self.by);
         }
         let part = text::closed(&under(&summary.replace("\r\n", "\n")));
+        let part = comments::mended("", &part, self.me()).unwrap_or(part);
+        let part = comments::contained(&part);
+        let whole = comments::contained_title(whole);
         let date = now.format("%Y-%m-%d").to_string();
         let path = self.spelled(&format!("{}/{CONVERSATIONS}/{date} {name}.md", self.access.folder()))?;
         let (mut added, mut said) = (false, false);
@@ -879,7 +1060,10 @@ impl View<'_> {
     }
 
     fn read_note(&self, path: &str, offset: usize, budget: usize) -> Answer {
-        let note = self.note(path).map_err(|why| self.maybe_waits(path, why))?;
+        let note = match self.meant(path).map_err(|why| self.maybe_waits(path, why))? {
+            Meant::Note(note) => note,
+            Meant::File(file) => return self.read_file(file, offset, budget),
+        };
         let waits = self.waits_for_note(&note.path).map(|line| format!("\n{line}")).unwrap_or_default();
         let start = text::floor(&note.text, offset);
         let rest = &note.text[start..];
@@ -889,7 +1073,7 @@ impl View<'_> {
             let _ = write!(out, ", from offset {start}");
         }
         let end = start + part.len();
-        self.show(note, start, end);
+        self.show(&note.path, &note.hash, start, end);
         if end < note.text.len() {
             let _ =
                 write!(out, ", cut at offset {end} of {}: call again with offset {end} for the rest", note.text.len());
@@ -899,11 +1083,11 @@ impl View<'_> {
     }
 
     /// Notes down that the assistant has read this part.
-    pub(crate) fn show(&self, note: &Note, start: usize, end: usize) {
+    pub(crate) fn show(&self, path: &str, hash: &str, start: usize, end: usize) {
         let mut shown = self.shown.borrow_mut();
-        let known = shown.entry(note.path.clone()).or_insert(Shown { hash: String::new(), to: 0 });
-        if known.hash != note.hash {
-            *known = Shown { hash: note.hash.clone(), to: 0 };
+        let known = shown.entry(path.to_string()).or_insert(Shown { hash: String::new(), to: 0 });
+        if known.hash != hash {
+            *known = Shown { hash: hash.to_string(), to: 0 };
         }
         if start <= known.to {
             known.to = known.to.max(end);
@@ -932,14 +1116,24 @@ impl View<'_> {
     }
 
     fn write_note(&self, path: &str, content: &str, version: Option<&str>) -> Answer {
+        if is_canvas(path.trim()) {
+            return Err(OF_A_CANVAS.into());
+        }
         // With a version it was read: by its name alone, maybe.
         let read = version.is_some_and(|version| !version.trim().is_empty());
-        let there = self.index.at(path).or_else(|| read.then(|| self.note(path).ok()).flatten());
+        let there = match self.index.at(path) {
+            Some(note) => Some(Meant::Note(note)),
+            None => read.then(|| self.meant(path).ok()).flatten(),
+        };
         let path = match there {
-            Some(note) => self.allowed(&note.path)?,
-            None => self.spelled(&with_md(&self.inside(path)?))?,
+            Some(Meant::File(path)) if is_canvas(path) => return Err(OF_A_CANVAS.into()),
+            Some(Meant::File(path)) => self.allowed(path)?,
+            Some(Meant::Note(note)) => self.allowed(&note.path)?,
+            None => self.spelled(&with_ending(&self.inside(path)?))?,
         };
         self.not_the_review(&path, &[content])?;
+        only_a_base(&path, content)?;
+        let whole = content;
         let version = version.map(str::trim).filter(|version| !version.is_empty());
         let there = match self.vault.read(&path) {
             Ok(there) => Some(there),
@@ -976,10 +1170,14 @@ impl View<'_> {
         {
             return Err(OF_A_TASK.into());
         }
-        match self.save(&path, content, over) {
+        let mended = comments::mended(there.as_ref().map_or("", |there| &there.text), whole, self.me());
+        match self.save(&path, mended.as_deref().unwrap_or(whole), over) {
             Ok(hash) => {
                 let done = if there.is_some() { "Replaced" } else { "Created" };
-                self.shown.borrow_mut().insert(path.clone(), Shown { hash: hash.clone(), to: content.len() });
+                if mended.is_some() {
+                    return Ok(format!("{done} {path}. {MENDED}"));
+                }
+                self.shown.borrow_mut().insert(path.clone(), Shown { hash: hash.clone(), to: whole.len() });
                 Ok(format!("{done} {path} (version {}).", short(&hash)))
             }
             Err(VaultError::Waiting { .. }) => Ok(not_saved_yet(&path)),
@@ -991,10 +1189,62 @@ impl View<'_> {
         }
     }
 
-    fn edit_note(&self, path: &str, old: &str, new: &str, every: bool) -> Answer {
-        let path = self.allowed(&self.note(path)?.path)?;
+    /// The note or base a piece of is changed.
+    fn editable(&self, path: &str) -> Answer {
+        if is_canvas(path.trim()) {
+            return Err(OF_A_CANVAS.into());
+        }
+        let path = match self.meant(path)? {
+            Meant::File(path) if is_canvas(path) => return Err(OF_A_CANVAS.into()),
+            Meant::File(path) => self.allowed(path)?,
+            Meant::Note(note) => self.allowed(&note.path)?,
+        };
         self.not_the_review(&path, &[])?;
+        Ok(path)
+    }
+
+    fn comment_note(&self, path: &str, at: &str, text: &str) -> Answer {
+        let path = self.editable(path)?;
+        if !path.to_lowercase().ends_with(".md") {
+            return Err(format!(
+                "{path} is not a note. A comment can stand in a note, or on a canvas with edit_canvas."
+            ));
+        }
+        let time = self.now().with_timezone(&Zone).format("%Y-%m-%d %H:%M").to_string();
+        let entry = Entry { name: self.me().to_string(), time, text: text.to_string() };
+        let mut is_answer = false;
+        let done = self.change(&path, |now| {
+            let Some(now) = now else { return Err(format!("{path} is not there any more.")) };
+            let place = only_place(&now.text, at).map_err(|why| format!("{path}: {why}"))?;
+            // One that ends in a line end is about the line before it.
+            let line = comments::line_at(&now.text, place);
+            let held = comments::read(&now.text).into_iter().find(|one| (one.line..=one.end).contains(&line));
+            is_answer = held.is_some();
+            let made = match held {
+                Some(comment) => comments::answer(&now.text, &comment, &entry),
+                None => match comments::block_at(&now.text, line) {
+                    Some((_, about)) => comments::add(&now.text, line, &about, &entry),
+                    None => Err("There is no text there that a comment can be about."),
+                },
+            };
+            let made = made.map_err(|why| format!("{path}: {why}"))?;
+            if let Some(made) = &made {
+                self.not_the_review(&path, &[&now.text, made])?;
+            }
+            Ok(made)
+        })?;
+        Ok(match done {
+            Done::Waits => not_saved_yet(&path),
+            Done::Nothing => format!("{path} already says so."),
+            Done::Saved(_) if is_answer => format!("Answered in {path}."),
+            Done::Saved(_) => format!("Commented in {path}."),
+        })
+    }
+
+    fn edit_note(&self, path: &str, old: &str, new: &str, every: bool) -> Answer {
+        let path = self.editable(path)?;
         let mut times = 0;
+        let mut is_mended = false;
         // The length of the new text, when the old one was read to its end.
         let mut read = None;
         let done = self.change(&path, |now| {
@@ -1004,7 +1254,13 @@ impl View<'_> {
                 return Err(OF_A_TASK.into());
             }
             self.not_the_review(&path, &[&now.text, &text])?;
+            only_a_base(&path, &text)?;
             times = n;
+            if let Some(mended) = comments::mended(&now.text, &text, self.me()) {
+                (is_mended, read) = (true, None);
+                return Ok(Some(mended));
+            }
+            is_mended = false;
             read = self.read_to(&path, &now.hash).filter(|to| *to >= now.text.len()).map(|_| text.len());
             Ok(Some(text))
         })?;
@@ -1014,6 +1270,9 @@ impl View<'_> {
             Done::Nothing => None,
         };
         let done = format!("Changed {} in {path}", many(times, "place"));
+        if is_mended {
+            return Ok(format!("{done}. {MENDED}"));
+        }
         Ok(match (hash, read) {
             (Some(hash), Some(to)) => {
                 let done = format!("{done} (version {}).", short(&hash));
@@ -1053,6 +1312,10 @@ impl View<'_> {
     }
 
     fn links(&self, path: &str) -> Answer {
+        // Of any such name, or it would tell which are there.
+        if is_canvas(path.trim()) {
+            return Err("links is for notes. read_note shows the cards and arrows of a canvas.".into());
+        }
         let note = self.note(path)?;
         let mut out = format!("{}\n\nLinks to:\n", note.path);
         for link in &note.links {
@@ -1088,13 +1351,13 @@ impl View<'_> {
             if self.index.is_large(path) {
                 return format!("{}.", too_large(path.trim()));
             }
-            format!("There is no note \"{}\" you can read. recall or list_notes finds notes.", path.trim())
+            self.no_note(path)
         })
     }
 
     /// A path in the notes. An app that works with files gives a full one: the
     /// notes' own folder is taken off, and any other is no place for a note.
-    fn inside(&self, path: &str) -> Result<String, String> {
+    pub(crate) fn inside(&self, path: &str) -> Result<String, String> {
         let parts = |path: &str| -> Vec<String> {
             path.replace('\\', "/").split('/').filter(|part| !part.is_empty()).map(str::to_string).collect()
         };
@@ -1129,7 +1392,10 @@ impl View<'_> {
 
     /// Refuses a new note, or a new folder for it, whose name another PC cannot
     /// have or no `[[link]]` can hold.
-    fn nameable(&self, path: &str) -> Result<(), String> {
+    pub(crate) fn nameable(&self, path: &str) -> Result<(), String> {
+        let end = path.len()
+            - [is_base(path), is_canvas(path)].iter().zip([5, 7]).map(|(is, n)| if *is { n } else { 0 }).sum::<usize>();
+        let (path, ending) = path.split_at(end);
         let parts: Vec<&str> = path.split('/').collect();
         let there = (1..parts.len()).rev().find(|depth| self.index.folders().contains(&parts[..*depth].join("/")));
         let there = there.unwrap_or(0);
@@ -1141,9 +1407,11 @@ impl View<'_> {
         let mut better: Vec<String> = parts[..there].iter().map(|name| name.to_string()).collect();
         better.extend(parts[there..].iter().map(|name| file_name(name)).filter(|name| !name.is_empty()));
         Err(format!(
-            "No note can be called \"{path}\" on every PC: names have none of {} and are not those of Windows devices. Nothing was saved. `{}.md` would do.",
+            "No {} can be called \"{path}{ending}\" on every PC: names have none of {} and are not those of Windows devices. Nothing was saved. `{}{}` would do.",
+            if ending.is_empty() { "note" } else { "file" },
             FORBIDDEN.chars().map(String::from).collect::<Vec<_>>().join(" "),
-            better.join("/")
+            better.join("/"),
+            if ending.is_empty() { ".md" } else { ending }
         ))
     }
 
@@ -1167,12 +1435,15 @@ impl View<'_> {
         })?;
         self.allowed(&path)?;
         let path = self.in_there(path);
-        if self.index.get(&path).is_some() {
+        if self.index.get(&path).is_some() || self.index.files().contains_key(&path) {
             return Ok(path);
         }
         let wanted = key(&path);
         if let Some(note) = self.index.notes().find(|note| key(&note.path) == wanted) {
             return Ok(note.path.clone());
+        }
+        if let Some(file) = self.index.files().keys().find(|file| key(file) == wanted) {
+            return Ok(file.clone());
         }
         // A new note goes to the folder that is there: `memory/` beside
         // `Memory/` would be two on this PC and one on the next.
@@ -1310,7 +1581,7 @@ fn said(error: &VaultError) -> String {
     error.to_string().trim_end_matches('.').to_string()
 }
 
-fn changed(path: &str) -> String {
+pub(crate) fn changed(path: &str) -> String {
     format!(
         "{path} was changed since you read it. Nothing was saved. Read it again, keep what changed, and use the new `version`."
     )
@@ -1478,17 +1749,23 @@ fn under(summary: &str) -> String {
 }
 
 /// Enough of a hash to tell versions apart, for less to read and copy.
-fn short(hash: &str) -> &str {
+pub(crate) fn short(hash: &str) -> &str {
     hash.get(..12).unwrap_or(hash)
 }
 
-fn is_version(version: &str, hash: &str) -> bool {
+pub(crate) fn is_version(version: &str, hash: &str) -> bool {
     version.len() >= 8 && hash.starts_with(version)
 }
 
 pub(crate) fn with_md(path: &str) -> String {
     let path = path.trim();
     if strip_md(path).len() < path.len() { path.to_string() } else { format!("{path}.md") }
+}
+
+/// The same, but a base or a canvas keeps the ending it has.
+pub(crate) fn with_ending(path: &str) -> String {
+    let path = path.trim();
+    if is_base(path) || is_canvas(path) { path.to_string() } else { with_md(path) }
 }
 
 /// What Windows allows in no name, or ends a `[[link]]`.
@@ -1526,6 +1803,7 @@ fn entry(what: &str, date: &str, by: &str) -> String {
 /// What is remembered, as it stands after the date.
 pub(crate) fn item(what: &str) -> String {
     let what = text::closed(&what.strip_prefix("- ").unwrap_or(what).replace("\r\n", "\n"));
+    let what = comments::contained(&what);
     let mut out = String::new();
     let code = text::Fence::default().holds(what.lines().next().unwrap_or_default());
     for (nth, line) in what.lines().enumerate() {
@@ -1673,6 +1951,21 @@ fn window<'a>(piece: &'a str, budget: usize, asked: &[String]) -> &'a str {
     best.1.trim_end()
 }
 
+/// Where `piece` is in the note, which it has to be once: its first word.
+fn only_place(text: &str, piece: &str) -> Result<usize, String> {
+    let at = piece.trim();
+    let windows = at.replace("\r\n", "\n").replace('\n', "\r\n");
+    let at = if text.contains(at) { at } else { &windows };
+    let mut places = text.match_indices(at).map(|(place, _)| place);
+    let first = places.next().ok_or_else(|| {
+        "`old_text` is not in the note. Copy it exactly from read_note; the note may have changed.".to_string()
+    })?;
+    match places.count() {
+        0 => Ok(first),
+        more => Err(format!("`old_text` is there {} times. Take in more of the text around it.", more + 1)),
+    }
+}
+
 /// Puts `new` in the place of `old`, which has to be there once, unless every
 /// one is meant. A line that is taken out goes with its line break.
 fn replace(text: &str, old: &str, new: &str, every: bool) -> Result<(String, usize), String> {
@@ -1707,10 +2000,10 @@ fn replace(text: &str, old: &str, new: &str, every: bool) -> Result<(String, usi
     Ok((out, times))
 }
 
-type Filter = Box<dyn Fn(&str) -> bool>;
+pub(crate) type Filter = Box<dyn Fn(&str) -> bool>;
 
 /// Whether a path is in the folder asked for; every path when none was.
-fn folder_filter(folder: Option<&str>) -> Result<Filter, String> {
+pub(crate) fn folder_filter(folder: Option<&str>) -> Result<Filter, String> {
     let Some(folder) = folder.map(str::trim).filter(|folder| !folder.trim_matches('/').is_empty()) else {
         return Ok(Box::new(|_| true));
     };

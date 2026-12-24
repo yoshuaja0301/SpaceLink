@@ -31,7 +31,9 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 
 **Writing**
 - CodeMirror 6 Markdown editor with live syntax styling and syntax hiding as
-  you type — the markers reveal themselves when the cursor enters them
+  you type — the markers reveal themselves when the cursor enters them. Pictures of
+  the vault are shown where they stand. Tables, callouts and formulas are drawn in the
+  preview, which can stand beside the text
 - Edit / split / preview modes per tab, with synchronised scrolling in split
 - `[[` autocomplete over note names and aliases, `#` autocomplete over tags
 - `/` block menu on an empty block — heading, list, to-do, quote, callout,
@@ -47,6 +49,8 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - **Templates**: *Insert template* puts a note of your template folder at the
   cursor, with its properties, the title and today's date filled in. New notes and
   daily notes can start from one
+- **Print a note**, or save it as a PDF: *Print current note, or save it as a PDF*
+  in the command palette. Only the note is printed, on white paper.
 - **Merge and split**: join a note to another, or move the selection to a note of
   its own. Links to a merged note follow it, and nothing is deleted before the text
   is safely in its new place
@@ -91,6 +95,8 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 **Linking**
 - `[[Note]]`, `[[Note|alias]]`, `[[Note#Heading]]`, `[[Note#^block]]` and
   `![[Note]]` transclusion
+- `[words](../Folder/Note.md)` and `[[../Folder/Note]]` start at the folder of the
+  note. Every kind of link follows a rename or a move, written the way it was
 - Backlinks panel with source context, plus **unlinked mentions** you can
   convert into real links with one click
 - **Outgoing links** of a note, and the names of other notes in it that could be links
@@ -165,6 +171,12 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   below the board, and what is due is told while the app is open. See
   [docs/TASKS.md](docs/TASKS.md)
 
+**Comments, answered where they stand**
+- Ask something about a paragraph, a line of a list or a card of a canvas. A person or an AI app answers
+  in the same place, and a panel beside the note shows which ones wait for you
+- They are ordinary text in the note, `[!comment]`, and stay out of a website you publish. Guide, also in
+  Bahasa Indonesia: [docs/COMMENTS.md](docs/COMMENTS.md)
+
 **A second look at your notes**
 - **Review** lists what is worth one: dates that have passed, links to a heading or a file that is gone,
   names with a slip in them, notes that are there twice, two values for the same thing, what the last
@@ -202,10 +214,13 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - **Open a folder** — reads and writes real `.md` files on disk through the
   File System Access API (Chrome, Edge, Opera)
 - **Browser vault** — persisted in IndexedDB, survives reloads, works anywhere
+- **From Obsidian** — an Obsidian folder opens as it is. To put it beside notes you have, the desktop app
+  copies it in, keeps the links right and reports what did not come. Guide, also in Bahasa Indonesia:
+  [docs/IMPORT.md](docs/IMPORT.md)
 - **Sync server** — run one machine as the host and every device you own reads
   and writes the same folder, live. Sign in with an email and password, or paste
   the server's access token. See [docs/SERVER.md](docs/SERVER.md)
-- **Demo vault** — a ready-made 20-note knowledge base that doubles as the
+- **Demo vault** — a ready-made 22-note knowledge base that doubles as the
   product tour
 - **Paste or drop a file into a note** — a screenshot goes in as
   `![[Pasted image …]]`, a dropped file keeps its own name, and both land in a
@@ -303,7 +318,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 8127 unit and component tests
+npm test         # vitest — 8631 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -341,8 +356,8 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 668 real
-user flows — 404 of them in desktop Chromium, 248 on phone-sized screens (Pixel 7
+`npm run e2e` starts the preview server, opens a real browser and walks 696 real
+user flows — 419 of them in desktop Chromium, 261 on phone-sized screens (Pixel 7
 and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command

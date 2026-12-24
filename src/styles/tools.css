@@ -117,3 +117,22 @@
   .outline-more { position: static; flex: none; width: 40px; height: 40px; background: none; opacity: 1; }
   .workspaces-new .btn, .workspaces-new .input, .workspaces-actions .btn { height: 40px; }
 }
+
+/* ---- a note on paper: all of it, and nothing of the app around it ---- */
+@media print {
+  html, body, body > div, .app, .workspace-area, .workspace, .pane.is-active, .pane-content, .note-view, .note-view-body, .preview-host {
+    display: block !important;
+    width: auto !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: none !important;
+  }
+  .app > :not(.workspace-area), .workspace > :not(.pane.is-active), .tab-bar, .editor-host, .preview-host ~ *, .page-header button {
+    display: none !important;
+  }
+  /* With the colours: without them a ticked box is an empty one. */
+  .preview-host .markdown-preview { max-width: none; padding: 0; print-color-adjust: exact; }
+  .markdown-preview :is(h1, h2, h3, h4, h5, h6) { break-after: avoid; }
+  .markdown-preview :is(img, pre, table, .callout) { break-inside: avoid; }
+}

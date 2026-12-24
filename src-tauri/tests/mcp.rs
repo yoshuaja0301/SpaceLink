@@ -115,7 +115,10 @@ fn an_app_of_the_older_protocol_remembers_and_recalls() {
     assert!(hello["result"]["instructions"].as_str().unwrap().contains("memory_overview"));
     program.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let tools = program.ask(2, "tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 15);
+    let names: Vec<&str> =
+        tools["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(), 17, "{names:?}");
+    assert!(names.contains(&"table") && names.contains(&"edit_canvas"), "{names:?}");
     let call = |name: &str, arguments: Value| json!({ "name": name, "arguments": arguments });
     let done = program.ask(3, "tools/call", call("remember", json!({ "text": "Likes tea." })));
     assert_eq!(done["result"]["isError"], false, "{done}");
@@ -666,4 +669,17 @@ fn pairs_are_judged_by_commands() {
         note.contains(&format!(" (OpenBot): outdated: It moved. [[Memory/Website]] [[Memory/Servers]] ^{id}\n")),
         "{note}"
     );
+}
+
+/// Asked over a connection without a screen, the program cannot open its window.
+#[test]
+fn the_program_says_what_it_can_do_without_a_screen() {
+    for word in ["--help", "-h", "--version"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spacelink-desktop"));
+        let ran = command.arg(word).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").output().unwrap();
+        let told = String::from_utf8(ran.stdout).unwrap();
+        assert!(ran.status.success() && told.starts_with("SpaceLink "), "{word}: {told}");
+        let names = ["memory", "import"].iter().all(|name| told.contains(&format!("spacelink-desktop {name}")));
+        assert_eq!(names, word != "--version", "{told}");
+    }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "settings",
-  "description": "The settings window, a bundled page, may call SpaceLink's own settings commands and nothing else. The main window has no capability, so the web app it shows gets no IPC.",
+  "description": "The settings window, a bundled page, may call SpaceLink's own settings commands and nothing else. The main window has no capability here, so the web app it shows gets no IPC. On macOS it may print, and only that (may_print in src/app.rs).",
   "windows": ["settings"],
   "permissions": [
     "allow-get-state",
@@ -19,6 +19,11 @@
     "allow-remove-key",
     "allow-set-history-limits",
     "allow-new-token",
-    "allow-open-main"
+    "allow-open-main",
+    "allow-choose-import",
+    "allow-import-step",
+    "allow-start-import",
+    "allow-stop-import",
+    "allow-open-import-report"
   ]
 }

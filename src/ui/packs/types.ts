@@ -46,6 +46,8 @@ export interface PackPanel {
   label: string
   /** A hook: whether the tab is there now. */
   useShown(): boolean
+  /** It has something to say of a canvas too; the others are about notes. */
+  onCanvas?: boolean
   view: ComponentType
 }
 

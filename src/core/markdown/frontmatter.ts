@@ -76,8 +76,11 @@ function scalar(value: PropertyScalar, place: Place = {}): string {
   // An apostrophe or a bracket is harmless on its own, but the parser takes it
   // for the start of something when a comma or a comment follows.
   const unclear = (place.flow && /[,[\]{}"']/.test(value)) || (place.commented && /["'[\]{}]/.test(value))
-  return unclear || NEEDS_QUOTES.test(value) || NOT_TEXT.test(value) ? quoted(value) : value
+  return unclear || !isPlain(value) ? quoted(value) : value
 }
+
+/** Whether a text reads back as itself without quotes, where no comma or comment follows. */
+export const isPlain = (value: string): boolean => !NEEDS_QUOTES.test(value) && !NOT_TEXT.test(value)
 
 /** A key, quoted when it would not read back as itself. */
 function keyText(key: string): string {

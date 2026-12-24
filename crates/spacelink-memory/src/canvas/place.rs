@@ -82,6 +82,13 @@ pub fn size_of(kind: Kind, text: &str) -> (f64, f64) {
     }
 }
 
+/// Where a card is that waits for a person to agree to it.
+pub struct Placed {
+    pub id: String,
+    pub kind: Kind,
+    pub area: Area,
+}
+
 /// What may not be covered.
 #[derive(Default)]
 pub struct Taken {
@@ -102,6 +109,15 @@ impl Taken {
             areas.push(card.area);
         }
         taken
+    }
+
+    /// These cards too, which are not on the canvas yet.
+    pub fn and<'c>(mut self, cards: impl Iterator<Item = &'c Placed>) -> Taken {
+        for card in cards {
+            let areas = if card.kind == Kind::Group { &mut self.frames } else { &mut self.cards };
+            areas.push(card.area);
+        }
+        self
     }
 
     /// What is in the way of something at home where `home` is. A frame is not,

@@ -71,6 +71,8 @@ pub struct Table<'a> {
     /// What the reader has to know: first among them why there are no rows.
     pub problems: Vec<String>,
     pub failed: Option<Failed>,
+    /// The first file a filter failed for, and what was wrong there.
+    pub left_out: Option<(usize, Text)>,
     reader: Reader<'a>,
 }
 
@@ -248,6 +250,27 @@ impl Test {
                     }
                 }
                 Ok((!failed).then_some(!settles ^ not))
+            }
+        }
+    }
+
+    /// What `ask` failed of, the first of it.
+    fn why(&self, context: &Context<'_>) -> Result<Option<Text>, Fault> {
+        match self {
+            Test::Formula(compiled) => {
+                context.refill(STEPS);
+                Ok(match compiled.value(context)? {
+                    Value::Error(message) => Some(message),
+                    _ => None,
+                })
+            }
+            Test::Until { parts, .. } => {
+                for part in parts {
+                    if let Some(why) = part.why(context)? {
+                        return Ok(Some(why));
+                    }
+                }
+                Ok(None)
             }
         }
     }
@@ -431,6 +454,7 @@ pub fn run<'a>(base: &Base, view: usize, own: Option<usize>, vault: &'a dyn Vaul
         summaries: Named::new(),
         problems: Vec::new(),
         failed: None,
+        left_out: None,
         reader: Reader {
             world: World::new(vault, at),
             own,
@@ -474,7 +498,12 @@ fn fill(table: &mut Table<'_>, passes: &Test, base: &Base, view: &View) -> Resul
         match passes.ask(&reader.context(facts, STEPS)?)? {
             Some(true) => rows.push(row),
             Some(false) => {}
-            None => failed += 1,
+            None => {
+                if failed == 0 {
+                    table.left_out = passes.why(&reader.context(facts, STEPS)?)?.map(|why| (row, why));
+                }
+                failed += 1;
+            }
         }
     }
     match failed {

@@ -271,6 +271,57 @@ describe('Editor — spacelink:editor-scroll', () => {
   })
 })
 
+describe('Editor — a click on a link', () => {
+  const opened = async (text: string, words: string): Promise<{ lines: unknown[]; web: unknown[][] }> => {
+    const [path, long] = [freshPath(), freshPath()]
+    seed({ [path]: text.replaceAll('LONG', long.replace('.md', '')), [long]: '# Top\n\n## Far away\n\nHere.\n' })
+    const web = vi.spyOn(window, 'open').mockReturnValue(null)
+    const reveals = listen('spacelink:reveal-line')
+    const { container } = render(<Editor path={path} paneId={PANE_ID} />)
+    // The editor draws its links anew once it knows which notes there are.
+    await act(async () => void (await new Promise((done) => setTimeout(done, 50))))
+    const link = [...container.querySelectorAll('.cm-wikilink, .cm-link')].find((one) => one.textContent?.includes(words))
+    await act(async () => {
+      link!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      await new Promise((done) => setTimeout(done, 200))
+    })
+    const seen = { lines: reveals.map((one) => (one.path === long ? one.line : null)), web: web.mock.calls }
+    web.mockRestore()
+    return seen
+  }
+
+  // The event counts lines from 0.
+  it('goes to the heading that is named, in a link of either kind', async () => {
+    expect((await opened('\n\nSee [[LONG#Far away]].', 'Far away')).lines).toContain(2)
+    cleanup()
+    expect((await opened('\n\nSee [there](LONG.md#Far%20away).', 'there')).lines).toContain(2)
+  })
+
+  it('opens a website in a tab of its own, and nothing that is none', async () => {
+    expect((await opened('\n\nSee [web](https://example.com/a).', 'web')).web).toEqual([
+      ['https://example.com/a', '_blank', 'noopener,noreferrer'],
+    ])
+    cleanup()
+    expect((await opened('\n\nSee [bad](javascript:alert).', 'bad')).web).toEqual([])
+  })
+
+  // More of them, without a click, in `editor/leadsTo.test.ts`.
+  it.each([
+    ['https://x.example/?a=1&amp;b=2', 'https://x.example/?a=1&b=2'],
+    ['https://x.example/a\\_b', 'https://x.example/a_b'],
+    ['https://x.example/a\\)b', 'https://x.example/a)b'],
+    ['<https://x.example/a b>', 'https://x.example/a%20b'],
+    ['https://x.example/100%', 'https://x.example/100%25'],
+    ['https&colon;//x.example', 'https://x.example'],
+    ['mailto:a@x.example?subject=a&amp;body=b', 'mailto:a@x.example?subject=a&body=b'],
+    ['javascript&colon;alert', null],
+    ['&#47;&#47;x.example', null],
+  ])('opens %s as the reading view does', async (address, wanted) => {
+    const { web } = await opened(`\n\nSee [web](${address}).`, 'web')
+    expect(web.map(([to]) => to)).toEqual(wanted === null ? [] : [wanted])
+  })
+})
+
 describe('Editor — teardown', () => {
   it('removes its window listeners on unmount', async () => {
     const path = freshPath()

@@ -191,6 +191,10 @@ export function cleanPage(source: Document, places: Places): CleanPage {
       const isDisplay = element.hasAttribute('data-display')
       const tex = element.textContent ?? ''
       into.appendChild(places.math(tex, isDisplay, page) ?? make('code', '', withoutTexRemarks(tex)))
+    } else if (has('embed-missing') && element.hasAttribute('data-src')) {
+      // For the person who makes the website, as below.
+      places.file(element.getAttribute('data-src')!, owner)
+      into.appendChild(note('This picture'))
     } else if (has('embed-missing')) {
       const target = targetOf(element.textContent ?? '')
       // Not for the answer: the person who makes the website wants to know of it.

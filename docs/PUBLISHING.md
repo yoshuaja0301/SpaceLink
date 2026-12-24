@@ -73,7 +73,7 @@ If the notes change while you are looking, the button says **Look again**.
 | the text of the notes in the folder, also what is not saved yet | properties, except `title`; tags among them stay out too |
 | pictures, sounds, films and files that a page shows or links | files that no page shows or links |
 | links to other websites | pictures from other websites: they become links, so that your pages ask nobody else for anything |
-| formulas and code | comments: `%%like this%%` and `<!-- like this -->` |
+| formulas and code | [comments](COMMENTS.md) with their answers, `%%remarks like this%%` and `<!-- like this -->` |
 | tables that you typed in a note | tables made of notes and their properties (`.base`), and canvases. A line in brackets says so in their place |
 | | HTML pages, scripts, style sheets and drawings that would run something |
 | | templates, the memory of the AIs and your bookmarks, unless you choose the folder they are in |

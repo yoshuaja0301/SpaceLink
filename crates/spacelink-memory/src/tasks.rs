@@ -19,6 +19,7 @@ use chrono::{DateTime, Duration, Local as Zone, NaiveDate, NaiveDateTime, NaiveT
 use spacelink_server::common::util::random_hex;
 
 use crate::client::{Over, VaultError};
+use crate::comments::{contained, contained_title, mended};
 use crate::front::{self, Map, New, Value};
 use crate::index::{strip_md, title as file_title};
 use crate::memory::{Answer, READ, View, failed, file_name, many, not_allowed, text_start};
@@ -352,7 +353,7 @@ pub(crate) fn touches_a_claim(before: &str, after: &str) -> bool {
 
 /// The text of a property, on one line: the next one would read as SpaceLink's own.
 /// None when it is empty, a list or a map.
-fn text_of(front: &Map, key: &str) -> Option<String> {
+pub(crate) fn text_of(front: &Map, key: &str) -> Option<String> {
     let text = match front.get(key)? {
         Value::Text(text) => unbroken(text).trim().to_string(),
         Value::Bool(truth) => truth.to_string(),
@@ -404,7 +405,7 @@ fn meant(name: &str) -> String {
 }
 
 /// The name in a link: without brackets, alias, heading and block.
-fn target(link: &str) -> String {
+pub(crate) fn target(link: &str) -> String {
     let link = link.trim();
     let bare = link.strip_prefix('!').unwrap_or(link);
     let inside = bare.strip_prefix("[[").and_then(|link| link.strip_suffix("]]")).unwrap_or(link);
@@ -456,7 +457,7 @@ fn words_of(name: &str) -> String {
 
 /// Whether `owner` means the app with this name or id: its words stand together in
 /// one of them. `Claude` is also `Claude Code`, and not `Claudette`.
-fn is_meant_for(owner: &str, name: &str, id: &str) -> bool {
+pub(crate) fn is_meant_for(owner: &str, name: &str, id: &str) -> bool {
     let words = words_of(owner);
     !is_person(owner) && words.len() > 1 && (words_of(name).contains(&words) || words_of(id).contains(&words))
 }
@@ -483,7 +484,7 @@ fn is_same_title(a: &str, b: &str) -> bool {
     is_same(&a.replace('"', "'"), &b.replace('"', "'"))
 }
 
-fn is_same(a: &str, b: &str) -> bool {
+pub(crate) fn is_same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
@@ -576,10 +577,10 @@ fn whole(said: &str) -> String {
     while let Some((_, rest)) = said.split_once('\n').filter(|(first, _)| first.trim().is_empty()) {
         said = rest;
     }
-    match closing(said) {
+    contained(&match closing(said) {
         Some(end) => format!("{said}\n{end}"),
         None => said.to_string(),
-    }
+    })
 }
 
 fn begins_with_code(text: &str) -> bool {
@@ -759,6 +760,18 @@ struct Draft {
     part_of: Option<String>,
 }
 
+/// A description in which no heading passes for that of the log: what stands under it
+/// would have been said by whoever is named there.
+fn without_log(description: &str) -> String {
+    let mut code = Fence::default();
+    let lines = description.split_inclusive('\n').map(|line| {
+        let is_log = !code.holds(line)
+            && text::heading(line).is_some_and(|(level, name)| level == 2 && name.eq_ignore_ascii_case("log"));
+        if is_log { format!("#{line}") } else { line.to_string() }
+    });
+    lines.collect()
+}
+
 impl Draft {
     fn heading(&self) -> &str {
         text_start(&self.title, TITLE).trim_end()
@@ -926,7 +939,7 @@ enum No {
 
 impl View<'_> {
     /// The app, as the notes call it.
-    fn me(&self) -> &str {
+    pub(crate) fn me(&self) -> &str {
         if self.by.is_empty() { "An AI app" } else { self.by }
     }
 
@@ -1048,6 +1061,9 @@ impl View<'_> {
         if show == "checkboxes" {
             return Ok(self.checkboxes(&place, &in_project, budget));
         }
+        if show == "comments" {
+            return self.comments(project.as_deref(), &place, budget);
+        }
         let (list, now) = (self.list(None), self.now());
         let ours = self.ours(None);
         let is_mine = |name: &Option<String>| name.as_ref().is_some_and(|name| is_same(name, self.me()));
@@ -1092,7 +1108,7 @@ impl View<'_> {
             "waiting" => open().split_off(3),
             "done" => vec![done()],
             "all" => open().into_iter().chain([done()]).collect(),
-            _ => return Err("`show` is one of open, mine, waiting, done, all or checkboxes.".into()),
+            _ => return Err("`show` is one of open, mine, waiting, done, all, checkboxes or comments.".into()),
         };
         let count: usize = sections.iter().map(|(_, found)| found.len()).sum();
         if count == 0 {
@@ -1268,13 +1284,15 @@ impl View<'_> {
     /* ---- create_task ---- */
 
     pub(crate) fn create_task(&self, new: &NewTask<'_>) -> Answer {
-        let title = one_line(new.title);
+        let title = contained_title(&one_line(new.title));
         if title.is_empty() {
             return Err("Say in `title` what is to be done, in a few words.".into());
         }
         not_too_long("description", new.description)?;
+        // The comments in it are said by this app.
+        let description = mended("", new.description, self.me()).unwrap_or(new.description.to_string());
         let line = |text: Option<&str>| text.map(one_line).filter(|text| !text.is_empty());
-        let mut draft = Draft { title, description: new.description.to_string(), ..Draft::default() };
+        let mut draft = Draft { title, description: without_log(&description), ..Draft::default() };
         draft.owner = new.owner.map(owner_text).filter(|owner| !owner.is_empty());
         draft.project = line(new.project);
         draft.due = line(new.due).map(|due| Due::read(&due).ok_or(DUE)).transpose()?;
@@ -1646,6 +1664,8 @@ impl View<'_> {
     ) -> Answer {
         let said = said.filter(|said| !said.trim().is_empty());
         not_too_long("text", said.unwrap_or_default())?;
+        let mended = said.and_then(|said| mended("", said, self.me()));
+        let said = mended.as_deref().or(said);
         let wanted = match status.map(str::trim).filter(|status| !status.is_empty()) {
             None => None,
             Some(word) => Some(

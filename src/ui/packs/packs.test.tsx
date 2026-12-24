@@ -15,7 +15,7 @@ import { RightSidebar } from '../RightSidebar'
 import { SearchPanel } from '../SearchPanel'
 import { SettingsModal } from '../SettingsModal'
 import { StatusBar } from '../StatusBar'
-import { tabTitle } from '../TabBar'
+import { TabBar, tabTitle } from '../TabBar'
 import { Workspace } from '../Workspace'
 import { buildCommands } from '../commands'
 import { packs } from '.'
@@ -43,7 +43,7 @@ afterEach(() => {
 describe('packs', () => {
   it('has every feature once', () => {
     expect(new Set(packs).size).toBe(packs.length)
-    expect(packs).toHaveLength(14)
+    expect(packs).toHaveLength(15)
   })
 
   it('draws a button beside the search, about what is searched for', () => {
@@ -98,6 +98,22 @@ describe('packs', () => {
     expect(screen.getAllByRole('tab').filter((tab) => tab.getAttribute('aria-selected') === 'true')).toHaveLength(1)
   })
 
+  it('draws a panel beside a canvas only when it has something to say of one', () => {
+    act(() => useAppStore.getState().openFile('Plan.canvas'))
+    give({
+      sidebar: [
+        { id: 'both', label: 'Both', onCanvas: true, useShown: () => true, view: () => <p>Of the canvas</p> },
+        { id: 'notes', label: 'Notes', useShown: () => true, view: () => <p>Of a note</p> },
+      ],
+    })
+    render(<RightSidebar />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Both' }))
+    expect(screen.getByText('Of the canvas')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Notes' }))
+    expect(screen.queryByText('Of a note')).toBeNull()
+    expect(screen.getByText('No note open.')).toBeTruthy()
+  })
+
   it('draws a section of the settings', () => {
     give({
       settings: [
@@ -108,6 +124,19 @@ describe('packs', () => {
     render(<SettingsModal open onClose={() => {}} />)
     expect(screen.getByText('An extra setting')).toBeTruthy()
     expect(screen.queryByText('Never')).toBeNull()
+  })
+
+  it('adds to the menu of a tab, and for the active one also behind the button that every phone has', () => {
+    const run = vi.fn()
+    act(() => useAppStore.getState().openFile('Home.md'))
+    give({ tabMenu: (tab) => [{ id: 'extra', label: `Extra ${tab.path}`, onSelect: () => run(tab.path) }] })
+    render(<TabBar pane={useAppStore.getState().panes[0]!} />)
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /Home/ }))
+    expect(screen.getByRole('menuitem', { name: 'Extra Home.md' })).toBeTruthy()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Extra Home.md' }))
+    expect(run).toHaveBeenCalledWith('Home.md')
   })
 
   it('adds commands, and items to the menus of the explorer', () => {

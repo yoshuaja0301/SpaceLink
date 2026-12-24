@@ -9,7 +9,7 @@
 //! pairs the same ids (src/core/guardian/ids.ts). The cases both are held to are in
 //! tests/pair-ids.json and tests/review.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use chrono::{Local as Zone, NaiveDate};
@@ -17,9 +17,10 @@ use serde_json::Value as Json;
 
 use crate::access::key;
 use crate::client::too_large;
+use crate::comments::is_unseen;
 use crate::front;
 use crate::index::{COMMON, Note, day_of, strip_md, title};
-use crate::memory::{Answer, Done, Memory, View, budget, text_start};
+use crate::memory::{Answer, Done, Memory, View, budget, folder_filter, text_start};
 use crate::tasks::{is_aside, is_task, one_line, quotable};
 use crate::text::{self, Fence};
 use crate::waiting::not_saved_yet;
@@ -104,7 +105,16 @@ fn day_at_start(text: &str) -> Option<&str> {
 /// 64-bit FNV-1a over UTF-8. For telling texts apart, not for safety.
 fn fnv(parts: &[&str]) -> u64 {
     let bytes = parts.iter().flat_map(|part| part.bytes());
-    bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(FNV))
+}
+
+const FNV: u64 = 0x0100_0000_01b3;
+/// What undoes a multiplication by [`FNV`].
+const FNV_BACK: u64 = 0xce96_5057_aff6_957b;
+
+/// What [`fnv`] of a text is without its `end`.
+fn fnv_before(hash: u64, end: &str) -> u64 {
+    end.bytes().rev().fold(hash, |hash, byte| hash.wrapping_mul(FNV_BACK) ^ u64::from(byte))
 }
 
 /// The id of two statements, given as [`normal`] has them, whichever comes first. No
@@ -276,9 +286,9 @@ fn with_filings<'a>(
 /// as one it is about, what opens a comment or a tag would hide the lines below, a
 /// picture would be fetched from anywhere, and some characters turn round what follows.
 fn sentence(why: &str) -> String {
-    let unseen = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+    let unseen = |c: char| is_unseen(c) || matches!(c, '\u{feff}' | '\u{e0000}'..='\u{e007f}');
     let mut said = one_line(&why.replace(unseen, ""));
-    for (sign, instead) in [("[[", "["), ("]]", "]"), ("<!--", "<"), ("%%", "%"), ("![", "! [")] {
+    for (sign, instead) in [("[[", "["), ("]]", "]"), ("<!--", "<"), ("%%", "%"), ("$$", "$"), ("![", "! [")] {
         while said.contains(sign) {
             said = said.replace(sign, instead);
         }
@@ -620,6 +630,9 @@ fn statements(note: &str, is_talk: bool) -> Vec<String> {
     found.iter().map(|said| without_struck(said)).filter(|said| !said.is_empty()).collect()
 }
 
+/// A statement as it is written, and the day it is of.
+type Said<'a> = (&'a Note, NaiveDate, Dated, String);
+
 /// The words of some statements, by number, and the pairs that have some in common.
 struct Compared<'a> {
     all: Vec<Statement<'a>>,
@@ -628,7 +641,7 @@ struct Compared<'a> {
 }
 
 impl<'a> Compared<'a> {
-    fn new(mut said: Vec<(&'a Note, NaiveDate, Dated, String)>) -> Compared<'a> {
+    fn new(mut said: Vec<Said<'a>>) -> Compared<'a> {
         // Newest first; those of a day as they stand in the notes.
         said.sort_by(|a, b| {
             b.1.cmp(&a.1).then_with(|| b.0.mtime.cmp(&a.0.mtime)).then_with(|| a.0.path.cmp(&b.0.path))
@@ -752,21 +765,31 @@ impl<'a> Compared<'a> {
         let named = found.into_iter().map(|(_, id, a, b)| (format!("p-{id:016x}"), &self.all[b], &self.all[a]));
         named.filter(|(id, ..)| !settled.contains(id.as_str())).take(ALL_PAIRS).collect()
     }
+}
 
-    /// The pairs with these ids. However alike they are: what others remembered since
-    /// may have made the words of a pair less rare than when it was given.
-    fn meant(&self, ids: &HashSet<u64>) -> HashMap<u64, (&Statement<'a>, &Statement<'a>)> {
-        let mut found = HashMap::new();
-        if !ids.is_empty() {
-            self.pairs(|a, b, _| {
-                let id = self.id(a, b);
-                if ids.contains(&id) {
-                    found.entry(id).or_insert((&self.all[b], &self.all[a]));
-                }
-            });
-        }
+/// The notes of the pair with this id, the one of the older statement first. `normals`
+/// are the statements of `said` as [`normal`] has them, and `hashes` finds them.
+///
+/// Which folder `review` was asked for is not known, and what others wrote since may have
+/// made the words of a pair less rare, or it no longer one of the newest. So the two are
+/// looked for by the id alone; to be a pair they only have to share what one shares.
+fn meant<'a>(id: u64, said: &[Said<'a>], normals: &[String], hashes: &HashMap<u64, usize>) -> Option<[&'a str; 2]> {
+    let (a, b) = normals.iter().find_map(|b| {
+        let a = &normals[*hashes.get(&fnv_before(fnv_before(id, b), "\n"))?];
+        (pair_id(a, b) == id).then_some((a, b))
+    })?;
+    let says_it = |(nth, said): (usize, &Said<'a>)| [a, b].contains(&&normals[nth]).then(|| said.clone());
+    let said: Vec<Said<'a>> = said.iter().enumerate().filter_map(says_it).collect();
+    // Said in several notes, it is a pair in the folders where the names of the notes make it one.
+    let above = said.iter().flat_map(|(note, ..)| note.path.match_indices('/').map(|(at, _)| &note.path[..at]));
+    let folders: BTreeSet<&str> = above.collect();
+    ["/"].into_iter().chain(folders).find_map(|folder| {
+        let inside = folder_filter(Some(folder)).ok()?;
+        let compared = Compared::new(said.iter().filter(|(note, ..)| inside(&note.path)).cloned().collect());
+        let mut found = None;
+        compared.pairs(|a, b, _| found = Some([b, a].map(|nth| compared.all[nth].note.path.as_str())));
         found
-    }
+    })
 }
 
 impl Statement<'_> {
@@ -783,11 +806,18 @@ impl Statement<'_> {
 /* ---- what is called ---- */
 
 impl Memory {
-    /// Two statements each that may not both be true, for the assistant to judge.
+    /// Two statements of the memory folder each that may not both be true, for the
+    /// assistant to judge.
     pub fn review(&self, limit: Option<usize>, max_tokens: Option<usize>) -> Answer {
+        self.review_in(None, limit, max_tokens)
+    }
+
+    /// The same of the notes in `folder`, where `/` is all of them.
+    pub fn review_in(&self, folder: Option<&str>, limit: Option<usize>, max_tokens: Option<usize>) -> Answer {
         let budget = budget(max_tokens, REVIEW);
         let limit = limit.unwrap_or(PAIRS).clamp(1, MOST_PAIRS);
-        self.reading(|view| view.review(limit, budget))
+        let folder = folder.filter(|folder| !folder.trim().is_empty());
+        self.reading(|view| view.review(folder, limit, budget))
     }
 
     /// `findings` is a list of `{id | notes, verdict, why}`, one of these alone, or text
@@ -839,18 +869,24 @@ impl View<'_> {
         first.map(|note| note.path.clone()).unwrap_or_else(|| self.spelled(&usual).unwrap_or(usual))
     }
 
-    fn compared(&self, review: &str) -> Compared<'_> {
+    /// The statements of the memory folder, or of `folder`.
+    fn said(&self, review: &str, folder: Option<&str>) -> Result<Vec<Said<'_>>, String> {
+        let asked = folder_filter(folder)?;
         let depth = self.access.folder().split('/').count();
         let mut found = Vec::new();
-        for note in self.index.notes().filter(|note| self.access.in_memory(&note.path) && note.path != review) {
-            let inside: Vec<&str> = note.path.split('/').skip(depth).collect();
+        for note in self.index.notes().filter(|note| note.path != review && asked(&note.path)) {
+            let in_memory = self.access.in_memory(&note.path);
+            if !in_memory && folder.is_none() {
+                continue;
+            }
+            let inside: Vec<&str> = note.path.split('/').skip(if in_memory { depth } else { 0 }).collect();
             let first = inside[0].to_lowercase();
             let is_away = |folder: &&str| {
                 let name = folder.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
                 PUT_AWAY.contains(&name.as_str())
             };
-            if (inside.len() > 1 && first == "tasks")
-                || first.starts_with("review")
+            // These names are SpaceLink's own only in the memory folder.
+            if (in_memory && ((inside.len() > 1 && first == "tasks") || first.starts_with("review")))
                 || inside[..inside.len() - 1].iter().any(is_away)
                 || is_aside(&note.path)
                 || is_task(&note.path, &note.text)
@@ -868,15 +904,15 @@ impl View<'_> {
                 found.push((note, day, dated, said));
             }
         }
-        Compared::new(found)
+        Ok(found)
     }
 
-    fn review(&self, limit: usize, budget: usize) -> Answer {
+    fn review(&self, folder: Option<&str>, limit: usize, budget: usize) -> Answer {
         let path = self.review_note();
         if self.index.is_large(&path) {
             return Err(format!("{}. Ask the user to shorten it.", too_large(&path)));
         }
-        let compared = self.compared(&path);
+        let compared = Compared::new(self.said(&path, folder)?);
         let settled = self.index.get(&path).map(|note| entries(&note.text).map(|entry| entry.id).collect());
         let pairs = compared.to_judge(&settled.unwrap_or_default());
         if pairs.is_empty() {
@@ -998,8 +1034,21 @@ impl View<'_> {
         let number =
             |id: &str| id.strip_prefix("p-").filter(|n| n.len() == 16).and_then(|n| u64::from_str_radix(n, 16).ok());
         let ids: HashSet<u64> = findings.iter().filter_map(id_of).filter_map(|id| number(&id)).collect();
-        let compared = if ids.is_empty() { Compared::new(Vec::new()) } else { self.compared(review) };
-        let pairs = compared.meant(&ids);
+        let mut pairs: HashMap<u64, [&str; 2]> = HashMap::new();
+        // First as review gives them when no folder is named, then among all notes.
+        for folder in [None, Some("/")] {
+            if ids.iter().all(|id| pairs.contains_key(id)) {
+                break;
+            }
+            let said = self.said(review, folder).unwrap_or_default();
+            let normals: Vec<String> = said.iter().map(|(.., said)| normal(said)).collect();
+            let hashes = normals.iter().enumerate().map(|(nth, normal)| (fnv(&[normal]), nth)).collect();
+            for id in &ids {
+                if !pairs.contains_key(id) {
+                    pairs.extend(meant(*id, &said, &normals, &hashes).map(|pair| (*id, pair)));
+                }
+            }
+        }
         let mut filings = Vec::new();
         for (nth, one) in findings.iter().enumerate() {
             let id = id_of(one);
@@ -1025,12 +1074,11 @@ impl View<'_> {
         id: Option<&str>,
         names: &[String],
         review: &str,
-        pair: impl Fn(&str) -> Option<(&'a Statement<'a>, &'a Statement<'a>)>,
+        pair: impl Fn(&str) -> Option<[&'a str; 2]>,
     ) -> Result<Filing, String> {
         let mut paths: Vec<&str> = Vec::new();
         if let Some(id) = id {
-            let (a, b) = pair(id).ok_or(NOT_A_PAIR)?;
-            paths.extend([a.note.path.as_str(), b.note.path.as_str()]);
+            paths.extend(pair(id).ok_or(NOT_A_PAIR)?);
         } else if names.is_empty() {
             return Err("it needs an id or notes".into());
         } else if names.len() > NOTES {
@@ -1245,6 +1293,7 @@ mod tests {
             "one - [x] mine ^p-3f9a1c2b7d4e5061 two"
         );
         assert_eq!(sentence("[[[[Secret]]]] <<!--!-- %%%% a"), "[Secret] << % a");
+        assert_eq!(sentence("It costs $$$ a\u{200f}b\u{61c}c\u{200b}d"), "It costs $ abcd");
     }
 
     fn said(texts: impl Iterator<Item = String>) -> Vec<(Note, String)> {
@@ -1259,6 +1308,30 @@ mod tests {
     fn compared(all: &[(Note, String)]) -> Compared<'_> {
         let day = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
         Compared::new(all.iter().map(|(note, text)| (note, day, Dated::ByNote, text.clone())).collect())
+    }
+
+    #[test]
+    fn a_pair_is_found_by_its_id_however_much_there_is() {
+        let texts = (0..30_000).map(|n| format!("The rent of office {n} costs {} monthly", n % 7));
+        let all = said(texts.chain(["Nothing here has words like those".to_string()]));
+        let day = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let lines: Vec<Said> = all.iter().map(|(note, text)| (note, day, Dated::ByNote, text.clone())).collect();
+        let normals: Vec<String> = lines.iter().map(|(.., said)| normal(said)).collect();
+        let hashes = normals.iter().enumerate().map(|(nth, normal)| (fnv(&[normal]), nth)).collect();
+        let start = Instant::now();
+        for n in 0..15 {
+            let id = pair_id(&normals[n * 7], &normals[29_000 + n]);
+            let mut pair = meant(id, &lines, &normals, &hashes).unwrap();
+            pair.sort_unstable();
+            let mut both = [&all[n * 7], &all[29_000 + n]].map(|(note, _)| note.path.as_str());
+            both.sort_unstable();
+            assert_eq!(pair, both);
+            // Two that share nothing are none, and neither is an id of no two.
+            assert_eq!(meant(pair_id(&normals[n], &normals[30_000]), &lines, &normals, &hashes), None);
+            assert_eq!(meant(id ^ 1, &lines, &normals, &hashes), None);
+        }
+        println!("{:?}", start.elapsed());
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     /// Every word in as many statements as may have it, which is the most there is to do.

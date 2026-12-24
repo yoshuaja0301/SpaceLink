@@ -3680,6 +3680,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "spacelink-import",
  "spacelink-memory",
  "spacelink-server",
  "tauri",
@@ -3691,7 +3692,22 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "ureq",
  "url",
+]
+
+[[package]]
+name = "spacelink-import"
+version = "0.4.0"
+dependencies = [
+ "chrono",
+ "icu_normalizer",
+ "libc",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "spacelink-server",
+ "tempfile",
 ]
 
 [[package]]
@@ -3705,6 +3721,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "spacelink-bases",
  "spacelink-server",
  "tempfile",
  "tokio",

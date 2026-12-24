@@ -28,10 +28,12 @@ import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
 import { resolveLinkTarget } from '../core/graph/index'
+import { plainAddress, resolveFileTarget } from '../core/graph/paths'
 import { isDenied } from '../core/vault/access'
 import { useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { attachFilesOnPasteAndDrop } from './editor/attachFiles'
+import { leadsTo } from './editor/leadsTo'
 import { mayTakeFocusOnMount } from './focus'
 import { registerEditor } from './editor/markdownCommands'
 import { flashLine, refreshDecorations } from './editor/markdownDecorations'
@@ -45,6 +47,9 @@ import {
 } from './editor/setup'
 import { editorAppearance } from './editor/editorTheme'
 import { textChanges } from './editor/textChanges'
+import { openAppLink } from './appLinks'
+import { openTarget } from './noteLinks'
+import { watchPictures } from './useRenderContext'
 
 const readOnlyCompartment = new Compartment()
 
@@ -191,11 +196,21 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     if (!host) return undefined
 
     const settings = useAppStore.getState().settings
+    // Also when a file arrives that the text already names, a pasted one say.
+    const redraw = (): void => viewRef.current?.dispatch({ effects: refreshDecorations.of(null) })
+    const pictures = watchPictures(redraw)
+    const stopWatching = useAppStore.subscribe((state, previous) => {
+      if (state.attachments !== previous.attachments || state.notes.size !== previous.notes.size) redraw()
+    })
     const extensions = createEditorExtensions({
       // These two read the store at call time rather than closing over a
       // snapshot: the link index changes whenever any note is edited, and
       // syntax hiding is flipped from the settings modal.
-      resolveLink: (target) => resolveLinkTarget(target, loadedRef.current, useAppStore.getState().index),
+      resolveLink: (target) => {
+        const { index, attachments } = useAppStore.getState()
+        return resolveLinkTarget(target, loadedRef.current, index) ?? resolveFileTarget(target, loadedRef.current, attachments)
+      },
+      picture: (target) => pictures.of(plainAddress(target.replace(/^<|>$/g, '')), loadedRef.current),
       liveSyntaxHiding: () => useAppStore.getState().settings.liveSyntaxHiding,
       showLineNumbers: settings.showLineNumbers,
       spellcheck: settings.spellcheck,
@@ -252,6 +267,8 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     return () => {
       remember(view, loadedRef.current, loadedEpochRef.current)
       registerEditor(paneId, null)
+      stopWatching()
+      pictures.close()
       // A queued emit would fire for a view that no longer exists.
       scrollFrameRef.current?.()
       scrollFrameRef.current = null
@@ -428,14 +445,27 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     const target = event.target as HTMLElement | null
     if (!target || typeof target.closest !== 'function') return
 
-    const link = target.closest('.cm-wikilink') as HTMLElement | null
-    if (link) {
-      // Handled on mousedown so the caret never jumps into the link first.
+    // A click on a picture puts the cursor there, and what is written shows.
+    if (target.closest('.cm-picture')) return
+
+    const link = target.closest('.cm-wikilink, .cm-link') as HTMLElement | null
+    if (link && event.button === 0) {
+      // Handled on mousedown, before the editor sees it, so the caret never jumps
+      // into the link first: the link would be drawn anew, and lose its heading.
       event.preventDefault()
-      const wikiTarget = link.dataset.target ?? ''
-      if (wikiTarget !== '') {
-        void store.openLink(wikiTarget, loadedRef.current, { newTab: event.metaKey || event.ctrlKey })
+      const newTab = event.metaKey || event.ctrlKey
+      const typed = link.dataset.url ?? ''
+      const leads = typed === '' ? null : leadsTo(typed)
+      if (leads !== null) {
+        if (/^(?:https?:|mailto:)/i.test(leads)) window.open(leads, '_blank', 'noopener,noreferrer')
+        else openAppLink(leads)
+        return
       }
+      const address = typed.replace(/^<|>$/g, '')
+      // `data-preview` has the heading or the block too (see `linkHover`).
+      const marked = link.closest<HTMLElement>('[data-preview]') ?? link.querySelector<HTMLElement>('[data-preview]')
+      const wanted = marked?.dataset.preview ?? link.dataset.target ?? plainAddress(address)
+      if (wanted !== '') openTarget(wanted.startsWith('#') ? loadedRef.current + wanted : wanted, loadedRef.current, newTab)
       return
     }
 
@@ -456,7 +486,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
       ref={hostRef}
       className={readableLineLength ? 'editor-host is-readable-width' : 'editor-host'}
       data-path={path}
-      onMouseDown={onMouseDown}
+      onMouseDownCapture={onMouseDown}
     />
   )
 }

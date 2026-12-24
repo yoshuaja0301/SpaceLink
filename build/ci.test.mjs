@@ -182,7 +182,9 @@ describe('the rust job', () => {
     const desktop = rustVersion(desktopToml)
     expect(server).toBeTruthy()
     expect(desktop).toBeTruthy()
-    expect(steps.some((step) => step.startsWith(`cargo +${server} check -p spacelink-server`))).toBe(true)
+    const oldest = steps.find((step) => step.startsWith(`cargo +${server} check `)) ?? ''
+    // Every crate that claims the number of the workspace.
+    for (const crate of ['server', 'memory', 'bases', 'import']) expect(oldest).toContain(` -p spacelink-${crate} `)
     expect(steps.some((step) => step.startsWith(`cargo +${desktop} check -p spacelink-desktop`))).toBe(true)
     const toolchains = rustJob.match(/run: rustup toolchain install (.+)$/m)?.[1] ?? ''
     expect(toolchains.split(' ')).toEqual(expect.arrayContaining([server, desktop]))

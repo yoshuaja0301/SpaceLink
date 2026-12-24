@@ -98,7 +98,7 @@ describe('links in text cards', () => {
   it('leave the rest of the text and of the file as it was', () => {
     const text = '---\r\nup: "[[Old]]"\r\n---\r\n# [[Old]]\r\n\r\n```\r\n[[Old]]\r\n```\r[[Old]]\n'
     expect(relinked(text, ['New.md'], [['Old.md', 'New.md']])).toBe(
-      '---\r\nup: "[[Old]]"\r\n---\r\n# [[New]]\r\n\r\n```\r\n[[Old]]\r\n```\r[[New]]\n',
+      '---\r\nup: "[[New]]"\r\n---\r\n# [[New]]\r\n\r\n```\r\n[[Old]]\r\n```\r[[New]]\n',
     )
     const before =
       '{ "nodes": [ {"id":"a", "x":0,"y":0,"width":1e2,"height":9,"type":"text","text":"\\u005b[Old]]","k":1.0} ] }'

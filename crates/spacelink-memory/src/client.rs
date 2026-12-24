@@ -24,7 +24,7 @@ use crate::app::App;
 const CLIENT: &str = "assistant";
 
 /// One file of the vault.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Entry {
     pub path: String,
     pub mtime: i64,
@@ -33,6 +33,16 @@ pub struct Entry {
     pub is_markdown: bool,
     #[serde(default)]
     pub size: u64,
+}
+
+/// What a file is, for the server and what is between.
+fn kind_of(path: &str) -> &'static str {
+    let ending = path.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase());
+    match ending.as_deref() {
+        Some("canvas") => "application/json; charset=utf-8",
+        Some("base") => "text/yaml; charset=utf-8",
+        _ => "text/markdown; charset=utf-8",
+    }
 }
 
 /// The largest note that is read, in bytes. The server takes none larger.
@@ -177,6 +187,8 @@ struct Refusal {
 /// A change this app suggested, and what became of it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Suggestion {
+    #[serde(default)]
+    pub id: String,
     /// `create`, `edit`, `delete` or `rename`.
     #[serde(default)]
     pub action: String,
@@ -336,7 +348,7 @@ impl Vault {
         };
         let answer = self
             .signed(self.agent.put(format!("{}{}", self.base, file(path))))
-            .header("content-type", "text/markdown; charset=utf-8")
+            .header("content-type", kind_of(path))
             .header("x-spacelink-client", CLIENT)
             .header("if-match", condition)
             .send(text.as_bytes())
@@ -359,6 +371,14 @@ impl Vault {
         let of = path.map(|path| format!("&path={}", utf8_percent_encode(path, NON_ALPHANUMERIC)));
         let target = format!("/api/proposals?state={which}{}", of.unwrap_or_default());
         Ok(self.json::<Suggestions>(&target)?.proposals)
+    }
+
+    /// The text a suggestion would make.
+    pub fn suggested_text(&self, id: &str) -> Result<String, VaultError> {
+        let id = utf8_percent_encode(id, NON_ALPHANUMERIC);
+        let mut answer = self.get(&format!("/api/proposals/text?id={id}&side=after"))?;
+        let read = answer.body_mut().with_config().limit(LARGEST).read_to_string();
+        read.map_err(|error| VaultError::Unreachable(error.to_string()))
     }
 
     /// The notes closest in meaning to `query`, at most 200, which is all a server

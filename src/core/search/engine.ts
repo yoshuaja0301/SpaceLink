@@ -16,7 +16,12 @@
  *   [rating:>3]          also `<`, `>=`, `<=`, for numbers and dates
  *   [status:null]        has it, with nothing in it
  *   -[status:done]       notes with this are dropped
+ *   meaning:"broken car" close to this in meaning; the first one counts, and
+ *                        any more are searched for as words
  * ```
+ *
+ * `meaning:` is for a server to answer (`ui/MeaningHits.tsx`). `searchNotes` goes
+ * by the other parts of such a query only.
  *
  * Names and values of properties take quotes: `["due date":"next week"]`. A `[`
  * that begins none of these forms is searched for as text.
@@ -74,6 +79,8 @@ export interface SearchFilters {
   files: string[]
   properties: PropertyFilter[]
   excludedProperties: PropertyFilter[]
+  /** What the notes are to be close to in meaning, as it was typed. */
+  meaning: string | null
   regex: RegExp | null
   /** Every `/pattern/` in the query; `regex` is the first, kept for callers that read one. */
   regexes: RegExp[]
@@ -235,7 +242,7 @@ function fieldPrefix(text: string): { name: string; value: string } | null {
   const colon = text.indexOf(':')
   if (colon <= 0) return null
   const name = text.slice(0, colon).toLowerCase()
-  if (name !== 'tag' && name !== 'path' && name !== 'file') return null
+  if (name !== 'tag' && name !== 'path' && name !== 'file' && name !== 'meaning') return null
   return { name, value: text.slice(colon + 1) }
 }
 
@@ -257,6 +264,7 @@ function parseQueryInternal(query: string, fold: boolean): SearchFilters {
     files: [],
     properties: [],
     excludedProperties: [],
+    meaning: null,
     regex: null,
     regexes: [],
   }
@@ -322,8 +330,12 @@ function parseQueryInternal(query: string, fold: boolean): SearchFilters {
         if (tag) filters.tags.push(tag)
       } else if (field.name === 'path') {
         filters.paths.push(field.value.toLowerCase())
-      } else {
+      } else if (field.name === 'file') {
         filters.files.push(field.value.toLowerCase())
+      } else if (filters.meaning === null) {
+        filters.meaning = field.value.trim() || null
+      } else {
+        ;(token.quoted ? filters.phrases : filters.terms).push(norm(field.value))
       }
       continue
     }
@@ -612,7 +624,7 @@ export function searchNotes(
     filters.tags.length > 0 || filters.paths.length > 0 || filters.files.length > 0 || filters.properties.length > 0
   // A query made only of exclusions has nothing positive to rank, so it is not
   // a search — same as the empty query.
-  if (required.length === 0 && !hasFieldFilter) return []
+  if (required.length === 0 && !hasFieldFilter && filters.meaning === null) return []
 
   const hits: SearchHit[] = []
 

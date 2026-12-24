@@ -372,6 +372,7 @@ export function FileExplorer(): JSX.Element {
   const renameNote = useAppStore((s) => s.renameNote)
   const deleteFile = useAppStore((s) => s.deleteFile)
   const renameFile = useAppStore((s) => s.renameFile)
+  const moveTogether = useAppStore((s) => s.moveTogether)
   const toggleStar = useAppStore((s) => s.toggleStar)
   const setHoveredPath = useAppStore((s) => s.setHoveredPath)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -716,26 +717,49 @@ export function FileExplorer(): JSX.Element {
     [adapter, accessEpoch, folderIndex, entries],
   )
 
+  /** A name may have any sign, but whoever chooses it should know what a link makes of some. */
+  const sayUnsayable = useCallback(
+    (name: string, isFolder: boolean): void => {
+      const [sign] = /[#^[\]|]/.exec(name) ?? []
+      if (sign === undefined) return
+      const message = isFolder
+        ? `[[Links]] cannot name the folder "${name}" because of the "${sign}" in it. They find its notes by their names alone.`
+        : `[[Links]] cannot point to "${name}" because of the "${sign}" in its name.`
+      pushToast(message, 'info')
+    },
+    [pushToast],
+  )
+
   const beginRename = useCallback((node: ExplorerNode): void => {
     setConfirming(null)
     setCreating(null)
     setRenaming({ path: node.path, kind: node.kind, value: node.name, original: node.name, error: null })
   }, [])
 
-  /** Rename a folder by renaming every file beneath it, one at a time. */
+  /**
+   * Rename a folder by renaming every file beneath it, one at a time; the links
+   * follow once. Whether the folder has its new name now.
+   */
   const renameFolder = useCallback(
-    async (from: string, to: string): Promise<void> => {
+    async (from: string, to: string): Promise<boolean> => {
       // Once for the folder, and before the first of its files has gone.
       const refusal = whyFixed(from) ?? whyNotMake(adapter, joinPath(to, ANY_NOTE))
-      if (refusal !== null) return pushToast(refusal, 'error')
+      if (refusal !== null) {
+        pushToast(refusal, 'error')
+        return false
+      }
       const moving = [...notePaths].filter((path) => isInside(path, from)).sort()
       const files = attachments.map((file) => file.path).filter((path) => isInside(path, from))
-      for (const path of moving) await renameNote(path, to + path.slice(from.length))
-      for (const path of files) await renameFile(path, to + path.slice(from.length))
+      let isMoved = moving.length + files.length === 0
+      await moveTogether(async () => {
+        for (const path of moving) isMoved = (await renameNote(path, to + path.slice(from.length))) || isMoved
+        for (const path of files) isMoved = (await renameFile(path, to + path.slice(from.length))) || isMoved
+      })
       setOpenFolders((prev) => remapFolders(prev, from, to))
       setPendingFolders((prev) => [...remapFolders(new Set(prev), from, to)])
+      return isMoved
     },
-    [notePaths, attachments, renameNote, renameFile, whyFixed, adapter, pushToast],
+    [notePaths, attachments, moveTogether, renameNote, renameFile, whyFixed, adapter, pushToast],
   )
 
   const commitRename = useCallback((): void => {
@@ -762,10 +786,15 @@ export function FileExplorer(): JSX.Element {
     // The renamed row only exists once the store has caught up; the focus
     // request waits for it rather than leaving focus on `document.body`.
     focusRow(target)
-    if (renaming.kind === 'folder') void renameFolder(renaming.path, target)
-    else if (isNote) void renameNote(renaming.path, target)
-    else void renameFile(renaming.path, target)
-  }, [renaming, validateName, renameNote, renameFile, renameFolder, focusRow])
+    const isFolder = renaming.kind === 'folder'
+    if (!isFolder && !isNote) {
+      void renameFile(renaming.path, target)
+      return
+    }
+    void (async () => {
+      if (await (isFolder ? renameFolder : renameNote)(renaming.path, target)) sayUnsayable(name, isFolder)
+    })()
+  }, [renaming, validateName, renameNote, renameFile, renameFolder, focusRow, sayUnsayable])
 
   /* -- create ------------------------------------------------------- */
 
@@ -809,7 +838,8 @@ export function FileExplorer(): JSX.Element {
     setPendingFolders((prev) => (prev.includes(path) ? prev : [...prev, path]))
     setFolderOpen(path, true)
     setFocused(path)
-  }, [creating, validateName, setFolderOpen])
+    sayUnsayable(name, true)
+  }, [creating, validateName, setFolderOpen, sayUnsayable])
 
   /* -- delete ------------------------------------------------------- */
 

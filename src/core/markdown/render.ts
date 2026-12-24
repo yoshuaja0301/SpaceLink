@@ -64,6 +64,7 @@ import {
   headingElementId,
   headingText,
   hideComments,
+  isInternalUrl,
   parseFrontmatter,
   slugifyHeading,
   splitBlockId,
@@ -389,6 +390,9 @@ function renderWikiLink(tokens: Token[], idx: number, _options: unknown, env: un
  */
 const embedStack: NotePath[] = []
 
+/** The same for parts, `path#part`: a note may show another part of itself, only not the one it is in. */
+const partStack: string[] = []
+
 function renderEmbed(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
   const token = tokens[idx]!
   const html = embedHtml(token, sfOf(env))
@@ -465,12 +469,13 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
   const depth = sf.ctx.depth ?? 0
   const label = t.target || basenameOf(path)
 
-  if (depth >= MAX_EMBED_DEPTH || embedStack.includes(path)) {
+  const part = t.heading ? `${path}#${t.heading}` : t.blockId ? `${path}#^${t.blockId}` : null
+  if (depth >= MAX_EMBED_DEPTH || (part === null ? embedStack.includes(path) : partStack.includes(part))) {
     const title = t.alias || (t.heading ? `${label} > ${t.heading}` : label)
     return (
       `<div class="embed embed-cycle" data-href="${escapeHtml(label)}">` +
       `<div class="embed-title">${escapeHtml(title)}</div>` +
-      `<div class="embed-body">Embedded content omitted (circular or too deeply nested).</div>` +
+      `<div class="embed-body">Not shown here: it holds itself, or too many notes are inside one another.</div>` +
       `</div>`
     )
   }
@@ -511,7 +516,13 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
     getEmbedContent: (p) => (parent.getEmbedContent ? parent.getEmbedContent(p) : null),
     ...(parent.math && { math: parent.math }),
   }
-  const inner = renderBody(slice.text, childCtx, lineOffset, slice.text === body ? undefined : body)
+  if (part !== null) partStack.push(part)
+  let inner: string
+  try {
+    inner = renderBody(slice.text, childCtx, lineOffset, slice.text === body ? undefined : body)
+  } finally {
+    if (part !== null) partStack.pop()
+  }
 
   return (
     `<div class="embed" data-href="${escapeHtml(label)}">` +
@@ -1059,6 +1070,35 @@ function renderLinkOpen(
       token.attrSet('href', '#')
     }
   }
+  return self.renderToken(tokens, idx, options)
+}
+
+/** `![words](../img/a%20b.png)`: a picture of the vault is found and shown as `![[a b.png]]` is. */
+function renderImage(
+  tokens: Token[],
+  idx: number,
+  options: Parameters<MarkdownItInstance['renderer']['renderToken']>[2],
+  env: unknown,
+  self: MarkdownItInstance['renderer'],
+): string {
+  const token = tokens[idx]!
+  const { ctx } = sfOf(env)
+  const src = dropGaps(decodeHref(String(token.attrGet('src') ?? '')))
+  const words = self.renderInlineAsText(token.children ?? [], options, env as Env)
+  // `![words|300](…)`: the size stands behind the words, as it does in `![[a.png|300]]`.
+  const pipe = words.lastIndexOf('|')
+  const size = EMBED_SIZE.exec(words.slice(pipe + 1).trim())
+  const alt = pipe !== -1 && size ? words.slice(0, pipe).trim() : words
+  if (alt !== words && size) {
+    token.attrSet('width', size[1]!)
+    if (size[2]) token.attrSet('height', size[2])
+  }
+  if (ctx.resolveAsset && src !== '' && isInternalUrl(src)) {
+    const url = safeResolveAsset(ctx, src) ?? safeResolveAsset(ctx, src.split('#', 1)[0]!)
+    if (!url) return `<span class="embed-missing" data-src="${escapeHtml(src)}">${escapeHtml(`![${alt}](${src})`)}</span>`
+    token.attrSet('src', url)
+  }
+  token.attrSet('alt', alt)
   return self.renderToken(tokens, idx, options)
 }
 
@@ -1802,12 +1842,14 @@ function createMd(): MarkdownItInstance {
   md.inline.ruler2.after('strikethrough', 'sf_highlight', highlightPairsRule)
 
   // Core rules run after `inline`, so token children already exist.
-  md.core.ruler.push('sf_callouts', calloutRule)
+  // Straight after `inline`: these two read a text again, and what comes after that
+  // rule (addresses, escaped signs) has to see the result. At the end, `\*` was `<>`.
+  md.core.ruler.after('inline', 'sf_callouts', calloutRule)
+  md.core.ruler.after('sf_callouts', 'sf_footnotes', footnoteSectionRule)
   md.core.ruler.push('sf_block_ids', blockIdRule)
   md.core.ruler.push('sf_block_embeds', blockEmbedRule)
   md.core.ruler.push('sf_tasks', taskListRule)
   md.core.ruler.push('sf_headings', headingRule)
-  md.core.ruler.push('sf_footnotes', footnoteSectionRule)
 
   const rules = md.renderer.rules
   rules.sf_wikilink = renderWikiLink
@@ -1832,6 +1874,7 @@ function createMd(): MarkdownItInstance {
   rules.fence = renderFence
   rules.code_block = renderCodeBlock
   rules.link_open = renderLinkOpen
+  rules.image = renderImage
 
   return md
 }
@@ -1963,6 +2006,12 @@ function parseBlocks(body: string, env: RenderEnv): Token[] {
   const tokens: Token[] = []
   md.block.parse(body.replace(/\r\n?/g, '\n'), md, env, tokens)
   return tokens
+}
+
+/** The lines of each `[name]: address` in `body`, from 0; the second is the first one after it. */
+export function definitionLines(body: string): [number, number][] {
+  const tokens = parseBlocks(body, makeEnv(NEUTRAL_CTX, 0, false))
+  return tokens.flatMap(({ type, map }) => (type === 'reference_definition' && map ? [map] : []))
 }
 
 /** The text of a footnote: lines from 0, `to` is the first one after it. */

@@ -1,0 +1,31 @@
+[package]
+name = "spacelink-import"
+description = "Brings the notes of another app into SpaceLink: an Obsidian folder is copied into a new folder, and its links keep leading where they led."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Which names belong to a vault, and how large a file may be.
+spacelink-server = { path = "../spacelink-server" }
+
+# A canvas as JSON; `raw_value` tells where in the text each part of it stands.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+# `%20` in the address of a link.
+percent-encoding = "2.3.2"
+# Composed and decomposed spellings of a name are one: a Mac writes the second.
+icu_normalizer = "2.4.0"
+# The date in the name of the new folder, in this PC's time zone.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# `O_NOATIME`: not even the time a file was last read may change.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

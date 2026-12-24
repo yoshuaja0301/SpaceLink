@@ -7,6 +7,7 @@
     <title>SpaceLink settings</title>
     <link rel="stylesheet" href="settings.css" />
     <script src="rules.js" defer></script>
+    <script src="import.js" defer></script>
     <script src="settings.js" defer></script>
   </head>
   <body>
@@ -28,6 +29,43 @@
         <div class="row">
           <code id="folder" class="path"></code>
           <button type="button" id="choose-folder">Choose…</button>
+        </div>
+      </section>
+
+      <section id="import" aria-labelledby="import-heading" hidden>
+        <h2 id="import-heading">Bring in notes from another app</h2>
+        <p id="import-elsewhere" class="muted" hidden>Notes can be brought in on the PC that keeps them.</p>
+        <div id="import-here" hidden>
+          <p>From an Obsidian folder. The notes are copied into a new folder. Nothing you have is changed.</p>
+          <p class="muted">
+            You can also use the Obsidian folder as it is: choose it under <em>Notes folder</em> above. Bring it in only
+            to put it beside notes you have already.
+          </p>
+          <div id="import-found" hidden>
+            <h3 id="import-title" tabindex="-1"></h3>
+            <ul id="import-lines"></ul>
+            <p class="banner warning"><strong id="import-warning"></strong> <span id="import-remedy"></span></p>
+            <div class="row">
+              <button type="button" id="import-start" class="primary" aria-describedby="import-warning import-remedy">
+                Bring them in
+              </button>
+              <button type="button" id="import-cancel">Cancel</button>
+            </div>
+          </div>
+          <div id="import-work" hidden>
+            <p id="import-far" aria-live="off"></p>
+            <p id="import-told" class="unseen"></p>
+            <div class="row">
+              <progress id="import-bar" aria-labelledby="import-far"></progress>
+              <button type="button" id="import-stop">Stop</button>
+            </div>
+          </div>
+          <p id="import-done" hidden></p>
+          <p id="import-error" class="banner error" role="alert" hidden></p>
+          <div class="row">
+            <button type="button" id="import-report" class="primary" hidden>Open the report</button>
+            <button type="button" id="import-choose">Choose a folder…</button>
+          </div>
         </div>
       </section>
 

@@ -432,6 +432,30 @@ async function walk(browser, { name, width, height, touch }) {
       return `${web.requests.length} requests`
     })
 
+    await step(at('a search by meaning is bookmarked, and finds the same when it is opened later'), async () => {
+      // The list of the search before is not the one to bookmark.
+      await search('')
+      await eventually(async () => (await close.count()) === 0, 'the last list stayed')
+      await search('tooth medicine')
+      await finds(['Kontak/Gigi.md'])
+      await press(page.getByRole('button', { name: 'Bookmark this search by meaning' }))
+      await eventually(() => isThere(join(folder, 'Bookmarks.md')), 'there is no bookmark')
+      await search('')
+      await press(page.locator('.ribbon').getByRole('button', { name: 'Starred and bookmarks', exact: true }))
+      await press(page.locator('.sidebar').getByText('meaning:"tooth medicine"').first())
+      await page.getByLabel('Search notes').waitFor()
+      must((await page.getByLabel('Search notes').inputValue()) === 'meaning:"tooth medicine"', `it searches for ${await page.getByLabel('Search notes').inputValue()}`)
+      // The note with the bookmarks may be close to it as well by now.
+      await close.first().getByText('Kontak/Gigi.md').waitFor()
+      // The other parts of such a query are gone by as well.
+      await search('path:Kontak meaning:"tooth medicine"')
+      await finds(['Kontak/Gigi.md'])
+      must((await words.count()) === 0, 'there is a second list')
+      must((await summary.innerText()) === '1 close in meaning', `it says ${await summary.innerText()}`)
+      await hands.fits('the list')
+      await rm(join(folder, 'Bookmarks.md'))
+    })
+
     await step(at('turned off, the model is deleted and the words are searched as before'), async () => {
       const again = await settings()
       await press(again.getByRole('button', { name: 'Turn off' }))
@@ -446,6 +470,12 @@ async function walk(browser, { name, width, height, touch }) {
       await words.first().getByText('Private/Garage bill.md').waitFor()
       await page.waitForTimeout(700)
       must((await close.count()) === 0, 'something was found by meaning')
+      // The bookmark is still there for the words, and says why it finds nothing.
+      await search('meaning:"broken car"')
+      await page.getByText('This search goes by meaning, which is off. Turn it on in Settings, or search for the words.').waitFor()
+      await hands.fits('why nothing is found')
+      await press(page.getByRole('button', { name: 'Search for the words' }))
+      await words.first().getByText('Private/Garage bill.md').waitFor()
       for (const [path, text] of Object.entries(NOTES)) must((await readFile(join(folder, path), 'utf8')) === text, `${path} was changed`)
       const copies = (await readdir(folder, { recursive: true })).filter((file) => file.includes('(conflict '))
       must(copies.length === 0, `there are conflict copies: ${copies.join(', ')}`)

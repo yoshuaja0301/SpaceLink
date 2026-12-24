@@ -49,6 +49,8 @@ export interface EditorSetupOptions {
    * read live state rather than close over a snapshot.
    */
   resolveLink: (target: string) => NotePath | null
+  /** The address to show the picture `target` from, or null (see `MarkdownDecorationsConfig`). */
+  picture?: (target: string) => string | null
   /** Live read of the `liveSyntaxHiding` setting. */
   liveSyntaxHiding: () => boolean
   /** Initial value of the `showLineNumbers` setting. */
@@ -107,6 +109,17 @@ export function createEditorExtensions(opts: EditorSetupOptions): Extension[] {
       maxRenderedOptions: 20,
     }),
     search({ top: true }),
+    // Its own words are all small letters, and "regexp" is no word for a reader.
+    EditorState.phrases.of({
+      next: 'Next',
+      previous: 'Previous',
+      all: 'Select all',
+      'match case': 'Match case',
+      regexp: 'Pattern',
+      'by word': 'Whole words',
+      replace: 'Replace',
+      'replace all': 'Replace all',
+    }),
     // `codeLanguages` is deliberately omitted: no per-language parsers means no
     // extra bundle weight, and fenced code renders as plain monospace.
     markdown(),
@@ -127,7 +140,7 @@ export function createEditorExtensions(opts: EditorSetupOptions): Extension[] {
     EditorView.lineWrapping,
     EditorState.allowMultipleSelections.of(true),
     EditorState.tabSize.of(2),
-    markdownDecorations({ resolve: opts.resolveLink, hideSyntax: opts.liveSyntaxHiding }),
+    markdownDecorations({ resolve: opts.resolveLink, hideSyntax: opts.liveSyntaxHiding, ...(opts.picture && { picture: opts.picture }) }),
     linkHover(),
     flashLineHighlight,
     editorTheme,

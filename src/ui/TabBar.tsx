@@ -293,10 +293,15 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
 
   /* ---- menus ---------------------------------------------------------- */
 
+  /** What the packs add for a tab, behind a line of its own. */
+  const packItems = (tab: Tab | undefined): ContextMenuItem[] => {
+    const added = tab ? fromPacks((pack) => pack.tabMenu?.(tab)) : []
+    return added.length > 0 ? [{ id: 'sep-packs', label: '', separator: true }, ...added] : []
+  }
+
   const tabMenuItems = (tab: Tab, index: number): ContextMenuItem[] => {
     const others = pane.tabs.filter((other) => other.id !== tab.id && !other.pinned)
     const toTheRight = pane.tabs.slice(index + 1).filter((other) => !other.pinned)
-    const added = fromPacks((pack) => pack.tabMenu?.(tab))
     return [
       { id: 'close', label: 'Close', icon: 'close', onSelect: () => closeOne(tab) },
       {
@@ -333,7 +338,7 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
         disabled: tab.path === null,
         onSelect: () => copyPath(tab.path),
       },
-      ...(added.length > 0 ? [{ id: 'sep-packs', label: '', separator: true }, ...added] : []),
+      ...packItems(tab),
     ]
   }
 
@@ -367,6 +372,8 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
       disabled: paneCount <= 1,
       onSelect: () => useAppStore.getState().closePane(pane.id),
     },
+    // Not every phone opens the menu of a tab when it is held.
+    ...packItems(pane.tabs.find((tab) => tab.id === pane.activeTabId)),
   ]
 
   /* ---- keyboard -------------------------------------------------------- */

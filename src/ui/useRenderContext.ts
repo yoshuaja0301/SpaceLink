@@ -23,101 +23,17 @@ import { useEffect, useMemo, useReducer, useRef } from 'react'
 import type { Note, NotePath, VaultAdapter, VaultFile, VaultIndex } from '../types'
 import type { RenderContext } from '../core/markdown/render'
 import { onMathReady } from '../core/markdown/render'
-import { resolveLinkTarget } from '../core/graph/index'
+import { leadOf, resolveLinkTarget } from '../core/graph/index'
+import { findFile, indexOfFiles, resolveFileTarget } from '../core/graph/paths'
 import { extensionOf, mimeTypeOf } from '../core/vault/paths'
 import { useAppStore } from '../state/store'
 import { keyOf, nameOfKey } from './fileKeys'
 
-/* ------------------------------------------------------------------ *
- * Path helpers
- * ------------------------------------------------------------------ */
-
 /** Anything with an explicit scheme (`https:`, `data:`, `blob:`) or `//host`. */
 const HAS_SCHEME = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
 
-/** Collapse `.`/`..` segments and duplicate slashes into a clean POSIX path. */
-function normalizePath(path: string): string {
-  const parts: string[] = []
-  for (const segment of path.split('/')) {
-    if (segment === '' || segment === '.') continue
-    if (segment === '..') {
-      parts.pop()
-      continue
-    }
-    parts.push(segment)
-  }
-  return parts.join('/')
-}
-
-function dirOf(path: string): string {
-  const i = path.lastIndexOf('/')
-  return i === -1 ? '' : path.slice(0, i)
-}
-
-function fileOf(path: string): string {
-  return path.slice(path.lastIndexOf('/') + 1)
-}
-
-/* ------------------------------------------------------------------ *
- * Attachment lookup
- * ------------------------------------------------------------------ */
-
-interface AttachmentIndex {
-  /** lowercased full path -> real path. */
-  byPath: Map<string, NotePath>
-  /** lowercased file name (extension included) -> real paths. */
-  byName: Map<string, NotePath[]>
-}
-
-export function buildAttachmentIndex(files: VaultFile[]): AttachmentIndex {
-  const byPath = new Map<string, NotePath>()
-  const byName = new Map<string, NotePath[]>()
-  for (const file of files) {
-    const path = normalizePath(file.path)
-    byPath.set(path.toLowerCase(), file.path)
-    const name = fileOf(path).toLowerCase()
-    const bucket = byName.get(name)
-    if (bucket) bucket.push(file.path)
-    else byName.set(name, [file.path])
-  }
-  return { byPath, byName }
-}
-
-/**
- * Obsidian-style attachment resolution: exact vault path, then the path read
- * relative to the linking note, then a plain file-name match anywhere in the
- * vault (nearest folder wins, ties broken on the shortest path).
- */
-export function resolveAttachment(
-  target: string,
-  fromPath: NotePath,
-  attachments: AttachmentIndex,
-): NotePath | null {
-  const clean = normalizePath(target.trim().replace(/\\/g, '/'))
-  if (!clean) return null
-
-  const exact = attachments.byPath.get(clean.toLowerCase())
-  if (exact) return exact
-
-  const relative = attachments.byPath.get(normalizePath(`${dirOf(fromPath)}/${clean}`).toLowerCase())
-  if (relative) return relative
-
-  const candidates = attachments.byName.get(fileOf(clean).toLowerCase())
-  if (!candidates || candidates.length === 0) return null
-  if (candidates.length === 1) return candidates[0]!
-
-  const suffix = `/${clean.toLowerCase()}`
-  const home = dirOf(fromPath).toLowerCase()
-  const ranked = [...candidates].sort((a, b) => {
-    // A candidate whose tail matches what was written beats a bare name match.
-    const tail = Number(b.toLowerCase().endsWith(suffix)) - Number(a.toLowerCase().endsWith(suffix))
-    if (tail !== 0) return tail
-    const near = Number(dirOf(b).toLowerCase() === home) - Number(dirOf(a).toLowerCase() === home)
-    if (near !== 0) return near
-    return a.length - b.length || a.localeCompare(b)
-  })
-  return ranked[0]!
-}
+// How a picture is found, which is how every link finds a file.
+export { findFile as resolveAttachment, indexOfFiles as buildAttachmentIndex } from '../core/graph/paths'
 
 /* ------------------------------------------------------------------ *
  * Asset cache
@@ -280,6 +196,73 @@ function loadAsset(adapter: VaultAdapter, key: string, path: NotePath): void {
   })()
 }
 
+/** Whether a picture is still being read for something that is on the screen now. */
+export function isReadingPictures(): boolean {
+  return [...inFlight].some(isPinned)
+}
+
+/** Each file's version as the listing knows it, once for each listing. */
+const versionsOf = new WeakMap<readonly VaultFile[], Map<NotePath, string>>()
+
+/**
+ * Part of the key of a picture, so a file changed under the same path — a
+ * screenshot edited on the host, a new file taking a deleted one's name — is
+ * fetched again rather than the old picture being shown for good.
+ */
+function versionsIn(files: VaultFile[]): Map<NotePath, string> {
+  let versions = versionsOf.get(files)
+  if (!versions) versionsOf.set(files, (versions = new Map(files.map((file) => [file.path, `${file.size}:${file.mtime}`]))))
+  return versions
+}
+
+/** The address of a picture that was read, or null: it is being read now, or cannot be. `asked` gets its key. */
+function addressOf(path: NotePath, adapter: VaultAdapter | null, files: VaultFile[], asked: Set<string>): string | null {
+  const key = `${activateVault(adapter)}${path}\u0000${versionsIn(files).get(path) ?? ''}`
+  asked.add(key)
+  const cached = assetCache.get(key)
+  if (cached) {
+    // Touched: back to the end of the line. Eviction takes from the
+    // front, so what a note on screen keeps asking for is what stays,
+    // and a note left behind is what goes — not the other way round,
+    // which revoked the URL of an image still in view.
+    assetCache.delete(key)
+    assetCache.set(key, cached)
+    return cached
+  }
+  if (adapter) loadAsset(adapter, key, path)
+  return null
+}
+
+/**
+ * The pictures of the vault for whoever draws without React, the editor.
+ * `arrived` is called when one was read. Nothing is asked of a website: an
+ * address is typed there, and each letter would ask another one.
+ */
+export function watchPictures(arrived: () => void): { of: (target: string, from: NotePath) => string | null; close: () => void } {
+  const id = Symbol('pictures')
+  const asked = new Set<string>()
+  let askedIn: NotePath | null = null
+  pinned.set(id, asked)
+  listeners.add(arrived)
+  return {
+    of(target, from) {
+      if (from !== askedIn) asked.clear()
+      askedIn = from
+      const { adapter, attachments } = useAppStore.getState()
+      const written = target.trim()
+      if (written === '' || HAS_SCHEME.test(written)) return null
+      const path = findFile(written, from, indexOfFiles(attachments))
+      if (path === null || !mimeTypeOf(path).startsWith('image/')) return null
+      noticeListing(attachments)
+      return addressOf(path, adapter, attachments, asked)
+    },
+    close() {
+      pinned.delete(id)
+      listeners.delete(arrived)
+    },
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * Hook
  * ------------------------------------------------------------------ */
@@ -357,17 +340,8 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
   // rendered the TeX as text a moment ago.
   useEffect(() => onMathReady(bumpAssetTick), [])
 
-  const attachmentIndex = useMemo(() => buildAttachmentIndex(attachments), [attachments])
-  /**
-   * Each attachment's version as the listing knows it. Part of the cache key,
-   * so a file changed under the same path — a screenshot edited on the host,
-   * a new file taking a deleted one's name — is fetched again rather than the
-   * old picture being shown for good.
-   */
-  const versions = useMemo(
-    () => new Map(attachments.map((file) => [file.path, `${file.size}:${file.mtime}`])),
-    [attachments],
-  )
+  const attachmentIndex = useMemo(() => indexOfFiles(attachments), [attachments])
+  const versions = versionsIn(attachments)
 
   // What this note's latest render asked for, published after every render so
   // eviction can leave it alone, and withdrawn when the note goes.
@@ -395,16 +369,16 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
     waiting.current = missing
     return {
       currentPath,
-      resolveLink: (target, fromPath) => resolveLinkTarget(target, fromPath, index),
+      resolveLink: (target, fromPath) => {
+        const note = resolveLinkTarget(target, fromPath, index)
+        return note !== null && note === leadOf(target, fromPath, index, attachments) ? note : null
+      },
       // Read live rather than closing over the map: `embeds` above already
       // decides when a transclusion has actually changed.
       getEmbedContent: (path) => useAppStore.getState().notes.get(path)?.content ?? null,
       resolveFile: (target, fromPath) => {
-        // `C# notes.pdf` before the `C` that a heading would be in. A name
-        // without an extension is a note's: a click on it makes one.
-        for (const path of [target, target.split('#', 1)[0]!]) {
-          const file = extensionOf(path) === '' ? null : resolveAttachment(path, fromPath, attachmentIndex)
-          if (!file) continue
+        const file = resolveFileTarget(target, fromPath, attachments)
+        if (file) {
           led.current.set(target, keyOf(file))
           return file
         }
@@ -419,24 +393,12 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
         // Already a URL (remote image, inline data URI): hand it straight over.
         if (HAS_SCHEME.test(raw)) return raw
 
-        const path = resolveAttachment(raw, fromPath, attachmentIndex)
+        const path = findFile(raw, fromPath, attachmentIndex)
         if (!path) return null
 
-        const key = `${prefix}${path}\u0000${versions.get(path) ?? ''}`
-        asked.add(key)
-        const cached = assetCache.get(key)
-        if (cached) {
-          // Touched: back to the end of the line. Eviction takes from the
-          // front, so what a note on screen keeps asking for is what stays,
-          // and a note left behind is what goes — not the other way round,
-          // which revoked the URL of an image still in view.
-          assetCache.delete(key)
-          assetCache.set(key, cached)
-          return cached
-        }
-        missing.add(key)
-        if (adapter) loadAsset(adapter, key, path)
-        return null
+        const url = addressOf(path, adapter, attachments, asked)
+        if (url === null) missing.add(`${prefix}${path}\u0000${versions.get(path) ?? ''}`)
+        return url
       },
       depth: 0,
     }

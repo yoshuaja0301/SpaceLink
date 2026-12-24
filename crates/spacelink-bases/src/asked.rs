@@ -81,6 +81,30 @@ impl Base {
     }
 }
 
+/// The properties of a note that `formula` names, each once.
+pub fn properties_in(formula: &str) -> Vec<String> {
+    let tokens = tokens_of(formula).unwrap_or_default();
+    let word = |nth: usize| tokens.get(nth).map(|token| &token.word);
+    let mut found = Vec::new();
+    for (nth, token) in tokens.iter().enumerate() {
+        let Word::Name(name) = &token.word else { continue };
+        let behind_dot = nth > 0 && matches!(word(nth - 1), Some(Word::Sign(".")));
+        let of_note = nth > 1 && matches!(word(nth - 2), Some(Word::Name(first)) if first == "note");
+        let is_other = match word(nth + 1) {
+            Some(Word::Sign("(" | ":")) => true,
+            Some(Word::Sign(".")) if name == "note" => true,
+            _ => !behind_dot && NO_PROPERTIES.contains(&name.as_str()),
+        };
+        if !is_other && (!behind_dot || of_note) && !found.contains(name) {
+            found.push(name.clone());
+        }
+    }
+    found
+}
+
+/// Names that mean something else when they stand alone.
+const NO_PROPERTIES: [&str; 10] = ["note", "file", "this", "formula", "true", "false", "null", "value", "index", "acc"];
+
 /// `text` at its commas, but not at those in brackets or quotes.
 fn split<'t>(text: &'t str, what: &str) -> Result<Vec<&'t str>, String> {
     let tokens = tokens_of(text).map_err(|sentence| format!("The {what} cannot be read: {sentence}"))?;

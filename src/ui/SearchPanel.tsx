@@ -24,7 +24,7 @@ import type { Note, NotePath, SearchHit, SearchLineMatch } from '../types'
 import { useAppStore } from '../state/store'
 import { loadVaultList, saveVaultList } from '../core/vaultLists'
 import type { VaultNames } from '../core/vaultLists'
-import { searchNotes } from '../core/search/engine'
+import { parseQuery, searchNotes } from '../core/search/engine'
 import { highlight } from '../core/search/fuzzy'
 import { Guard } from './Guard'
 import { Icon } from './Icon'
@@ -79,6 +79,7 @@ const SYNTAX: readonly { example: string; description: string }[] = [
   { example: '[status:done]', description: 'Notes with this value in it, or in one item of its list.' },
   { example: '[rating:>3]', description: 'Also <, >= and <=, for numbers and dates.' },
   { example: '["due date":"next week"]', description: 'Quotes for a name or a value with a space.' },
+  { example: 'meaning:"broken car"', description: 'Notes close to this in meaning.' },
   { example: '/^#{1,2}\\s/i', description: 'A regular expression. Flags are honoured, ^ and $ mean line edges, and a pattern that does not compile is searched for literally.' },
   { example: 'tag:"my tag"', description: 'Quotes work after a field prefix. A token that starts with a quote is always a phrase, never a field.' },
 ]
@@ -95,7 +96,7 @@ export function noteNameFromQuery(query: string): string {
     .replace(/\/(?:\\.|[^/\\])+\/[a-zA-Z]*/g, ' ')
     .replace(/(^|\s)-?\[[^\]]*\]/g, ' ')
     .replace(/(^|\s)-\S+/g, ' ')
-    .replace(/(^|\s)(?:tag|path|file):(?:"[^"]*"|\S*)/gi, ' ')
+    .replace(/(^|\s)(?:tag|path|file|meaning):(?:"[^"]*"|\S*)/gi, ' ')
     .replace(/(^|\s)#\S+/g, ' ')
     .replace(/"/g, ' ')
     .replace(/\s+/g, ' ')
@@ -232,11 +233,13 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
 
   /* -- search -------------------------------------------------------- */
 
-  const { found, elapsed } = useMemo(() => {
-    if (!visible || !applied.query.trim()) return { found: [] as SearchHit[], elapsed: 0 }
+  const { found, elapsed, byMeaning } = useMemo(() => {
+    // With `meaning:` there is one list, and `MeaningHits` makes it.
+    const byMeaning = parseQuery(applied.query).meaning !== null
+    if (!visible || byMeaning || !applied.query.trim()) return { found: [] as SearchHit[], elapsed: 0, byMeaning }
     const started = now()
     const hits = searchNotes(applied.query, applied.notes, { limit: RESULT_LIMIT })
-    return { found: hits, elapsed: now() - started }
+    return { found: hits, elapsed: now() - started, byMeaning }
   }, [visible, applied])
   // A note that went, or was hidden from this person, goes at once. The same list as long as none did.
   const results = useMemo(
@@ -396,9 +399,11 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
   const closeBy = close.length > 0 ? `, ${close.length} close in meaning` : ''
   const summary = !searching
     ? ''
-    : closeBy && results.length === 0
-      ? `No notes with these words${closeBy}`
-      : `${plural(results.length, 'note')}${results.length >= RESULT_LIMIT ? ` (first ${RESULT_LIMIT})` : ''} · ${plural(totalMatches, 'match', 'matches')} · ${elapsed.toFixed(1)} ms${closeBy}`
+    : byMeaning
+      ? closeBy.slice(2)
+      : closeBy && results.length === 0
+        ? `No notes with these words${closeBy}`
+        : `${plural(results.length, 'note')}${results.length >= RESULT_LIMIT ? ` (first ${RESULT_LIMIT})` : ''} · ${plural(totalMatches, 'match', 'matches')} · ${elapsed.toFixed(1)} ms${closeBy}`
 
   const createButton = (
     <button type="button" className="empty-state-action" onClick={() => void createNoteFromTitle(createName)}>
@@ -568,7 +573,7 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
             ) : null}
           </div>
         ) : results.length === 0 ? (
-          closeBy ? null : (
+          closeBy || byMeaning ? null : (
             <div className="empty-state search-no-results">
               <p>No notes match that query.</p>
               {createButton}
@@ -582,8 +587,8 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
             </div>
           ))
         )}
-        {searching && visible && hasMeaning && (
-          <Guard quiet>
+        {searching && visible && (hasMeaning || byMeaning) && (
+          <Guard quiet={!byMeaning}>
             <MeaningHits
               query={applied.query}
               notes={applied.notes}
@@ -599,7 +604,7 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
             />
           </Guard>
         )}
-        {results.length === 0 && closeBy ? <div className="empty-state search-no-results">{createButton}</div> : null}
+        {results.length === 0 && closeBy && !byMeaning ? <div className="empty-state search-no-results">{createButton}</div> : null}
       </div>
     </div>
   )

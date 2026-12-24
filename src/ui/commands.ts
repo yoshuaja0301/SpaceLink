@@ -481,7 +481,7 @@ export function commandSpecs(context: CommandContext): CommandSpec[] {
     },
     {
       id: 'file:open-folder',
-      title: 'Open a folder as vault',
+      title: 'Open another vault, or connect to a server',
       section: 'File',
       run: () => emit('spacelink:open-vault-picker'),
     },
@@ -498,6 +498,13 @@ export function commandSpecs(context: CommandContext): CommandSpec[] {
           state.pushToast('Downloads are not available in this browser', 'error')
         }
       },
+    },
+    {
+      id: 'file:print',
+      title: 'Print current note, or save it as a PDF',
+      section: 'File',
+      enabled: () => store().activeNote() !== null,
+      run: async () => (await import('./printNote')).printNote(),
     },
     {
       id: 'file:export-vault',

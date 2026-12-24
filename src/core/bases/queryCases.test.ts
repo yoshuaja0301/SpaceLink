@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parse, parseDocument } from 'yaml'
 
-import { makeNote, resolveFileTarget } from '../../state/store'
+import { makeNote } from '../../state/store'
 import type { Note, NotePath } from '../../types'
 import { buildIndex } from '../graph'
 import { toVaultFile } from '../vault/paths'
@@ -200,7 +200,7 @@ function knownOf({ path, text }: NoteCase): unknown {
   notes.set(path, makeNote(path, text.join('\n'), 0))
   const files = examples.vault.filter((one) => !one.endsWith('.md')).map((one) => toVaultFile(one, 1, 0))
   const index = buildIndex(notes)
-  const { links, embeds, ctime } = queryInput({ notes, files, index, resolveFile: resolveFileTarget }, null).facts(path)!
+  const { links, embeds, ctime } = queryInput({ notes, files, index }, null).facts(path)!
   return { links, embeds, ctime: ctime === null ? null : given({ t: 'date', at: new Date(ctime), time: true }) }
 }
 

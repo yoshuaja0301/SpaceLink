@@ -19,6 +19,7 @@
  */
 import type { Note, NoteFrontmatter, NotePath, ParsedNote, TaskRef } from '../types'
 import { spellLink } from './graph/index'
+import { folderOf, staysRight } from './graph/paths'
 import { editProperty, serializeFrontmatter, type PropertyValue } from './markdown/frontmatter'
 import { extractHeadings, extractTasks, parseFrontmatter, splitBlockId } from './markdown/parse'
 import { baseName, comparePaths, dirName, displayName } from './vault/paths'
@@ -1204,22 +1205,34 @@ export function renameInTask(
   before: Resolve,
   after: Resolve,
 ): string {
-  if (from === to) return content
+  return from === to ? content : moveInTask(content, path, (one) => (one === from ? to : one), before, after)
+}
+
+/** `renameInTask` for any number of notes: `ends` gives where each is now. */
+export function moveInTask(
+  content: string,
+  path: NotePath,
+  ends: (path: NotePath) => NotePath,
+  before: Resolve,
+  after: Resolve,
+): string {
   const { frontmatter } = parseFrontmatter(content)
   if (!isTask(frontmatter)) return content
-  const here = path === from ? to : path
+  const here = ends(path)
 
   const renamed = (written: string): string => {
     const target = targetOf(written)
     const was = target === '' ? null : before(target, path)
     if (was === null) return written
-    const wanted = was === from ? to : was
+    const wanted = ends(was)
     const last = target.slice(target.search(/[^\\/]*$/))
     // An alias is no name of the file: renaming that does not change it.
-    const named = was === from && sameName(withoutMd(last), withoutMd(baseName(from)))
-    if (!named && after(target, here) === wanted) return written
-    const replacement =
-      spellLink(wanted, target, (name) => after(name, here)) ?? (/\.md$/i.test(last) ? wanted : withoutMd(wanted))
+    const named = was !== wanted && sameName(withoutMd(last), withoutMd(baseName(was)))
+    if (after(target, here) === wanted && (!named || staysRight(target, here, was, wanted))) return written
+    const find = (name: string): NotePath | null => (/[[\]|\n]/.test(name) ? null : after(name, here))
+    const whole = /\.md$/i.test(last) ? wanted : withoutMd(wanted)
+    // A name with a `#` in it would lead elsewhere, or nowhere for good.
+    const replacement = spellLink(wanted, target, find, folderOf(here)) ?? (/[#^[\]|\n]/.test(whole) || find(whole) !== null ? target : whole)
     const at = written.indexOf(target)
     return written.slice(0, at) + replacement + written.slice(at + target.length)
   }

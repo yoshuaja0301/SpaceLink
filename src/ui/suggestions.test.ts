@@ -223,6 +223,8 @@ describe('accepting', () => {
   })
 
   it('renames, and links follow; not onto a name that is taken', async () => {
+    const ways = (name: string): string => `---\nup: "[[Work/${name}|money]]"\n---\n[a](../Work/${name}.md#Part) [[../Work/${name}]]\n`
+    await store().createTextFile('Home/Ways.md', ways('Budget'))
     await server.ai.rename('Work/Budget.md', 'Work/Money.md')
     const proposal = await theOne()
     await store().createTextFile('Work/Money.md', 'other\n')
@@ -231,6 +233,7 @@ describe('accepting', () => {
     expect(await accept(history, proposal)).toEqual({ is: 'accepted', path: 'Work/Money.md', kept: false })
     expect(await onDisk('Work/Money.md')).toBe('Rent 900\n')
     expect(await onDisk('Links.md')).toBe('See [[Money]].\n')
+    expect(await onDisk('Home/Ways.md')).toBe(ways('Money'))
     expect(await waiting()).toEqual([])
     expect(await newest('Work/Money.md')).toMatchObject({ action: 'rename', actor: { kind: 'ai' }, approvedBy: { kind: 'person' } })
   })

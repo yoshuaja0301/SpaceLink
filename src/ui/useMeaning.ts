@@ -17,6 +17,8 @@ interface Known {
   /** null: the server does not know it. undefined: it has not said yet. */
   state: MeaningState | null | undefined
   at: number
+  /** It was asked, and has never said anything. */
+  silent?: boolean
   /** The question on its way. One that is not in here any more was overtaken, and its answer is not taken. */
   asking: Promise<boolean> | null
 }
@@ -36,7 +38,11 @@ function knownOf(meaning: VaultMeaning): Known {
 }
 
 function learn(meaning: VaultMeaning, state: MeaningState | null | undefined): void {
-  Object.assign(knownOf(meaning), { state, at: Date.now() })
+  Object.assign(knownOf(meaning), { state, at: Date.now(), silent: false })
+  tell()
+}
+
+function tell(): void {
   for (const listener of [...listeners]) listener()
 }
 
@@ -61,6 +67,8 @@ export function askState(meaning: VaultMeaning, fresh = 0): Promise<boolean> {
       () => {
         // Asked in vain counts as well, or every letter typed would ask again.
         now.at = Date.now()
+        now.silent = now.state === undefined
+        tell()
         return false
       },
     )
@@ -85,6 +93,10 @@ export async function turnMeaning(meaning: VaultMeaning, on: boolean): Promise<v
 export function useMeaningState(meaning: VaultMeaning | undefined): MeaningState | null | undefined {
   return useSyncExternalStore(subscribe, () => (meaning ? knownOf(meaning).state : undefined))
 }
+
+/** Whether it was asked what state it is in and has never answered. */
+export const useIsSilent = (meaning: VaultMeaning | undefined): boolean =>
+  useSyncExternalStore(subscribe, () => meaning !== undefined && knownOf(meaning).silent === true)
 
 /** The same, asked again for every other `about`: a note, a search. */
 export function useAskedState(meaning: VaultMeaning | undefined, about?: unknown): MeaningState | null | undefined {
@@ -190,6 +202,27 @@ export function plainWords(query: string): string | null {
   return plain && [...asked].length >= SHORTEST_QUERY ? asked : null
 }
 
+/** What the server is asked for `query`: what is behind `meaning:`, or plain words. */
+export const askedBy = (query: string): string | null => parseQuery(query).meaning ?? plainWords(query)
+
+/** A word nobody searches for. */
+const MARK = '\u2063'
+
+/** The query without the `meaning:` that counts: its words are looked for as words. */
+export function asWords(query: string): string {
+  for (const found of query.matchAll(/(?<=^|\s)meaning:(?:"([^"]*)"?|(\S+))/gi)) {
+    const [all, quoted, bare] = found
+    const words = (quoted ?? bare ?? '').trim()
+    const [before, after] = [query.slice(0, found.index), query.slice(found.index + all.length)]
+    // It may stand in a quote or a pattern, where it is only text: then another word in it changes nothing.
+    const marked = before + all.replace(/^meaning:"?/i, (start) => start + MARK) + after
+    if (words === '' || !parseQuery(marked).meaning?.startsWith(MARK)) continue
+    // What would be an operator without the quotes keeps them.
+    return before + (plainWords(words) === null && quoted !== undefined ? `"${words}"` : words) + after
+  }
+  return query
+}
+
 /** A place in a note, by what it says. */
 interface Passage {
   line: number
@@ -214,9 +247,13 @@ export interface CloseNote {
   passage: Passage | null
 }
 
+/** Which of some notes fit the rest of a query. */
+export type Fitting = (notes: ReadonlyMap<NotePath, Note>) => ReadonlySet<NotePath>
+
 /**
  * The notes closest to `query`, best first, without those in `besides`; null
  * while the server has not said. Only notes this app holds, with its own text.
+ * A few, or with `fitting` all that the server gives and that fit.
  */
 export function useCloseNotes(
   meaning: VaultMeaning | undefined,
@@ -225,13 +262,14 @@ export function useCloseNotes(
   besides: ReadonlySet<NotePath>,
   wait: number,
   held: boolean,
-): { close: CloseNote[]; complete: boolean } | null {
+  fitting?: Fitting,
+): { close: CloseNote[]; complete: boolean; failed: boolean } | null {
   const count = besides.size
   const answer = useAnswer(
     meaning,
     query,
     // Enough for the ones that are in the list already, and a few this app does not have yet.
-    (of, words, signal) => of.search(words, Math.min(MOST_HITS, count + 2 * HITS_SHOWN), signal),
+    (of, words, signal) => of.search(words, fitting ? MOST_HITS : Math.min(MOST_HITS, count + 2 * HITS_SHOWN), signal),
     { first: wait, again: wait },
     { held },
   )
@@ -241,10 +279,11 @@ export function useCloseNotes(
   return useMemo(() => {
     if (!answer) return null
     const close: CloseNote[] = []
+    const fits = fitting?.(new Map(answer.hits.flatMap(({ path }) => (notes.has(path) ? [[path, notes.get(path)!]] : []))))
     for (const hit of answer.hits) {
-      if (close.length === HITS_SHOWN) break
+      if (!fits && close.length === HITS_SHOWN) break
       const note = notes.get(hit.path)
-      if (!note || hit.score < SEARCH_FLOOR || besides.has(hit.path)) continue
+      if (!note || hit.score < SEARCH_FLOOR || besides.has(hit.path) || fits?.has(hit.path) === false) continue
       let place = places.at.get(hit.path)
       if (place?.note !== note) {
         // In another version than the server read, that line may be about something else.
@@ -256,8 +295,8 @@ export function useCloseNotes(
       }
       close.push(place)
     }
-    return { close, complete: answer.complete }
-  }, [answer, notes, besides, places, meaning])
+    return { close, complete: answer.complete, failed: answer.failed === true }
+  }, [answer, notes, besides, places, meaning, fitting])
 }
 
 /* ---- notes close to a note ------------------------------------------------ */

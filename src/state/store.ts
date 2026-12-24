@@ -27,14 +27,18 @@ import type {
   VaultFile,
   VaultIndex,
   ViewMode,
-  WikiLink,
 } from '../types'
 import { parseNote } from '../core/markdown/parse'
-import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget, spellLink } from '../core/graph/index'
+import { follow, lastName, namesFor } from '../core/graph/follow'
+import type { Follow, Followed } from '../core/graph/follow'
+import { endsOf, followAll, knownBefore } from '../core/graph/moves'
+import type { Move } from '../core/graph/moves'
+import { buildIndex, cleanTarget, emptyIndex, getBacklinks, leadOf, resolveLinkTarget } from '../core/graph/index'
+import { pathIn, wholePaths } from '../core/graph/paths'
 import { isDenied, whyNot, whyNotMake } from '../core/vault/access'
 import { extensionOf, mimeTypeOf, toVaultFile } from '../core/vault/paths'
 import { downloadFile } from '../core/download'
-import { memoryFolder, newTask, renameInTask, taskPath } from '../core/tasks'
+import { memoryFolder, moveInTask, newTask, renameInTask, taskPath } from '../core/tasks'
 import type { NewTask, Resolve } from '../core/tasks'
 import { adoptSharedLists, loadVaultList, namesOf, saveVaultList } from '../core/vaultLists'
 import type { VaultNames } from '../core/vaultLists'
@@ -233,52 +237,7 @@ export function plainName(path: NotePath): string {
   return VAULT_FILE_EXTENSIONS.has(extensionOf(name)) ? name.slice(0, name.lastIndexOf('.')) : name
 }
 
-/**
- * The file that is not a note a link or an embed names, or null.
- *
- * The exact path first, then the path from the folder of the note, then the
- * name in any folder: one whose path ends as it was written before the rest,
- * then the folder of the note, then the shortest path. The same order in which
- * the preview finds a picture, so that a click opens the one that is shown.
- */
-export function resolveFileTarget(target: string, fromPath: NotePath, files: readonly { path: NotePath }[]): NotePath | null {
-  const named = (path: string): string | null => {
-    const clean = path.replace(/\\/g, '/').replace(/^(?:\.?\/)+/, '')
-    if (extensionOf(clean) === '') return null
-    const from = (folder: string): string => {
-      const parts: string[] = folder === '' ? [] : folder.split('/')
-      for (const part of clean.split('/')) {
-        if (part === '..') parts.pop()
-        else if (part !== '.' && part !== '') parts.push(part)
-      }
-      return parts.join('/').toLowerCase()
-    }
-    const home = dirname(fromPath).toLowerCase()
-    const [exact, relative] = [from(''), from(home)]
-    const name = `/${fileName(clean).toLowerCase()}`
-    let best: { path: NotePath; rank: number } | null = null
-    for (const file of files) {
-      const path = `/${file.path.toLowerCase()}`
-      if (!path.endsWith(name)) continue
-      const rank =
-        path === `/${exact}`
-          ? 0
-          : path === `/${relative}`
-            ? 1
-            : (path.endsWith(`/${exact}`) ? 2 : 4) + (dirname(path.slice(1)) === home ? 0 : 1)
-      const nearer =
-        best === null ||
-        rank < best.rank ||
-        (rank === best.rank &&
-          (file.path.length < best.path.length ||
-            (file.path.length === best.path.length && file.path.localeCompare(best.path) < 0)))
-      if (nearer) best = { path: file.path, rank }
-    }
-    return best?.path ?? null
-  }
-  // As written too: a Markdown link may lead to `C# notes.pdf`, where the `#` starts no heading.
-  return named(cleanTarget(target)) ?? named(target.trim())
-}
+export { resolveFileTarget } from '../core/graph/paths'
 
 /**
  * The name of the file a link means that leads to nothing, or null when it is
@@ -319,21 +278,19 @@ function retarget({ id, pinned }: Tab, kind: TabKind, path: NotePath | null, mod
  * Where a link that leads to nothing makes its note, so that the next click
  * finds it: the heading, the `.md` and the folders of `[a](../Plans/Later.md#x)`
  * are not part of its name. A bare name goes next to the note it was written in,
- * and a path starts at the vault, as `resolveLinkTarget` reads it, unless it
- * goes up. A folder that is there keeps its spelling.
+ * and a path starts where `resolveLinkTarget` starts it. A folder that is there
+ * keeps its spelling. Null when the path leaves the vault: there no note is made.
  */
-function placeOfLink(target: string, fromPath: NotePath, state: AppState): { folder: string; name: string } {
-  const written = cleanTarget(target).split('/').filter((part) => part !== '' && part !== '.')
-  const name = sanitizeFileName((written.pop() ?? '').replace(/\.md$/i, ''))
-  if (written.length === 0) return { folder: dirname(fromPath) || state.settings.newNoteFolder, name }
-  const parts = written[0] === '..' ? dirname(fromPath).split('/').filter(Boolean) : []
-  for (const part of written) {
-    if (part === '..') parts.pop()
-    else parts.push(sanitizeFileName(part))
-  }
-  const wanted = parts.join('/').toLowerCase()
+function placeOfLink(target: string, fromPath: NotePath, state: AppState): { folder: string; name: string } | null {
+  const path = pathIn(target)
+  const whole = wholePaths(path, fromPath)?.[0]
+  if (whole === undefined) return null
+  const written = whole.split('/')
+  const name = sanitizeFileName(written.pop()!.replace(/\.md$/i, ''))
+  if (!path.includes('/')) return { folder: dirname(fromPath) || state.settings.newNoteFolder, name }
+  const wanted = written.join('/').toLowerCase()
   const there = [...state.notes.keys()].find((path) => dirname(path).toLowerCase() === wanted)
-  return { folder: there === undefined ? parts.join('/') : dirname(there), name }
+  return { folder: there === undefined ? written.map(sanitizeFileName).join('/') : dirname(there), name }
 }
 
 /**
@@ -610,6 +567,12 @@ export interface AppState {
   renameNote: (from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: string }) => Promise<boolean>
   /** Rename or move a file that is not a note, and the links to it. Whether it was; `base` as for a note. */
   renameFile: (from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: string }) => Promise<boolean>
+  /**
+   * Work in which many files get another name, as those of a folder do. The links
+   * are worked out once, when all of them are there: what still leads right then
+   * stays as it is.
+   */
+  moveTogether: (work: () => Promise<void>) => Promise<void>
   /**
    * Delete a file that is not a note, with what is unsaved in it. `base` is the
    * text the reader was throwing away; an open document's is known. Whether it
@@ -1651,6 +1614,9 @@ function owedLinksFollow(from: NotePath, to: NotePath): void {
   for (const owed of owedLinks) if (owed.path === from) owed.path = to
 }
 
+/** The renames made since a `moveTogether` began, whose links are still to follow. */
+let together: Move[] | null = null
+
 const isTaskNote = (note: Note): boolean => /^\s*task\s*$/i.test(String(note.parsed.frontmatter.type ?? ''))
 
 /**
@@ -1678,6 +1644,52 @@ async function followInTask(owed: OwedLinks, relinked: (text: string) => string)
     }
     return
   }
+}
+
+/** Have the links in all notes follow these renames, which the vault has made. */
+async function linksFollow(moves: readonly Move[]): Promise<void> {
+  const { getState: get } = useAppStore
+  const ends = endsOf(moves)
+  if (ends.size === 0) return
+  const { adapter, attachments, notes } = get()
+  const settled = settleParses(notes)
+  const [before, after] = [
+    knownBefore(settled, attachments, moves),
+    { index: settled === notes ? currentIndex(get()) : buildIndex(settled), files: attachments },
+  ]
+  const [was, is] = [linkResolver(before.index), linkResolver(after.index)]
+  const cameFrom = new Map([...ends].map(([from, to]) => [to, from]))
+  const names = new Set([...ends].flatMap(([from, to]) => [...namesFor(from, settled.get(to)?.parsed.frontmatter.aliases), lastName(to)]))
+  const how: Follow = { ...followAll(ends, before, after), names }
+  const relinked = (note: Note, old: NotePath): string => {
+    const text = follow(note.content, old, note.path, how, isTaskNote(note) ? LINKS_OF_TASK : []).text
+    return isTaskNote(note) ? moveInTask(text, old, how.ends, was, is) : text
+  }
+
+  const edits = new Map<NotePath, string>()
+  const tasks: OwedLinks[] = []
+  let left = 0
+  for (const [path, note] of settled) {
+    const text = relinked(note, cameFrom.get(path) ?? path)
+    if (text === note.content) continue
+    if (isDenied(adapter, path)) left += 1
+    else if (adapter?.writable && isTaskNote(note)) tasks.push({ was: path, path })
+    else edits.set(path, text)
+  }
+  for (const owed of tasks) owedLinks.add(owed)
+  if (edits.size > 0) {
+    get().editNotes(edits)
+    await Promise.all([...edits.keys()].map((path) => get().saveNote(path)))
+  }
+  await Promise.all(tasks.map((owed) => followInTask(owed, (text) => relinked(makeNote(owed.was, text, 0), cameFrom.get(owed.was) ?? owed.was))))
+  for (const owed of tasks) owedLinks.delete(owed)
+
+  const count = (many: number): string => `${many} note${many === 1 ? '' : 's'}`
+  const done = edits.size + tasks.length
+  const [first] = moves
+  const undone = left === 0 ? '' : moves.length === 1 ? stillLinking(left, first!.from, first!.to) : `${count(left)} you are not allowed to change still link${left === 1 ? 's' : ''} to the old names.`
+  if (undone !== '') get().pushToast([done > 0 && `Updated the links in ${count(done)}.`, undone].filter(Boolean).join(' '), 'info')
+  else if (done > 0) get().pushToast(`Updated the links in ${count(done)}`, 'success')
 }
 
 /** The work of `putBack`, once every small change to the file is done. */
@@ -3175,6 +3187,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
+    /** Where the links wait for the names of others too. */
+    const later = together
     // Every note's `parsed` must describe its `content` before a single link
     // offset is trusted. A big note mid-edit has its reparse deferred, and
     // rewriting at offsets from the previous text splices the new name into
@@ -3185,30 +3199,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     // so each one can be checked for where it actually pointed — and against
     // the vault as it will stand *after*, so a rewritten link can be checked to
     // still point there. The two differ only in where this note lives.
-    const before = settled !== notes ? buildIndex(settled) : currentIndex(state)
+    const before = later ? state.index : settled !== notes ? buildIndex(settled) : currentIndex(state)
     const moved = new Map(settled)
     moved.delete(from)
     moved.set(target, makeNote(target, note.content, note.mtime, note.lineEnding))
-    const after = buildIndex(moved)
+    const after = later ? before : buildIndex(moved)
 
     const [was, is] = [linkResolver(before), linkResolver(after)]
+    const names = new Set([...namesFor(from, note.parsed.frontmatter.aliases), lastName(target)])
+    const moveLinks = followRename(from, target, before, after, state.attachments, names)
+    /** The notes that lead to this one, and not only to another whose name it takes. */
+    const leading = new Set<NotePath>()
     /** The text of a note as it stood before, with its links following the rename. */
     const relinked = (current: Note): string => {
-      const path = current.path === from ? target : current.path
-      let updated = rewriteLinksTo(current, from, target, before, after, path)
-      // From another folder a name may find another picture.
-      if (dirname(path) !== dirname(current.path)) {
-        const now = makeNote(from, updated, 0)
-        // Only files of these names can be meant, and there may be thousands of others.
-        const named = new Set(now.parsed.links.map((link) => fileName(cleanTarget(link.target)).toLowerCase()))
-        const files = state.attachments.filter((file) => named.has(fileName(file.path).toLowerCase()))
-        updated = rewriteFileLinks(now, '', '', files, files, path)
-      }
-      return isTaskNote(current) ? renameInTask(updated, current.path, from, target, was, is) : updated
+      if (later) return current.content
+      const { text, led } = moveLinks(current, current.path === from ? target : current.path)
+      if (led) leading.add(current.path)
+      return isTaskNote(current) ? renameInTask(text, current.path, from, target, was, is) : text
     }
-    /** Whether `current` leads to the note, and not only to another whose name this one takes. */
-    const linksHere = (current: Note): boolean =>
-      isTaskNote(current) || (before.outgoing.get(current.path) ?? []).some((edge) => edge.to === from)
+    const linksHere = (current: Note): boolean => isTaskNote(current) || leading.has(current.path)
 
     const newName = basename(target)
     const next = new Map<NotePath, Note>()
@@ -3312,6 +3321,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         await moveFile(adapter, from, target, marks, base)
         settle()
         sayMoved(from, target, vaultEpoch)
+        if (get().adapter === adapter) later?.push({ from, to: target, joined: false })
         if (get().adapter !== adapter) {
           await tasksFollow()
           return true
@@ -3346,7 +3356,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       await Promise.all([target, ...rewritten].map((p) => get().saveNote(p)))
       await tasksFollow()
-    }
+    } else later?.push({ from, to: target, joined: false })
+    // That work was over before the vault had answered.
+    if (later && later !== together) await linksFollow([{ from, to: target, joined: false }])
     const updated = rewritten.length + tasks.filter(({ was }) => was !== from).length
     const many = (one: string): string => `${updated} ${one}${updated === 1 ? '' : 's'}`
     const done = updated === 0 ? '' : isAllHere ? `Updated ${many('link')} to ${newName}` : `Updated the links in ${many('note')}`
@@ -3409,12 +3421,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     documentRenamed(from, to)
     settle()
     sayMoved(from, to, vaultEpoch)
+    if (together) {
+      together.push({ from, to, joined: false })
+      return true
+    }
 
     // The links to it, in the notes as they are now.
     const edits = new Map<NotePath, string>()
     let left = 0
-    for (const [path, note] of settleParses(get().notes)) {
-      const text = rewriteFileLinks(note, from, to, before, get().attachments)
+    const settled = settleParses(get().notes)
+    const index = settled === get().notes ? currentIndex(get()) : buildIndex(settled)
+    for (const [path, note] of settled) {
+      const text = rewriteFileLinks(note, from, to, before, get().attachments, index)
       if (text === note.content) continue
       if (isDenied(get().adapter, path)) left += 1
       else edits.set(path, text)
@@ -3426,6 +3444,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (left > 0) get().pushToast(stillLinking(left, from, to), 'info')
     return true
+  },
+
+  async moveTogether(work) {
+    if (together) return work()
+    const { vaultEpoch } = get()
+    const moves: Move[] = []
+    together = moves
+    try {
+      await work()
+    } finally {
+      together = null
+      if (get().vaultEpoch === vaultEpoch) await linksFollow(moves)
+    }
   },
 
   async deleteFile(path, base) {
@@ -3600,14 +3631,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async openLink(target, fromPath, options) {
     const state = get()
-    const resolved = resolveLinkTarget(target, fromPath, currentIndex(state))
-    if (resolved) {
+    const resolved = leadOf(target, fromPath, currentIndex(state), state.attachments)
+    if (resolved !== null && (state.notes.has(resolved) || resolved === fromPath)) {
       get().openPath(resolved, options)
       return
     }
-    const file = resolveFileTarget(target, fromPath, state.attachments)
-    if (file !== null) {
-      get().openFile(file, { ...options, subpath: options?.subpath ?? subpathOf(target, file) })
+    if (resolved !== null) {
+      get().openFile(resolved, { ...options, subpath: options?.subpath ?? subpathOf(target, resolved) })
+      return
+    }
+    const place = placeOfLink(target, fromPath, state)
+    if (place === null) {
+      state.pushToast('This link leads out of this vault.', 'info')
       return
     }
     const missing = missingFile(target)
@@ -3615,7 +3650,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       state.pushToast(`"${missing}" is not in this vault.`, 'info')
       return
     }
-    const { folder, name } = placeOfLink(target, fromPath, state)
+    const { folder, name } = place
     const path = await get().createNote(joinPath(folder, `${name}.md`), textOfNewNote(state.settings.defaultTemplate, name))
     if (get().vaultEpoch !== state.vaultEpoch) return path === null ? sayNotMade(name) : undefined
     if (path === null) return
@@ -3963,61 +3998,65 @@ function fileMoved(s: AppState, from: NotePath, to: NotePath): Partial<AppState>
   }
 }
 
+type Files = readonly { path: NotePath }[]
+
+/** What `follow` leaves in a task, as `renameInTask` sees to it. */
+const LINKS_OF_TASK = ['needs', 'part_of']
+
 /**
- * The text of `note` with its wiki links to files as they have to be once `from`
- * is at `to`. As `rewriteLinksTo` does for a note: a bare name stays one for as
- * long as it still finds the file, and one that `to` took is written out. `path`
- * is where the note is now, when it is the one that was moved.
+ * The text of a note with its links as they have to be once the file `from`,
+ * which is no note, is at `to`: every link of any kind goes on leading where it did.
  */
 export function rewriteFileLinks(
   note: Note,
   from: NotePath,
   to: NotePath,
-  before: readonly { path: NotePath }[],
-  after: readonly { path: NotePath }[],
-  path: NotePath = note.path,
+  before: Files,
+  after: Files,
+  index: VaultIndex = emptyIndex(),
 ): string {
-  const names = [fileName(from).toLowerCase(), fileName(to).toLowerCase()]
-  const find = (target: string): NotePath | null => resolveFileTarget(target, path, after)
-  let content = note.content
-  // Right to left, so the offsets of the links still to come stay valid.
-  for (let i = note.parsed.links.length - 1; i >= 0; i -= 1) {
-    const link = note.parsed.links[i]!
-    const cleaned = cleanTarget(link.target)
-    // Only these can lead elsewhere by now, and there may be many files to look through.
-    if (path === note.path && !names.includes(fileName(cleaned).toLowerCase())) continue
-    const led = resolveFileTarget(cleaned, note.path, before)
-    if (led === null || (led !== from && find(cleaned) === led)) continue
-    const lead = led === from ? to : led
-    const spelled = spellLink(lead, link.target, find)
-    if (spelled !== null || led === from) content = withTarget(content, link, spelled ?? to)
-  }
-  return content
-}
-
-/** `path` without its `.md` extension — the form a wiki link is usually written in. */
-function withoutExtension(path: NotePath): string {
-  return path.toLowerCase().endsWith('.md') ? path.slice(0, -3) : path
+  return follow(note.content, note.path, note.path, {
+    before: (target, at, isPicture) => leadOf(target, at, index, before, isPicture),
+    after: (target, at, isPicture) => leadOf(target, at, index, after, isPicture),
+    ends: (path) => (path === from ? to : path),
+    names: new Set([lastName(from), lastName(to)]),
+  }).text
 }
 
 /**
- * The text of `note` with its links as they have to be once the note `from` is at
- * `to`: every link that led to a note goes on leading to that one.
+ * What gives the text of a note its links as they have to be once the note `from`
+ * is at `to`: every link that led to a note or a file goes on leading to that one.
  *
  * A link that named the note that moved says its new name — whether it was
  * written as a name or as a path, in any spelling the resolver accepts:
  * `[[Foo]]`, `[[Foo.md]]`, `[[Bar/Foo]]`, `[[./Bar/Foo]]`, `[[Bar\\Foo]]`, even
  * `[[Wrong/Foo]]`, which resolves by falling back to the bare name. An alias is
- * not a name of the file, so it stays while it still finds the note.
+ * not a name of the file, so it stays while it still finds the note. Any other
+ * link is only written anew when it would lead elsewhere by now: its bare name
+ * was taken by the note that moved, or the note that has it is that one, at
+ * `path` now, and finds another neighbour from there.
  *
- * Any other link is only written anew when it would lead elsewhere by now: its
- * bare name was taken by the note that moved, or `note` is that note, at `path`
- * now, and finds another neighbour from there.
- *
- * The new spelling keeps the form the old one had, as `spellLink` has it. Only the
- * links `parseNote` reported are touched, which is what keeps `[[Foo]]` inside a
- * fenced code block or an inline code span verbatim.
+ * Only the links the parser knows are touched, which is what keeps `[[Foo]]`
+ * inside a fenced code block or an inline code span verbatim.
  */
+export function followRename(
+  from: NotePath,
+  to: NotePath,
+  before: VaultIndex,
+  after: VaultIndex,
+  files: Files,
+  names?: ReadonlySet<string>,
+): (note: Note, path: NotePath) => Followed {
+  const how: Follow = {
+    before: (target, at, isPicture) => leadOf(target, at, before, files, isPicture),
+    after: (target, at, isPicture) => leadOf(target, at, after, files, isPicture),
+    ends: (path) => (path === from ? to : path),
+    names,
+  }
+  return (note, path) => follow(note.content, note.path, path, how, isTaskNote(note) ? LINKS_OF_TASK : [])
+}
+
+/** `followRename` for one note. */
 export function rewriteLinksTo(
   note: Note,
   from: NotePath,
@@ -4026,37 +4065,5 @@ export function rewriteLinksTo(
   after: VaultIndex = before,
   path: NotePath = note.path,
 ): string {
-  if (from === to) return note.content
-  const fromName = withoutExtension(basename(from)).toLowerCase()
-  const find = (target: string): NotePath | null => resolveLinkTarget(target, path, after)
-  let content = note.content
-
-  // Right to left, so the offsets of the links still to come stay valid.
-  for (let i = note.parsed.links.length - 1; i >= 0; i -= 1) {
-    const link = note.parsed.links[i]!
-    const led = resolveLinkTarget(link.target, note.path, before)
-    if (led === null) continue
-    const lead = led === from ? to : led
-    const cleaned = cleanTarget(link.target)
-    const last = cleaned.slice(cleaned.lastIndexOf('/') + 1)
-    // Whatever was written, its last segment has to be this file's name for
-    // the rename to concern it. Anything else that resolved here is an alias.
-    const isNamed = led === from && withoutExtension(last).toLowerCase() === fromName
-    if (!isNamed && find(link.target) === lead) continue
-    const spelled = spellLink(lead, link.target, find)
-    // Nothing finds it. The name it has now is still the better one to show.
-    if (spelled === null && !isNamed) continue
-    content = withTarget(content, link, spelled ?? (last.toLowerCase().endsWith('.md') ? to : withoutExtension(to)))
-  }
-  return content
-}
-
-/** `content` with another target in one of its links; the same where `link` does not describe it any more. */
-function withTarget(content: string, link: WikiLink, target: string): string {
-  const written = link.target.trim()
-  const raw = content.slice(link.start, link.end)
-  const open = raw.indexOf('[[')
-  const at = open === -1 ? -1 : raw.indexOf(written, open + 2)
-  if (at === -1) return content
-  return content.slice(0, link.start) + raw.slice(0, at) + target + raw.slice(at + written.length) + content.slice(link.end)
+  return from === to ? note.content : followRename(from, to, before, after, [])(note, path).text
 }

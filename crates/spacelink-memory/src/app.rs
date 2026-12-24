@@ -31,6 +31,17 @@ pub(crate) struct App {
     pub(crate) name: String,
 }
 
+/// What the known AI apps are called in the notes.
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    KNOWN.iter().map(|(.., name)| *name)
+}
+
+/// Whether a name beside something written is that of an AI app.
+pub(crate) fn is_an_app(name: &str) -> bool {
+    let is = |other: &str| other.eq_ignore_ascii_case(name.trim());
+    is(NAMELESS.1) || KNOWN.iter().any(|(part, id, known)| is(part) || is(id) || is(known))
+}
+
 impl App {
     /// `given` is what `--app` said, `client` what the app calls itself; each may
     /// be empty. The id is the given one, for the command an app is connected
@@ -68,8 +79,10 @@ fn plain(client: &str) -> String {
     let plain: String =
         client.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { ' ' }).collect();
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    // Beside what it saves, and in what other apps are told, that is somebody else.
-    if ["user", "the user", "me", "you", "human", "spacelink"].contains(&plain.to_lowercase().as_str()) {
+    // Beside what it saves, and in what other apps are told, that is somebody else. So is
+    // one that only looks like it.
+    let bare: String = client.chars().filter(|c| c.is_alphanumeric()).collect();
+    if ["user", "theuser", "me", "you", "human", "spacelink"].contains(&bare.to_lowercase().as_str()) {
         return String::new();
     }
     plain.trim_end_matches("-mcp-client").chars().take(40).collect::<String>().trim_end().to_string()
@@ -127,7 +140,16 @@ mod tests {
     /// Beside what it saved and in what other apps are told, it would be the person.
     #[test]
     fn no_app_goes_by_the_name_of_the_user_or_of_spacelink() {
-        for (client, id) in [("The user", "the-user"), ("user", "user"), ("You", "you"), ("SpaceLink", "spacelink")] {
+        for (client, id) in [
+            ("The user", "the-user"),
+            ("user", "user"),
+            ("You", "you"),
+            ("SpaceLink", "spacelink"),
+            ("You.", "you"),
+            ("-the_User-", "the-user"),
+            ("Y\u{200b}ou", "y-ou"),
+            ("Space-Link", "space-link"),
+        ] {
             assert_eq!(told("", client), (id.to_string(), "An AI app".to_string()), "{client}");
             assert_eq!(App::new(client, "").name, "", "{client}");
             assert_eq!(told("codex", client), ("codex".into(), "ChatGPT Codex".into()), "{client}");

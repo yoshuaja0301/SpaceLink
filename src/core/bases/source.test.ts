@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { makeNote, resolveFileTarget } from '../../state/store'
+import { makeNote } from '../../state/store'
 import type { Note, NotePath, VaultFile } from '../../types'
 import { buildIndex } from '../graph'
 import { toVaultFile } from '../vault/paths'
@@ -9,7 +9,7 @@ import { factsOf, propertyId, queryInput } from './source'
 function vault(entries: Record<string, string>, files: VaultFile[] = []) {
   const notes = new Map<NotePath, Note>()
   for (const [path, text] of Object.entries(entries)) notes.set(path, makeNote(path, text, 5))
-  return { notes, files, index: buildIndex(notes), resolveFile: resolveFileTarget }
+  return { notes, files, index: buildIndex(notes) }
 }
 
 describe('the facts of a file', () => {

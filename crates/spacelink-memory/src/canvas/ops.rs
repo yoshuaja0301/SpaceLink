@@ -9,8 +9,9 @@ use spacelink_server::common::util::random_hex;
 use super::file::{
     Area, Arrow, Canvas, Card, Item, Kind, MOST_ARROWS, MOST_CARDS, New, count, id_from, key_of, read, shortened, write,
 };
-use super::place::{HIGHEST_TALK, Rows, Taken, around, beside, grown, height_of, led_to, size_of, within};
+use super::place::{HIGHEST_TALK, Placed, Rows, Taken, around, beside, grown, height_of, led_to, size_of, within};
 use super::{Known, Seen, shorts};
+use crate::comments::{self, Entry};
 
 /// More changes than this are refused.
 pub const MOST_CHANGES: usize = 200;
@@ -32,9 +33,42 @@ pub struct Change {
     said: HashMap<&'static str, String>,
     /// `label` was sent empty, which takes it away.
     no_label: bool,
+    /// What was sent and means nothing here, such as an `x`.
+    ignored: Vec<String>,
 }
 
 const FIELDS: [&str; 11] = ["id", "text", "file", "url", "group", "near", "in", "from", "to", "label", "color"];
+
+impl Do {
+    /// Its name and what it takes.
+    fn takes(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Do::Add => ("add", &["id", "text", "file", "url", "group", "near", "in", "color"]),
+            Do::Change => ("change", &["id", "text", "file", "url", "group", "near", "in", "label", "color"]),
+            Do::Connect => ("connect", &["from", "to", "label", "color"]),
+            Do::Comment => ("comment", &["id", "text"]),
+            Do::Remove => ("remove", &["id"]),
+        }
+    }
+}
+
+/// `(Ignored: "x", "y" of add.)`, so that nobody thinks it was done. Empty when all was used.
+pub fn ignored(changes: &[Change]) -> String {
+    let mut said: Vec<String> = Vec::new();
+    for what in [Do::Add, Do::Change, Do::Connect, Do::Comment, Do::Remove] {
+        let mut names: Vec<String> = Vec::new();
+        for name in changes.iter().filter(|change| change.what == what).flat_map(|change| &change.ignored) {
+            let name = format!("`{}`", cut(name).replace('`', "'"));
+            if names.len() < 10 && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if !names.is_empty() {
+            said.push(format!("{} of {}", names.join(", "), what.takes().0));
+        }
+    }
+    if said.is_empty() { String::new() } else { format!("(Ignored: {}.)", said.join("; ")) }
+}
 
 impl Change {
     fn get(&self, field: &str) -> Option<&str> {
@@ -79,7 +113,8 @@ fn change_from(value: &Value) -> Result<Change, String> {
         Some("remove") => Do::Remove,
         _ => return Err("`do` must be `add`, `change`, `connect`, `comment` or `remove`.".into()),
     };
-    let mut change = Change { what, said: HashMap::new(), no_label: false };
+    let mut change = Change { what, said: HashMap::new(), no_label: false, ignored: Vec::new() };
+    let is_sent = |value: &Value| !value.is_null() && value.as_str().is_none_or(|text| !text.trim().is_empty());
     for field in FIELDS {
         let text = match &value[field] {
             Value::Null => continue,
@@ -91,6 +126,21 @@ fn change_from(value: &Value) -> Result<Change, String> {
         if !text.trim().is_empty() {
             // Only of a text do the spaces around it mean something.
             change.said.insert(field, if field == "text" { text } else { text.trim().to_string() });
+        }
+    }
+    // The words on an arrow.
+    let mut is_label = false;
+    if what == Do::Connect
+        && !change.said.contains_key("label")
+        && let Some(text) = change.said.remove("text")
+    {
+        change.said.insert("label", text.trim().to_string());
+        is_label = true;
+    }
+    let used = |name: &str| what.takes().1.contains(&name) || matches!(name, "do" | "type");
+    for (name, _) in value.as_object().into_iter().flatten().filter(|(_, value)| is_sent(value)) {
+        if !used(name) && !(is_label && name == "text") {
+            change.ignored.push(name.clone());
         }
     }
     Ok(change)
@@ -131,6 +181,11 @@ pub struct Asked<'a> {
     pub read: Read<'a>,
     /// The path of the note or file this is, if there is one and the AI can read it.
     pub file: &'a dyn Fn(&str) -> Option<String>,
+    /// New cards the AI suggested before and nobody agreed to yet: once they are
+    /// on the canvas too, none may lie over another.
+    pub waits: &'a [Placed],
+    /// What an AI writes on a card instead of what is there first, as it may stand there.
+    pub words: &'a dyn Fn(&str, &str) -> String,
     /// Who writes a comment, and when: `2026-12-24 14:05`.
     pub by: &'a str,
     pub time: &'a str,
@@ -400,7 +455,7 @@ impl<'a> Work<'_, 'a> {
                 self.rows.next(size, &self.taken(&[]))
             };
             let mut card = Card::made(id.clone(), kind, area);
-            let mut sets = self.content(kind, what)?;
+            let mut sets = self.content(kind, "", what)?;
             if let Some(color) = change.get("color") {
                 sets.push(("color", color_of(color)?));
             }
@@ -422,10 +477,10 @@ impl<'a> Work<'_, 'a> {
         found.map(|(which, _)| if matches!(which, Which::Card(_)) { "a card" } else { "an arrow" })
     }
 
-    /// What goes into a card of this kind, checked.
-    fn content(&self, kind: Kind, what: &str) -> Result<Sets, No> {
+    /// What goes into a card of this kind instead of `before`, checked.
+    fn content(&self, kind: Kind, before: &str, what: &str) -> Result<Sets, No> {
         Ok(match kind {
-            Kind::Text => vec![("text", Some(what.to_string()))],
+            Kind::Text => vec![("text", Some((self.asked.words)(before, what)))],
             Kind::Group => vec![("label", Some(what.to_string()))],
             Kind::Link => vec![("url", Some(address(what)?.to_string()))],
             Kind::File => {
@@ -454,7 +509,9 @@ impl<'a> Work<'_, 'a> {
     /* ---- places ---------------------------------------------------------- */
 
     fn taken(&self, moving: &[usize]) -> Taken {
-        Taken::by(&self.canvas.cards, |nth| moving.contains(&nth))
+        let there = |id: &str| self.canvas.cards.iter().any(|card| card.item.id == id);
+        let waits = self.asked.waits.iter().filter(|card| !there(&card.id));
+        Taken::by(&self.canvas.cards, |nth| moving.contains(&nth)).and(waits)
     }
 
     /// A place beside a card. When a group is named too it has to be in that one.
@@ -606,7 +663,7 @@ impl<'a> Work<'_, 'a> {
             }
         }
         let mut sets = match change.get(own) {
-            Some(what) => self.content(card.kind, what)?,
+            Some(what) => self.content(card.kind, card.item.word("text"), what)?,
             None => Vec::new(),
         };
         if let Some(color) = change.get("color") {
@@ -684,13 +741,14 @@ impl<'a> Work<'_, 'a> {
         let about = self.card(change, "id")?;
         let Some(text) = change.get("text") else { return no("`text` is missing.") };
         let Asked { by, time, ids, .. } = *self.asked;
-        let by = name_of(by);
-        let card = &mut self.canvas.cards[about];
-        if typed(text).is_empty() {
+        if comments::says_nothing(text) {
             return no("`text` is missing.");
         }
-        if card.kind == Kind::Text && is_comment(card.item.word("text")) {
-            let Some(now) = answered(card.item.word("text"), &format!("**{by}, {time}:**"), text) else {
+        let entry = Entry { name: by.to_string(), time: time.to_string(), text: text.to_string() };
+        let card = &mut self.canvas.cards[about];
+        let held = (card.kind == Kind::Text).then(|| card.item.word("text"));
+        if let Some(answered) = held.and_then(|held| comments::answer_on_card(held, &entry)) {
+            let Some(now) = answered.or_else(no)? else {
                 return Ok(());
             };
             let height = card.area.height.max(height_of(&now, HIGHEST_TALK));
@@ -704,7 +762,7 @@ impl<'a> Work<'_, 'a> {
         if self.canvas.cards.iter().any(|card| card.item.id == id) {
             return Ok(());
         }
-        let text = format!("> [!comment] {by}, {time}\n{}", quoted(&typed(text)));
+        let text = comments::on_card(&entry);
         let about = &self.canvas.cards[about];
         let mut drawn = Arrow::made(arrow, &id, &about.item.id);
         drawn.item.say("toEnd", "none");
@@ -820,128 +878,7 @@ fn address(given: &str) -> Result<&str, No> {
 
 /* ---- comments -------------------------------------------------------- */
 
-// The format of `src/core/comments.ts`, as far as a card needs it.
-
-/// Whether a card is a comment: its text begins with such a callout.
+/// Whether a card is a comment: its text begins with one.
 pub fn is_comment(text: &str) -> bool {
-    let first = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
-    let inside = first.trim_start().strip_prefix('>').map(str::trim_start).unwrap_or_default();
-    inside.get(..10).is_some_and(|kind| kind.eq_ignore_ascii_case("[!comment]"))
-}
-
-/// A name in one line, without what would end the title or the bold words it stands in.
-fn name_of(by: &str) -> String {
-    let ends = |c: char| c.is_control() || c.is_whitespace() || "*`%$<>[]\\".contains(c);
-    let name: String = by.split(ends).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
-    name.chars().take(100).collect::<String>().trim_end().to_string()
-}
-
-fn quoted(lines: &[String]) -> String {
-    let quote = |line: &String| if line.is_empty() { ">".to_string() } else { format!("> {line}") };
-    lines.iter().map(quote).collect::<Vec<_>>().join("\n")
-}
-
-/// What was typed, as lines that are read as one entry by whoever wrote it: a
-/// line that looks like the start of another's answer is made plain text, and
-/// code that was left open is closed.
-fn typed(text: &str) -> Vec<String> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut fence = None;
-    let lines = text.split('\n').map(|line| {
-        let line = line.replace(|c: char| c.is_control() && c != '\t', "");
-        let line = line.trim_end();
-        let was_code = fence.is_some();
-        fence = fence_after(line, fence);
-        if !was_code && fence.is_none() && is_entry(line) { line.replacen("**", "\\*\\*", 1) } else { line.to_string() }
-    });
-    let mut lines: Vec<String> = lines.skip_while(String::is_empty).collect();
-    while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
-    lines.extend(closing(fence));
-    lines
-}
-
-/// The sign and the length of what began the code block that is open.
-type Fence = Option<(char, usize)>;
-
-/// Which code block is open after this line.
-fn fence_after(line: &str, open: Fence) -> Fence {
-    let inside = line.trim_start_matches(' ');
-    let sign = inside.chars().next().filter(|c| matches!(c, '`' | '~'));
-    let Some(sign) = sign.filter(|_| line.len() - inside.len() <= 3) else { return open };
-    let rest = inside.trim_start_matches(sign);
-    let long = inside.len() - rest.len();
-    match open {
-        _ if long < 3 => open,
-        Some((other, least)) if other != sign || long < least || !rest.trim().is_empty() => open,
-        Some(_) => None,
-        None if sign == '`' && rest.contains('`') => None,
-        None => Some((sign, long)),
-    }
-}
-
-fn closing(fence: Fence) -> Option<String> {
-    fence.map(|(sign, long)| sign.to_string().repeat(long))
-}
-
-/// Whether a line begins an entry: `**name, 2026-12-24 14:05:**`.
-fn is_entry(line: &str) -> bool {
-    let Some(inside) = line.trim_start().strip_prefix("**") else { return false };
-    inside.match_indices(":**").take(20).any(|(at, _)| {
-        let time = |shape: &str| {
-            let start = at.checked_sub(shape.len()).map(|start| &inside.as_bytes()[start..at]);
-            start.is_some_and(|found| {
-                found.iter().zip(shape.bytes()).all(|(byte, sign)| match sign {
-                    b'0' => byte.is_ascii_digit(),
-                    b' ' => matches!(byte, b' ' | b'T'),
-                    _ => *byte == sign,
-                })
-            })
-        };
-        time("0000-00-00 00:00") || time("0000-00-00 00:00:00")
-    })
-}
-
-/// The comment with one more entry at its end. `None`: it ends with that very
-/// one already, since only the answer to the first try was lost.
-fn answered(text: &str, title: &str, said: &str) -> Option<String> {
-    let mut said = typed(said);
-    // Code, lists and the like begin on a line of their own.
-    let first = said[0].trim_start();
-    let number = first.trim_start_matches(|c: char| c.is_ascii_digit());
-    let apart = said[0].starts_with(['\t', '|'])
-        || said[0].starts_with("    ")
-        || ["```", "~~~", ">", "#", "- ", "+ ", "* "].iter().any(|sign| first.starts_with(sign))
-        || (number.len() < first.len() && (number.starts_with(". ") || number.starts_with(") ")));
-    if apart {
-        said.splice(0..0, [title.to_string(), String::new()]);
-    } else {
-        said[0] = format!("{title} {}", said[0]);
-    }
-    let entry = quoted(&said);
-
-    let (mut end, mut begun, mut fence) = (0, false, None);
-    for line in text.split_inclusive('\n') {
-        if let Some(inside) = line.trim_start().strip_prefix('>') {
-            fence = fence_after(inside.strip_prefix(' ').unwrap_or(inside).trim_end(), fence);
-            begun = true;
-        } else if begun && !line.starts_with(char::is_alphabetic) || !begun && !line.trim().is_empty() {
-            // A line of words without a `>` still goes on with the comment.
-            break;
-        }
-        end += line.len();
-    }
-    let (comment, rest) = text.split_at(end);
-    let empty = |line: &str| line.trim_start_matches(|c: char| c.is_whitespace() || c == '>').is_empty();
-    let mut comment = comment.trim_end();
-    while let Some((before, _)) = comment.rsplit_once('\n').filter(|(_, last)| empty(last)) {
-        comment = before.trim_end();
-    }
-    if comment.ends_with(entry.as_str()) {
-        return None;
-    }
-    let fence = closing(fence).map(|fence| format!("> {fence}\n")).unwrap_or_default();
-    let gap = if rest.is_empty() { "" } else { "\n" };
-    Some(format!("{comment}\n{fence}>\n{entry}{gap}{rest}"))
+    comments::of_card(text).is_some()
 }

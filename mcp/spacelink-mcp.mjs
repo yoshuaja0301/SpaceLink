@@ -616,6 +616,10 @@ const TOOLS = [
     run: async (args) => {
       if (typeof args.content !== 'string') throw new Error('`content` is missing.')
       const path = vaultPath(args.path)
+      // Written whole, a canvas loses the cards the app did not think of.
+      if (/\.canvas\s*$/i.test(path)) {
+        throw new Error('Use the SpaceLink memory command to change a canvas (docs/DESKTOP.md, "AI memory").')
+      }
       const over = args.create_only ? undefined : seen.get(path)
       const result = await writeNote(path, args.content, over).catch((error) => {
         if (error instanceof WaitingError) return null

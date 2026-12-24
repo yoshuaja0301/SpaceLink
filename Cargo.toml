@@ -1,5 +1,6 @@
 # The Rust workspace: the sync server (crates/spacelink-server), the memory an AI
-# assistant reaches the notes through (crates/spacelink-memory) and the Tauri
+# assistant reaches the notes through (crates/spacelink-memory), what brings in
+# the notes of another app (crates/spacelink-import) and the Tauri
 # desktop app (src-tauri), which carries both. They share one
 # Cargo.lock and one target/ folder.
 [workspace]
@@ -8,6 +9,7 @@ members = [
     "crates/spacelink-bases",
     "crates/spacelink-server",
     "crates/spacelink-memory",
+    "crates/spacelink-import",
     "src-tauri",
 ]
 

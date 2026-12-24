@@ -5,11 +5,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { DEFAULT_SETTINGS, useAppStore } from '../state/store'
 import type { MeaningHit, MeaningState, VaultMeaning } from '../types'
+import { openAppLink } from './appLinks'
 import { BacklinksPanel } from './BacklinksPanel'
 import { DialogHost } from './DialogHost'
 import { SearchPanel } from './SearchPanel'
 import { SettingsModal } from './SettingsModal'
-import { askState, passageIn, plainWords } from './useMeaning'
+import { askedBy, askState, asWords, passageIn, plainWords } from './useMeaning'
 
 const PRISTINE = useAppStore.getState()
 const store = () => useAppStore.getState()
@@ -349,6 +350,126 @@ describe('Close in meaning', () => {
     }
     expect(server.searches).toHaveLength(6)
     expect(rows()).toEqual(['Tax'])
+  })
+})
+
+describe('a search with `meaning:` in it', () => {
+  const said = (): string => screen.getAllByRole('status').map((one) => one.textContent).join(' ')
+  const button = (name: string): HTMLElement | null => screen.queryByRole('button', { name })
+
+  it('asks for what is behind it, and has one list with all that is close', async () => {
+    const files = Object.fromEntries(Array.from({ length: 12 }, (_, at) => [`N${at}.md`, 'Something.\n']))
+    const { server } = await searched('meaning:"broken car"', READY, files)
+    expect(server.searches.map(({ of, limit }) => [of, limit])).toEqual([['broken car', 200]])
+    await server.searches[0]!.answer({ hits: Object.keys(files).map((path) => ({ path, score: 0.7 })) })
+    expect(rows()).toHaveLength(12)
+    expect(status()).toBe('12 close in meaning')
+    expect(document.querySelectorAll('.search-result-name')).toHaveLength(12)
+    expect(button('Bookmark this search by meaning')).toBeNull()
+  })
+
+  it('goes by the other parts as well', async () => {
+    const { server } = await searched('path:Car meaning:"broken vehicle" -draft')
+    expect(server.searches.map(({ of }) => of)).toEqual(['broken vehicle'])
+    await server.searches[0]!.answer({ hits: [hit('Trip.md', 0.9), hit('Car/Garage.md', 0.8, 5), hit('Tax.md', 0.6, 3)] })
+    expect(rows()).toEqual(['Garage'])
+  })
+
+  it('asks for any words, short ones and other languages too, and does not ask for none', async () => {
+    expect(askedBy('meaning:"mobil rusak"')).toBe('mobil rusak')
+    expect(askedBy('meaning:車')).toBe('車')
+    expect(askedBy('meaning:')).toBeNull()
+    const { server } = await searched('meaning:')
+    expect(server.searches).toHaveLength(0)
+    expect(document.querySelector('.meaning-none')).toBeNull()
+  })
+
+  it('says so when nothing is close', async () => {
+    const { server } = await searched('meaning:"broken car"')
+    expect(screen.queryByText(/^No notes/)).toBeNull()
+    await server.searches[0]!.answer({ hits: [hit('Tax.md', 0.1)] })
+    expect(screen.getByText('No notes are close to this in meaning.')).toBeTruthy()
+  })
+
+  it('says that it is off, and offers the settings and the words', async () => {
+    const { server } = await searched('tag:x meaning:"broken car"', { ...READY, state: 'off' })
+    expect(said()).toContain('This search goes by meaning, which is off. Turn it on in Settings, or search for the words.')
+    expect(server.searches).toHaveLength(0)
+    const opened = vi.fn()
+    window.addEventListener('spacelink:open-settings', opened)
+    fireEvent.click(button('Open settings')!)
+    window.removeEventListener('spacelink:open-settings', opened)
+    expect(opened).toHaveBeenCalledTimes(1)
+    fireEvent.click(button('Search for the words')!)
+    expect(store().searchQuery).toBe('tag:x broken car')
+  })
+
+  it('does not send somebody to the settings who cannot turn it on there', async () => {
+    await searched('meaning:"broken car"', { ...READY, state: 'off', mayChange: false })
+    expect(said()).toContain('which is off here. You can search for the words.')
+    expect(button('Open settings')).toBeNull()
+    cleanup()
+    // Nor in a vault without it.
+    await store().openVault(createMemoryVault(FILES))
+    useAppStore.setState({ searchQuery: '' })
+    render(<SearchPanel />)
+    type('meaning:"broken car"')
+    await pass(300)
+    expect(said()).toContain('which is off here.')
+    expect(button('Search for the words')).toBeTruthy()
+  })
+
+  it('says that the server cannot be reached, and finds once it is back', async () => {
+    const { server } = await open()
+    server.away = true
+    render(<SearchPanel />)
+    type('meaning:"broken car"')
+    await pass(300)
+    const away = 'This search needs the server, which cannot be reached now.'
+    expect(said()).toContain(away)
+    await server.comeBack()
+    await pass(300)
+    expect(said()).not.toContain(away)
+    server.away = true
+    await server.searches[0]!.fail()
+    expect(said()).toContain(away)
+  })
+
+  it('says when it is being made ready or does not work', async () => {
+    await searched('meaning:"broken car"', { ...READY, state: 'downloading' })
+    expect(said()).toContain('still being made ready')
+    cleanup()
+    useAppStore.setState({ searchQuery: '' })
+    await searched('meaning:"broken car"', { ...READY, state: 'failed' })
+    expect(said()).toContain('does not work now')
+  })
+
+  it('becomes a search for the words, with quotes where they are needed', () => {
+    expect(asWords('path:Car meaning:"broken car" -draft')).toBe('path:Car broken car -draft')
+    expect(asWords('meaning:car')).toBe('car')
+    expect(asWords('meaning:"tag:car and more"')).toBe('"tag:car and more"')
+    expect(asWords('-x Meaning:"broken car')).toBe('-x broken car')
+    // One inside something else is not the one that counts, and stays.
+    expect(asWords('"the meaning:of life" meaning:car')).toBe('"the meaning:of life" car')
+    expect(asWords('/a meaning:b/ meaning:car')).toBe('/a meaning:b/ car')
+    expect(asWords('[status:"a meaning:b"] meaning:car')).toBe('[status:"a meaning:b"] car')
+    expect(asWords('path:"a meaning:b" meaning:car')).toBe('path:"a meaning:b" car')
+    expect(asWords('meaning:"" meaning:car')).toBe('meaning:"" car')
+  })
+
+  it('is bookmarked from the list of a search for words', async () => {
+    const { server } = await searched('broken vehicle')
+    expect(button('Bookmark this search by meaning')).toBeNull()
+    await server.searches[0]!.answer({ hits: [hit('Tax.md', 0.6, 3)] })
+    fireEvent.click(button('Bookmark this search by meaning')!)
+    await pass(100)
+    const link = /\]\((.*)\)/.exec(store().notes.get('Bookmarks.md')!.content)![1]!
+    // Opened later, it asks for the same.
+    type('')
+    act(() => void openAppLink(link))
+    await pass(300)
+    expect(store().searchQuery).toBe('meaning:"broken vehicle"')
+    expect(server.searches.at(-1)!.of).toBe('broken vehicle')
   })
 })
 

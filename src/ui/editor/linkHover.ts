@@ -11,6 +11,7 @@ import { RangeSetBuilder } from '@codemirror/state'
 import type { DecorationSet, ViewUpdate } from '@codemirror/view'
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view'
 
+import { plainAddress } from '../../core/graph/paths'
 import { extractMarkdownLinks, extractWikiLinks } from '../../core/markdown/parse'
 
 export interface LinkRange {
@@ -23,15 +24,6 @@ export interface LinkRange {
 /** Code, a formula or a comment that began above what is in view. */
 const NOT_A_LINK = /Code|Comment|HTML|Frontmatter/
 
-/** An address has `%20` for a space; the name of a note has the space. */
-function decoded(address: string): string {
-  try {
-    return decodeURIComponent(address)
-  } catch {
-    return address
-  }
-}
-
 /** The links to notes in `from`..`to`, whole lines, in order. */
 export function linksIn(state: EditorState, from: number, to: number): LinkRange[] {
   const text = state.sliceDoc(from, to)
@@ -43,7 +35,7 @@ export function linksIn(state: EditorState, from: number, to: number): LinkRange
   }))
   const plain = extractMarkdownLinks(text, from)
     .filter(({ internal }) => internal)
-    .map(({ url, start, end }) => ({ from: start, to: end, target: decoded(url) }))
+    .map(({ url, start, end }) => ({ from: start, to: end, target: plainAddress(url) }))
   const tree = syntaxTree(state)
   return [...wiki, ...plain]
     .filter((link) => link.target !== '' && !NOT_A_LINK.test(tree.resolveInner(link.from, 1).name))

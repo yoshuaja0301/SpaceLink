@@ -390,30 +390,37 @@ export async function carryOut(
   steps: readonly UndoStep[],
   options: { stopped(): boolean; onStep(done: number): void },
 ): Promise<Carried> {
+  const carried: Carried = { undone: 0, left: [], rest: 0 }
   /** What each file is called after the steps before. */
   const names = new Map<number, NotePath>()
-  const carried: Carried = { undone: 0, left: [], rest: 0 }
   const { vaultEpoch } = store()
-  for (const [index, step] of steps.entries()) {
-    const over = store().vaultEpoch !== vaultEpoch
-    if (over || options.stopped()) {
-      carried.rest = steps.slice(index).reduce((sum, later) => sum + later.ids.length, 0)
-      if (over) carried.message = 'Another vault was opened.'
-      return carried
+  let index = 0
+  /** Do them one by one, to the last or to one that has to wait until the links have followed. */
+  const goOn = async (): Promise<void> => {
+    let hasRenamed = false
+    for (; index < steps.length; index += 1) {
+      const step = steps[index]!
+      const over = store().vaultEpoch !== vaultEpoch
+      const path = names.get(step.file) ?? step.path
+      const outcome = over || options.stopped() ? null : await takeBack(history, step, path)
+      if (outcome === null || (outcome.is === 'stuck' && outcome.away)) {
+        carried.rest = steps.slice(index).reduce((sum, later) => sum + later.ids.length, 0)
+        if (outcome || over) carried.message = outcome?.message ?? 'Another vault was opened.'
+        index = steps.length
+        return
+      }
+      // What looks as if somebody wrote it since may only be links with the new name.
+      if (hasRenamed && (outcome.is === 'places' || outcome.is === 'later')) return
+      if (outcome.is === 'undone') {
+        carried.undone += step.ids.length
+        names.set(step.file, outcome.path)
+        hasRenamed ||= step.action === 'rename'
+      } else if (outcome.is !== 'nothing') carried.left.push({ step, path, why: whyLeft(step, outcome) })
+      options.onStep(index + 1)
     }
-    const path = names.get(step.file) ?? step.path
-    const outcome = await takeBack(history, step, path)
-    if (outcome.is === 'stuck' && outcome.away) {
-      carried.rest = steps.slice(index).reduce((sum, later) => sum + later.ids.length, 0)
-      carried.message = outcome.message
-      return carried
-    }
-    if (outcome.is === 'undone') {
-      carried.undone += step.ids.length
-      names.set(step.file, outcome.path)
-    } else if (outcome.is !== 'nothing') carried.left.push({ step, path, why: whyLeft(step, outcome) })
-    options.onStep(index + 1)
   }
+  // The files of a folder come back one by one, and a link between two of them is right again once both have.
+  while (index < steps.length) await store().moveTogether(goOn)
   return carried
 }
 

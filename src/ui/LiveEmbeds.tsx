@@ -9,7 +9,7 @@
  * playing while the note around it is written.
  */
 import type { CSSProperties, JSX, MouseEvent as ReactMouseEvent, RefObject } from 'react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 
 import { mediaKindOf } from '../core/mediaKinds'
@@ -19,6 +19,7 @@ import { FileContent, numberIn } from './FileContent'
 import { keyOf, nameOfKey } from './fileKeys'
 import { Guard } from './Guard'
 import { ViewLoading, fetched } from './lazy'
+import { isPrinting, onPrinting } from './printNoteState'
 
 const BaseEmbed = fetched('base', async () => ({ default: (await import('./bases/BaseView')).BaseEmbed }))
 const CanvasEmbed = fetched('canvas', async () => ({ default: (await import('./canvas/CanvasEmbed')).CanvasEmbed }))
@@ -89,9 +90,13 @@ function findPlaces(page: HTMLElement, known: readonly Place[]): Place[] {
     })
 }
 
-/** True once `element` has been near the screen. */
+/** True once `element` has been near the screen, or was to be printed. */
 function useNear(element: HTMLElement): boolean {
   const [near, setNear] = useState(typeof IntersectionObserver !== 'function')
+  const printing = useSyncExternalStore(onPrinting, isPrinting)
+  useEffect(() => {
+    if (printing) setNear(true)
+  }, [printing])
   useEffect(() => {
     if (near) return undefined
     const watcher = new IntersectionObserver((seen) => seen.some((one) => one.isIntersecting) && setNear(true), {

@@ -508,10 +508,12 @@ The block model behind dragging a block and *Move block up/down*.
 ```ts
 export function emptyIndex(): VaultIndex
 export function buildIndex(notes: Map<NotePath, Note>): VaultIndex
-/** Obsidian-style resolution: exact path, then path+`.md`, then basename, then alias. Case-insensitive. */
+/** Obsidian-style resolution: the path (with or without `.md`), then basename, then alias. Case-insensitive. */
 export function resolveLinkTarget(target: string, fromPath: NotePath, index: VaultIndex): NotePath | null
+/** A note, or a file that is none; for a picture (`isPicture`) the files come first. */
+export function leadOf(target: string, from: NotePath, index: VaultIndex, files: readonly { path: NotePath }[], isPicture?: boolean): NotePath | null
 /** `to` as a link would write it, `written` being how it was; null when no way of writing finds it. */
-export function spellLink(to: NotePath, written: string, find: (target: string) => NotePath | null): string | null
+export function spellLink(to: NotePath, written: string, find: (target: string) => NotePath | null, folder?: string, isNear?: boolean): string | null
 export function getBacklinks(path: NotePath, index: VaultIndex, notes: Map<NotePath, Note>): BacklinkGroup[]
 export function getUnresolvedLinks(index: VaultIndex): { target: string; count: number }[]
 export function getOrphans(notes: Map<NotePath, Note>, index: VaultIndex): NotePath[]
@@ -538,9 +540,20 @@ Notes:
 - `buildIndex` must run over a 5,000-note vault without pathological cost:
   build `byName` once, then resolve. No nested scans over all notes per link.
 - `byName` maps lowercased basename **and** every frontmatter alias to paths.
-- `spellLink` is the one rule for a link that has to follow a note: its bare name while
-  that finds the note, else the path without `.md`, else the path. Notes, the `needs` of
-  tasks and the cards of canvases use it, so all of them come out the same.
+- A path with a `./` or a `../` in it starts at the folder of the note and leads to the
+  file at that place. Any other path starts at the top of the vault, and then at that
+  folder. When nothing is there, the name at its end is looked for, as for a bare name.
+  One that leaves the vault leads nowhere. The same holds for `[[…]]`, `[a](…)`,
+  pictures and properties, and `paths.ts` has it for files that are not notes.
+- `link-cases.json` holds the app, the AI memory (`crates/spacelink-memory`) and the
+  importer (`crates/spacelink-import`) to the same answers. A new rule goes there first.
+- `spellLink` is the one rule for a link that has to follow a note: one with a `./` or a
+  `../` keeps starting at its folder; else its bare name while that finds the note, the
+  path without `.md`, and the path. Notes, the `needs` of tasks and the cards of canvases
+  use it, so all of them come out the same.
+- `follow.ts` writes the links of a text anew after a rename or a move: `[[…]]`,
+  `[a](…)`, `![](…)`, `[r]: …` and those in the properties. Only the part that names the
+  file changes. Encoding, heading, words and size stay as they were written.
 - Backlink `context` is the trimmed source line the link sits on.
 - Graph nodes start at deterministic positions (a golden-angle spiral around the
   origin) — no `Math.random()`, so the layout is reproducible in tests.
@@ -607,6 +620,8 @@ export interface SearchFilters {
   regexes: RegExp[]
   properties: PropertyFilter[]
   excludedProperties: PropertyFilter[]
+  /** What is behind the first `meaning:`, as it was typed. */
+  meaning: string | null
 }
 /** Parse `tag:x path:y file:z "exact phrase" -excluded /re/ [name:value]` into filters. */
 export function parseQuery(query: string): SearchFilters
@@ -631,6 +646,9 @@ Notes:
 - `[name]` finds notes with the property, `[name:value]` and `[name:>3]` those with such
   a value, `["a name":"a value"]` takes quotes, and `-` before any of them leaves the
   notes out. `"[x]"` in quotes is the text.
+- `meaning:"broken car"` is not for this engine: `searchNotes` goes by the other parts and
+  gives every note that fits them. `ui/MeaningHits.tsx` asks the server and keeps those
+  of its hits. A second `meaning:` is searched for as words.
 - Regex queries that fail to compile must be treated as literal text, not throw.
 
 ## `src/core/vault/idb.ts`
@@ -1283,8 +1301,8 @@ Tabs:
 - `openChanges(focus?: Omit<ChangesFocus, 'seq'>)` opens the Changes tab at one
   change (`entry`), one file (`path`), the suggestions that wait (`waiting`) or one of
   them (`proposal`, its id). `waitingCount` is how many the reader may decide on.
-- `openLink` looks for a note first, then for a file (`resolveFileTarget`: the exact
-  path, the path from the folder of the note, then the name anywhere: one whose
+- `openLink` looks for a note first, then for a file (`resolveFileTarget`: the path,
+  as for a note, then the name anywhere: one whose
   path ends as written first, then the folder of the note, then the shortest
   path). `subpath` is what stands behind the `#`, unless the options give one.
 - A link that leads to nothing **makes the note**, except when it names a file:
@@ -1295,7 +1313,9 @@ Tabs:
 - Where that note goes (`placeOfLink`): the heading, the `.md` and the folders
   are no part of its name. A bare name goes next to the note it was written in,
   or to the folder for new notes when that is at the top; a path starts at the
-  vault unless it goes up (`../`). A folder that is there keeps its spelling.
+  vault, and at the folder of the note with a `./` or a `../`. A folder that is
+  there keeps its spelling. A path that leaves the vault makes nothing:
+  `This link leads out of this vault.`
 
 Changes:
 
@@ -1316,8 +1336,9 @@ Changes:
 - `renameFile` and `deleteFile` are for files that are not notes (`renameNote` and
   `deleteNote` are for those). Both let a save on its way finish first. Unsaved
   text moves along with a rename and goes with a delete. `renameFile` rewrites
-  `[[X.pdf]]` and `![[X.pdf|100]]` in every note (a bare name stays one while it
-  still finds the file) and leaves `[a](X.pdf)` alone, as renaming a note does.
+  the links to the file in every note (a bare name stays one while it still finds
+  the file), of every kind, as renaming a note does. A note that moves takes its
+  own `./` and `../` links along: they lead where they led.
   `deleteFile` deletes only the version `base` names, or the one the open document
   was made on; when the vault has another by then, it stays and the reader is told.
 - `createTextFile` takes the first free name (`Plan 1.canvas`, `Plan 2.canvas`) and
@@ -1428,7 +1449,8 @@ in `src/styles/theme.css` — never hardcode a hex value in a component.
 - A feature adds to the shell through its pack, `src/ui/packs/<name>.ts` (`Pack` in
   `packs/types.ts`): commands, menu items, buttons (also beside the search field,
   `searchActions`), status, tabs, panels of the right sidebar, settings, and a
-  component that is always mounted. Views are `lazy()`. The
+  component that is always mounted. Views are `lazy()`. A panel of the right sidebar is
+  drawn beside a note, and beside a canvas only when it says `onCanvas`. The
   hooks of a pack (`use…`) are called on every render.
 - A dialog of a feature is one line in `OVERLAYS` (`Overlays.tsx`): the event that
   opens it, and its view, which gets the `detail` of the event and `onClose`. Make the
@@ -1581,6 +1603,7 @@ rather than by threading props through the workspace. Both sides are binding.
 | `spacelink:preview-link` | `PreviewRequest` (`{ target; from; anchor: Element }`) | `askForPreview(element)`: `Space` in the file list, a command in the editor | **packs/reading** — shows the card of the link beside `anchor`. |
 | `spacelink:save-to-notes` | `SaveRequest` (`{ raw }`, the address that asks) | `askToSave`: **packs/outside**, command | **outside/SaveDialog**, through `Overlays` |
 | `spacelink:website` | `WebsiteRequest` (`{ folder }`) | `askForWebsite`: folder menu, command | **publish/WebsiteDialog**, through `Overlays` |
+| `spacelink:comment` | `CommentRequest` (`{ path; paneId }` for the block at the cursor there, or `{ path; card }`) | `askToComment`: tab menus, menu of a card, panel, command | **AskComment**, through `Overlays` |
 | `spacelink:look` | `LookRequest` (`{ path }`) | `lookAtCss`: settings, toast | **look/LookDialog**, through `Overlays` |
 | `spacelink:safe` | — | `takeLookOff`: **packs/outside**, for `#/safe` in a window that is open | **packs/look** — takes the look of one's own off. At the start `startedSafe()` tells it. |
 | `spacelink:address` | the address as a string, `#/new?…` | the desktop app | `startAddress.ts`, which tells the one listening with `onAddress` |

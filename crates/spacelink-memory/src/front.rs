@@ -35,6 +35,10 @@ impl Map {
         self.0.iter().find(|(known, _)| known == key).map(|(_, value)| value)
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.0.iter().map(|(key, value)| (key.as_str(), value))
+    }
+
     fn set(&mut self, key: String, value: Value) {
         match self.0.iter_mut().find(|(known, _)| *known == key) {
             Some((_, there)) => *there = value,
@@ -69,12 +73,16 @@ impl New<'_> {
 /* ---- characters ---- */
 
 /// What JavaScript takes for white space, with the byte order mark and without U+0085.
-fn is_space(c: char) -> bool {
+pub(crate) fn is_space(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
 
-fn trim(text: &str) -> &str {
+pub(crate) fn trim(text: &str) -> &str {
     text.trim_matches(is_space)
+}
+
+pub(crate) fn trim_end(text: &str) -> &str {
+    text.trim_end_matches(is_space)
 }
 
 fn is_gap(c: char) -> bool {

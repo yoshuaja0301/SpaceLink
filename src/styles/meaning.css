@@ -6,7 +6,10 @@
 }
 
 .meaning-hits { margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--divider); }
-.meaning-hits > h3 { margin: 0; padding: var(--space-1) var(--space-2); color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.meaning-title > h3 { margin: 0; padding: var(--space-1) var(--space-2); color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.meaning-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-2); }
+.meaning-title > button { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-muted); font-size: 12px; text-align: left; cursor: pointer; }
+.meaning-title > button:hover { background: var(--bg-hover); color: var(--text-normal); }
 .search-results > .meaning-hits:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 
 .meaning-hit {
@@ -38,8 +41,10 @@
 .meaning-note { margin: 0; padding: var(--space-2); color: var(--text-faint); font-size: 12px; line-height: 1.5; }
 .meaning-hint { padding: 0 var(--space-4) var(--space-4); color: var(--text-faint); font-size: 12px; line-height: 1.6; text-align: center; }
 .meaning-hint p { margin: 0 0 var(--space-2); }
-.meaning-hint .empty-state-action { color: var(--accent-text); cursor: pointer; }
-.meaning-hint .empty-state-action:hover { text-decoration: underline; }
+/* Two ways on, side by side where there is room. */
+.meaning-none .empty-state-action { margin-inline: var(--space-2); }
+:is(.meaning-hint, .meaning-none) .empty-state-action { color: var(--accent-text); cursor: pointer; }
+:is(.meaning-hint, .meaning-none) .empty-state-action:hover { text-decoration: underline; }
 
 .finding-links + .panel { border-top: 1px solid var(--divider); }
 
@@ -56,5 +61,5 @@
   .meaning-settings { flex-direction: column; align-items: stretch; }
   .meaning-hit { min-height: 40px; }
   .meaning-related > .nav-item { min-height: 40px; }
-  .meaning-hint .empty-state-action, .meaning-settings .btn { min-height: 40px; }
+  :is(.meaning-hint, .meaning-none) .empty-state-action, .meaning-title > button, .meaning-settings .btn { min-height: 40px; }
 }

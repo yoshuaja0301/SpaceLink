@@ -555,6 +555,34 @@ async function byKeyboard({ page, at, command, edit, onDisk, shot }) {
     await page.keyboard.press('Escape')
     await gone(dialog)
   })
+
+  await step(at('a note is printed whole, in dark letters, without the app around it'), async () => {
+    const chosen = () => page.evaluate(() => document.documentElement.getAttribute('data-theme'))
+    const before = await chosen()
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-theme', 'dark')
+      window.print = () => (window.wasPrinted = true)
+    })
+    await command('Print current note')
+    await page.waitForFunction(() => window.wasPrinted)
+    await page.emulateMedia({ media: 'print' })
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')))
+    const paper = await page.evaluate(() => {
+      const note = document.querySelector('.markdown-preview')
+      const cut = []
+      for (let box = note.parentElement; box; box = box.parentElement) if (getComputedStyle(box).overflowY !== 'visible') cut.push(box.className || box.tagName)
+      const seen = ['.ribbon', '.sidebar', '.tab-bar', '.statusbar'].filter((name) => document.querySelector(name)?.offsetParent)
+      return { cut, seen, letters: getComputedStyle(note).color, tall: note.scrollHeight }
+    })
+    must(paper.tall > 0 && paper.cut.length === 0, `the note is cut off by ${paper.cut.join(', ')}`)
+    must(paper.seen.length === 0, `also on paper: ${paper.seen.join(', ')}`)
+    must(Math.max(...paper.letters.match(/\d+/g).slice(0, 3)) < 90, `the letters are ${paper.letters}`)
+    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+    await page.emulateMedia({ media: null })
+    must((await chosen()) === before, 'the theme did not come back')
+    // And the note is there to be written in again, as it was before.
+    await page.locator('.cm-content').waitFor()
+  })
 }
 
 if (SHOTS) await mkdir(SHOTS, { recursive: true })

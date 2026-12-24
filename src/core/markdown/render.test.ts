@@ -329,6 +329,15 @@ describe('embeds', () => {
     expect(body.querySelector('pre.code-block')?.textContent).toContain('# not a heading')
   })
 
+  it('takes the size behind the words of a Markdown picture', () => {
+    const el = render('![the hall|300x120](hall.png) ![b|60](https://example.com/b.png) ![a|b](c.png)', { resolveAsset: () => '/a.png' })
+    expect([...el.querySelectorAll('img')].map((img) => ['alt', 'width', 'height'].map((name) => img.getAttribute(name)))).toEqual([
+      ['the hall', '300', '120'],
+      ['b', '60', null],
+      ['a|b', null, null],
+    ])
+  })
+
   it('breaks a two-note cycle', () => {
     const el = render(VAULT['Loop1.md']!, { ...vaultCtx, currentPath: 'Loop1.md' })
     const inner = el.querySelector('.embed .embed .embed')
@@ -346,6 +355,16 @@ describe('embeds', () => {
     })
     expect(el.querySelector('div.embed.embed-cycle')).not.toBeNull()
     expect(el.querySelectorAll('div.embed').length).toBe(1)
+  })
+
+  it('embeds another part of the same note, and a part that holds itself once', () => {
+    const own = 'Top ![[#^one]] and ![[#Part]]\n\nFirst thing. ^one\n\n## Part\n\nIn the part.\n\n![[#Part]]\n'
+    const el = render(own, { currentPath: 'Own.md', resolveLink: () => 'Own.md', getEmbedContent: () => own })
+    const embeds = Array.from(el.querySelectorAll('div.embed'))
+    expect(embeds[0]!.querySelector('.embed-body')!.textContent).toContain('First thing.')
+    expect(embeds[1]!.querySelector('.embed-body')!.textContent).toContain('In the part.')
+    // The part shows itself once more, and there it ends.
+    expect(embeds[1]!.querySelectorAll('.embed-cycle')).toHaveLength(1)
   })
 
   it('stops recursing at depth 3', () => {
@@ -742,6 +761,19 @@ describe('callouts', () => {
     expect(el.querySelector('blockquote')).toBeNull()
   })
 
+  it('draws escaped signs, entities and addresses in the title and below it as anywhere else', () => {
+    const line = String.raw`5 \* 3 &amp; \[x] &lt;b> https://a.org/b`
+    for (const mark of ['[!note]', '[!note]-']) {
+      const el = render(`> ${mark} ${line}\n> ${line}`)
+      for (const place of ['.callout-title', '.callout-body p']) {
+        const there = el.querySelector(place)!
+        expect(there.innerHTML).toBe(render(line).querySelector('p')!.innerHTML)
+        expect(there.textContent).toBe('5 * 3 & [x] <b> https://a.org/b')
+        expect(there.querySelector('a')!.getAttribute('href')).toBe('https://a.org/b')
+      }
+    }
+  })
+
   it('falls back to the callout kind when no title is given', () => {
     const el = render('> [!warning]\n> Careful.')
     const callout = el.querySelector('div.callout')!
@@ -809,6 +841,17 @@ describe('tables and footnotes', () => {
     const el = render('| a | b |\n| - | - |\n| 1 | 2 |')
     expect(el.querySelectorAll('table thead th').length).toBe(2)
     expect(el.querySelectorAll('table tbody td').length).toBe(2)
+  })
+
+  it('draws escaped signs, entities and addresses in a footnote as anywhere else', () => {
+    const line = String.raw`5 \* 3 &amp; &lt;b> https://a.org/b ^id`
+    const el = render(`a[^1] b^[${line}]\n\n[^1]: ${line}`)
+    const items = el.querySelectorAll('.footnote-item')
+    expect(items).toHaveLength(2)
+    for (const item of items) {
+      expect(item.textContent).toBe('5 * 3 & <b> https://a.org/b ^id ↩')
+      expect(item.querySelector('a')!.getAttribute('href')).toBe('https://a.org/b')
+    }
   })
 
   it('renders footnotes with refs, a list and backrefs', () => {

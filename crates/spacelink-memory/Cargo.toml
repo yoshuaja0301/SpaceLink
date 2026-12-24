@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 # Reading the vault while the app is closed, and the vault's own name rules.
 spacelink-server = { path = "../spacelink-server" }
+# The language of `.base` files, for tables.
+spacelink-bases = { path = "../spacelink-bases" }
 
 # The official MCP SDK. It speaks both kinds of client: those that open with
 # `initialize` (up to 2025-11-25) and those of 2026-07-28, which do not.

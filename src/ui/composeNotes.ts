@@ -6,7 +6,10 @@
  * the one before it, and a text leaves its old place only once it is in the new
  * one. Wherever this stops, the text is in one of the two notes or in both.
  */
-import { buildIndex, cleanTarget, resolveLinkTarget, spellLink } from '../core/graph/index'
+import { addressFor, follow, lastName, namesFor, PICTURE } from '../core/graph/follow'
+import { buildIndex, cleanTarget, leadOf, resolveLinkTarget, spellLink } from '../core/graph/index'
+import { folderOf, plainAddress } from '../core/graph/paths'
+import { linkPlaces } from '../core/markdown/linkPlaces'
 import { slugifyHeading, splitBlockId } from '../core/markdown/parse'
 import { addText, bodyStart, cutOut, findAgain, joinNotes, joinProperties } from '../core/compose'
 import type { Difference, Where } from '../core/compose'
@@ -15,11 +18,10 @@ import { needsWithoutItself, renameInTask } from '../core/tasks'
 import { isDenied, whyNotMake } from '../core/vault/access'
 import {
   basename,
+  followRename,
   joinPath,
   linkResolver,
   makeNote,
-  resolveFileTarget,
-  rewriteLinksTo,
   sanitizeFileName,
   sayMoved,
   textOfNewNote,
@@ -58,6 +60,8 @@ export interface Progress {
   wanted?: NotePath
   /** The text it was given, or was to be given. */
   sent?: string
+  /** What the note had before that; left out for a new one. */
+  old?: string
   /** A new note that is on the screen, whether or not the vault has it. */
   made?: NotePath
   /** Where the text is by now, as the vault has said. */
@@ -75,9 +79,17 @@ interface Links {
   after: VaultIndex
 }
 
+/** What gives a note its links once `from` is in `to`: for all notes one, as `from` is read for it. */
+const follower = (from: NotePath, to: NotePath, { before, after }: Links): ReturnType<typeof followRename> => {
+  const { notes, attachments } = store()
+  const names = new Set([...namesFor(from, notes.get(from)?.parsed.frontmatter.aliases), lastName(to)])
+  return followRename(from, to, before, after, attachments, names)
+}
+
 /** How a link in the note at `at` is written to lead to `path`: by its name while that finds it. */
-function linkTo(path: NotePath, at: NotePath, index: VaultIndex): string {
-  return spellLink(path, '', (target) => resolveLinkTarget(target, at, index)) ?? path.replace(/\.md$/i, '')
+function linkTo(path: NotePath, at: NotePath, index: VaultIndex, isEmbed = false): string {
+  const find = (target: string): NotePath | null => leadOf(target, at, index, store().attachments, isEmbed && PICTURE.test(target))
+  return spellLink(path, '', find, folderOf(at)) ?? path.replace(/\.md$/i, '')
 }
 
 /** `content` with another target in one of its links. */
@@ -94,7 +106,8 @@ function retarget(content: string, link: WikiLink, target: string): string {
 const fromTheEnd = (note: Note): WikiLink[] => [...note.parsed.links].reverse()
 
 /** `note` with its links to `from` leading to `to`, which has the text now. A task's own links as well. */
-function relinked(note: Note, from: NotePath, to: NotePath, { before, after }: Links): string {
+function relinked(note: Note, from: NotePath, to: NotePath, links: Links, moved = follower(from, to, links)): string {
+  const { before, after } = links
   let content = note.content
   const name = basename(from).toLowerCase()
   // An alias still finds it, as the aliases were put together. Not when that
@@ -108,18 +121,18 @@ function relinked(note: Note, from: NotePath, to: NotePath, { before, after }: L
     const line = content.slice(content.lastIndexOf('\n', link.start) + 1).split('\n', 1)[0]!
     const plain = !link.embed && link.heading === undefined && link.blockId === undefined && !line.includes('|')
     const words = plain ? `|${link.target.trim()}` : ''
-    content = retarget(content, link, linkTo(to, note.path, after) + words)
+    content = retarget(content, link, linkTo(to, note.path, after, link.embed) + words)
   }
-  content = rewriteLinksTo(content === note.content ? note : makeNote(note.path, content, 0), from, to, before, after)
+  content = moved(content === note.content ? note : makeNote(note.path, content, 0), note.path).text
   return renameInTask(content, note.path, from, to, linkResolver(before), linkResolver(after))
 }
 
 /** How many links are not the same in `next`. */
 function changedLinks(note: Note, next: string): number {
-  const links = makeNote(note.path, next, 0).parsed.links
-  const changed = note.parsed.links.filter((link, i) => link.target !== links[i]?.target).length
-  // Those of a task to what it needs are properties.
-  return changed || (next === note.content ? 0 : 1)
+  if (next === note.content) return 0
+  const [were, are] = [note.content, next].map((text) => linkPlaces(text).map(({ start, end }) => text.slice(start, end)))
+  // Those of a task to what it needs can be written in ways that are no link elsewhere.
+  return were!.filter((link, i) => link !== are![i]).length || 1
 }
 
 /**
@@ -130,28 +143,29 @@ function carried(text: string, from: NotePath, to: NotePath, links: Links, files
   // The line before it keeps a text that begins with `---` from being read as properties.
   const note = makeNote(from, `\n${text}`, 0)
   let { content } = note
-  const within = (link: WikiLink): boolean => {
-    const { heading, blockId } = link
-    if (blockId !== undefined) return note.content.split('\n').some((line) => splitBlockId(` ${line}`).id === blockId)
-    return heading !== undefined && note.parsed.headings.some((one) => one.slug === slugifyHeading(heading))
+  const within = (part: string): boolean =>
+    part.startsWith('^')
+      ? note.content.split('\n').some((line) => splitBlockId(` ${line}`).id === part.slice(1).trim())
+      : note.parsed.headings.some((one) => one.slug === slugifyHeading(part))
+  // `[[#Part]]` and `[x](#part)`, which say no name, of a part that stays behind.
+  for (const { start, end, way } of gone ? [] : linkPlaces(content).reverse()) {
+    const [said = ''] = content.slice(start, end).split('|', 1)
+    const part = /^\s*#(.*)$/.exec(said)?.[1]?.replace(/\\$/, '').trim() ?? ''
+    if (part === '' || within(way === 'url' ? plainAddress(part) : part)) continue
+    const name = linkTo(from, to, links.after)
+    const written = way === 'url' ? addressFor(/\.md$/i.test(name) ? name : `${name}.md`, '', content[start - 1] === '<') : name
+    content = content.slice(0, start) + written + content.slice(start)
   }
-  for (const link of fromTheEnd(note)) {
-    const target = link.target.trim()
-    if (target === '') {
-      if (!gone && !within(link)) content = retarget(content, link, linkTo(from, to, links.after))
-      continue
-    }
-    const led = resolveLinkTarget(target, from, links.before)
-    const leads = resolveLinkTarget(target, to, links.after)
-    if (led !== null) {
-      const wanted = gone && led === from ? to : led
-      if (leads !== wanted) content = retarget(content, link, linkTo(wanted, to, links.after))
-      continue
-    }
-    const file = resolveFileTarget(target, from, files)
-    if (file !== null && resolveFileTarget(target, to, files) !== file) content = retarget(content, link, file)
-  }
-  return content.slice(1)
+  return leading(content, from, to, links, files, gone).slice(1)
+}
+
+/** All of a text of the note `from`, its properties too, with its links leading from `to` where they led. */
+function leading(text: string, from: NotePath, to: NotePath, { before, after }: Links, files: readonly VaultFile[], gone: boolean): string {
+  return follow(text, from, to, {
+    before: (target, at, isPicture) => leadOf(target, at, before, files, isPicture),
+    after: (target, at, isPicture) => leadOf(target, at, after, files, isPicture),
+    ends: (path) => (gone && path === from ? to : path),
+  }).text
 }
 
 /* ---- new notes ---------------------------------------------------------- */
@@ -218,11 +232,14 @@ export interface MergePlan {
 }
 
 /** The vault as it is, and as it will be once `from` is in `into`. */
-function linksOf(from: NotePath, into: NotePath, joined: string): Links {
+function linksOf(from: NotePath, into: NotePath, joined: string, old?: string): Links {
   const { notes } = store()
-  const after = new Map(notes).set(into, makeNote(into, joined, 0))
+  const [before, after] = [new Map(notes), new Map(notes).set(into, makeNote(into, joined, 0))]
+  // It may have the names of `from` by now, and links to these did not lead to it.
+  if (old === undefined) before.delete(into)
+  else before.set(into, makeNote(into, old, 0))
   after.delete(from)
-  return { before: buildIndex(notes), after: buildIndex(after) }
+  return { before: buildIndex(before), after: buildIndex(after) }
 }
 
 const isTask = (note: Note): boolean => /^\s*task\s*$/i.test(String(note.parsed.frontmatter.type ?? ''))
@@ -230,12 +247,10 @@ const isTask = (note: Note): boolean => /^\s*task\s*$/i.test(String(note.parsed.
 /** The other notes that lead to `from`, each with its new text. */
 function followers(from: NotePath, into: NotePath, links: Links): { note: Note; next: string }[] {
   const found: { note: Note; next: string }[] = []
-  const leading = new Set((links.before.incoming.get(from) ?? []).map((edge) => edge.from))
+  const moved = follower(from, into, links)
   for (const [path, note] of store().notes) {
     if (path === from || path === into) continue
-    // The links of a task to what it needs are not in the index.
-    if (!leading.has(path) && !isTask(note)) continue
-    const next = relinked(note, from, into, links)
+    const next = relinked(note, from, into, links, moved)
     if (next !== note.content) found.push({ note, next })
   }
   return found
@@ -251,9 +266,8 @@ function joinedText(into: Note, from: Note, where: Where, links: Links): string 
     if (!whole || resolveLinkTarget(link.target, into.path, links.after) !== into.path) continue
     mine = { ...mine, content: mine.content.slice(0, link.start) + mine.content.slice(link.start + 1) }
   }
-  const at = bodyStart(from.content)
-  const body = carried(from.content.slice(at), from.path, into.path, links, attachments, true)
-  return needsWithoutItself(joinNotes(mine.content, from.content.slice(0, at) + body, where), into.path, linkResolver(links.after))
+  const theirs = leading(from.content, from.path, into.path, links, attachments, true)
+  return needsWithoutItself(joinNotes(mine.content, theirs, where), into.path, linkResolver(links.after))
 }
 
 export function planMerge({ from, target }: Pick<Merge, 'from' | 'target'>): MergePlan | null {
@@ -265,7 +279,7 @@ export function planMerge({ from, target }: Pick<Merge, 'from' | 'target'>): Mer
   const { text, differences, lost } = isNew
     ? { text: source.content, differences: [], lost: [] }
     : joinProperties(into.content, source.content)
-  const links = linksOf(from, into.path, text)
+  const links = linksOf(from, into.path, text, isNew ? undefined : into.content)
   const other = followers(from, into.path, links)
   const own = relinked(into, from, into.path, links)
   const open = other.filter(({ note }) => !isDenied(adapter, note.path))
@@ -329,7 +343,8 @@ export async function mergeNotes(merge: Merge, plan: MergePlan, progress: Progre
         const now = joinProperties(text, source.content)
         agreed = sameWords(plan, now)
         if (!agreed) return null
-        progress.sent = joinedText(makeNote(wanted, text, 0), source, where, linksOf(from, wanted, now.text))
+        progress.old = text
+        progress.sent = joinedText(makeNote(wanted, text, 0), source, where, linksOf(from, wanted, now.text, text))
         return progress.sent
       })
       if (elsewhere()) return switched()
@@ -340,12 +355,12 @@ export async function mergeNotes(merge: Merge, plan: MergePlan, progress: Progre
     } else {
       const text = (): string => {
         const links = linksOf(from, wanted, source.content)
-        const at = bodyStart(source.content)
-        const body = carried(source.content.slice(at), from, wanted, links, store().attachments, true)
-        const written = newText(other, body, name)
+        const content = leading(source.content, from, wanted, links, store().attachments, true)
+        const at = bodyStart(content)
+        const written = newText(other, content.slice(at), name)
         if (at === 0) return written
         // Its own properties as they are, and what the template has besides them.
-        const properties = `${source.content.slice(0, at).trimEnd()}\n`
+        const properties = `${content.slice(0, at).trimEnd()}\n`
         return joinProperties(properties + written.slice(bodyStart(written)), written).text
       }
       const why = await make(wanted, text, progress)
@@ -356,7 +371,7 @@ export async function mergeNotes(merge: Merge, plan: MergePlan, progress: Progre
   const into = progress.into ?? wanted
 
   // 3. What led to the note leads to the other one.
-  const links = linksOf(from, into, progress.sent ?? '')
+  const links = linksOf(from, into, progress.sent ?? '', progress.old)
   const follow = followers(from, into, links).filter(({ note }) => !isDenied(store().adapter, note.path))
   const typed = follow.filter(({ note }) => !isTask(note))
   const owed = (progress.owed ??= new Set())

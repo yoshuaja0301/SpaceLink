@@ -19,11 +19,11 @@ import {
   targetKey,
 } from '../core/bookmarks'
 import type { BookmarkTarget, Edited } from '../core/bookmarks'
-import { resolveLinkTarget } from '../core/graph/index'
+import { leadOf } from '../core/graph/index'
 import { parseNote, slugifyHeading } from '../core/markdown/parse'
 import { readAppLink } from '../core/markdown/render'
 import { parseQuery } from '../core/search/engine'
-import { basename, plainName, resolveFileTarget, useAppStore } from '../state/store'
+import { basename, plainName, useAppStore } from '../state/store'
 import type { NotePath, Tab } from '../types'
 import { openAppLink } from './appLinks'
 import { nameBlock } from './editor/blockName'
@@ -37,7 +37,7 @@ const store = () => useAppStore.getState()
 /** The file a bookmark leads to, or null when it is not in the vault. */
 export function fileOf(target: string, from = bookmarksPath()): NotePath | null {
   const { index, attachments } = store()
-  return resolveLinkTarget(target, from, index) ?? resolveFileTarget(target, from, attachments)
+  return leadOf(target, from, index, attachments)
 }
 
 /** A note can be named in several ways, and is the same bookmark in all of them. */

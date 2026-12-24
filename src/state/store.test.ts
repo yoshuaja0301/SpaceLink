@@ -921,7 +921,6 @@ describe('openLink', () => {
   it.each([
     ['Report.pdf', 'Report.pdf'],
     ['Docs/Report.pdf', 'Report.pdf'],
-    ['../Docs/Report.pdf', 'Report.pdf'],
     ['Report.pdf#page=3', 'Report.pdf'],
     ['Report.pdf|the report', 'Report.pdf'],
     ['Photo.PNG', 'Photo.PNG'],
@@ -982,6 +981,14 @@ describe('openLink', () => {
     },
   )
 
+  it.each(['../Docs/Report.pdf', '../../Later.md', '../Zettelkasten', '/../Later'])(
+    'neither makes nor opens a note for a link that leaves the vault: %s',
+    async (target) => {
+      expect(await click(target)).toEqual({ made: [], told: ['This link leads out of this vault.'] })
+      expect(useAppStore.getState().activeTab()?.path).toBe('Start Here.md')
+    },
+  )
+
   it.each([
     ['Later.md', 'Later.md'],
     ['Later.MD#Some part', 'Later.md'],
@@ -991,7 +998,6 @@ describe('openLink', () => {
     ['Plans/2027/Later.md', 'Plans/2027/Later.md'],
     ['concepts/Later', 'Concepts/Later.md'],
     ['./Later.md', 'Later.md'],
-    ['../../Later.md', 'Later.md'],
   ])('makes the note that the link leads to: %s', async (target, path) => {
     expect(await click(target)).toEqual({ made: [path], told: [`Created ${path}`] })
     expect(useAppStore.getState().notes.get(path)?.content).toBe('# Later\n\n')
@@ -3057,7 +3063,7 @@ describe('renameFile', () => {
     expect(listed()).toEqual(['b.png', 'pics/new name.png'])
     expect(await adapter!.exists('pics/new name.png')).toBe(true)
     expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'file', path: 'pics/new name.png' })
-    const text = '![[new name.png|100]] [[pics/new name.png#x]] [[b.png]] `[[a.png]]` [[a]] ![pic](img/a.png)\n'
+    const text = '![[new name.png|100]] [[pics/new name.png#x]] [[b.png]] `[[a.png]]` [[a]] ![pic](pics/new%20name.png)\n'
     expect(notes.get('Links.md')?.content).toBe(text)
     expect(await adapter!.read('Links.md')).toBe(text)
     expect(dirty.size).toBe(0)

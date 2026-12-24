@@ -22,6 +22,8 @@ import { StateEffect, StateField } from '@codemirror/state'
 import type { DecorationSet, ViewUpdate } from '@codemirror/view'
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view'
 
+import { frontmatterEnd } from './blockRange'
+
 /* ------------------------------------------------------------------ *
  * The pure scanner
  * ------------------------------------------------------------------ */
@@ -38,6 +40,10 @@ export type DecorationKind =
   | 'highlight'
   | 'list-marker'
   | 'task'
+  /** `[words](address)`. */
+  | 'link'
+  /** `![[picture.png|300]]` or `![](picture.png)`: shown where it stands. */
+  | 'picture'
   /** A delimiter (`**`, `[[`, `#`, …). Rendered dimmed, or collapsed when `hidden`. */
   | 'syntax'
 
@@ -49,13 +55,15 @@ export interface DecorationRange {
   to: number
   /** 1–6, only for `kind === 'heading'`. */
   level?: number
-  /** Wiki-link target / tag name — becomes `data-target` / `data-tag`. */
+  /** Wiki-link target / tag name / address — becomes `data-target` / `data-tag` / `data-url`. */
   value?: string
+  /** How large it was asked to be, `300` or `300x200` (`kind === 'picture'`). */
+  size?: string
   /** True when `resolve(target)` returned null (`kind === 'wikilink'`). */
   unresolved?: boolean
   /** Current state of a `[ ]` / `[x]` marker (`kind === 'task'`). */
   checked?: boolean
-  /** True when this delimiter should collapse to zero width (`kind === 'syntax'`). */
+  /** True when this delimiter should collapse to zero width, or only the picture be seen (`syntax`, `picture`). */
   hidden?: boolean
 }
 
@@ -80,6 +88,14 @@ const BULLET = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)/
 const TASK = /^\[([ xX])\]/
 /** `[[Target]]`, `[[Target|Alias]]`, `![[Embed]]`. */
 const WIKILINK = /^(!?)\[\[([^[\]\n]*)\]\]/
+/**
+ * `[words](address)` and `![words](address)`, the address in `<…>` or with brackets
+ * in pairs. One behind a `\` is a sign like any other.
+ */
+const MARKDOWN_LINK =
+  /^(!?)\[([^[\]\n]*)\]\((<(?:\\.|[^\\<>\n])+>|(?:[^\\()\s<]|\\(?:\S|(?=\s))|\((?:[^\\()\s]|\\\S)*\))+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/
+/** What stands behind the `|` of a picture: its size, and not other words for it. */
+const SIZE = /^\s*\d+(?:x\d+)?\s*$/
 /** A tag body: unicode letters/digits plus `_ - /`. */
 const TAG_BODY = /^[\p{L}\p{N}_/-]+/u
 /** `#1` is a number, not a tag. */
@@ -111,6 +127,12 @@ function pushSyntax(ctx: ScanContext, from: number, to: number, spans: Array<[nu
   for (const [start, end] of spans) {
     if (end > start) ctx.out.push({ kind: 'syntax', from: start, to: end, hidden })
   }
+}
+
+/** Tell of a picture in `[from, to)`. Whether there is one is asked when it is drawn. */
+function pushPicture(ctx: ScanContext, from: number, to: number, value: string, size: string): void {
+  const hidden = ctx.hideSyntax && !ctx.frozen && !ctx.touches(from, to)
+  ctx.out.push({ kind: 'picture', from, to, value, size: SIZE.test(size) ? size.trim() : '', hidden })
 }
 
 /** Length of the run of `ch` starting at `i`. */
@@ -238,8 +260,34 @@ function scanInline(line: string, base: number, start: number, end: number, ctx:
         ]
         // With an alias, `Target|` is scaffolding too — collapse it so the
         // line reads as the alias alone.
-        if (pipe !== -1) markers.push([base + openEnd, base + openEnd + pipe + 1])
+        // Of a picture or a film it is the size, and the name is what is read.
+        const alias = pipe === -1 ? '' : inner.slice(pipe + 1)
+        if (bang === 1 && SIZE.test(alias)) markers.push([base + openEnd + pipe, base + to - 2])
+        else if (pipe !== -1) markers.push([base + openEnd, base + openEnd + pipe + 1])
         pushSyntax(ctx, base + i, base + to, markers)
+        if (bang === 1) pushPicture(ctx, base + i, base + to, target, alias)
+        i = to
+        continue
+      }
+      const plain = MARKDOWN_LINK.exec(line.slice(i, end))
+      if (plain) {
+        const [raw, bang, words, address] = plain as unknown as [string, string, string, string]
+        const to = i + raw.length
+        const textStart = i + bang.length + 1
+        const textEnd = textStart + words.length
+        if (bang !== '') {
+          pushPicture(ctx, base + i, base + to, address, words.slice(words.lastIndexOf('|') + 1))
+        } else {
+          ctx.out.push({ kind: 'link', from: base + i, to: base + to, value: address })
+          // Without words the address is all there is to see.
+          if (words.trim() !== '') {
+            pushSyntax(ctx, base + i, base + to, [
+              [base + i, base + textStart],
+              [base + textEnd, base + to],
+            ])
+          }
+          if (depth < MAX_NESTING) scanInline(line, base, textStart, textEnd, ctx, depth + 1)
+        }
         i = to
         continue
       }
@@ -544,6 +592,44 @@ export interface MarkdownDecorationsConfig {
   resolve: ResolveTarget
   /** Live read of the `liveSyntaxHiding` setting. */
   hideSyntax: () => boolean
+  /**
+   * What to show for the picture `target`, or null: there is none, it is no
+   * picture, or it is still being read, and `refreshDecorations` follows.
+   */
+  picture?: (target: string) => string | null
+}
+
+/** A picture where it stands in the text. It is only looked at: a click puts the cursor beside it. */
+class PictureWidget extends WidgetType {
+  constructor(
+    readonly url: string,
+    readonly name: string,
+    readonly size: string,
+  ) {
+    super()
+  }
+
+  eq(other: PictureWidget): boolean {
+    return other.url === this.url && other.name === this.name && other.size === this.size
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const picture = document.createElement('img')
+    picture.className = 'cm-picture'
+    picture.alt = this.name
+    picture.draggable = false
+    const [width, height] = this.size.split('x')
+    if (width) picture.width = Number(width)
+    if (height) picture.height = Number(height)
+    // The lines below it have moved, and a click must find the right one.
+    picture.addEventListener('load', () => view.requestMeasure())
+    picture.src = this.url
+    return picture
+  }
+
+  ignoreEvent(): boolean {
+    return false
+  }
 }
 
 // Inside a blockquote too: `> - [ ] quoted` is a task to the scanner and the
@@ -608,11 +694,12 @@ const MARK_CLASSES: Partial<Record<DecorationKind, string>> = {
   'list-marker': 'cm-list-marker',
 }
 
+const PROPERTIES = Decoration.line({ class: 'cm-properties' })
 const HIDDEN_SYNTAX = Decoration.mark({ class: 'cm-hidden-syntax' })
 const VISIBLE_SYNTAX = Decoration.mark({ class: 'cm-syntax-marker' })
 
 /** Translate scanner output into a CodeMirror `DecorationSet`. */
-function toDecorations(ranges: readonly DecorationRange[]): Range<Decoration>[] {
+function toDecorations(ranges: readonly DecorationRange[], pictureAt: (target: string) => string | null): Range<Decoration>[] {
   const out: Range<Decoration>[] = []
   for (const range of ranges) {
     if (range.kind === 'heading') {
@@ -637,6 +724,23 @@ function toDecorations(ranges: readonly DecorationRange[]): Range<Decoration>[] 
           Decoration.mark({ class: 'cm-tag', attributes: { 'data-tag': range.value ?? '' } }).range(range.from, range.to),
         )
         break
+      case 'link':
+        out.push(
+          Decoration.mark({ class: 'cm-link', attributes: { 'data-url': range.value ?? '' } }).range(range.from, range.to),
+        )
+        break
+      case 'picture': {
+        const url = pictureAt(range.value ?? '')
+        if (url === null) break
+        const widget = new PictureWidget(url, range.value ?? '', range.size ?? '')
+        // With the cursor in it, what is written stands above the picture.
+        out.push(
+          range.hidden === true
+            ? Decoration.replace({ widget }).range(range.from, range.to)
+            : Decoration.widget({ widget, side: 1 }).range(range.to),
+        )
+        break
+      }
       case 'syntax':
         out.push((range.hidden === true ? HIDDEN_SYNTAX : VISIBLE_SYNTAX).range(range.from, range.to))
         break
@@ -679,6 +783,8 @@ function buildDecorations(view: EditorView, config: MarkdownDecorationsConfig): 
   const selection = state.selection.ranges.map((r) => ({ from: r.from, to: r.to }))
   const hideSyntax = config.hideSyntax()
   const ranges: DecorationRange[] = []
+  const properties: Range<Decoration>[] = []
+  const propertiesEnd = frontmatterEnd(state)
 
   // Only the visible ranges are scanned — the cost of a keystroke stays
   // proportional to the screen, not to the note.
@@ -689,9 +795,14 @@ function buildDecorations(view: EditorView, config: MarkdownDecorationsConfig): 
     ranges.push(
       ...computeDecorationRanges(text, first.from, selection, config.resolve, hideSyntax, fenceStateAt(state.doc, first.number)),
     )
+    for (let n = first.number; n <= last.number && state.doc.line(n).from < propertiesEnd; n += 1) {
+      properties.push(PROPERTIES.range(state.doc.line(n).from))
+    }
   }
 
-  return Decoration.set(toDecorations(ranges), true)
+  // Whoever wants to see the signs of Markdown sees the text and nothing else.
+  const pictureAt = hideSyntax && config.picture ? config.picture : () => null
+  return Decoration.set([...properties, ...toDecorations(ranges, pictureAt)], true)
 }
 
 /** The live markdown decoration plugin. */

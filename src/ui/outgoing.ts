@@ -5,9 +5,9 @@
  * each word that a name begins with, the table is asked. So what it costs grows
  * with the note, and next to nothing with the vault.
  */
-import { resolveLinkTarget } from '../core/graph/index'
+import { leadOf, resolveLinkTarget } from '../core/graph/index'
+import { plainAddress } from '../core/graph/paths'
 import { hideComments } from '../core/markdown/parse'
-import { resolveFileTarget } from '../state/store'
 import type { Note, NotePath, VaultFile, VaultIndex } from '../types'
 import { linkMention, maskNonProse, mentionNames } from './BacklinksPanel'
 import type { UnlinkedMention } from './BacklinksPanel'
@@ -25,26 +25,18 @@ export interface OutgoingLink {
   times: number
 }
 
-function decoded(url: string): string {
-  try {
-    return decodeURIComponent(url)
-  } catch {
-    return url
-  }
-}
-
 /** Every place in the vault the note links to, once each, in the order they come in the note. */
 export function outgoingLinks(note: Note, index: VaultIndex, files: readonly VaultFile[]): OutgoingLink[] {
   const found = new Map<string, OutgoingLink>()
   const written = [
     ...note.parsed.links.map(({ target, start }) => ({ target, start })),
-    ...note.parsed.markdownLinks.flatMap(({ internal, url, start }) => (internal ? [{ target: decoded(url), start }] : [])),
+    ...note.parsed.markdownLinks.flatMap(({ internal, url, start }) => (internal ? [{ target: plainAddress(url), start }] : [])),
   ].sort((a, b) => a.start - b.start)
   for (const { target: whole } of written) {
     const target = whole.split('#', 1)[0]!.trim()
     // A place in the note itself.
     if (target === '') continue
-    const path = resolveLinkTarget(target, note.path, index) ?? resolveFileTarget(target, note.path, files)
+    const path = leadOf(target, note.path, index, files)
     if (path === note.path) continue
     const key = path ?? `? ${target.toLowerCase()}`
     const link = found.get(key)

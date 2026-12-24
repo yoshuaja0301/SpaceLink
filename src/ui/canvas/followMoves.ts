@@ -1,6 +1,6 @@
 /**
  * SpaceLink — a file got another name, and the cards that show it or have a
- * `[[link]]` to it in their text follow.
+ * link to it in their text follow.
  *
  * Every canvas is read for that, one after the other and in the background, and
  * changed through the same document its own tab would use, so a canvas that is
@@ -30,7 +30,7 @@ function relinkFor(moves: readonly Move[]): Relink {
   const { notes, index, attachments } = useAppStore.getState()
   let relink: Relink | null = null
   return (model, canvas) => {
-    if (!model.nodes.some((node) => textIn(node, 'text').includes('[['))) return model
+    if (!model.nodes.some((node) => /\[\[|\]\(|\]:|^cover *:/m.test(textIn(node, 'text')))) return model
     relink ??= relinker(moves, knownBefore(notes, attachments, moves), { index, files: attachments })
     return relink(model, canvas)
   }

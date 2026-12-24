@@ -70,6 +70,12 @@ describe('parseQuery', () => {
     expect(filters.terms).toEqual(['loose'])
   })
 
+  it('keeps what is searched for by meaning, and takes a second one for words', () => {
+    expect(parseQuery('Meaning:"Broken Car" tag:x')).toMatchObject({ meaning: 'Broken Car', terms: [], phrases: [], tags: ['x'] })
+    expect(parseQuery('meaning:car meaning:"broken Vehicle" meaning:Tax')).toMatchObject({ meaning: 'car', phrases: ['broken vehicle'], terms: ['tax'] })
+    for (const query of ['meaning', 'meaning:', 'meaning:" "', '"meaning:car"', '']) expect(parseQuery(query).meaning, query).toBeNull()
+  })
+
   it('collects excluded terms and excluded phrases', () => {
     const filters = parseQuery('keep -drop -"two words"')
     expect(filters.terms).toEqual(['keep'])
@@ -433,6 +439,16 @@ describe('searchNotes', () => {
     expect(hits.every((hit) => hit.matches.length === 1)).toBe(true)
     // A whole-vault scan should be milliseconds, not seconds.
     expect(Date.now() - started).toBeLessThan(3000)
+  })
+})
+
+describe('a query with `meaning:`', () => {
+  it('goes by its other parts, and gives every note that fits them', () => {
+    const paths = (query: string): string[] => searchNotes(query, basic).map((hit) => hit.path).toSorted()
+    expect(paths('meaning:"broken car"')).toEqual(['Alpha.md', 'notes/Beta.md', 'projects/Gamma Ray.md'])
+    expect(paths('meaning:"broken car" path:notes')).toEqual(['notes/Beta.md'])
+    expect(paths('meaning:"broken car" -foo')).toEqual(['projects/Gamma Ray.md'])
+    expect(paths('meaning:car foo')).toEqual(['Alpha.md', 'notes/Beta.md'])
   })
 })
 

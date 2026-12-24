@@ -1,0 +1,610 @@
+{
+  "about": "What bringing in an Obsidian folder makes of it, checked by the crate (tests/cases.rs) and by the app (src-tauri/tests/import-links.test.mjs). `follow`: where a link leads among files with their other names, for a note that stands at the second path; `picture` is a picture that is shown. `here`: the notes that were there before. `source`: the Obsidian folder. `after`: every file that comes of it. `leads`: every link in the notes then, in the order they stand, with where the app follows it to.",
+  "here": {
+    "Ideas.md": "# Ideas\n\n[[Projects/Plan]] and [[Plan]] and [[Garden]]\n",
+    "Projects/Plan.md": "---\naliases: [Big plan]\n---\nSee [[Ideas]] and ![[boat.png]]. [[Big plan]] [[Import report]]\n",
+    "Areas/Personal/Home and garden/Reading.md": "I read. [[Unwritten]]\n",
+    "Log.md": "[[Reading]] and [the same](Reading.md), ![[boat.png]]\n",
+    "Areas/Personal/Our own pictures/boat.png": "old boat",
+    "Board.canvas": "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"[[Reading]] [[Tidy]]\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}],\"edges\":[]}"
+  },
+  "source": {
+    "Ideas.md": "---\r\naliases:\r\n  - Big plan\r\nup: \"[[Plan]]\"\r\nseen: ['[[Books/It''s here|x]]', [[Plan]]]\r\n---\r\n# Ideas\r\n[[Plan]] [[Reading]] [[Ideas]] [[#Ideas]] [[Garden]]\r\n",
+    "Plan.md": "The plan at the top. ![[boat.png|300]] ![[Ideas#First]]\n",
+    "Work/Plan.md": "The plan of work.\n\n[[Plan]] is this one, [[../Plan]] the one at the top, [[../Plan|that one]] too, [[/Plan#Next step]] and ![[../Plan]].\n\n| What | Where |\n|---|---|\n| [[../Plan]] | [[Ideas\\|here]] |\n\n`[[../Plan]]` %%[[../Plan]]%%\n\n```\n[[../Plan]]\n```\n",
+    "Work/Deep/Notes.md": "[[Plan]] [the top](../../Plan.md) [work](../Plan.md#Part \"t\") ![](../../pictures/my%20boat.png) ![x](<../../pictures/boat.png>)\n\n[ref]: ../../Plan.md\n\n[web](https://example.com/Plan.md) [[Big plan]] [[Nobody]]\n\n[who](../../Books/Who%3F%20What.md#A) [[../../Books/Who? What|who]]\n",
+    "Books/It's here.md": "[[Reading]]\n",
+    "Books/Who? What.md": "[[Reading]] [[Films/Who- What]]\n",
+    "Reading.md": "[[Who? What]] and [that](Books/Who%3F%20What.md) and [[Books/It's here]]\n\n```base\nfilters: file.inFolder(\"Books\")\n```\n\n```dataview\nLIST FROM \"Books\"\n```\n",
+    "Import report.md": "An older one.\n",
+    "C# Notes.pdf": "pdf",
+    "Films.md": "[[C# Notes.pdf]] [sharp](C%23%20Notes.pdf) [[film.mkv]] [[Work/Film]]\n",
+    "pictures/boat.png": "new boat",
+    "pictures/my boat.png": "my boat",
+    "Tidy.md": "Tidy\n",
+    "Board.canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"1\",\"type\":\"file\",\"file\":\"Work/Plan.md\",\"subpath\":\"#Part\",\"x\":0,\"y\":0,\"width\":400,\"height\":400},\n\t\t{\"id\":\"2\",\"type\":\"text\",\"text\":\"See [[Work/Plan]] and [[Ideas]] \\u2192 [[Plan]]\",\"x\":0,\"y\":500,\"width\":250,\"height\":60},\n\t\t{\"id\":\"3\",\"type\":\"group\",\"label\":\"G\",\"background\":\"pictures/boat.png\",\"x\":0,\"y\":0,\"width\":900,\"height\":900},\n\t\t{\"id\":\"4\",\"type\":\"file\",\"file\":\"Books/Who? What.md\",\"x\":0,\"y\":0,\"width\":400,\"height\":400},\n\t\t{\"id\":\"5\",\"type\":\"file\",\"file\":\"Gone.md\",\"x\":0,\"y\":0,\"width\":400,\"height\":400}\n\t],\n\t\"edges\":[],\n\t\"other\":1.0\n}",
+    "Books.base": "# My books\nfilters:\n  and:\n    - file.inFolder(\"Books\")\n    - '!file.hasLink(\"Plan\")'\n    - \"file.hasLink(\\\"Reading\\\")\"\n    - file.folder != \"Work/Deep\"\nformulas:\n  who: link(\"Films\")\nviews:\n  - type: table\n    name: All\n    order:\n      - file.name\n      - file.folder\n"
+  },
+  "follow": {
+    "files": {
+      "Alpha.md": [
+        "First",
+        "Shared"
+      ],
+      "Work/Alpha.md": [
+        "Shared"
+      ],
+      "Work/Deep/Alpha.md": [],
+      "Work/v1.2.md": [],
+      "Report.pdf.md": [],
+      "Report.pdf": [],
+      "C# notes.pdf": [],
+      "a/b/Pic.png": [],
+      "b/Pic.png": [],
+      "b/c/Pic.png": [],
+      "Pic.PNG.md": [],
+      "notes/Zeta.md": [
+        "Alpha"
+      ],
+      "İstanbul.md": [
+        "ǅora"
+      ],
+      "x/ yy.md": [],
+      "q/😀.md": [
+        "Same"
+      ],
+      "q/zz1.md": [
+        "Same"
+      ],
+      "z/data": [],
+      "z/.hidden.png": [],
+      "Bare.md": [],
+      "other/Bare.md": [],
+      "one/Tie.md": [],
+      "two/Tie.md": [],
+      "Folder.name/Tie.jpg": [],
+      "Deep/Folder/img.jpg": [],
+      "img.jpg": []
+    },
+    "links": [
+      [
+        "Alpha",
+        "Work/x.md",
+        "any",
+        "Work/Alpha.md"
+      ],
+      [
+        "Alpha",
+        "x.md",
+        "any",
+        "Alpha.md"
+      ],
+      [
+        "alpha",
+        "Work/Deep/x.md",
+        "any",
+        "Work/Deep/Alpha.md"
+      ],
+      [
+        "Alpha",
+        "notes/x.md",
+        "any",
+        "Alpha.md"
+      ],
+      [
+        "Shared",
+        "Work/x.md",
+        "any",
+        "Work/Alpha.md"
+      ],
+      [
+        "Shared",
+        "zz.md",
+        "any",
+        "Alpha.md"
+      ],
+      [
+        "First",
+        "Work/x.md",
+        "any",
+        "Alpha.md"
+      ],
+      [
+        "Work/Alpha",
+        "x.md",
+        "any",
+        "Work/Alpha.md"
+      ],
+      [
+        "/work/alpha.md",
+        "notes/x.md",
+        "any",
+        "Work/Alpha.md"
+      ],
+      [
+        "Deep/Alpha",
+        "x.md",
+        "any",
+        "Alpha.md"
+      ],
+      [
+        "../Alpha",
+        "Work/x.md",
+        "any",
+        "Alpha.md"
+      ],
+      [
+        "Alpha.md",
+        "Work/x.md",
+        "any",
+        "Alpha.md"
+      ],
+      [
+        "./Alpha.md#Part|words",
+        "Work/x.md",
+        "any",
+        "Work/Alpha.md"
+      ],
+      [
+        "v1.2",
+        "x.md",
+        "any",
+        "Work/v1.2.md"
+      ],
+      [
+        "Report.pdf",
+        "x.md",
+        "any",
+        "Report.pdf.md"
+      ],
+      [
+        "C# notes.pdf",
+        "x.md",
+        "any",
+        "C# notes.pdf"
+      ],
+      [
+        "Pic.png",
+        "a/x.md",
+        "any",
+        "Pic.PNG.md"
+      ],
+      [
+        "Pic.png",
+        "b/x.md",
+        "any",
+        "Pic.PNG.md"
+      ],
+      [
+        "Pic.png",
+        "b/c/x.md",
+        "picture",
+        "b/c/Pic.png"
+      ],
+      [
+        "b/Pic.png",
+        "a/x.md",
+        "any",
+        "Pic.PNG.md"
+      ],
+      [
+        "b/Pic.png",
+        "a/x.md",
+        "picture",
+        "b/Pic.png"
+      ],
+      [
+        "./Pic.png",
+        "b/c/x.md",
+        "picture",
+        "b/c/Pic.png"
+      ],
+      [
+        "../Pic.png",
+        "b/c/x.md",
+        "picture",
+        "b/Pic.png"
+      ],
+      [
+        "../Pic.png",
+        "b/c/x.md",
+        "any",
+        "b/Pic.png"
+      ],
+      [
+        "c/pic.PNG",
+        "x.md",
+        "any",
+        "Pic.PNG.md"
+      ],
+      [
+        "c\\Pic.png",
+        "x.md",
+        "picture",
+        "b/c/Pic.png"
+      ],
+      [
+        "İstanbul",
+        "x.md",
+        "any",
+        "İstanbul.md"
+      ],
+      [
+        "ǆora",
+        "x.md",
+        "any",
+        "İstanbul.md"
+      ],
+      [
+        " yy",
+        "x/a.md",
+        "any",
+        "x/ yy.md"
+      ],
+      [
+        "yy",
+        "x/a.md",
+        "any",
+        "x/ yy.md"
+      ],
+      [
+        "😀",
+        "x.md",
+        "any",
+        "q/😀.md"
+      ],
+      [
+        "Same",
+        "x.md",
+        "any",
+        "q/😀.md"
+      ],
+      [
+        "data",
+        "x.md",
+        "any",
+        null
+      ],
+      [
+        "z/data",
+        "x.md",
+        "picture",
+        "z/data"
+      ],
+      [
+        ".hidden.png",
+        "x.md",
+        "any",
+        "z/.hidden.png"
+      ],
+      [
+        "Bare\\|b",
+        "other/x.md",
+        "any",
+        "other/Bare.md"
+      ],
+      [
+        "Bare",
+        "third/x.md",
+        "any",
+        "Bare.md"
+      ],
+      [
+        "Tie",
+        "x.md",
+        "any",
+        "one/Tie.md"
+      ],
+      [
+        "Nowhere/Tie",
+        "x.md",
+        "any",
+        "one/Tie.md"
+      ],
+      [
+        "Tie^block",
+        "two/x.md",
+        "any",
+        "two/Tie.md"
+      ],
+      [
+        "Folder/img.jpg",
+        "x.md",
+        "any",
+        "Deep/Folder/img.jpg"
+      ],
+      [
+        "Folder/img.jpg",
+        "x.md",
+        "picture",
+        "Deep/Folder/img.jpg"
+      ],
+      [
+        "/img.jpg",
+        "Deep/Folder/x.md",
+        "any",
+        "img.jpg"
+      ],
+      [
+        "/img.jpg",
+        "Deep/Folder/x.md",
+        "picture",
+        "img.jpg"
+      ],
+      [
+        "Nobody",
+        "x.md",
+        "any",
+        null
+      ],
+      [
+        "Nobody.png",
+        "x.md",
+        "picture",
+        null
+      ],
+      [
+        "﻿Bare",
+        "x.md",
+        "any",
+        "Bare.md"
+      ]
+    ]
+  },
+  "after": {
+    "Imported/Obsidian 2026-12-24/Board.canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"1\",\"type\":\"file\",\"file\":\"Imported/Obsidian 2026-12-24/Work/Plan.md\",\"subpath\":\"#Part\",\"x\":0,\"y\":0,\"width\":400,\"height\":400},\n\t\t{\"id\":\"2\",\"type\":\"text\",\"text\":\"See [[Work/Plan]] and [[Ideas]] \\u2192 [[Plan]]\",\"x\":0,\"y\":500,\"width\":250,\"height\":60},\n\t\t{\"id\":\"3\",\"type\":\"group\",\"label\":\"G\",\"background\":\"Imported/Obsidian 2026-12-24/pictures/boat.png\",\"x\":0,\"y\":0,\"width\":900,\"height\":900},\n\t\t{\"id\":\"4\",\"type\":\"file\",\"file\":\"Imported/Obsidian 2026-12-24/Books/Who- What.md\",\"x\":0,\"y\":0,\"width\":400,\"height\":400},\n\t\t{\"id\":\"5\",\"type\":\"file\",\"file\":\"Imported/Obsidian 2026-12-24/Gone.md\",\"x\":0,\"y\":0,\"width\":400,\"height\":400}\n\t],\n\t\"edges\":[],\n\t\"other\":1.0\n}",
+    "Imported/Obsidian 2026-12-24/Books.base": "# My books\nfilters:\n  and:\n    - file.inFolder(\"Imported/Obsidian 2026-12-24/Books\")\n    - '!file.hasLink(\"Imported/Obsidian 2026-12-24/Plan\")'\n    - \"file.hasLink(\\\"Reading 2\\\")\"\n    - file.folder != \"Imported/Obsidian 2026-12-24/Work/Deep\"\nformulas:\n  who: link(\"Films\")\nviews:\n  - type: table\n    name: All\n    order:\n      - file.name\n      - file.folder\n",
+    "Imported/Obsidian 2026-12-24/Books/It's here.md": "[[Reading 2|Reading]]\n",
+    "Imported/Obsidian 2026-12-24/Books/Who- What.md": "[[Reading 2|Reading]] [[Films/Who- What]]\n",
+    "Imported/Obsidian 2026-12-24/C# Notes.pdf": "pdf",
+    "Imported/Obsidian 2026-12-24/Films.md": "[[C# Notes.pdf]] [sharp](C%23%20Notes.pdf) [[film.mkv]] [[Work/Film]]\n",
+    "Imported/Obsidian 2026-12-24/Ideas.md": "---\r\naliases:\r\n  - Big plan\r\nup: \"[[Plan]]\"\r\nseen: ['[[Books/It''s here|x]]', [[Plan]]]\r\n---\r\n# Ideas\r\n[[Plan]] [[Reading 2|Reading]] [[Ideas]] [[#Ideas]] [[Garden]]\r\n",
+    "Imported/Obsidian 2026-12-24/Import report 2.md": "An older one.\n",
+    "Imported/Obsidian 2026-12-24/Import report.md": "# Import report\n\n15 files from the Obsidian folder `My vault` are in this folder, copied on 2026-12-24. The Obsidian folder was not changed.\n\nAI apps and people who may read all your notes can read these too. To keep a folder from AI apps, add `Imported/Obsidian 2026-12-24` under \"Folders AI apps never see\" in the SpaceLink settings.\n\n## To look at\n\n### Links that lead to something else now (1)\n\nIn the new notes. No spelling was found that leads to the right file, or the link led nowhere before.\n\n- `[[Films/Who- What]]` in `Imported/Obsidian 2026-12-24/Books/Who- What.md` leads to `Imported/Obsidian 2026-12-24/Books/Who- What.md`\n\n### Links in the notes you had before (2)\n\nThey led nowhere and find a new note now, or a new note gives itself the same other name. They were not changed.\n\n- `Import report` in `Projects/Plan.md` leads to `Imported/Obsidian 2026-12-24/Import report.md`\n- `Tidy` in `Board.canvas` leads to `Imported/Obsidian 2026-12-24/Tidy.md`\n\n### Bases (1)\n\nA base looks through all your notes, not only the new ones. To keep one to the new notes, add a filter to it: *file*, *is in folder*, and the name of this folder.\n\n- `Imported/Obsidian 2026-12-24/Books.base`\n\n## Not brought in\n\n### Hidden files and folders (1)\n\nNames with a dot in front, and some that are never part of the notes. `.obsidian` has the settings, plugins, themes and bookmarks of Obsidian, `.trash` what was deleted there. None of them was opened.\n\n- `.obsidian/`\n\n## Good to know\n\n### Names that are there twice (3)\n\nLinks that are there lead where they led. When you write a new link by the name alone, look where it leads.\n\n- `Imported/Obsidian 2026-12-24/Ideas.md` and `Ideas.md`\n- `Imported/Obsidian 2026-12-24/Plan.md` and `Projects/Plan.md`\n- `Imported/Obsidian 2026-12-24/Work/Plan.md` and `Projects/Plan.md`\n\n## Changed on the way\n\n### Links that were written anew (9)\n\nSo that they lead to the same file as before. Nothing else in these files was changed.\n\n- `Imported/Obsidian 2026-12-24/Board.canvas`: 4\n- `Imported/Obsidian 2026-12-24/Books.base`: 4\n- `Imported/Obsidian 2026-12-24/Books/It's here.md`: 1\n- `Imported/Obsidian 2026-12-24/Books/Who- What.md`: 1\n- `Imported/Obsidian 2026-12-24/Ideas.md`: 1\n- `Imported/Obsidian 2026-12-24/Plan.md`: 1\n- `Imported/Obsidian 2026-12-24/Reading 2.md`: 3\n- `Imported/Obsidian 2026-12-24/Work/Deep/Notes.md`: 4\n- `Imported/Obsidian 2026-12-24/Work/Plan.md`: 2\n\n### Files with another name (3)\n\nLinks to them say the new name.\n\n- `Books/Who? What.md` is `Imported/Obsidian 2026-12-24/Books/Who- What.md` now: not every system allows the old name\n- `Import report.md` is `Imported/Obsidian 2026-12-24/Import report 2.md` now: there was one of that name beside it\n- `Reading.md` is `Imported/Obsidian 2026-12-24/Reading 2.md` now: links in the notes you had before would have found it\n\n## Only Obsidian shows this\n\n### `dataview` block, in 1 note (1)\n\n- `Imported/Obsidian 2026-12-24/Reading 2.md`\n",
+    "Imported/Obsidian 2026-12-24/Plan.md": "The plan at the top. ![[Imported/Obsidian 2026-12-24/pictures/boat.png|300]] ![[Ideas#First]]\n",
+    "Imported/Obsidian 2026-12-24/Reading 2.md": "[[Who- What|Who? What]] and [that](Imported/Obsidian%202026-12-24/Books/Who-%20What.md) and [[Books/It's here]]\n\n```base\nfilters: file.inFolder(\"Imported/Obsidian 2026-12-24/Books\")\n```\n\n```dataview\nLIST FROM \"Books\"\n```\n",
+    "Imported/Obsidian 2026-12-24/Tidy.md": "Tidy\n",
+    "Imported/Obsidian 2026-12-24/Work/Deep/Notes.md": "[[Imported/Obsidian 2026-12-24/Plan|Plan]] [the top](../../Plan.md) [work](../Plan.md#Part \"t\") ![](../../pictures/my%20boat.png) ![x](<../../pictures/boat.png>)\n\n[ref]: ../../Plan.md\n\n[web](https://example.com/Plan.md) [[Imported/Obsidian 2026-12-24/Ideas|Big plan]] [[Nobody]]\n\n[who](../../Books/Who-%20What.md#A) [[../../Books/Who- What|who]]\n",
+    "Imported/Obsidian 2026-12-24/Work/Plan.md": "The plan of work.\n\n[[Plan]] is this one, [[../Plan]] the one at the top, [[../Plan|that one]] too, [[Imported/Obsidian 2026-12-24/Plan#Next step|/Plan > Next step]] and ![[../Plan]].\n\n| What | Where |\n|---|---|\n| [[../Plan]] | [[Imported/Obsidian 2026-12-24/Ideas\\|here]] |\n\n`[[../Plan]]` %%[[../Plan]]%%\n\n```\n[[../Plan]]\n```\n",
+    "Imported/Obsidian 2026-12-24/pictures/boat.png": "new boat",
+    "Imported/Obsidian 2026-12-24/pictures/my boat.png": "my boat"
+  },
+  "leads": {
+    "Ideas.md": [
+      [
+        "Projects/Plan",
+        "Projects/Plan.md"
+      ],
+      [
+        "Plan",
+        "Projects/Plan.md"
+      ],
+      [
+        "Garden",
+        null
+      ]
+    ],
+    "Projects/Plan.md": [
+      [
+        "Ideas",
+        "Ideas.md"
+      ],
+      [
+        "boat.png",
+        "Areas/Personal/Our own pictures/boat.png"
+      ],
+      [
+        "Big plan",
+        "Projects/Plan.md"
+      ],
+      [
+        "Import report",
+        "Imported/Obsidian 2026-12-24/Import report.md"
+      ]
+    ],
+    "Areas/Personal/Home and garden/Reading.md": [
+      [
+        "Unwritten",
+        null
+      ]
+    ],
+    "Log.md": [
+      [
+        "Reading",
+        "Areas/Personal/Home and garden/Reading.md"
+      ],
+      [
+        "Reading.md",
+        "Areas/Personal/Home and garden/Reading.md"
+      ],
+      [
+        "boat.png",
+        "Areas/Personal/Our own pictures/boat.png"
+      ]
+    ],
+    "Board.canvas": [
+      [
+        "Reading",
+        "Areas/Personal/Home and garden/Reading.md"
+      ],
+      [
+        "Tidy",
+        "Imported/Obsidian 2026-12-24/Tidy.md"
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Board.canvas": [
+      [
+        "Imported/Obsidian 2026-12-24/Work/Plan.md",
+        "Imported/Obsidian 2026-12-24/Work/Plan.md"
+      ],
+      [
+        "Work/Plan",
+        "Imported/Obsidian 2026-12-24/Work/Plan.md"
+      ],
+      [
+        "Ideas",
+        "Imported/Obsidian 2026-12-24/Ideas.md"
+      ],
+      [
+        "Plan",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "Imported/Obsidian 2026-12-24/pictures/boat.png",
+        "Imported/Obsidian 2026-12-24/pictures/boat.png"
+      ],
+      [
+        "Imported/Obsidian 2026-12-24/Books/Who- What.md",
+        "Imported/Obsidian 2026-12-24/Books/Who- What.md"
+      ],
+      [
+        "Imported/Obsidian 2026-12-24/Gone.md",
+        null
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Books/It's here.md": [
+      [
+        "Reading 2",
+        "Imported/Obsidian 2026-12-24/Reading 2.md"
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Books/Who- What.md": [
+      [
+        "Reading 2",
+        "Imported/Obsidian 2026-12-24/Reading 2.md"
+      ],
+      [
+        "Films/Who- What",
+        "Imported/Obsidian 2026-12-24/Books/Who- What.md"
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Films.md": [
+      [
+        "C",
+        null
+      ],
+      [
+        "C# Notes.pdf",
+        "Imported/Obsidian 2026-12-24/C# Notes.pdf"
+      ],
+      [
+        "film.mkv",
+        null
+      ],
+      [
+        "Work/Film",
+        null
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Ideas.md": [
+      [
+        "Plan",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "Reading 2",
+        "Imported/Obsidian 2026-12-24/Reading 2.md"
+      ],
+      [
+        "Ideas",
+        "Imported/Obsidian 2026-12-24/Ideas.md"
+      ],
+      [
+        "Garden",
+        null
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Plan.md": [
+      [
+        "Imported/Obsidian 2026-12-24/pictures/boat.png",
+        "Imported/Obsidian 2026-12-24/pictures/boat.png"
+      ],
+      [
+        "Ideas",
+        "Imported/Obsidian 2026-12-24/Ideas.md"
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Reading 2.md": [
+      [
+        "Who- What",
+        "Imported/Obsidian 2026-12-24/Books/Who- What.md"
+      ],
+      [
+        "Imported/Obsidian 2026-12-24/Books/Who- What.md",
+        "Imported/Obsidian 2026-12-24/Books/Who- What.md"
+      ],
+      [
+        "Books/It's here",
+        "Imported/Obsidian 2026-12-24/Books/It's here.md"
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Work/Deep/Notes.md": [
+      [
+        "Imported/Obsidian 2026-12-24/Plan",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "../../Plan.md",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "../Plan.md",
+        "Imported/Obsidian 2026-12-24/Work/Plan.md"
+      ],
+      [
+        "../../pictures/my boat.png",
+        "Imported/Obsidian 2026-12-24/pictures/my boat.png"
+      ],
+      [
+        "../../pictures/boat.png",
+        "Imported/Obsidian 2026-12-24/pictures/boat.png"
+      ],
+      [
+        "Imported/Obsidian 2026-12-24/Ideas",
+        "Imported/Obsidian 2026-12-24/Ideas.md"
+      ],
+      [
+        "Nobody",
+        null
+      ],
+      [
+        "../../Books/Who- What.md",
+        "Imported/Obsidian 2026-12-24/Books/Who- What.md"
+      ],
+      [
+        "../../Books/Who- What",
+        "Imported/Obsidian 2026-12-24/Books/Who- What.md"
+      ]
+    ],
+    "Imported/Obsidian 2026-12-24/Work/Plan.md": [
+      [
+        "Plan",
+        "Imported/Obsidian 2026-12-24/Work/Plan.md"
+      ],
+      [
+        "../Plan",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "../Plan",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "Imported/Obsidian 2026-12-24/Plan",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "../Plan",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "../Plan",
+        "Imported/Obsidian 2026-12-24/Plan.md"
+      ],
+      [
+        "Imported/Obsidian 2026-12-24/Ideas",
+        "Imported/Obsidian 2026-12-24/Ideas.md"
+      ]
+    ]
+  }
+}

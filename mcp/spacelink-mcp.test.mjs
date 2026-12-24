@@ -89,6 +89,25 @@ it('writes a note again that is gone, once that is known', async () => {
   expect(await note('Plan.md')).toBe('again\n')
 })
 
+it('gives a base and a canvas as they are, and writes no canvas', async () => {
+  const base = 'views:\n  - type: table\n    name: All\n'
+  const canvas = '{"nodes":[{"id":"a","type":"text","text":"One","x":0,"y":0,"width":260,"height":60}],"edges":[]}\n'
+  await writeFile(join(vault, 'Books.base'), base)
+  await writeFile(join(vault, 'Plan.canvas'), canvas)
+  expect(await call('read_note', { path: 'Books.base' })).toEqual({ text: base, failed: false })
+  expect(await call('read_note', { path: 'Plan.canvas' })).toEqual({ text: canvas, failed: false })
+  for (const path of ['Plan.canvas', 'New.canvas', 'Plan.CANVAS', 'Plan.canvas ']) {
+    expect(await call('write_note', { path, content: '{}' })).toEqual({
+      text: 'Error: Use the SpaceLink memory command to change a canvas (docs/DESKTOP.md, "AI memory").',
+      failed: true,
+    })
+  }
+  expect(await note('Plan.canvas')).toBe(canvas)
+  expect(await readdir(vault)).not.toContain('New.canvas')
+  expect((await call('write_note', { path: 'Books.base', content: `${base}    limit: 5\n` })).failed).toBe(false)
+  expect(await note('Books.base')).toBe(`${base}    limit: 5\n`)
+})
+
 it('says what to do when no server is found', async () => {
   await rm(join(home, '.spacelink'), { recursive: true })
   expect(await call('vault_info', {})).toMatchObject({ failed: true, text: expect.stringContaining('--print-ready') })

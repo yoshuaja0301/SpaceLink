@@ -64,6 +64,14 @@ order, *Connect to*, *Duplicate* and more. Two of them are worth knowing:
 
 **Deleting a card never deletes a note or a file.**
 
+### Ask something about a card
+
+*Comment…* in the menu of a card puts a yellow card with your words beside it. Another
+person or an AI app answers in that card, and so do you. All comments of the canvas are
+in the right sidebar under **Comments**, where **Done** takes one away. A card with a
+comment is shown as high as its text needs, as far as there is room below it.
+[COMMENTS.md](COMMENTS.md) has the rest.
+
 ### On a phone
 
 Drag with one finger to look around, and use two to zoom. Tap a card to choose it;
@@ -94,7 +102,8 @@ arrows lead from and to it.
 - *Save this canvas as a picture* in the command palette makes a PNG. Text is plain
   in it.
 - **Lock** keeps a canvas from being moved by accident. It holds in this browser
-  only.
+  only: an AI app, or a person on another device, can still change the canvas. What an
+  AI app may change is set in its key; see [RULES.md](RULES.md).
 
 ### Which canvases lead to a note
 
@@ -162,6 +171,11 @@ hanya menampilkan satu bagian catatan). Salah langkah? Tekan `Ctrl+Z`.
 
 **Menghapus kartu tidak pernah menghapus catatan atau filenya.**
 
+**Bertanya tentang sebuah kartu:** pilih *Comment…* di menu kartu. Pertanyaan Anda muncul
+di kartu kuning di sebelahnya, dan orang lain atau aplikasi AI menjawab di kartu itu.
+Semuanya terkumpul di panel **Comments** di sebelah kanan. Lihat
+[COMMENTS.md](COMMENTS.md#panduan-singkat-bahasa-indonesia).
+
 **Di HP:** geser layar dengan satu jari, perbesar dengan dua jari. Ketuk kartu untuk
 memilihnya; setelah itu barulah kartu bisa digeser. Ketuk sekali lagi untuk mengubah
 isinya. Tahan jari di kartu untuk membuka menunya.
@@ -183,7 +197,9 @@ this canvas as a picture* di daftar perintah.
 - Di grafik, nyalakan *Show canvases*: setiap canvas tampil sebagai kotak, dengan garis
   ke catatan yang ada di kartunya.
 - Pencarian tidak membaca teks di dalam kartu, hanya catatan biasa.
-- **Lock** mencegah kartu tergeser tanpa sengaja, hanya di browser ini.
+- **Lock** mencegah kartu tergeser tanpa sengaja, hanya di browser ini. Aplikasi AI atau
+  orang di perangkat lain tetap bisa mengubah canvas itu. Batas untuk aplikasi AI diatur
+  di kuncinya; lihat [RULES.md](RULES.md).
 - Tidak ada yang diambil dari internet sebelum Anda mengekliknya.
 
 ---

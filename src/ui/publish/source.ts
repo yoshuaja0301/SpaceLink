@@ -5,7 +5,6 @@
  */
 import { isOptedOut, MAX_SITE } from '../../core/publish/plan'
 import type { SiteChoices, SitePlan, SiteSource } from '../../core/publish/plan'
-import { baseName } from '../../core/vault/paths'
 import { memoryFolder } from '../../core/tasks'
 import type { AppState } from '../../state/store'
 import { resolveFileTarget, useAppStore } from '../../state/store'
@@ -50,20 +49,11 @@ export function makeReader(): Reader {
 export function sourceNow(reader: Reader): SiteSource {
   const { notes, index, attachments } = store()
   const files = new Map(attachments.map((file) => [file.path, file]))
-  // Every link of every page may ask for a file, and there may be thousands of both.
-  const named = new Map<string, VaultFile[]>()
-  for (const file of attachments) {
-    const name = baseName(file.path).toLowerCase()
-    const same = named.get(name)
-    if (same) same.push(file)
-    else named.set(name, [file])
-  }
   return {
     notes: new Map(notes),
     index,
     files: attachments,
-    resolveFile: (target, from) =>
-      resolveFileTarget(target, from, named.get(baseName(target.replace(/\\/g, '/')).toLowerCase()) ?? []),
+    resolveFile: (target, from) => resolveFileTarget(target, from, attachments),
     read: async (path, upTo) => {
       const file = files.get(path)
       if (!file) throw new Error(`"${path}" is not there.`)

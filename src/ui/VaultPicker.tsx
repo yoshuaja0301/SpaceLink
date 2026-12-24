@@ -14,7 +14,7 @@
  * over an already-working vault. There it can also be closed again without
  * choosing anything, like every other dialog.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { JSX, MouseEvent as ReactMouseEvent } from 'react'
 
 import type { NotePath, VaultAdapter } from '../types'
@@ -228,6 +228,9 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
   // card and the form offer the pairing this device has and not one it had.
   const [remembered, setRemembered] = useState(loadRemoteConnection)
   const [serverUrl, setServerUrl] = useState(remembered?.url ?? '')
+  /** The address of the server that gave this page, once it has said that it is one. */
+  const [knownUrl, setKnownUrl] = useState<string | null>(null)
+  const addressRef = useRef<HTMLInputElement | null>(null)
   // An account's session is no access token. In this field it was a way in
   // without the password, and the pairing that made had no email, so that the
   // session could not be signed out any more.
@@ -279,6 +282,27 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
     window.addEventListener('storage', follow)
     return () => window.removeEventListener('storage', follow)
   }, [])
+
+  // A page a server gave: that server is the one meant, and its address is known.
+  // Not in the desktop app, which is its own server: there another PC is meant.
+  useEffect(() => {
+    if (!connecting || remembered || 'isTauri' in window) return
+    void fetch(`${location.origin}/api/health`)
+      .then((answer) => answer.json() as Promise<{ service?: string }>)
+      .then(({ service }) => {
+        if (!mountedRef.current || service !== 'spacelink') return
+        setKnownUrl(location.origin)
+        setServerUrl((typed) => typed || location.origin)
+      })
+      .catch(() => undefined)
+  }, [connecting, remembered])
+
+  // Somebody may be in the empty field when it is filled in, about to paste. All of it
+  // is selected then, so that what comes takes its place instead of standing beside it.
+  useLayoutEffect(() => {
+    const field = addressRef.current
+    if (field && field.value === knownUrl && field === document.activeElement) field.select()
+  }, [knownUrl])
 
   useEffect(() => {
     if (!justLeft) return
@@ -624,6 +648,7 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
               <span>Server address</span>
               <input
                 id={`${titleId}-url`}
+                ref={addressRef}
                 className="input"
                 value={serverUrl}
                 placeholder="http://192.168.1.20:4899"

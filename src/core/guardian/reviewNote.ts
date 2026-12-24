@@ -7,7 +7,8 @@
  * text are free, and stay as they are when a line is added.
  */
 import type { Note, NotePath, VaultIndex } from '../../types'
-import { cleanTarget, resolveLinkTarget } from '../graph/index'
+import { resolveLinkTarget } from '../graph/index'
+import { pathIn } from '../graph/paths'
 import type { TextEdit } from '../tasks'
 import { comparePaths, displayName } from '../vault/paths'
 import { quoteOf } from './blocks'
@@ -71,7 +72,7 @@ export function readReview(content: string): Review {
       by: when?.[1] ?? null,
       verdict: (verdict?.[1] as Verdict | undefined) ?? null,
       why: withoutLinks(text.slice(verdict?.[0].length ?? 0)),
-      links: [...text.matchAll(LINK)].map((link) => cleanTarget(link[1]!)).filter((target) => target !== ''),
+      links: [...text.matchAll(LINK)].map((link) => pathIn(link[1]!)).filter((target) => target !== ''),
     })
   }
   const settled = new Set(entries.filter(({ isTicked }) => isTicked).map(({ id }) => id))

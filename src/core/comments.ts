@@ -112,7 +112,7 @@ const MAX_DEPTH = 100
 const HEADING = /^#{1,6}(?:[ \t]|$)/
 const UNDERLINE = /^(?:=+|-+)[ \t]*$/
 const RULE = /^(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/
-const FENCE = /^(?:(`{3,})[^`]*|(~{3,}).*)$/
+const FENCE = /^(?:(`{3,})[^`]*|(~{3,})[^]*)$/
 const MARKER = /^(?:[-+*]|(\d{1,9})[.)])(?=[ \t]|$)/
 const FOOTNOTE = /^\[\^[^\]\s]+\]:/
 const DIVIDER = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
@@ -139,7 +139,10 @@ function textFrom(line: string, from: Place): Place {
   return { at, column }
 }
 
-/** `columns` of space further on; it may end inside a tab. */
+/**
+ * `columns` of space further on; it may end inside a tab. `line` is as it was
+ * typed: a letter that is hidden looks like a space, and is none.
+ */
 function onward(line: string, from: Place, columns: number): Place {
   let { at, column } = from
   const to = column + columns
@@ -184,6 +187,7 @@ function scan(text: string): Scan {
   const first = before.length - (before.at(-1) === '' ? 1 : 0)
   /** The note as a reader sees it, without what stands between `%%`. */
   const shown = linesOf(hideComments(body)).lines
+  const asTyped = linesOf(body).lines
   const leaves: Leaf[] = []
   const comments: Found[] = []
 
@@ -213,13 +217,13 @@ function scan(text: string): Scan {
     leaf!.starts.push(start)
     leaf!.to = line + 1
   }
-  /** The line that ends the formula begun at `line`, or -1. */
-  const mathEnd = (text: string, line: number): number => {
-    if (/^\$\$.*\$\$[ \t]*$/.test(text)) return line
-    if (line < noMathBefore) return -1
+  /** The line that ends the formula begun at `line`, which is in the first `depth` of the open quotes and items; or -1. */
+  const mathEnd = (text: string, line: number, depth = open.length): number => {
+    if (/^\$\$[^]*\$\$[ \t]*$/.test(text)) return line
+    const quoted = open.slice(0, depth).some((container) => container.kind === 'quote')
+    if (quoted && line < noMathBefore) return -1
     while (nextMathEnd < mathEnds.length && mathEnds[nextMathEnd]! <= line) nextMathEnd += 1
     const end = mathEnds[nextMathEnd] ?? -1
-    const quoted = open.some((container) => container.kind === 'quote')
     for (let at = line + 1; quoted && at <= end; at += 1) {
       if (/^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*>/.test(shown[at]!)) continue
       noMathBefore = at
@@ -230,6 +234,7 @@ function scan(text: string): Scan {
 
   for (let line = 0; line < shown.length; line += 1) {
     const source = shown[line]!
+    const typed = asTyped[line]!
     let place: Place = { at: 0, column: 0 }
     let text = textFrom(source, place)
     let matched = 0
@@ -246,12 +251,12 @@ function scan(text: string): Scan {
         // Indented by any much: the renderer takes it for the same quote, and it must not get past us.
         if (source[text.at] !== '>') break
         const before = place.at
-        place = behindQuote(source, text)
+        place = behindQuote(typed, text)
         text = textFrom(source, place)
         note(container, before, place.at)
       } else if (!blank) {
         if (text.column - place.column < container.width) break
-        place = onward(source, place, container.width)
+        place = onward(typed, place, container.width)
       }
     }
     const blank = text.at >= source.length
@@ -315,7 +320,7 @@ function scan(text: string): Scan {
       const before = place
       if (isQuote) {
         made.outer ??= made
-        place = behindQuote(source, text)
+        place = behindQuote(typed, text)
         note(made, before.at, place.at)
       } else {
         const behind = { at: text.at + marker![0].length, column: text.column + marker![0].length }
@@ -323,7 +328,7 @@ function scan(text: string): Scan {
         const none = next.at >= source.length
         const space = none || next.column - behind.column > 4 ? 1 : next.column - behind.column
         made.width = behind.column + space - before.column
-        place = onward(source, behind, space)
+        place = onward(typed, behind, space)
         if (none) empty = made
       }
       text = textFrom(source, place)
@@ -335,7 +340,7 @@ function scan(text: string): Scan {
     const breaks = !indented && beginsBlock(rest)
     const before = leaf as Leaf | null
     const isInside = opened || matched === open.length
-    if (!isInside && before?.kind === 'paragraph' && !breaks && (indented || !rest.startsWith('$$') || mathEnd(rest, line) === -1)) {
+    if (!isInside && before?.kind === 'paragraph' && !breaks && (indented || !rest.startsWith('$$') || mathEnd(rest, line, matched) === -1)) {
       // A paragraph goes on without the signs of the quote or the list it is in.
       for (const container of open.slice(matched)) note(container, text.at, text.at)
       goOn(line, text.at)
@@ -464,7 +469,7 @@ function readTitle(title: string): { name: string; time: string } {
 
 /** Follows the code blocks in the text of a comment: what closes the one that is open, or empty. */
 function fenceAfter(line: string, open: string): string {
-  const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+  const mark = /^ {0,3}(`{3,}|~{3,})([^]*)$/.exec(line)
   if (!mark) return open
   if (open !== '') return mark[1]!.startsWith(open) && mark[2]!.trim() === '' ? '' : open
   return mark[1]![0] === '`' && mark[2]!.includes('`') ? '' : mark[1]!
@@ -517,11 +522,14 @@ export function readComments(text: string): Comment[] {
   return /\[!comment\]/i.test(text) ? commentsIn(scan(text)) : []
 }
 
+/** `comment` as it stands in `text` by now, wherever it has moved to; null when it is gone. */
+export const commentNow = (text: string, comment: Comment): Comment | null => find(scan(text), comment)?.now ?? null
+
 /** The Markdown of a comment as it stands in `text`, for `restoreComment`. */
 export function sourceOf(text: string, comment: Comment): string {
   const seen = scan(text)
-  const found = seen.comments.find(({ from }) => from === comment.line - 1)
-  return found ? sourceLines(seen, found).join('\n') : ''
+  const place = find(seen, comment)
+  return place ? sourceLines(seen, place.found).join('\n') : ''
 }
 
 const sourceLines = ({ lines }: Scan, found: Found): string[] =>
@@ -589,19 +597,41 @@ export function entryTime(now: number): string {
   return `${day} ${two(at.getHours())}:${two(at.getMinutes())}`
 }
 
-/** One line, without what would end the title or the bold words it stands in. */
+/** Signs nobody sees: with them a name reads backwards, or passes for that of another. */
+const UNSEEN = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069]/g
+/** One line, without what would end the title or the bold words it stands in, or turn them around. */
 const cleanName = (name: string): string =>
-  name.replace(/[\0-\x1f\x7f\s*`%$<>[\]\\]+/g, ' ').trim().slice(0, 100).trimEnd()
+  name
+    .replace(UNSEEN, '')
+    .replace(/[\0-\x1f\x7f\s*`%$<>[\]\\^]+/g, ' ')
+    .trim()
+    .slice(0, 100)
+    // Half of a sign such as an emoji is none.
+    .replace(/[\ud800-\udbff]$/, '')
+    .trimEnd()
+
+/** A tag, and not a new line or an address between `<` and `>`. */
+const TAG = /^<(?=[a-z/!?])(?!br\s*\/?>|[a-z][a-z0-9+.-]+:|[^\s<>]+@)/i
+/** `$a<b$`, where `<` means less. With a `>` behind it, it can still be a tag. */
+const FORMULA = /^\$(?![\s$])(?:\\[^]|<(?![/!?]|[a-z][^$>]*>)|[^$\\<])*(?<!\s)\$(?!\d)/i
+/**
+ * What the word in the brackets leads to, for the whole note: it is not shown
+ * where it stands. Or a `<br>` alone on its line: the lines below it would be
+ * HTML as well, and what is a formula elsewhere is a tag there.
+ */
+const DEFINITION = /^(?:[ \t]*(?:>|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*(?=\[[^[\]]+\]:|<br\s*\/?>\s*$)/i
 
 /**
  * `line` with what would find its other half somewhere else in the note, and
- * hide all that is between the two, made plain text. In code it is plain already.
+ * hide all that is between the two, made plain text. So is a tag: one that is
+ * not closed takes the rest of the note with it. In code it is plain already.
  */
 function harmless(line: string): string {
-  if (!/%%|\$\$|<!--/.test(line)) return line
+  if (!/%%|\$\$|<[a-z/!?]/i.test(line)) return line
   const next = backtickRuns(line)
   let out = ''
   let at = 0
+  let formula: RegExpExecArray | null = null
   while (at < line.length) {
     const run = /^(?:`+|%%+|\$\$+|<!--|\\[^]|[^`%$<\\]+|[^])/.exec(line.slice(at, at + 2_000))![0]
     let end = at + run.length
@@ -609,7 +639,11 @@ function harmless(line: string): string {
       const close = next(end, run.length)
       if (close !== -1) end = close + run.length
       out += line.slice(at, end)
-    } else out += run === '<!--' ? '<\\!--' : run.length > 1 && /^[%$]/.test(run) ? run.replace(/[%$]/g, '\\$&') : run
+    } else if (run === '$' && (formula = FORMULA.exec(line.slice(at, at + 2_000)))) {
+      out += formula[0]
+      end = at + formula[0].length
+    } else if (run === '<' && TAG.test(line.slice(at, at + 200))) out += '\\<'
+    else out += run === '<!--' ? '<\\!--' : run.length > 1 && /^[%$]/.test(run) ? run.replace(/[%$]/g, '\\$&') : run
     at = end
   }
   return out
@@ -628,19 +662,35 @@ function typedLines(text: string): string[] {
     const isCode = fence !== ''
     fence = fenceAfter(line, fence)
     if (isCode || fence !== '') return line.trimEnd()
-    return harmless(ANSWER.test(line) ? line.replace('**', '\\*\\*') : line).trimEnd()
+    let safe = harmless(ANSWER.test(line) ? line.replace('**', '\\*\\*') : line)
+    // It may not take a name in the note for itself: that of a paragraph, or of what a link leads to.
+    safe = safe.replace(/(^|\s)\^(?=[\w-]+\s*$)/, '$1\\^')
+    const before = DEFINITION.exec(safe)?.[0]
+    return (before === undefined ? safe : `${before}\\${safe.slice(before.length)}`).trimEnd()
   })
   return fence === '' ? out : [...out, fence]
 }
+
+/** Whether nothing is left of what was typed. */
+const saysNothing = (text: string): boolean => typedLines(text).every((line) => line === '')
 
 const quotedLines = (lines: readonly string[]): string[] => lines.map((line) => (line === '' ? '>' : `> ${line}`))
 
 /** An entry as it is read back. */
 const cleaned = (entry: Entry): Entry => ({ name: cleanName(entry.name), time: entry.time, text: typedLines(entry.text).join('\n') })
 
+/** Whether a line under the first words would make a heading of them, and of the name before them. */
+function hasUnderline(lines: readonly string[]): boolean {
+  const end = lines.indexOf('')
+  return lines.slice(0, end === -1 ? undefined : end).some((line, at) => UNDERLINE.test(line.trim()) || (at === 0 && DIVIDER.test(line.trim())))
+}
+
 function firstLines(entry: Entry): string[] {
   const title = [cleanName(entry.name), entry.time].filter((part) => part !== '').join(', ')
-  return quotedLines([`[!comment] ${title}`.trimEnd(), ...typedLines(entry.text)])
+  const said = typedLines(entry.text)
+  // A page does not show `\*` and `&amp;` well in the paragraph the title is in.
+  const apart = hasUnderline(said) || said.some((line) => /\\|&#?\w+;/.test(line))
+  return quotedLines([`[!comment] ${title}`.trimEnd(), ...(apart ? [''] : []), ...said])
 }
 
 /** What lines in `container` begin with. */
@@ -659,9 +709,18 @@ function isBlank(line: string | undefined, container: Container | null): boolean
   return quotes <= 0
 }
 
+/**
+ * How new lines end: as the first one does. Where some end in a lone `\r`, only
+ * both signs cannot grow together with what stands next to them.
+ */
+function endingOf(ends: readonly string[]): string {
+  const some = ends.filter((end) => end !== '')
+  return some.includes('\r') && some.some((end) => end !== '\r') ? '\r\n' : (some[0] ?? '\n')
+}
+
 /** The note with `lines` in place of those from `from` up to `to`, in its own line ends. */
 function withLines({ lines, ends }: Scan, from: number, to: number, put: readonly string[]): string {
-  const ending = ends.find((end) => end !== '') ?? '\n'
+  const ending = endingOf(ends)
   let out = ''
   for (let at = 0; at < from; at += 1) out += lines[at]! + ends[at]!
   // What ended the note had no line end, and has one now that something follows.
@@ -681,9 +740,9 @@ function putUnder(text: string, seen: Scan, target: Leaf | Container | null, wri
   const next = seen.lines[at]
   const isEnd = at >= seen.lines.length || (at === seen.lines.length - 1 && next === '')
   // In a list it stands close, so that the list stays one; but two quotes would grow together,
-  // and other text would go on in it.
+  // and other text would go on in it. HTML takes in every line up to an empty one.
   const endsInQuote = beside !== undefined || (target !== null && !isLeaf(target))
-  const goesClose = inside !== null && !endsInQuote
+  const goesClose = inside !== null && !endsInQuote && !(isLeaf(target!) && target.kind === 'html')
   const behind = (next ?? '').trimStart()
   const isNextClose = inside !== null && (MARKER.test(behind) || HEADING.test(behind) || FENCE.test(behind))
   const above = target === null && !beside ? [] : goesClose ? [] : ['']
@@ -708,9 +767,9 @@ function putUnder(text: string, seen: Scan, target: Leaf | Container | null, wri
 
 const reads = (written: readonly string[]): Entry[] => readComments(written.join('\n'))[0]?.entries ?? []
 
-/** Whether the same comment is under `target` already: the change was made, and is only asked for again. */
-const isThere = (seen: Scan, target: Leaf | Container | null, entries: readonly Entry[]): boolean =>
-  seen.comments.some((one) => one.under === target && beginsWith(readEntries(seen.lines, one), entries))
+/** Whether the same comment, and not one of `others` like it, is under `target` already: the change was made, and is only asked for again. */
+const isThere = (seen: Scan, target: Leaf | Container | null, entries: readonly Entry[], others = 0): boolean =>
+  seen.comments.filter((one) => one.under === target && beginsWith(readEntries(seen.lines, one), entries)).length > others
 
 /**
  * A new comment under the block at `line` whose text is `about`, both from
@@ -719,7 +778,7 @@ const isThere = (seen: Scan, target: Leaf | Container | null, entries: readonly 
  */
 export function addComment(line: number, about: string, entry: Entry): TextEdit {
   return (text) => {
-    if (entry.text.trim() === '') return null
+    if (saysNothing(entry.text)) return null
     const seen = scan(text)
     const aboutOf = readsAbout(seen.lines)
     const targets = [...new Set(seen.leaves.map(targetOf))].filter((target) => aboutOf(target) === about)
@@ -747,7 +806,7 @@ function find(seen: Scan, comment: Comment): { found: Found; now: Comment } | nu
 /** An answer at the end of `comment`, also behind one that came meanwhile. */
 export function answerComment(comment: Comment, entry: Entry): TextEdit {
   return (text) => {
-    if (entry.text.trim() === '') return null
+    if (saysNothing(entry.text)) return null
     const seen = scan(text)
     const place = find(seen, comment)
     if (!place) return { refused: GONE }
@@ -755,7 +814,7 @@ export function answerComment(comment: Comment, entry: Entry): TextEdit {
     const { name, time, text: said } = cleaned(entry)
     const [first, ...rest] = said.split('\n')
     // Code and lists begin on a line of their own.
-    const apart = /^(?: {0,3}(?:[`~]{3}|>|#)|[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]| {4}|\t|\|)/.test(first!)
+    const apart = hasUnderline(said.split('\n')) || /^(?: {0,3}(?:[`~]{3}|>|#)|[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]| {4}|\t|\|)/.test(first!)
     const answer = [`**${[name, time].filter((part) => part !== '').join(', ')}:**${apart ? '' : ` ${first}`}`]
     answer.push(...(apart ? ['', first!] : []), ...rest)
     const wanted = reads(quotedLines(['[!comment]', '', ...answer])).at(-1)!
@@ -766,6 +825,8 @@ export function answerComment(comment: Comment, entry: Entry): TextEdit {
     while (to > found.from + 1 && own(to - 1) === '') to -= 1
     let fence = ''
     for (let at = found.from + 1; at < to; at += 1) fence = fenceAfter(own(at), fence)
+    // A quote with nothing in it says nothing either.
+    while (fence === '' && to > found.from + 1 && /^[>\s]*$/.test(own(to - 1))) to -= 1
     const written = quotedLines([...(fence === '' ? [] : [fence]), '', ...answer])
     const prefix = prefixOf(found.container.parent)
     const made = withLines(seen, to, found.container.to, written.map((line) => prefix + line))
@@ -821,22 +882,62 @@ export function removeComment(comment: Comment): TextEdit {
   }
 }
 
-/** Put a comment that was taken out back under the block it was about. `source`: from `sourceOf`, before it went. */
-export function restoreComment(comment: Comment, source: string): TextEdit {
+/**
+ * Where `about` is by now, which was the text of the block that ended at or
+ * before line `end` of `was` and is there no more: of what stands in the place
+ * that changed, the block with the most of its words. Else what is above it.
+ */
+function changedInto(was: Scan, about: string, end: number, now: Scan, targets: readonly (Leaf | Container)[]): Leaf | Container | null {
+  const aboutThen = readsAbout(was.lines)
+  const old = was.leaves.flatMap((leaf) => [leaf, targetOf(leaf)]).filter((target) => target.to <= end && aboutThen(target) === about).at(-1)
+  if (!old) return null
+  const [before, after] = [was.lines, now.lines]
+  const most = Math.min(before.length, after.length)
+  let top = 0
+  while (top < most && before[top] === after[top]) top += 1
+  let bottom = 0
+  while (bottom < most - top && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom += 1
+  const from = Math.min(old.from, top)
+  const to = Math.max(old.to + after.length - before.length, after.length - bottom)
+  const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  const words = new Set(wordsOf(about))
+  const aboutNow = readsAbout(after)
+  let best: Leaf | Container | null = null
+  let score = 0
+  for (const target of targets) {
+    if (target.from >= to || target.to <= from) continue
+    const own = new Set(wordsOf(aboutNow(target)))
+    const shared = [...own].filter((word) => words.has(word)).length / Math.max(1, own.size, words.size)
+    if (shared > score) [best, score] = [target, shared]
+  }
+  return best ?? targets.filter((target) => target.to <= to).sort((a, b) => a.to - b.to).at(-1) ?? null
+}
+
+/**
+ * Put a comment that was taken out back under the block it was about. `source`:
+ * from `sourceOf`, before it went. With `was`, the note right after it went, it
+ * also comes back when that block was changed or is gone.
+ */
+export function restoreComment(comment: Comment, source: string, was?: string): TextEdit {
   return (text) => {
     const written = source.split('\n')
     const seen = scan(text)
     const aboutOf = readsAbout(seen.lines)
-    const targets = [...new Set(seen.leaves.flatMap((leaf) => [leaf, targetOf(leaf)]))].filter((target) => aboutOf(target) === comment.about)
+    const all = [...new Set(seen.leaves.flatMap((leaf) => [leaf, targetOf(leaf)]))]
+    const targets = all.filter((target) => aboutOf(target) === comment.about)
     const between = (from: number, to: number): boolean =>
       seen.lines.slice(from, to).every((line, at) => isBlank(line, null) || seen.comments.some((one) => one.from <= from + at && from + at < one.container.to))
     // Of several alike, the one it stood under when nothing has moved since.
     const near = targets.filter(({ to }) => to < comment.line).sort((a, b) => a.to - b.to).at(-1)
-    const target = targets.length === 1 ? targets[0]! : near && between(near.to, comment.line - 1) ? near : null
-    if (!target && comment.about !== '') return { refused: CHANGED }
+    let target = targets.length === 1 ? targets[0]! : near && between(near.to, comment.line - 1) ? near : null
+    if (!target && comment.about !== '') {
+      if (was === undefined) return { refused: CHANGED }
+      target = changedInto(scan(was), comment.about, comment.line - 1, seen, [...new Set(seen.leaves.map(targetOf))])
+    }
     const entries = reads(written)
     if (entries.length === 0) return { refused: NO_PLACE }
-    if (isThere(seen, target, entries)) return null
+    const alike = was === undefined ? 0 : commentsIn(scan(was)).filter((one) => one.about === comment.about && beginsWith(one.entries, entries)).length
+    if (isThere(seen, target, entries, alike)) return null
     return putUnder(text, seen, target, written) ?? { refused: NO_PLACE }
   }
 }
@@ -846,7 +947,7 @@ export function withoutCommentCallouts(text: string): string {
   if (!/\[!comment\]/i.test(text)) return text
   const seen = scan(text)
   const { lines, ends } = seen
-  const ending = ends.find((end) => end !== '') ?? '\n'
+  const ending = endingOf(ends)
   let out = ''
   let at = 0
   seen.comments.forEach((_, index) => {

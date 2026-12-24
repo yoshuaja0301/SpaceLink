@@ -1,12 +1,15 @@
 //! The notes an assistant may see, held in memory and searched. Kept fresh by
 //! hash: a call lists the vault, and only what changed is read again.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Local as Zone, NaiveDate};
+use spacelink_bases::{path_in, whole_paths};
 
 use crate::access::{Access, fold, key};
 use crate::client::{Entry, LARGEST, Text, Vault, VaultError};
+use crate::facts::{Files, Known, Own};
 use crate::text::{self, Passage};
 
 /// More notes to read than this, and they are fetched in one answer.
@@ -35,6 +38,14 @@ pub struct Note {
     about: Vec<u32>,
     /// Words of the name, in order; of `To-do`, `to` and `do`.
     title: Vec<u32>,
+    /// Its properties and links as the app has them. Only a table and a filter ask.
+    own: OnceCell<Own>,
+}
+
+impl Note {
+    pub(crate) fn own(&self) -> &Own {
+        self.own.get_or_init(|| Own::of(&self.text))
+    }
 }
 
 /// A note's name, without folder and `.md`.
@@ -60,6 +71,9 @@ pub struct Index {
     folders: BTreeSet<String>,
     /// Notes that are there and too large to be read.
     large: Vec<String>,
+    /// The files that are no notes: pictures, and also canvases and bases.
+    files: BTreeMap<String, Entry>,
+    facts: OnceCell<Known>,
 }
 
 /// The day of a moment, on this PC.
@@ -114,7 +128,12 @@ impl Index {
                 }
             }
         }
-        listed.retain(|e| e.is_markdown);
+        let (mut listed, others): (Vec<Entry>, Vec<Entry>) = listed.into_iter().partition(|e| e.is_markdown);
+        let others: BTreeMap<String, Entry> = others.into_iter().map(|e| (e.path.clone(), e)).collect();
+        if others != self.files {
+            self.files = others;
+            self.facts.take();
+        }
         self.large = listed.iter().filter(|e| e.size > LARGEST).map(|e| e.path.clone()).collect();
         listed.retain(|e| e.size <= LARGEST);
         let wanted: HashMap<&str, &str> = listed.iter().map(|e| (e.path.as_str(), e.hash.as_str())).collect();
@@ -123,6 +142,9 @@ impl Index {
         let mut changed = self.notes.len() != before;
         let missing: Vec<&Entry> = listed.iter().filter(|e| !self.notes.contains_key(&e.path)).collect();
         changed |= !missing.is_empty();
+        if changed {
+            self.facts.take();
+        }
         if missing.len() > ONE_BY_ONE {
             // Words of notes long gone need not be kept for ever.
             if self.notes.is_empty() {
@@ -156,8 +178,9 @@ impl Index {
         }
         // The same note, only touched.
         for entry in &listed {
-            if let Some(note) = self.notes.get_mut(&entry.path) {
+            if let Some(note) = self.notes.get_mut(&entry.path).filter(|note| note.mtime != entry.mtime) {
                 note.mtime = entry.mtime;
+                self.facts.take();
             }
         }
         if changed {
@@ -218,8 +241,17 @@ impl Index {
             counts,
             about,
             title: title_words,
+            own: OnceCell::new(),
         };
         self.notes.insert(path, note);
+    }
+
+    /// A note by itself, for the tests of what goes by one.
+    #[cfg(test)]
+    pub(crate) fn one(path: &str, text: &str) -> Note {
+        let mut index = Index::default();
+        index.put(path.into(), Text { text: text.into(), hash: String::new(), mtime: 0 });
+        index.notes.remove(path).unwrap()
     }
 
     fn number(&mut self, word: String) -> u32 {
@@ -242,6 +274,20 @@ impl Index {
 
     pub fn folders(&self) -> &BTreeSet<String> {
         &self.folders
+    }
+
+    /// The files that are no notes, by their paths.
+    pub fn files(&self) -> &BTreeMap<String, Entry> {
+        &self.files
+    }
+
+    /// The files as a base asks for them.
+    pub(crate) fn facts(&self) -> Files<'_> {
+        Files::new(self.known())
+    }
+
+    pub(crate) fn known(&self) -> &Known {
+        self.facts.get_or_init(|| Known::of(self, &self.files))
     }
 
     /// Whether this is a note that is too large to be read.
@@ -280,32 +326,35 @@ impl Index {
     }
 
     /// The note a link leads to that stands in the note `from`, as the app
-    /// follows it (`resolveLinkTarget` in src/core/graph/index.ts), but for
-    /// `../`, which it does not know.
+    /// follows it (`resolveLinkTarget` in src/core/graph/index.ts): the one at the
+    /// place its path says, else the one of its name.
     pub fn resolve(&self, link: &str, from: &str) -> Option<&Note> {
-        let link = link.split(['|', '#', '^']).next().unwrap_or_default().trim().replace('\\', "/");
-        let folder = from.rsplit_once('/').map_or("", |(folder, _)| folder);
-        if link.starts_with("./") || link.starts_with("../") {
-            let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
-            let mut outside = false;
-            for part in link.split('/') {
-                match part {
-                    "" | "." => {}
-                    ".." => outside |= parts.pop().is_none(),
-                    name => parts.push(name),
-                }
-            }
-            let path = parts.join("/");
-            if !outside && let Some(note) = self.at(&path).or_else(|| self.same(&path)) {
+        let path = path_in(link);
+        let home = from.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let there = |path: &str| self.at(path).or_else(|| self.same(path));
+        let mut name = path.as_str();
+        if let Some((_, last)) = path.rsplit_once('/') {
+            // None: it leaves the vault.
+            let places = whole_paths(&path, from)?;
+            let plain = path.strip_prefix("./").unwrap_or(&path).trim_start_matches('/');
+            let found = places.iter().find_map(|place| there(place)).or_else(|| there(plain));
+            if let Some(note) = found.or_else(|| self.aliased(plain, home)) {
                 return Some(note);
             }
             // Moved since: its name says which one it was.
-            return self.nearest(link.rsplit('/').next().unwrap_or_default(), Some(folder));
+            name = last;
         }
-        let link = link.trim_start_matches('/');
-        // A name alone means the note next door before one elsewhere.
-        let whole = link.contains('/').then(|| self.at(link)).flatten();
-        whole.or_else(|| self.nearest(link, Some(folder)))
+        // With its `.md` it is the whole path of one at the top, and else the note next door comes first.
+        let whole = (strip_md(name) != name).then(|| there(name)).flatten();
+        whole.or_else(|| self.nearest(name, Some(home)))
+    }
+
+    /// The note that gives itself a name with a `/` in it.
+    fn aliased(&self, name: &str, home: &str) -> Option<&Note> {
+        let name = Some(fold(name)).filter(|name| name.contains('/'))?;
+        let named = self.named.get(&name).or_else(|| self.named.get(strip_md(&name)))?;
+        let away = |path: &str| path.rsplit_once('/').map_or("", |(folder, _)| folder) != home;
+        self.notes.get(named.iter().min_by_key(|path| (away(path), path.encode_utf16().count(), *path))?)
     }
 
     /// The note at this path in other capitals.
@@ -716,6 +765,8 @@ fn alike(want: &str, word: &str) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use spacelink_bases::Vault as _;
+
     use super::*;
     use crate::access::Level;
 
@@ -892,6 +943,61 @@ mod tests {
         };
         assert_eq!(to("Kitchen/Budget.md"), ["Car/Plan.md", "Kitchen/Plan.md"]);
         assert_eq!(to("Car/Budget.md"), ["Car/Plan.md"]);
+    }
+
+    /// The cases of the app and the importer, as the bases and as the other tools follow them.
+    #[test]
+    fn links_lead_where_the_shared_cases_say() {
+        #[derive(serde::Deserialize)]
+        struct Vault {
+            files: BTreeMap<String, Vec<String>>,
+            links: Vec<(String, String, String, Option<String>)>,
+        }
+        let mut vaults: Vec<Vault> =
+            vec![serde_json::from_str(include_str!("../../../src/core/graph/link-cases.json")).unwrap()];
+        // `LINK_CASES=<file>`: many random vaults that the app's test wrote.
+        if let Ok(path) = std::env::var("LINK_CASES") {
+            let more: Vec<Vault> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            vaults.extend(more);
+        }
+        let is_note = |path: &str| path.ends_with(".md");
+        let mut wrong = Vec::new();
+        for Vault { files, links } in &vaults {
+            let text = |names: &Vec<String>| match names.len() {
+                0 => String::new(),
+                _ => format!("---\naliases: {}\n---\n", serde_json::to_string(names).unwrap()),
+            };
+            let notes: Vec<(&str, String)> = files
+                .iter()
+                .filter(|(path, _)| is_note(path))
+                .map(|(path, names)| (path.as_str(), text(names)))
+                .collect();
+            let notes: Vec<(&str, &str)> = notes.iter().map(|(path, text)| (*path, text.as_str())).collect();
+            let index = index(&notes);
+            let others = files.keys().filter(|path| !is_note(path)).map(|path| {
+                let entry = Entry { path: path.clone(), mtime: 0, hash: String::new(), is_markdown: false, size: 0 };
+                (path.clone(), entry)
+            });
+            let known = Known::of(&index, &others.collect());
+            let found = Files::new(&known);
+            for (target, from, wanted, to) in links {
+                // A picture in the text looks at the files first, and nothing here shows one.
+                if wanted == "picture" {
+                    continue;
+                }
+                let led = found.resolve(target, from).map(|nth| found.files()[nth].path.clone());
+                if led != *to {
+                    wrong.push(format!("{target} in {from}: {led:?}, not {to:?}, of {files:?}"));
+                }
+                // The other tools know only the notes, and take a link to the note itself for none.
+                let note = to.clone().filter(|to| is_note(to) && !target.starts_with('#') && !target.is_empty());
+                let led = index.resolve(target, from).map(|note| note.path.clone());
+                if note.is_some() && led != note {
+                    wrong.push(format!("{target} in {from} as a tool: {led:?}, not {note:?}, of {files:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
     }
 
     #[test]

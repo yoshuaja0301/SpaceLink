@@ -157,7 +157,7 @@ mark { padding: 0 0.15em; border-radius: 2px; background: var(--highlight); colo
 
 /* ---- task list items --------------------------------------------------- */
 
-.markdown-preview ul:has(> .task-item) { padding-left: 1.1em; list-style: none; }
+.markdown-preview ul:has(> .task-item) { padding-left: 1.1em; }
 .task-item { position: relative; display: flex; align-items: flex-start; gap: var(--space-2); list-style: none; }
 .task-item > input[type='checkbox'] {
   flex: none;
@@ -254,6 +254,25 @@ mark { padding: 0 0.15em; border-radius: 2px; background: var(--highlight); colo
 .callout-tip, .callout[data-callout='tip'], .callout[data-callout='success'] { --callout-color: var(--text-success); }
 .callout-warning, .callout[data-callout='warning'], .callout[data-callout='caution'] { --callout-color: var(--callout-warning); }
 .callout-danger, .callout[data-callout='danger'], .callout[data-callout='error'] { --callout-color: var(--text-error); }
+
+/* What somebody asked or answered beside the text: quiet, with a speech bubble. A folded one has its triangle. */
+.callout[data-callout='comment'] { --callout-color: var(--text-muted); }
+.callout[data-callout='comment'] > .callout-title { font-size: 0.92em; }
+.callout[data-callout='comment'] > .callout-body > :last-child { margin-bottom: 0; }
+.callout[data-callout='comment'] > div.callout-title::before {
+  content: '';
+  display: inline-block;
+  width: 1em;
+  height: 0.9em;
+  margin-right: 0.5em;
+  vertical-align: -0.1em;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 0, 100% 72%, 48% 72%, 20% 100%, 20% 72%, 0 72%);
+}
+/* One on a checkbox line stands under its words and not beside them, and is not struck out with them. */
+.task-item:has(> .callout[data-callout='comment']) { display: block; padding-left: calc(15px + var(--space-2)); }
+.task-item:has(> .callout[data-callout='comment']) > input { position: absolute; left: 0; }
+.task-item > input ~ .callout[data-callout='comment'] { margin-block: var(--space-2) var(--space-3); color: var(--text-normal); text-decoration: none; }
 
 /* A callout written with a fold marker (`> [!note]-`) is a real <details>, so
  * its title is a <summary>. The default disclosure triangle is replaced by one

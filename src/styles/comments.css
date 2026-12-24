@@ -1,0 +1,99 @@
+/* SpaceLink — the comments in the right sidebar, and the question for a new one. */
+
+.comments-panel { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); font-size: var(--font-size-ui); line-height: 1.5; }
+.comments-panel :is(p, ul) { margin: 0; }
+.comments-panel > ul { display: flex; flex-direction: column; gap: var(--space-3); padding: 0; list-style: none; }
+
+.comments-count { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); }
+/* The one number that asks for something. */
+.comments-count strong { padding: 0 var(--space-2); border-radius: 999px; background: var(--accent); color: var(--text-on-accent); font-size: 12px; font-weight: 600; line-height: 20px; }
+.comments-none { color: var(--text-muted); }
+.comments-more { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+.comments-more .btn { padding-inline: var(--space-3); }
+/* Its words stand in line with what is above. */
+.comments-more .btn-ghost { margin-left: calc(-1 * var(--space-3)); }
+.comments-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---- one comment ----------------------------------------------------------- */
+
+.comments-one {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+}
+.comments-one.is-yours { border-left-color: var(--accent); }
+.comments-one:focus-within { border-color: var(--accent); }
+.comments-one:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.comments-turn { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.is-yours .comments-turn { color: var(--accent-text); }
+/* The words it is about, as a quote that leads there. */
+.comments-about {
+  display: -webkit-box;
+  width: 100%;
+  margin: var(--space-1) 0 0;
+  padding: 2px 0 2px var(--space-2);
+  border: 0;
+  border-left: 2px solid var(--border-strong);
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.comments-about:hover { border-left-color: var(--accent); color: var(--text-normal); }
+.comments-about:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+
+.comments-entry { margin-top: var(--space-3); }
+.comments-entry + .comments-entry { padding-top: var(--space-3); border-top: 1px solid var(--divider); }
+.comments-who { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-2); overflow-wrap: anywhere; }
+.comments-who time { color: var(--text-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.comments-entry .markdown-preview { height: auto; min-height: 0; margin: 0; padding: 0; overflow: visible; background: none; font-size: inherit; line-height: 1.55; overflow-wrap: anywhere; }
+.comments-entry .markdown-preview :is(p, ul, ol, blockquote, pre, table) { margin: 0 0 var(--space-2); }
+.comments-entry .markdown-preview > :last-child { margin-bottom: 0; }
+
+/* The field grows with what is typed, and the two buttons stay beside each other. */
+.comments-say { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }
+.comments-say .input { flex: 1 0 100%; width: 100%; height: auto; min-height: 32px; max-height: 40vh; padding: 5px var(--space-3); line-height: 20px; resize: none; field-sizing: content; }
+.comments-say .btn { padding-inline: var(--space-3); }
+
+.comments-gone { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); color: var(--text-muted); }
+.comments-gone p { flex: 1; }
+
+.comments-left { display: flex; flex-direction: column; gap: var(--space-2); }
+.comments-left > p { color: var(--text-muted); }
+.comments-left .comments-gone { flex-wrap: wrap; justify-content: flex-end; }
+.comments-left .comments-gone p { flex: 1 0 100%; max-height: 30vh; overflow: auto; color: var(--text-normal); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- all of them ------------------------------------------------------------ */
+
+.comments-all ul { margin: 0 0 var(--space-3); padding: 0; list-style: none; }
+.comments-all button { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; min-height: 40px; padding: var(--space-2); border: 0; border-radius: var(--radius-md); background: none; color: var(--text-normal); font: inherit; text-align: left; cursor: pointer; }
+.comments-all button:hover { background: var(--bg-hover); }
+.comments-all button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.comments-all-name { min-width: 0; overflow-wrap: anywhere; }
+.comments-all-name small { display: block; color: var(--text-faint); font-size: 12px; }
+.comments-all .comments-count { flex: none; }
+.comments-all p { margin: 0; }
+
+/* ---- a new one -------------------------------------------------------------- */
+
+.comments-ask { display: flex; flex-direction: column; gap: var(--space-3); }
+.comments-ask p { margin: 0; }
+.comments-ask-about { padding-left: var(--space-3); border-left: 2px solid var(--border-strong); color: var(--text-muted); overflow-wrap: anywhere; }
+.comments-ask .input { width: 100%; height: auto; min-height: 96px; max-height: 50vh; padding: var(--space-2) var(--space-3); line-height: 1.5; resize: vertical; field-sizing: content; }
+.comments-hint { color: var(--text-muted); font-size: 12px; }
+
+@media (max-width: 800px) {
+  .comments-panel .btn { min-height: 40px; }
+  .comments-say .btn { flex: 1; }
+  .comments-about { min-height: 40px; padding-block: 10px; }
+  /* Below 16px a phone zooms in on the field, and out of the note. */
+  .comments-say .input, .comments-ask .input { font-size: 16px; }
+  .comments-say .input { min-height: 40px; padding-block: 9px; }
+}
