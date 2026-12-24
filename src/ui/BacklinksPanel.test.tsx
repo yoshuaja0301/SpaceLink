@@ -287,6 +287,7 @@ describe('splitContext', () => {
     expect(splitContext('Later: [[Zettelkasten|the method]] again.', 'Zettelkasten').match).toBe(
       '[[Zettelkasten|the method]]',
     )
+    expect(splitContext('| [[Zettelkasten\\|the method]] |', 'Zettelkasten').match).toBe('[[Zettelkasten\\|the method]]')
     expect(splitContext('See [[Zettelkasten#Origins]] too.', 'Zettelkasten').match).toBe('[[Zettelkasten#Origins]]')
   })
 

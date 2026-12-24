@@ -1,5 +1,5 @@
 //! The built web app for every pathname outside `/api/` (http.md §7), with the
-//! port's fixes for the SPA fallback's type and caching (§14 fixes 1-2).
+//! right type and caching for the SPA fallback (§14 fixes 1-2).
 
 use std::path::{Path, PathBuf};
 
@@ -85,14 +85,27 @@ fn usable_on(name: &str, windows: bool) -> bool {
     !name.contains([':', '\0']) && !(windows && crate::vault::windows_refuses(name))
 }
 
+/// No other website may show the app in a frame and lay something over it. The
+/// app itself may: that is how it shows a PDF. The second is for browsers that do
+/// not know the first.
+///
+/// The third takes the window away from a website that has opened the app in it.
+/// It could count the frames there, and a PDF is shown in one: so it learned
+/// whether the vault has a file of the name it had put in the link.
+const FOR_NO_OTHER_SITE: [(&str, &str); 3] = [
+    ("content-security-policy", "frame-ancestors 'self'"),
+    ("x-frame-options", "SAMEORIGIN"),
+    ("cross-origin-opener-policy", "same-origin"),
+];
+
 /// `serveStatic(pathname, response, distDir)`: the file, the shell, the 400 for
 /// an undecodable address, or the 404 for an app that was never built. Any
 /// method. `pathname` is the router's normalised pathname.
 ///
-/// Two fixes over Node (http.md §14 fixes 1-2): the shell, when it stands in
-/// for a missing file, is sent as `text/html` with `no-cache`, not with the
-/// type and year-long caching of the name that was asked for; and only files
-/// under `assets/`, which are content-hashed, are cached as immutable.
+/// The shell, when it stands in for a missing file, is sent as `text/html` with
+/// `no-cache`, not with the type and year-long caching of the name that was asked
+/// for; and only files under `assets/`, which are content-hashed, are cached as
+/// immutable (http.md §14 fixes 1-2). A page carries [`FOR_NO_OTHER_SITE`].
 pub(super) async fn serve_static(dist_dir: &Path, pathname: &str) -> Response<ResponseBody> {
     let Some(decoded) = decode_uri_component(pathname) else {
         return send_error(400, "That address is not valid.");
@@ -122,15 +135,15 @@ pub(super) async fn serve_static(dist_dir: &Path, pathname: &str) -> Response<Re
     let content_type = content_type_for(&extname(&name).to_lowercase());
     let cache =
         if under_assets && !name.ends_with(".html") { "public, max-age=31536000, immutable" } else { "no-cache" };
-    respond(
-        200,
-        &[
-            ("content-type", content_type.to_string()),
-            ("content-length", body.len().to_string()),
-            ("cache-control", cache.to_string()),
-        ],
-        full(body),
-    )
+    let mut headers = vec![
+        ("content-type", content_type.to_string()),
+        ("content-length", body.len().to_string()),
+        ("cache-control", cache.to_string()),
+    ];
+    if content_type.starts_with("text/html") {
+        headers.extend(FOR_NO_OTHER_SITE.map(|(name, value)| (name, value.to_string())));
+    }
+    respond(200, &headers, full(body))
 }
 
 #[cfg(test)]
@@ -250,6 +263,15 @@ mod tests {
             assert_eq!(kind, "text/html; charset=utf-8", "{missing}");
             assert_eq!(cache, "no-cache", "{missing}");
             assert_eq!(body, b"<!doctype html>shell", "{missing}");
+        }
+
+        // A page is for no other website's frame, and nothing else says so.
+        for (pathname, is_page) in [("/", true), ("/gone.png", true), ("/sw.js", false), ("/%ZZ", false)] {
+            let response = serve_static(dist, pathname).await;
+            for (name, value) in FOR_NO_OTHER_SITE {
+                let said = response.headers().get(name).map(|found| found.to_str().unwrap());
+                assert_eq!(said, is_page.then_some(value), "{pathname}");
+            }
         }
 
         // Dot-files in dist are served.

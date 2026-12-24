@@ -1,0 +1,129 @@
+/* SpaceLink — the dialog that makes a website of a folder. */
+
+.website { display: flex; flex-direction: column; gap: var(--space-4); padding-block: var(--space-2); font-size: var(--font-size-ui); line-height: 1.5; }
+.website p { margin: 0; }
+.website details > p, .website-look > p { color: var(--text-muted); }
+.website summary { cursor: pointer; }
+.website-about, .website-everybody { color: var(--text-muted); }
+
+/* As tall as there is room for: the first names on the list are to be in sight without scrolling. */
+.modal:has(.website) { max-height: min(100%, 880px); }
+
+/* For a screen reader alone. */
+.website-spoken { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.website-choices {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.website-choices .input, .website-choices .select { width: 100%; min-width: 0; }
+.website-ticks { grid-column: 2; display: flex; flex-direction: column; gap: var(--space-1); }
+.website-ticks label, .website-words label { display: flex; align-items: flex-start; gap: var(--space-2); cursor: pointer; }
+.website-ticks input, .website-words input { flex: none; width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--accent); }
+.website-ticks p { padding-left: 23px; color: var(--text-muted); font-size: 12px; }
+.website-more { grid-column: 2; }
+.website-more > summary { width: max-content; color: var(--text-muted); }
+.website-more[open] > summary { margin-bottom: var(--space-2); }
+.website-more .input { margin-top: var(--space-1); }
+.website-more > p { margin-top: var(--space-1); font-size: 12px; }
+
+.website-state { min-height: 24px; padding-top: var(--space-3); border-top: 1px solid var(--divider); font-weight: 600; font-variant-numeric: tabular-nums; }
+.website-work { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-3); font-size: var(--font-size-ui); font-weight: 600; font-variant-numeric: tabular-nums; }
+.website-work span { flex: none; }
+/* The browser's own is white on a dark page before anything is done, as if all were. */
+.website-work progress { flex: 1 1 auto; min-width: 0; height: 6px; border: 0; border-radius: 3px; background: var(--border-strong); appearance: none; overflow: hidden; }
+.website-work progress::-webkit-progress-bar { background: none; }
+.website-work progress::-webkit-progress-value { background: var(--accent); }
+.website-work progress::-moz-progress-bar { background: var(--accent); }
+.website-problem { color: var(--text-error); }
+
+.website-look { display: flex; flex-direction: column; gap: var(--space-3); }
+.website-look[aria-busy='true'] { opacity: 0.6; }
+.website-look h3 { margin: 0; font-size: 15px; font-weight: 650; }
+.website-fine { display: flex; align-items: center; gap: var(--space-2); }
+.website-fine svg { flex: none; color: var(--text-success); }
+
+/* What must not be missed: the only box in the dialog, in the colour of a warning. */
+.website-linked {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--callout-warning);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  scroll-margin-top: var(--space-2);
+}
+.website-linked > summary { color: var(--callout-warning); font-size: 15px; }
+.website-linked[open] > summary { margin-bottom: var(--space-2); }
+.website-words { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-5); margin: var(--space-2) 0; padding: 0; border: 0; }
+.website-words legend { float: left; padding: 0; font-weight: 600; }
+.website-search { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-2); }
+.website-search .input { flex: 1 1 auto; min-width: 0; }
+.website-search span { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.website-linked h4 { margin: var(--space-3) 0 var(--space-1); font-size: var(--font-size-ui); font-weight: 600; }
+.website-linked h4 span { color: var(--text-muted); font-weight: 400; }
+
+.website-list { margin: 0; padding: 0; list-style: none; }
+.website-list > li { padding: var(--space-2) 0; border-top: 1px solid var(--divider); overflow-wrap: anywhere; }
+.website-list > li:focus { outline: none; }
+.website-list > li:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.website-name { margin-right: var(--space-2); font-size: 14px; font-weight: 600; }
+.website-where, .website-from { color: var(--text-muted); font-size: 12px; }
+.website-from ul { margin: var(--space-1) 0 0; padding-left: var(--space-5); }
+.website-more-names { margin-top: var(--space-2); }
+
+.website-line > summary { font-weight: 550; }
+.website-line > p { margin: var(--space-1) 0 var(--space-2); }
+.website-line > p, .website-line > .website-list, .website-line > .website-more-names { margin-left: var(--space-4); }
+.website-line .website-list > li { padding: var(--space-1) 0; }
+
+/* The same at the foot, where the button is, however far one has scrolled. */
+.website-reminder {
+  flex: 0 1 auto;
+  margin-right: auto;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: none;
+  color: var(--callout-warning);
+  font-size: var(--font-size-ui);
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.website-made { display: flex; flex-direction: column; gap: var(--space-3); }
+.website-made > svg { position: absolute; color: var(--text-success); }
+.website-made > svg + p { padding-left: 28px; }
+.website-made p { color: var(--text-muted); overflow-wrap: anywhere; }
+.website-made strong { color: var(--text-normal); font-size: 15px; }
+
+@media (max-width: 800px) {
+  .modal-backdrop:has(.website) { padding: 0; }
+  .modal:has(.website) { height: 100%; max-height: none; border: 0; border-radius: 0; }
+  .modal:has(.website) .modal-header .btn { min-width: 40px; height: 40px; }
+  .modal:has(.website) .modal-body { padding-inline: var(--space-4); }
+  .modal:has(.website) .modal-footer { flex-wrap: wrap; padding: var(--space-3) var(--space-4); }
+  .modal:has(.website) .modal-footer .btn { flex: 1 1 auto; height: 44px; }
+  .website-reminder, .modal-footer .website-work { flex: 1 0 100%; }
+  .website-reminder { min-height: 40px; }
+  .website-choices { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .website-choices > .input, .website-choices > .select { margin-bottom: var(--space-2); }
+  /* Below 16px a phone zooms into the page when a field is touched. */
+  .website .input, .website .select { height: 40px; font-size: 16px; }
+  .website-ticks, .website-more { grid-column: 1; }
+  .website-ticks label, .website-words label { align-items: center; min-height: 40px; }
+  .website-ticks input, .website-words input { width: 20px; height: 20px; margin: 0; }
+  .website-ticks p { padding-left: 28px; }
+  .website-words { flex-direction: column; gap: 0; }
+  .website-words legend { float: none; }
+  .website summary { display: list-item; padding-block: 10px; }
+  .website-linked { padding: var(--space-1) var(--space-3) var(--space-3); }
+  .website-from summary { padding-block: 11px; }
+  .website-more-names { width: 100%; height: 44px; }
+}

@@ -1,0 +1,1491 @@
+{
+  "about": [
+    "Whole views, and what they show. Every program of SpaceLink that runs bases must pass all of these; `conformance.json` is the same for single formulas.",
+    "A case with `fault` is one the app itself gets wrong today; `gives` is what is right. Its test turns red when the app is mended: then take `fault` away.",
+    "`cases`: the lines of a `.base` file over `files`. `view` counts from 0, `this` is the file the base is shown in, `now` is local time. A row of `gives` is the path and then what each cell shows; values are written as in `conformance.json`.",
+    "`notes`: `read` is what a reader finds in the text, `facts` what a base knows of it. `vault` are the files that are there.",
+    "`properties`: `yaml` is what the text says, `gives` what a base has of it.",
+    "The answers are written by the app: WRITE_ANSWERS=1 npx vitest run src/core/bases/queryCases.test.ts. Read each that changed before it counts."
+  ],
+  "now": "2026-01-15T10:30:00",
+  "files": [
+    {
+      "path": "Books/Dune.md",
+      "size": 1200,
+      "mtime": "2026-01-10T08:30:00",
+      "tags": ["book","sf"],
+      "links": ["People/Frank Herbert.md"],
+      "embeds": [],
+      "properties": {
+        "status": "done",
+        "price": 9,
+        "pages": 600,
+        "read": "2026-01-02",
+        "author": "[[Frank Herbert]]",
+        "tags": ["book","sf"],
+        "own": true
+      }
+    },
+    {
+      "path": "Books/Emma.md",
+      "size": 80,
+      "mtime": "2026-01-09T08:30:00",
+      "tags": ["book"],
+      "links": ["Jane Austen"],
+      "embeds": [],
+      "properties": {"status":"reading","price":5,"pages":400,"author":"[[Jane Austen|Austen]]","tags":["book"],"own":false}
+    },
+    {
+      "path": "Books/Hobbit.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": ["book","sf"],
+      "links": [],
+      "embeds": [],
+      "properties": {"status":"done","price":7.5,"pages":0,"read":"2025-12-24T20:15","tags":["book","sf"],"own":true},
+      "ctime": "2025-12-01T00:00:00"
+    },
+    {
+      "path": "Books/Persuasion.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": ["book"],
+      "links": [],
+      "embeds": [],
+      "properties": {"status":"[[Later]]","price":"unknown","pages":null,"author":"[[Jane Austen]]","tags":["book"]}
+    },
+    {
+      "path": "Books/Übel 2.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": ["book/new"],
+      "links": [],
+      "embeds": [],
+      "properties": {"status":"Done","price":"12.50","tags":["book/new"],"series":3}
+    },
+    {
+      "path": "Books/Übel 10.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "properties": {"status":"","price":0.1,"series":10,"own":"yes"}
+    },
+    {
+      "path": "Books/ubel 9.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "properties": {"price":0.2,"series":1}
+    },
+    {
+      "path": "People/Frank Herbert.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": ["person"],
+      "links": [],
+      "embeds": ["cover.png"],
+      "properties": {"born":"1920-10-08","tags":["person"]}
+    },
+    {
+      "path": "People/Later.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "properties": {"status":null}
+    },
+    {
+      "path": "Work/Invoices/2026-014.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "properties": {"client":"Hartono","amount":1200,"due":"2026-12-28","status":"open"}
+    },
+    {
+      "path": "Work/Invoices/2026-019.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "properties": {"client":"Bakti","amount":3100,"due":"2027-01-04","status":"open"}
+    },
+    {
+      "path": "Work/Invoices/2026-017.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "properties": {"client":"Dewi","amount":450,"due":"2026-12-30","status":"open"}
+    },
+    {
+      "path": "Work/Plan.md",
+      "size": 100,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": [],
+      "links": ["Books/Dune.md","Work/Invoices.base"],
+      "embeds": [],
+      "properties": {"client":"| odd [one](https://a.example)","status":"open"}
+    },
+    {
+      "path": "Work/Invoices.base",
+      "size": 300,
+      "mtime": "2026-01-05T09:00:00",
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "properties": {}
+    },
+    {"path":"cover.png","size":9000,"mtime":"2025-01-01T00:00:00","tags":[],"links":[],"embeds":[],"properties":{}}
+  ],
+  "cases": [
+    {
+      "name": "a base with nothing in it shows every file by its path",
+      "base": [""],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Dune.md","Dune"],
+              ["Books/Emma.md","Emma"],
+              ["Books/Hobbit.md","Hobbit"],
+              ["Books/Persuasion.md","Persuasion"],
+              ["Books/Übel 2.md","Übel 2"],
+              ["Books/ubel 9.md","ubel 9"],
+              ["Books/Übel 10.md","Übel 10"],
+              ["cover.png","cover.png"],
+              ["People/Frank Herbert.md","Frank Herbert"],
+              ["People/Later.md","Later"],
+              ["Work/Invoices.base","Invoices.base"],
+              ["Work/Invoices/2026-014.md","2026-014"],
+              ["Work/Invoices/2026-017.md","2026-017"],
+              ["Work/Invoices/2026-019.md","2026-019"],
+              ["Work/Plan.md","Plan"]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 15,
+        "shown": 15,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "the filter of the base and that of the view must both be true",
+      "base": [
+        "filters: file.hasTag(\"book\")",
+        "views:",
+        "  - type: table",
+        "    name: Dear",
+        "    filters: price > 5",
+        "    order: [file.name, price]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [["Books/Dune.md","Dune","9"],["Books/Hobbit.md","Hobbit","7.5"],["Books/Übel 2.md","Übel 2","12.50"]],
+            "summaries": {}
+          }
+        ],
+        "total": 3,
+        "shown": 3,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "all of, any of and none of, in each other",
+      "base": [
+        "filters:",
+        "  and:",
+        "    - file.inFolder(\"Books\")",
+        "    - or:",
+        "        - price == 9",
+        "        - price == 5",
+        "        - not: [own, file.name == \"Persuasion.md\"]",
+        "views: [{type: table, order: [file.path]}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Dune.md","Books/Dune.md"],
+              ["Books/Emma.md","Books/Emma.md"],
+              ["Books/Übel 2.md","Books/Übel 2.md"],
+              ["Books/ubel 9.md","Books/ubel 9.md"]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 4,
+        "shown": 4,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "more than one kind in one filter: all of them must be true",
+      "base": ["filters:","  and: [file.inFolder(\"Books\")]","  not: ['status == \"done\"']","views: [{type: table}]"],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Emma.md","Emma"],
+              ["Books/Persuasion.md","Persuasion"],
+              ["Books/Übel 2.md","Übel 2"],
+              ["Books/ubel 9.md","ubel 9"],
+              ["Books/Übel 10.md","Übel 10"]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 5,
+        "shown": 5,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "a group of filters without anything in it keeps no file out",
+      "base": ["filters: {and: [{or: []}, {not: [\"\", null]}, 'file.ext == \"base\"']}"],
+      "gives": {
+        "groups": [{"key":null,"label":"","value":null,"rows":[["Work/Invoices.base","Invoices.base"]],"summaries":{}}],
+        "total": 1,
+        "shown": 1,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "a filter that cannot be read shows nothing",
+      "base": ["filters: price > 5","views:","  - type: table","    filters: {or: ['price == 9', 'dateAdd(due)']}"],
+      "gives": {
+        "groups": [],
+        "total": 0,
+        "shown": 0,
+        "summaries": {},
+        "problems": ["The filter of this view cannot be read: Unknown function \"dateAdd\"."]
+      }
+    },
+    {
+      "name": "both filters cannot be read",
+      "base": ["filters: SELECT status","views: [{type: table, filters: status = \"open\"}]"],
+      "gives": {
+        "groups": [],
+        "total": 0,
+        "shown": 0,
+        "summaries": {},
+        "problems": [
+          "The filter of all views cannot be read: \"status\" is not expected here.",
+          "The filter of this view cannot be read: Use \"==\" to compare two values."
+        ]
+      }
+    },
+    {
+      "name": "one file fails, and is told",
+      "base": ["filters: if(file.name == \"Dune.md\", 1 + {}, file.hasTag(\"book\"))","views: [{type: table}]"],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Emma.md","Emma"],
+              ["Books/Hobbit.md","Hobbit"],
+              ["Books/Persuasion.md","Persuasion"],
+              ["Books/Übel 2.md","Übel 2"]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 4,
+        "shown": 4,
+        "summaries": {},
+        "problems": ["1 file was left out because the filter failed for it."]
+      }
+    },
+    {
+      "name": "a filter that fails for many files, and one that keeps some of them out all the same",
+      "base": ["filters: {and: ['\"x\".repeat(20000).length > 1', 'file.inFolder(\"Work/Invoices\")']}"],
+      "gives": {
+        "groups": [{"key":null,"label":"","value":null,"rows":[],"summaries":{}}],
+        "total": 0,
+        "shown": 0,
+        "summaries": {},
+        "problems": ["3 files were left out because the filter failed for them."]
+      }
+    },
+    {
+      "name": "a failure does not count where another part settles it",
+      "base": ["filters: {or: ['\"x\".repeat(20000).length > 1', 'file.hasTag(\"sf\")']}"],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [["Books/Dune.md","Dune"],["Books/Hobbit.md","Hobbit"]],
+            "summaries": {}
+          }
+        ],
+        "total": 2,
+        "shown": 2,
+        "summaries": {},
+        "problems": ["13 files were left out because the filter failed for them."]
+      }
+    },
+    {
+      "name": "none of, with a part that fails",
+      "base": ["filters: {not: ['\"x\".repeat(20000).length > 1', 'file.inFolder(\"Work\")']}"],
+      "gives": {
+        "groups": [{"key":null,"label":"","value":null,"rows":[],"summaries":{}}],
+        "total": 0,
+        "shown": 0,
+        "summaries": {},
+        "problems": ["10 files were left out because the filter failed for them."]
+      }
+    },
+    {
+      "name": "texts in the order of the alphabet, with numbers as numbers and nothing last",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.inFolder(\"Books\")",
+        "    order: [file.name, status, series]",
+        "    sort: [{property: status, direction: ASC}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Dune.md","Dune","done",""],
+              ["Books/Hobbit.md","Hobbit","done",""],
+              ["Books/Übel 2.md","Übel 2","Done","3"],
+              ["Books/Persuasion.md","Persuasion","Later",""],
+              ["Books/Emma.md","Emma","reading",""],
+              ["Books/ubel 9.md","ubel 9","","1"],
+              ["Books/Übel 10.md","Übel 10","","10"]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 7,
+        "shown": 7,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "the same the other way round: nothing still goes last",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.inFolder(\"Books\")",
+        "    order: [status]",
+        "    sort: [{property: status, direction: DESC}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Emma.md","reading"],
+              ["Books/Persuasion.md","Later"],
+              ["Books/Dune.md","done"],
+              ["Books/Hobbit.md","done"],
+              ["Books/Übel 2.md","Done"],
+              ["Books/ubel 9.md",""],
+              ["Books/Übel 10.md",""]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 7,
+        "shown": 7,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "kinds that do not go together: numbers, then dates, then texts",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    order: [note.price, due]",
+        "    sort: [note.price, {property: due, direction: DESC}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Übel 10.md","0.1",""],
+              ["Books/ubel 9.md","0.2",""],
+              ["Books/Emma.md","5",""],
+              ["Books/Hobbit.md","7.5",""],
+              ["Books/Dune.md","9",""],
+              ["Books/Übel 2.md","12.50",""],
+              ["Books/Persuasion.md","unknown",""],
+              ["Work/Invoices/2026-019.md","","2027-01-04"],
+              ["Work/Invoices/2026-017.md","","2026-12-30"],
+              ["Work/Invoices/2026-014.md","","2026-12-28"],
+              ["cover.png","",""],
+              ["People/Frank Herbert.md","",""],
+              ["People/Later.md","",""],
+              ["Work/Invoices.base","",""],
+              ["Work/Plan.md","",""]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 15,
+        "shown": 15,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "by two properties, the second the other way round",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.hasTag(\"book\")",
+        "    order: [file.name, own, pages]",
+        "    sort: [{property: own, direction: DESC}, {property: pages, direction: ASC}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Hobbit.md","Hobbit","true","0"],
+              ["Books/Dune.md","Dune","true","600"],
+              ["Books/Emma.md","Emma","false","400"],
+              ["Books/Persuasion.md","Persuasion","",""],
+              ["Books/Übel 2.md","Übel 2","",""]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 5,
+        "shown": 5,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "by a formula, by the file and by a date",
+      "base": [
+        "formulas: {each: price / pages}",
+        "views:",
+        "  - type: table",
+        "    filters: file.hasTag(\"book\")",
+        "    order: [formula.each, file.mtime, read]",
+        "    sort: [formula.each, {property: file.mtime, direction: DESC}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Emma.md","0.0125","2026-01-09 08:30",""],
+              ["Books/Dune.md","0.015","2026-01-10 08:30","2026-01-02"],
+              ["Books/Hobbit.md","","2026-01-05 09:00","2025-12-24 20:15"],
+              ["Books/Persuasion.md","","2026-01-05 09:00",""],
+              ["Books/Übel 2.md","","2026-01-05 09:00",""]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 5,
+        "shown": 5,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "a formula that asks for another, one that goes round and one that is wrong",
+      "base": [
+        "formulas:",
+        "  each: (price / pages).toFixed(3)",
+        "  shown: '\"€ \" + formula.each'",
+        "  round: formula.again + 1",
+        "  again: formula.round",
+        "  wrong: price +",
+        "  missing: formula.nowhere",
+        "views:",
+        "  - type: cards",
+        "    filters: file.name == \"Dune.md\"",
+        "    order: [formula.shown, formula.round, formula.wrong, formula.missing, formula.gone]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [["Books/Dune.md","€ 0.015","Error","Error","Error","Error"]],
+            "summaries": {}
+          }
+        ],
+        "total": 1,
+        "shown": 1,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "groups by the text that is shown, with None last",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.inFolder(\"Books\")",
+        "    groupBy: status",
+        "    order: [file.name, status]"
+      ],
+      "gives": {
+        "groups": [
+          {"key":"Done","label":"Done","value":"Done","rows":[["Books/Übel 2.md","Übel 2","Done"]],"summaries":{}},
+          {
+            "key": "done",
+            "label": "done",
+            "value": "done",
+            "rows": [["Books/Dune.md","Dune","done"],["Books/Hobbit.md","Hobbit","done"]],
+            "summaries": {}
+          },
+          {
+            "key": "Later",
+            "label": "Later",
+            "value": {"link":"Later"},
+            "rows": [["Books/Persuasion.md","Persuasion","Later"]],
+            "summaries": {}
+          },
+          {
+            "key": "reading",
+            "label": "reading",
+            "value": "reading",
+            "rows": [["Books/Emma.md","Emma","reading"]],
+            "summaries": {}
+          },
+          {
+            "key": null,
+            "label": "None",
+            "value": null,
+            "rows": [["Books/ubel 9.md","ubel 9",""],["Books/Übel 10.md","Übel 10",""]],
+            "summaries": {}
+          }
+        ],
+        "total": 7,
+        "shown": 7,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "groups the other way round: None is still last",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.inFolder(\"Books\")",
+        "    groupBy: {property: status, direction: DESC}"
+      ],
+      "gives": {
+        "groups": [
+          {"key":"reading","label":"reading","value":"reading","rows":[["Books/Emma.md","Emma"]],"summaries":{}},
+          {
+            "key": "Later",
+            "label": "Later",
+            "value": {"link":"Later"},
+            "rows": [["Books/Persuasion.md","Persuasion"]],
+            "summaries": {}
+          },
+          {"key":"Done","label":"Done","value":"Done","rows":[["Books/Übel 2.md","Übel 2"]],"summaries":{}},
+          {
+            "key": "done",
+            "label": "done",
+            "value": "done",
+            "rows": [["Books/Dune.md","Dune"],["Books/Hobbit.md","Hobbit"]],
+            "summaries": {}
+          },
+          {
+            "key": null,
+            "label": "None",
+            "value": null,
+            "rows": [["Books/ubel 9.md","ubel 9"],["Books/Übel 10.md","Übel 10"]],
+            "summaries": {}
+          }
+        ],
+        "total": 7,
+        "shown": 7,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "groups by a list, by a yes or no and by a link",
+      "base": [
+        "views:",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: file.tags}",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: own}",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: author, order: [author]}"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": "book",
+            "label": "book",
+            "value": ["book"],
+            "rows": [["Books/Emma.md","Emma"],["Books/Persuasion.md","Persuasion"]],
+            "summaries": {}
+          },
+          {
+            "key": "book, sf",
+            "label": "book, sf",
+            "value": ["book","sf"],
+            "rows": [["Books/Dune.md","Dune"],["Books/Hobbit.md","Hobbit"]],
+            "summaries": {}
+          },
+          {
+            "key": "book/new",
+            "label": "book/new",
+            "value": ["book/new"],
+            "rows": [["Books/Übel 2.md","Übel 2"]],
+            "summaries": {}
+          },
+          {
+            "key": null,
+            "label": "None",
+            "value": null,
+            "rows": [["Books/ubel 9.md","ubel 9"],["Books/Übel 10.md","Übel 10"]],
+            "summaries": {}
+          }
+        ],
+        "total": 7,
+        "shown": 7,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "the second view of the same base",
+      "base": [
+        "views:",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: file.tags}",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: own}",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: author, order: [author]}"
+      ],
+      "view": 1,
+      "gives": {
+        "groups": [
+          {"key":"yes","label":"yes","value":"yes","rows":[["Books/Übel 10.md","Übel 10"]],"summaries":{}},
+          {"key":"false","label":"false","value":false,"rows":[["Books/Emma.md","Emma"]],"summaries":{}},
+          {
+            "key": "true",
+            "label": "true",
+            "value": true,
+            "rows": [["Books/Dune.md","Dune"],["Books/Hobbit.md","Hobbit"]],
+            "summaries": {}
+          },
+          {
+            "key": null,
+            "label": "None",
+            "value": null,
+            "rows": [["Books/Persuasion.md","Persuasion"],["Books/Übel 2.md","Übel 2"],["Books/ubel 9.md","ubel 9"]],
+            "summaries": {}
+          }
+        ],
+        "total": 7,
+        "shown": 7,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "the third view of the same base",
+      "base": [
+        "views:",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: file.tags}",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: own}",
+        "  - {type: table, filters: 'file.inFolder(\"Books\")', groupBy: author, order: [author]}"
+      ],
+      "view": 2,
+      "gives": {
+        "groups": [
+          {
+            "key": "Austen",
+            "label": "Austen",
+            "value": {"link":"Jane Austen","display":"Austen"},
+            "rows": [["Books/Emma.md","Austen"]],
+            "summaries": {}
+          },
+          {
+            "key": "Frank Herbert",
+            "label": "Frank Herbert",
+            "value": {"link":"Frank Herbert"},
+            "rows": [["Books/Dune.md","Frank Herbert"]],
+            "summaries": {}
+          },
+          {
+            "key": "Jane Austen",
+            "label": "Jane Austen",
+            "value": {"link":"Jane Austen"},
+            "rows": [["Books/Persuasion.md","Jane Austen"]],
+            "summaries": {}
+          },
+          {
+            "key": null,
+            "label": "None",
+            "value": null,
+            "rows": [["Books/Hobbit.md",""],["Books/Übel 2.md",""],["Books/ubel 9.md",""],["Books/Übel 10.md",""]],
+            "summaries": {}
+          }
+        ],
+        "total": 7,
+        "shown": 7,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "the columns of a board: these, in this order, and no others",
+      "base": [
+        "views:",
+        "  - type: kanban",
+        "    filters: file.hasTag(\"book\")",
+        "    groupBy: status",
+        "    groupOrder: [reading, \"[[Later]]\", null, done, open, done]"
+      ],
+      "gives": {
+        "groups": [
+          {"key":"reading","label":"reading","value":"reading","rows":[["Books/Emma.md","Emma"]],"summaries":{}},
+          {
+            "key": "[[Later]]",
+            "label": "Later",
+            "value": {"link":"Later"},
+            "rows": [["Books/Persuasion.md","Persuasion"]],
+            "summaries": {}
+          },
+          {"key":null,"label":"None","value":null,"rows":[],"summaries":{}},
+          {
+            "key": "done",
+            "label": "done",
+            "value": "done",
+            "rows": [["Books/Dune.md","Dune"],["Books/Hobbit.md","Hobbit"]],
+            "summaries": {}
+          },
+          {"key":"open","label":"open","value":"open","rows":[],"summaries":{}}
+        ],
+        "total": 5,
+        "shown": 4,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "a column without a card gets the kind of the others",
+      "base": [
+        "views:",
+        "  - type: kanban",
+        "    filters: series > 5",
+        "    groupBy: series",
+        "    groupOrder: [3, \"10\", \" 7 \", x]"
+      ],
+      "gives": {
+        "groups": [
+          {"key":"3","label":"3","value":3,"rows":[],"summaries":{}},
+          {"key":"10","label":"10","value":10,"rows":[["Books/Übel 10.md","Übel 10"]],"summaries":{}},
+          {"key":" 7 ","label":"7","value":7,"rows":[],"summaries":{}},
+          {"key":"x","label":"x","value":"x","rows":[],"summaries":{}}
+        ],
+        "total": 1,
+        "shown": 1,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "all columns are empty: the other files tell the kind",
+      "base": ["views:","  - type: kanban","    filters: 'false'","    groupBy: own","    groupOrder: [true, maybe]"],
+      "gives": {
+        "groups": [
+          {"key":"true","label":"true","value":"true","rows":[],"summaries":{}},
+          {"key":"maybe","label":"maybe","value":"maybe","rows":[],"summaries":{}}
+        ],
+        "total": 0,
+        "shown": 0,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "no more than so many rows, over the groups in their order",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.hasTag(\"book\")",
+        "    groupBy: status",
+        "    limit: 3",
+        "    summaries: {price: Sum}"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": "Done",
+            "label": "Done",
+            "value": "Done",
+            "rows": [["Books/Übel 2.md","Übel 2"]],
+            "summaries": {"note.price":12.5}
+          },
+          {
+            "key": "done",
+            "label": "done",
+            "value": "done",
+            "rows": [["Books/Dune.md","Dune"],["Books/Hobbit.md","Hobbit"]],
+            "summaries": {"note.price":16.5}
+          }
+        ],
+        "total": 5,
+        "shown": 3,
+        "summaries": {"note.price":34},
+        "problems": []
+      }
+    },
+    {
+      "name": "a board keeps the columns that the limit empties",
+      "base": [
+        "views:",
+        "  - type: kanban",
+        "    filters: file.hasTag(\"book\")",
+        "    groupBy: status",
+        "    groupOrder: [done, reading, Done]",
+        "    limit: 1"
+      ],
+      "gives": {
+        "groups": [
+          {"key":"done","label":"done","value":"done","rows":[["Books/Dune.md","Dune"]],"summaries":{}},
+          {"key":"reading","label":"reading","value":"reading","rows":[],"summaries":{}},
+          {"key":"Done","label":"Done","value":"Done","rows":[],"summaries":{}}
+        ],
+        "total": 5,
+        "shown": 1,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "a limit without groups",
+      "base": [
+        "views: [{type: list, limit: 2, order: [file.name, file.folder], sort: [{property: file.size, direction: DESC}]}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [["cover.png","cover.png",""],["Books/Dune.md","Dune","Books"]],
+            "summaries": {}
+          }
+        ],
+        "total": 15,
+        "shown": 2,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "all fourteen summaries",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.inFolder(\"Books\")",
+        "    summaries:",
+        "      price: Sum",
+        "      note.pages: Average",
+        "      own: Checked",
+        "      read: Earliest",
+        "      file.size: Stddev",
+        "      file.name: Unique",
+        "      file.path: Filled",
+        "      status: Empty",
+        "      series: Median",
+        "      file.ctime: Latest",
+        "      file.mtime: Range",
+        "      formula.a: Min",
+        "      formula.b: Max",
+        "      formula.c: Unchecked",
+        "      formula.d: Range",
+        "formulas: {a: price, b: price, c: own, d: price}"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Books/Dune.md","Dune"],
+              ["Books/Emma.md","Emma"],
+              ["Books/Hobbit.md","Hobbit"],
+              ["Books/Persuasion.md","Persuasion"],
+              ["Books/Übel 2.md","Übel 2"],
+              ["Books/ubel 9.md","ubel 9"],
+              ["Books/Übel 10.md","Übel 10"]
+            ],
+            "summaries": {
+              "note.price": 34.3,
+              "note.pages": 333.333333333333,
+              "note.own": 2,
+              "note.read": {"date":"2025-12-24T20:15:00"},
+              "file.size": 386.14790441181,
+              "file.name": 7,
+              "file.path": 7,
+              "note.status": 2,
+              "note.series": 3,
+              "file.ctime": {"date":"2025-12-01T00:00:00"},
+              "file.mtime": {"duration":{"months":0,"ms":430200000}},
+              "formula.a": 0.1,
+              "formula.b": 12.5,
+              "formula.c": 1,
+              "formula.d": 12.4
+            }
+          }
+        ],
+        "total": 7,
+        "shown": 7,
+        "summaries": {
+          "note.price": 34.3,
+          "note.pages": 333.333333333333,
+          "note.own": 2,
+          "note.read": {"date":"2025-12-24T20:15:00"},
+          "file.size": 386.14790441181,
+          "file.name": 7,
+          "file.path": 7,
+          "note.status": 2,
+          "note.series": 3,
+          "file.ctime": {"date":"2025-12-01T00:00:00"},
+          "file.mtime": {"duration":{"months":0,"ms":430200000}},
+          "formula.a": 0.1,
+          "formula.b": 12.5,
+          "formula.c": 1,
+          "formula.d": 12.4
+        },
+        "problems": []
+      }
+    },
+    {
+      "name": "summaries with names that are not there",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.inFolder(\"Work/Invoices\")",
+        "    summaries: {amount: sum, due: Latest, file.name: Checked, file.path: toString}"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Work/Invoices/2026-014.md","2026-014"],
+              ["Work/Invoices/2026-017.md","2026-017"],
+              ["Work/Invoices/2026-019.md","2026-019"]
+            ],
+            "summaries": {
+              "note.amount": {"error":"This base has no summary called \"sum\"."},
+              "note.due": {"date":"2027-01-04"},
+              "file.name": 0,
+              "file.path": {"error":"This base has no summary called \"toString\"."}
+            }
+          }
+        ],
+        "total": 3,
+        "shown": 3,
+        "summaries": {
+          "note.amount": {"error":"This base has no summary called \"sum\"."},
+          "note.due": {"date":"2027-01-04"},
+          "file.name": 0,
+          "file.path": {"error":"This base has no summary called \"toString\"."}
+        },
+        "problems": []
+      }
+    },
+    {
+      "name": "summaries over a column with nothing to sum up",
+      "base": [
+        "views:",
+        "  - type: table",
+        "    filters: file.inFolder(\"Work/Invoices\")",
+        "    summaries: {client: Sum, status: Earliest, x: Range}"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Work/Invoices/2026-014.md","2026-014"],
+              ["Work/Invoices/2026-017.md","2026-017"],
+              ["Work/Invoices/2026-019.md","2026-019"]
+            ],
+            "summaries": {"note.client":null,"note.status":null,"note.x":null}
+          }
+        ],
+        "total": 3,
+        "shown": 3,
+        "summaries": {"note.client":null,"note.status":null,"note.x":null},
+        "problems": []
+      }
+    },
+    {
+      "name": "summaries of the base itself, also with a name that all have",
+      "base": [
+        "summaries:",
+        "  Sum: values.length",
+        "  spread: values.max() - values.min()",
+        "  joined: values.sort().join(\", \")",
+        "  wrong: values +",
+        "  nofile: file.name.length + this.file.name",
+        "views:",
+        "  - type: table",
+        "    filters: file.inFolder(\"Work/Invoices\")",
+        "    groupBy: client",
+        "    order: [client, amount]",
+        "    summaries: {client: joined, amount: spread, due: Sum, status: wrong, file.name: nofile}"
+      ],
+      "this": "Work/Plan.md",
+      "gives": {
+        "groups": [
+          {
+            "key": "Bakti",
+            "label": "Bakti",
+            "value": "Bakti",
+            "rows": [["Work/Invoices/2026-019.md","Bakti","3100"]],
+            "summaries": {
+              "note.client": "Bakti",
+              "note.amount": 0,
+              "note.due": 1,
+              "note.status": {"error":"Something is missing after \"+\"."},
+              "file.name": "Plan.md"
+            }
+          },
+          {
+            "key": "Dewi",
+            "label": "Dewi",
+            "value": "Dewi",
+            "rows": [["Work/Invoices/2026-017.md","Dewi","450"]],
+            "summaries": {
+              "note.client": "Dewi",
+              "note.amount": 0,
+              "note.due": 1,
+              "note.status": {"error":"Something is missing after \"+\"."},
+              "file.name": "Plan.md"
+            }
+          },
+          {
+            "key": "Hartono",
+            "label": "Hartono",
+            "value": "Hartono",
+            "rows": [["Work/Invoices/2026-014.md","Hartono","1200"]],
+            "summaries": {
+              "note.client": "Hartono",
+              "note.amount": 0,
+              "note.due": 1,
+              "note.status": {"error":"Something is missing after \"+\"."},
+              "file.name": "Plan.md"
+            }
+          }
+        ],
+        "total": 3,
+        "shown": 3,
+        "summaries": {
+          "note.client": "Bakti, Dewi, Hartono",
+          "note.amount": 2650,
+          "note.due": 3,
+          "note.status": {"error":"Something is missing after \"+\"."},
+          "file.name": "Plan.md"
+        },
+        "problems": []
+      }
+    },
+    {
+      "name": "this is the file that the base stands in",
+      "base": [
+        "filters: file.hasLink(this) || this.file.hasLink(file)",
+        "views: [{type: table, order: [file.name, formula.here]}]",
+        "formulas: {here: this.file.name + \" \" + this.status}"
+      ],
+      "this": "Work/Plan.md",
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [["Books/Dune.md","Dune","Plan.md open"],["Work/Invoices.base","Invoices.base","Plan.md open"]],
+            "summaries": {}
+          }
+        ],
+        "total": 2,
+        "shown": 2,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "nothing is this",
+      "base": [
+        "filters: file.inFolder(\"Work\")",
+        "views: [{type: table, order: [formula.here]}]",
+        "formulas: {here: 'if(this, \"there\", \"nothing\")'}"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Work/Invoices.base","nothing"],
+              ["Work/Invoices/2026-014.md","nothing"],
+              ["Work/Invoices/2026-017.md","nothing"],
+              ["Work/Invoices/2026-019.md","nothing"],
+              ["Work/Plan.md","nothing"]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 5,
+        "shown": 5,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "files that are not notes, and what is known of a file",
+      "base": [
+        "filters: file.ext != \"md\"",
+        "views: [{type: table, order: [file.name, file.basename, file.ext, file.size, file.folder, file.ctime, file.backlinks, file.properties, file.nonsense]}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["cover.png","cover.png","cover","png","9000","","","","",""],
+              ["Work/Invoices.base","Invoices.base","Invoices","base","300","Work","","Plan","",""]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 2,
+        "shown": 2,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "what cells show: dates, links, lists, objects and nothing",
+      "base": [
+        "filters: file.hasTag(\"sf\")",
+        "formulas:",
+        "  soon: read + \"7d\"",
+        "  list: '[1, \"a\", null, author]'",
+        "  object: '{a: 1, b: [true]}'",
+        "  long: duration(\"90m\")",
+        "  picture: image(\"https://a.example/x.png\")",
+        "  code: html(\"<b>x</b>\")",
+        "  part: price / 3",
+        "views: [{type: table, order: [read, author, tags, own, formula.soon, formula.list, formula.object, formula.long, formula.picture, formula.code, formula.part, file.links, missing]}]"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              [
+                "Books/Dune.md",
+                "2026-01-02",
+                "Frank Herbert",
+                "book, sf",
+                "true",
+                "2026-01-09",
+                "1, a, , Frank Herbert",
+                "a: 1, b: true",
+                "1 hour 30 minutes",
+                "https://a.example/x.png",
+                "<b>x</b>",
+                "3",
+                "People/Frank Herbert.md",
+                ""
+              ],
+              [
+                "Books/Hobbit.md",
+                "2025-12-24 20:15",
+                "",
+                "book, sf",
+                "true",
+                "2025-12-31 20:15",
+                "1, a, , ",
+                "a: 1, b: true",
+                "1 hour 30 minutes",
+                "https://a.example/x.png",
+                "<b>x</b>",
+                "2.5",
+                "",
+                ""
+              ]
+            ],
+            "summaries": {}
+          }
+        ],
+        "total": 2,
+        "shown": 2,
+        "summaries": {},
+        "problems": []
+      }
+    },
+    {
+      "name": "open invoices, the first due on top",
+      "base": [
+        "filters: {and: ['file.inFolder(\"Work\")', 'status == \"open\"', 'due < date(\"2027-01-01\")']}",
+        "properties: {due: {displayName: Due}}",
+        "views:",
+        "  - type: table",
+        "    name: Open",
+        "    order: [file.name, client, amount, due]",
+        "    sort: [due]",
+        "    summaries: {amount: Sum}"
+      ],
+      "gives": {
+        "groups": [
+          {
+            "key": null,
+            "label": "",
+            "value": null,
+            "rows": [
+              ["Work/Invoices/2026-014.md","2026-014","Hartono","1200","2026-12-28"],
+              ["Work/Invoices/2026-017.md","2026-017","Dewi","450","2026-12-30"]
+            ],
+            "summaries": {"note.amount":1650}
+          }
+        ],
+        "total": 2,
+        "shown": 2,
+        "summaries": {"note.amount":1650},
+        "problems": []
+      }
+    },
+    {
+      "name": "a view that is not there",
+      "base": ["views: [{type: table}]"],
+      "view": 4,
+      "gives": {"groups":[],"total":0,"shown":0,"summaries":{},"problems":[]}
+    }
+  ],
+  "vault": ["A.md","Home.md","Ann.md","Map.md","My plan.md","Work/Plan.md","Work/A.md","cover.png","Docs/Report é.pdf"],
+  "notes": [
+    {
+      "name": "links in properties count, also in lists and in what stands under a name",
+      "path": "Work/A.md",
+      "text": [
+        "---",
+        "up: \"[[Home|the start]]\"",
+        "people:",
+        "  - \"[[Ann]] and [[Bob#Work]]\"",
+        "more: {under: \"![[Map.canvas]]\"}",
+        "---",
+        "[[Home]]"
+      ],
+      "read": {
+        "yaml": {"up":"[[Home|the start]]","people":["[[Ann]] and [[Bob#Work]]"],"more":{"under":"![[Map.canvas]]"}},
+        "links": ["Home"],
+        "embeds": [],
+        "urls": []
+      },
+      "facts": {"links":["Home.md","Ann.md","Bob","Map.canvas"],"embeds":[],"ctime":null}
+    },
+    {
+      "name": "Markdown links are decoded and lose what stands behind the name",
+      "path": "A.md",
+      "text": ["[plan](My%20plan.md#Next) [web](https://a.example) [d](Docs/Report%20%C3%A9.pdf?x) [bad](50%zz.md)"],
+      "read": {"yaml":{},"links":[],"embeds":[],"urls":["My%20plan.md#Next","Docs/Report%20%C3%A9.pdf?x","50%zz.md"]},
+      "facts": {"links":["My plan.md","Docs/Report é.pdf","50%zz.md"],"embeds":[],"ctime":null}
+    },
+    {
+      "name": "embeds stand apart from links",
+      "path": "A.md",
+      "text": ["![[Map]] [[Home]] ![[cover.png|100]] [[cover.png]]"],
+      "read": {"yaml":{},"links":["Home","cover.png"],"embeds":["Map","cover.png"],"urls":[]},
+      "facts": {"links":["Home.md","cover.png"],"embeds":["Map.md","cover.png"],"ctime":null}
+    },
+    {
+      "name": "each once, by where it leads",
+      "path": "A.md",
+      "text": ["[[Home]] [[home]] [[Home.md#Start]] [[Work/Plan|x]] [[Plan]] [p](Work/Plan.md)"],
+      "read": {"yaml":{},"links":["Home","home","Home.md","Work/Plan","Plan"],"embeds":[],"urls":["Work/Plan.md"]},
+      "facts": {"links":["Home.md","Work/Plan.md"],"embeds":[],"ctime":null}
+    },
+    {
+      "name": "a target that leads nowhere stays as written",
+      "path": "A.md",
+      "text": ["[[Not There#Part|x]] [[not there]] ![[Gone.png]]"],
+      "read": {"yaml":{},"links":["Not There","not there"],"embeds":["Gone.png"],"urls":[]},
+      "facts": {"links":["Not There","not there"],"embeds":["Gone.png"],"ctime":null}
+    },
+    {
+      "name": "a link to a part of the same note is none",
+      "path": "A.md",
+      "text": ["[[#Part]] [[^block]]"],
+      "read": {"yaml":{},"links":["","^block"],"embeds":[],"urls":[]},
+      "facts": {"links":[],"embeds":[],"ctime":null}
+    },
+    {
+      "name": "the time it was made comes from the property created",
+      "path": "A.md",
+      "text": ["---","created: 2026-01-02","---"],
+      "read": {"yaml":{"created":"2026-01-02"},"links":[],"embeds":[],"urls":[]},
+      "facts": {"links":[],"embeds":[],"ctime":{"date":"2026-01-02T00:00:00"}}
+    },
+    {
+      "name": "and only when that is a date",
+      "path": "A.md",
+      "text": ["---","created: long ago","---"],
+      "read": {"yaml":{"created":"long ago"},"links":[],"embeds":[],"urls":[]},
+      "facts": {"links":[],"embeds":[],"ctime":null}
+    }
+  ],
+  "properties": [
+    {"name":"tags as a list","text":"tags: [a, b]","yaml":{"tags":["a","b"]},"gives":[["tags",["a","b"]]]},
+    {
+      "name": "tags as one text, with spaces and commas",
+      "text": "tags: \"one two, #three\"",
+      "yaml": {"tags":"one two, #three"},
+      "gives": [["tags",["one","two","three"]]]
+    },
+    {
+      "name": "tags in a list are divided at commas only",
+      "text": "tags: [\"a b\", \"c, d\"]",
+      "yaml": {"tags":["a b","c, d"]},
+      "gives": [["tags",["a b","c","d"]]]
+    },
+    {
+      "name": "signs in front and strokes behind go",
+      "text": "tags: [\"##x\", \"#y/\", \"/z//\"]",
+      "yaml": {"tags":["##x","#y/","/z//"]},
+      "gives": [["tags",["x","y","/z"]]]
+    },
+    {
+      "name": "the same tag twice",
+      "text": "tags: [Work, work, WORK/Now]",
+      "yaml": {"tags":["Work","work","WORK/Now"]},
+      "gives": [["tags",["Work","WORK/Now"]]]
+    },
+    {
+      "name": "numbers and yes",
+      "text": "tags: [2026, true, 1.5]",
+      "yaml": {"tags":[2026,true,1.5]},
+      "gives": [["tags",["2026","true","1.5"]]]
+    },
+    {"name":"one number","text":"tags: 7","yaml":{"tags":7},"gives":[["tags",["7"]]]},
+    {"name":"tags without anything","text":"tags:","yaml":{"tags":null},"gives":[["tags",[]]]},
+    {"name":"tag counts for tags, and stays","text":"tag: x","yaml":{"tag":"x"},"gives":[["tag","x"],["tags",["x"]]]},
+    {
+      "name": "tags before tag",
+      "text": "tag: x\ntags: y",
+      "yaml": {"tag":"x","tags":"y"},
+      "gives": [["tag","x"],["tags",["y"]]]
+    },
+    {
+      "name": "tags with names under it",
+      "text": "tags: {a: 1, b: 2}",
+      "yaml": {"tags":{"a":1,"b":2}},
+      "gives": [["tags",["a","b"]]]
+    },
+    {
+      "name": "a list in a list",
+      "text": "tags: [[a, [b]], c]",
+      "yaml": {"tags":[["a",["b"]],"c"]},
+      "gives": [["tags",["a","b","c"]]]
+    },
+    {
+      "name": "aliases as one text",
+      "text": "aliases: One Two, Three",
+      "yaml": {"aliases":"One Two, Three"},
+      "gives": [["aliases",["One Two","Three"]]]
+    },
+    {
+      "name": "aliases in a list keep their commas",
+      "text": "aliases: [\"One, Two\", \" Three \"]",
+      "yaml": {"aliases":["One, Two"," Three "]},
+      "gives": [["aliases",["One, Two","Three"]]]
+    },
+    {
+      "name": "the same alias twice",
+      "text": "aliases: [Dune, DUNE, dune]",
+      "yaml": {"aliases":["Dune","DUNE","dune"]},
+      "gives": [["aliases",["Dune"]]]
+    },
+    {
+      "name": "alias counts for aliases",
+      "text": "alias: Bob",
+      "yaml": {"alias":"Bob"},
+      "gives": [["alias","Bob"],["aliases",["Bob"]]]
+    },
+    {
+      "name": "aliases that are nothing, a number and names",
+      "text": "aliases: [null, 5, {a: b}]",
+      "yaml": {"aliases":[null,5,{"a":"b"}]},
+      "gives": [["aliases",["5"]]]
+    },
+    {"name":"a title that is a number","text":"title: 1984","yaml":{"title":1984},"gives":[["title","1984"]]},
+    {"name":"a title that is yes","text":"title: true","yaml":{"title":true},"gives":[["title","true"]]},
+    {"name":"a title that is a list is none","text":"title: [a]\nx: 1","yaml":{"title":["a"],"x":1},"gives":[["x",1]]},
+    {"name":"a title without anything","text":"title:\nx: 1","yaml":{"title":null,"x":1},"gives":[["x",1]]},
+    {
+      "name": "a title that is a text, and names in their order",
+      "text": "title: Dune\n10: b\n9: a",
+      "yaml": {"9":"a","10":"b","title":"Dune"},
+      "gives": [["9","a"],["10","b"],["title","Dune"]]
+    }
+  ]
+}

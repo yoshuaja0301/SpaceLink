@@ -27,9 +27,10 @@ import type {
   VaultFile,
   VaultIndex,
   ViewMode,
+  WikiLink,
 } from '../types'
 import { parseNote } from '../core/markdown/parse'
-import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget } from '../core/graph/index'
+import { buildIndex, cleanTarget, emptyIndex, getBacklinks, resolveLinkTarget, spellLink } from '../core/graph/index'
 import { isDenied, whyNot, whyNotMake } from '../core/vault/access'
 import { extensionOf, mimeTypeOf, toVaultFile } from '../core/vault/paths'
 import { downloadFile } from '../core/download'
@@ -111,6 +112,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autosaveDelay: 800,
   graphShowUnresolved: true,
   graphShowTags: false,
+  graphShowCanvases: false,
   graphLinkDistance: 70,
   graphChargeStrength: -180,
   taskReminders: true,
@@ -128,6 +130,7 @@ export const DEFAULT_SETTINGS: Settings = {
   composerLeaves: 'link',
   bookmarksNote: 'Bookmarks.md',
   hoverPreview: 'always',
+  recordButton: false,
 }
 
 const SETTINGS_KEY = 'spacelink.settings'
@@ -354,25 +357,27 @@ export function textOfNewNote(template: string, title: string, extra?: Record<st
   return fillTemplate(text, { title, now: new Date(), dateFormat, timeFormat, ...(extra && { extra }) })
 }
 
-const movedListeners = new Set<(from: NotePath, to: NotePath) => void>()
+type MovedListener = (from: NotePath, to: NotePath, joined: boolean) => void
+const movedListeners = new Set<MovedListener>()
 
 /**
  * Hear of every file, note or not, that this device has given another name, once
  * the vault has done it. Not of one it refused, nor of another device's: that
- * one sees to what has to follow. A folder is moved a file at a time.
+ * one sees to what has to follow. A folder is moved a file at a time. `joined`:
+ * there was a note at `to` already, and this one's text was put into it.
  */
-export function whenMoved(listener: (from: NotePath, to: NotePath) => void): () => void {
+export function whenMoved(listener: MovedListener): () => void {
   movedListeners.add(listener)
   return () => void movedListeners.delete(listener)
 }
 
 /** Tell them. Also of a note that was joined to another and is gone: its text is in `to` now. */
-export function sayMoved(from: NotePath, to: NotePath, vaultEpoch: number): void {
+export function sayMoved(from: NotePath, to: NotePath, vaultEpoch: number, joined = false): void {
   // What would follow is in the vault that was open then.
   if (useAppStore.getState().vaultEpoch !== vaultEpoch) return
   for (const listener of [...movedListeners]) {
     try {
-      listener(from, to)
+      listener(from, to, joined)
     } catch (error) {
       console.error(error)
     }
@@ -2713,10 +2718,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const previous = settled.get(path)
       if (!previous || previous.content === content || isDenied(get().adapter, path)) continue
       next.set(path, makeNote(path, content, previous.mtime, previous.lineEnding))
-      if (!dirty.has(path)) {
-        editBase.set(path, previous.content)
-        if (again) madeAgain.set(path, content)
-      }
+      if (!dirty.has(path)) editBase.set(path, previous.content)
+      // Also when the text that is unsaved was made in this way itself: nothing is typed in it.
+      if (again && (!dirty.has(path) || madeAgain.get(path) === previous.content)) madeAgain.set(path, content)
       changed.push(path)
     }
     if (changed.length === 0) return
@@ -3190,16 +3194,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     const [was, is] = [linkResolver(before), linkResolver(after)]
     /** The text of a note as it stood before, with its links following the rename. */
     const relinked = (current: Note): string => {
-      let updated = rewriteLinksTo(current, from, target, before, after)
-      // The renamed note itself: its links to itself follow the rename like
-      // anyone else's, and a bare link it makes to a neighbour — which resolved
-      // against its old folder — is re-anchored so it still reaches that
-      // neighbour from the new one.
-      if (current.path === from) {
-        updated = reanchorLinks(makeNote(target, updated, current.mtime, current.lineEnding), from, before, after)
+      const path = current.path === from ? target : current.path
+      let updated = rewriteLinksTo(current, from, target, before, after, path)
+      // From another folder a name may find another picture.
+      if (dirname(path) !== dirname(current.path)) {
+        const now = makeNote(from, updated, 0)
+        // Only files of these names can be meant, and there may be thousands of others.
+        const named = new Set(now.parsed.links.map((link) => fileName(cleanTarget(link.target)).toLowerCase()))
+        const files = state.attachments.filter((file) => named.has(fileName(file.path).toLowerCase()))
+        updated = rewriteFileLinks(now, '', '', files, files, path)
       }
       return isTaskNote(current) ? renameInTask(updated, current.path, from, target, was, is) : updated
     }
+    /** Whether `current` leads to the note, and not only to another whose name this one takes. */
+    const linksHere = (current: Note): boolean =>
+      isTaskNote(current) || (before.outgoing.get(current.path) ?? []).some((edge) => edge.to === from)
 
     const newName = basename(target)
     const next = new Map<NotePath, Note>()
@@ -3208,6 +3217,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const tasks: OwedLinks[] = []
     /** How many have such a link and are not this reader's to change. */
     let left = 0
+    /** And how many had a name that finds this note now, and meant another. */
+    let misled = 0
+    let isAllHere = true
     const follows = (current: Note): boolean => adapter?.writable === true && isTaskNote(current)
 
     for (const [path, current] of settled) {
@@ -3215,13 +3227,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       const updated = relinked(current)
       if (updated !== current.content && isDenied(adapter, path)) {
         next.set(path, current)
-        left += 1
+        if (linksHere(current)) left += 1
+        else misled += 1
       } else if (updated !== current.content && follows(current)) {
         next.set(path, current)
         tasks.push({ was: path, path })
       } else if (updated !== current.content) {
         next.set(path, makeNote(path, updated, current.mtime, current.lineEnding))
         rewritten.push(path)
+        isAllHere &&= linksHere(current)
       } else {
         next.set(path, current)
       }
@@ -3334,8 +3348,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       await tasksFollow()
     }
     const updated = rewritten.length + tasks.filter(({ was }) => was !== from).length
-    const done = updated === 0 ? '' : `Updated ${updated} link${updated === 1 ? '' : 's'} to ${newName}`
-    if (left > 0) get().pushToast(`${done}${done && '. '}${stillLinking(left, from, target)}`, 'info')
+    const many = (one: string): string => `${updated} ${one}${updated === 1 ? '' : 's'}`
+    const done = updated === 0 ? '' : isAllHere ? `Updated ${many('link')} to ${newName}` : `Updated the links in ${many('note')}`
+    const others = misled === 1 ? '1 note' : `${misled} notes`
+    const undone = [
+      left > 0 && stillLinking(left, from, target),
+      misled > 0 && `${others} you are not allowed to change link${misled === 1 ? 's' : ''} to ${newName} now, and meant another note of that name.`,
+    ].filter(Boolean)
+    if (undone.length > 0) get().pushToast([done && `${done}.`, ...undone].filter(Boolean).join(' '), 'info')
     else if (updated > 0) get().pushToast(done, 'success')
     return true
   },
@@ -3944,9 +3964,10 @@ function fileMoved(s: AppState, from: NotePath, to: NotePath): Partial<AppState>
 }
 
 /**
- * Rewrite every wiki link in `note` that led to the file `from`, by its name or
- * by a path, so that it leads to `to`. As `rewriteLinksTo` does for a note: a
- * bare name stays one for as long as it still finds the file.
+ * The text of `note` with its wiki links to files as they have to be once `from`
+ * is at `to`. As `rewriteLinksTo` does for a note: a bare name stays one for as
+ * long as it still finds the file, and one that `to` took is written out. `path`
+ * is where the note is now, when it is the one that was moved.
  */
 export function rewriteFileLinks(
   note: Note,
@@ -3954,22 +3975,22 @@ export function rewriteFileLinks(
   to: NotePath,
   before: readonly { path: NotePath }[],
   after: readonly { path: NotePath }[],
+  path: NotePath = note.path,
 ): string {
-  const name = fileName(from).toLowerCase()
+  const names = [fileName(from).toLowerCase(), fileName(to).toLowerCase()]
+  const find = (target: string): NotePath | null => resolveFileTarget(target, path, after)
   let content = note.content
   // Right to left, so the offsets of the links still to come stay valid.
   for (let i = note.parsed.links.length - 1; i >= 0; i -= 1) {
     const link = note.parsed.links[i]!
-    const written = link.target.trim()
-    const cleaned = cleanTarget(written)
-    if (fileName(cleaned).toLowerCase() !== name || resolveFileTarget(cleaned, note.path, before) !== from) continue
-    const bare = !cleaned.includes('/') && resolveFileTarget(fileName(to), note.path, after) === to
-    const raw = content.slice(link.start, link.end)
-    const open = raw.indexOf('[[')
-    const at = open === -1 ? -1 : raw.indexOf(written, open + 2)
-    if (at === -1) continue
-    const linked = raw.slice(0, at) + (bare ? fileName(to) : to) + raw.slice(at + written.length)
-    content = content.slice(0, link.start) + linked + content.slice(link.end)
+    const cleaned = cleanTarget(link.target)
+    // Only these can lead elsewhere by now, and there may be many files to look through.
+    if (path === note.path && !names.includes(fileName(cleaned).toLowerCase())) continue
+    const led = resolveFileTarget(cleaned, note.path, before)
+    if (led === null || (led !== from && find(cleaned) === led)) continue
+    const lead = led === from ? to : led
+    const spelled = spellLink(lead, link.target, find)
+    if (spelled !== null || led === from) content = withTarget(content, link, spelled ?? to)
   }
   return content
 }
@@ -3980,89 +4001,62 @@ function withoutExtension(path: NotePath): string {
 }
 
 /**
- * Rewrite every link in `note` that points at `from` so it points at `to`.
+ * The text of `note` with its links as they have to be once the note `from` is at
+ * `to`: every link that led to a note goes on leading to that one.
  *
- * A link is rewritten when it *resolved* to `from` in `before` and named the
- * file — by its name, or by a path in any spelling the resolver accepts:
- * `[[Foo]]`, `[[Foo.md]]`, `[[Bar/Foo]]`, `[[./Bar/Foo]]`, `[[/Bar/Foo]]`,
- * `[[Bar\\Foo]]`, even `[[Wrong/Foo]]`, which resolves by falling back to the
- * bare name. An alias is not a name of the file, so renaming the file does not
- * invalidate it. Only the links `parseNote` reported are touched, which is what
- * keeps `[[Foo]]` inside a fenced code block or an inline code span verbatim.
+ * A link that named the note that moved says its new name — whether it was
+ * written as a name or as a path, in any spelling the resolver accepts:
+ * `[[Foo]]`, `[[Foo.md]]`, `[[Bar/Foo]]`, `[[./Bar/Foo]]`, `[[Bar\\Foo]]`, even
+ * `[[Wrong/Foo]]`, which resolves by falling back to the bare name. An alias is
+ * not a name of the file, so it stays while it still finds the note.
  *
- * The new spelling keeps the form the old one had — bare name stays bare, path
- * stays path, `.md` stays `.md` — unless a bare name would no longer reach `to`
- * from this note in the vault as it stands `after`, because a note of the same
- * name elsewhere would now win. Then it is written as a path, which is the one
- * spelling that cannot be misread.
+ * Any other link is only written anew when it would lead elsewhere by now: its
+ * bare name was taken by the note that moved, or `note` is that note, at `path`
+ * now, and finds another neighbour from there.
+ *
+ * The new spelling keeps the form the old one had, as `spellLink` has it. Only the
+ * links `parseNote` reported are touched, which is what keeps `[[Foo]]` inside a
+ * fenced code block or an inline code span verbatim.
  */
-export function rewriteLinksTo(note: Note, from: NotePath, to: NotePath, before: VaultIndex, after: VaultIndex = before): string {
+export function rewriteLinksTo(
+  note: Note,
+  from: NotePath,
+  to: NotePath,
+  before: VaultIndex,
+  after: VaultIndex = before,
+  path: NotePath = note.path,
+): string {
   if (from === to) return note.content
   const fromName = withoutExtension(basename(from)).toLowerCase()
+  const find = (target: string): NotePath | null => resolveLinkTarget(target, path, after)
   let content = note.content
 
   // Right to left, so the offsets of the links still to come stay valid.
   for (let i = note.parsed.links.length - 1; i >= 0; i -= 1) {
     const link = note.parsed.links[i]!
-    const written = link.target.trim()
-    if (resolveLinkTarget(link.target, note.path, before) !== from) continue
+    const led = resolveLinkTarget(link.target, note.path, before)
+    if (led === null) continue
+    const lead = led === from ? to : led
+    const cleaned = cleanTarget(link.target)
+    const last = cleaned.slice(cleaned.lastIndexOf('/') + 1)
     // Whatever was written, its last segment has to be this file's name for
     // the rename to concern it. Anything else that resolved here is an alias.
-    const cleaned = cleanTarget(written)
-    const last = cleaned.slice(cleaned.lastIndexOf('/') + 1)
-    if (withoutExtension(last).toLowerCase() !== fromName) continue
-
-    const keepExtension = last.toLowerCase().endsWith('.md')
-    const pathForm = keepExtension ? to : withoutExtension(to)
-    const nameForm = keepExtension ? `${basename(to)}.md` : basename(to)
-    // A bare name is kept bare only while it still lands on the moved note.
-    const replacement =
-      cleaned.includes('/') || resolveLinkTarget(nameForm, note.path, after) !== to ? pathForm : nameForm
-
-    // The parse must still describe this text: a link whose bytes have moved
-    // is left alone rather than spliced into whatever is there now.
-    const raw = content.slice(link.start, link.end)
-    const at = raw.indexOf(written, raw.indexOf('[[') + 2)
-    if (at === -1) continue
-    content =
-      content.slice(0, link.start) +
-      raw.slice(0, at) +
-      replacement +
-      raw.slice(at + written.length) +
-      content.slice(link.end)
+    const isNamed = led === from && withoutExtension(last).toLowerCase() === fromName
+    if (!isNamed && find(link.target) === lead) continue
+    const spelled = spellLink(lead, link.target, find)
+    // Nothing finds it. The name it has now is still the better one to show.
+    if (spelled === null && !isNamed) continue
+    content = withTarget(content, link, spelled ?? (last.toLowerCase().endsWith('.md') ? to : withoutExtension(to)))
   }
   return content
 }
 
-/**
- * Keep a moved note's own links pointing where they did.
- *
- * A bare `[[Sibling]]` is resolved from the note's folder first, so moving the
- * note can silently change which `Sibling.md` it means. Any link that reached
- * one note from the old folder and a different one — or none — from the new
- * folder is rewritten as the path of the note it used to reach.
- */
-export function reanchorLinks(note: Note, oldPath: NotePath, before: VaultIndex, after: VaultIndex): string {
-  let content = note.content
-  for (let i = note.parsed.links.length - 1; i >= 0; i -= 1) {
-    const link = note.parsed.links[i]!
-    const written = link.target.trim()
-    const was = resolveLinkTarget(link.target, oldPath, before)
-    if (was === null || was === oldPath) continue
-    if (resolveLinkTarget(link.target, note.path, after) === was) continue
-
-    const cleaned = cleanTarget(written)
-    const keepExtension = cleaned.toLowerCase().endsWith('.md')
-    const replacement = keepExtension ? was : withoutExtension(was)
-    const raw = content.slice(link.start, link.end)
-    const at = raw.indexOf(written, raw.indexOf('[[') + 2)
-    if (at === -1) continue
-    content =
-      content.slice(0, link.start) +
-      raw.slice(0, at) +
-      replacement +
-      raw.slice(at + written.length) +
-      content.slice(link.end)
-  }
-  return content
+/** `content` with another target in one of its links; the same where `link` does not describe it any more. */
+function withTarget(content: string, link: WikiLink, target: string): string {
+  const written = link.target.trim()
+  const raw = content.slice(link.start, link.end)
+  const open = raw.indexOf('[[')
+  const at = open === -1 ? -1 : raw.indexOf(written, open + 2)
+  if (at === -1) return content
+  return content.slice(0, link.start) + raw.slice(0, at) + target + raw.slice(at + written.length) + content.slice(link.end)
 }

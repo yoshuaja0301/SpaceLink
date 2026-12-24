@@ -15,7 +15,6 @@ import { Section, ShowMore } from './BacklinksPanel'
 import { ContextMenu } from './ContextMenu'
 import { Icon } from './Icon'
 import { askToRenameProperty, putRenameAway, undoPropertyRename, usePropertyRename } from './renameProperty'
-import type { PropertyRename } from './renameProperty'
 import { useContextMenu } from './useContextMenu'
 import type { ContextMenuItem } from './useContextMenu'
 import { useRested } from './useRested'
@@ -64,29 +63,40 @@ function KindSign({ kind }: { kind: PropertyKind }): JSX.Element {
   )
 }
 
+interface RenameNoticeProps {
+  /** What it is called, as it is shown: `status`, `#work`. */
+  from: string
+  to: string
+  state: 'working' | 'done' | 'undone'
+  at: number
+  all: number
+  said: string
+  /** Finds the notes that were not reached; null when there are none, or the search cannot ask for them. */
+  rest: string | null
+  onUndo: () => void
+  onDismiss: () => void
+}
+
 /** How a rename goes, and what came of it, until it is put away. */
-function RenameNotice({ rename }: { rename: PropertyRename }): JSX.Element {
-  const { from, to, state, at, all, said, notAll } = rename
-  // Those that were not reached have the name they had before.
-  const query = propertyQuery(state === 'undone' ? to : from)
+export function RenameNotice({ from, to, state, at, all, said, rest, onUndo, onDismiss }: RenameNoticeProps): JSX.Element {
   return (
     <div className="finding-notice">
-      <p role="status">{state === 'working' ? `Renaming "${from}" to "${to}"\u2026` : said}</p>
+      <p role="status">{state === 'working' ? `Renaming "${from}" to "${to}"…` : said}</p>
       {state === 'working' ? (
         <progress max={all} value={at} aria-label="Notes done" />
       ) : (
         <div className="finding-actions">
-          {notAll && query !== null && (
-            <button type="button" className="btn" onClick={() => searchFor(query)}>
+          {rest !== null && (
+            <button type="button" className="btn" onClick={() => searchFor(rest)}>
               Show them
             </button>
           )}
           {state === 'done' && (
-            <button type="button" className="btn" onClick={() => void undoPropertyRename()}>
+            <button type="button" className="btn" onClick={onUndo}>
               Undo
             </button>
           )}
-          <button type="button" className="btn btn-ghost" onClick={putRenameAway}>
+          <button type="button" className="btn btn-ghost" onClick={onDismiss}>
             Dismiss
           </button>
         </div>
@@ -246,7 +256,15 @@ export function PropertiesSection(): JSX.Element {
       <Section title="All properties" collapsed={kept.collapsed} onToggle={() => keep({ collapsed: !kept.collapsed })}>
         {!kept.collapsed && (
           <>
-            {rename && <RenameNotice rename={rename} />}
+            {rename && (
+              <RenameNotice
+                {...rename}
+                // Those that were not reached have the name they had before.
+                rest={rename.notAll ? propertyQuery(rename.state === 'undone' ? rename.to : rename.from) : null}
+                onUndo={() => void undoPropertyRename()}
+                onDismiss={putRenameAway}
+              />
+            )}
             <label className="finding-order">
               <span>Sort by</span>
               <select className="nav-sort" value={kept.order} onChange={(event) => keep({ order: event.target.value as PropertyOrder })}>

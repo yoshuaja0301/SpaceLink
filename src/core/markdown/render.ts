@@ -55,6 +55,7 @@ import type { Config as PurifyConfig } from 'dompurify'
 
 import type { NoteFrontmatter, NotePath } from '../../types'
 import { mediaKindOf } from '../mediaKinds'
+import { withoutPiles } from './openTags'
 import {
   backtickRuns,
   blockElementId,
@@ -107,6 +108,8 @@ export interface RenderContext {
    * *edited*, and printing them again underneath is the same list twice.
    */
   showProperties?: boolean
+  /** `source` leaves formulas as they were typed, in `<span class="math">`, for one who draws them another way. */
+  math?: 'source'
 }
 
 /** `![[Note]]` transclusions never nest deeper than this. */
@@ -250,7 +253,8 @@ interface WikiTarget {
 function parseWikiTarget(source: string): WikiTarget {
   const inner = dropGaps(source)
   const bar = inner.indexOf('|')
-  const linkPart = (bar === -1 ? inner : inner.slice(0, bar)).trim()
+  // `[[Note\|words]]`, as it has to be in a table, is the same beside one.
+  const linkPart = (bar === -1 ? inner : inner.slice(0, bar).replace(/\\$/, '')).trim()
   const alias = bar === -1 ? '' : inner.slice(bar + 1).trim()
 
   let target = linkPart
@@ -292,7 +296,7 @@ function extensionOf(target: string): string {
  * the `data-line` of a task needs. What stands in for a comment is one `GAP`,
  * which `finish` removes, or nothing at the end of a line.
  */
-function withoutComments(body: string): string {
+export function withoutComments(body: string): string {
   const hidden = hideComments(body)
   if (hidden === body) return body
   const before = body.split('\n')
@@ -505,6 +509,7 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
       parent.resolveAsset ? parent.resolveAsset(target, fromPath) : null,
     ...(parent.resolveFile && { resolveFile: (target, fromPath) => parent.resolveFile?.(target, fromPath) ?? null }),
     getEmbedContent: (p) => (parent.getEmbedContent ? parent.getEmbedContent(p) : null),
+    ...(parent.math && { math: parent.math }),
   }
   const inner = renderBody(slice.text, childCtx, lineOffset, slice.text === body ? undefined : body)
 
@@ -923,16 +928,23 @@ function mathBlockRule(
   return true
 }
 
-function renderMathInline(tokens: Token[], idx: number): string {
+/** `data-display` stands on a formula that has a line of its own. */
+const mathSource = (tex: string, display: boolean): string =>
+  `<span class="math"${display ? ' data-display=""' : ''}>${escapeHtml(tex)}</span>`
+
+function renderMathInline(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
   const token = tokens[idx]!
   const display = Boolean((token.meta as { display?: boolean } | null)?.display)
+  if (sfOf(env).ctx.math === 'source') return mathSource(dropGaps(token.content), display)
   const html = katexHtml(dropGaps(token.content), display, token.markup)
   return `<span class="math ${display ? 'math-display' : 'math-inline'}">${html}</span>`
 }
 
-function renderMathBlock(tokens: Token[], idx: number): string {
+function renderMathBlock(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
   const token = tokens[idx]!
-  const html = katexHtml(dropGaps(token.content), true, `$$${token.content}$$`)
+  const tex = dropGaps(token.content)
+  const html =
+    sfOf(env).ctx.math === 'source' ? mathSource(tex, true) : katexHtml(tex, true, `$$${token.content}$$`)
   return `<div class="math-block"${idAttribute(token)}>${html}</div>\n`
 }
 
@@ -1027,6 +1039,8 @@ function renderLinkOpen(
         let end = idx + 1
         while (end < tokens.length && tokens[end]!.type !== 'link_close') end += 1
         if (tokens[end]) tokens[end]!.hidden = true
+        // As it was typed: with its spaces taken for spaces, nobody can tell any more where it ends.
+        if (token.markup === 'autolink' && tokens[idx + 1]?.type === 'text') tokens[idx + 1]!.content = asked
         return ''
       }
       token.attrJoin('class', 'internal-link')
@@ -1918,7 +1932,7 @@ function sanitize(html: string): string {
 function finish(html: string, web = true): string {
   offline = !web
   try {
-    return sanitize(html.replace(/\uFDD0|%EF%B7%90/gi, ''))
+    return sanitize(withoutPiles(html.replace(/\uFDD0|%EF%B7%90/gi, '')))
   } finally {
     offline = false
   }

@@ -1,0 +1,57 @@
+/* SpaceLink — the dialog for what comes from outside, and the settings for
+ * pages from the web. */
+
+.outside-intro { margin: var(--space-2) 0 var(--space-4); color: var(--text-muted); font-size: var(--font-size-ui); overflow-wrap: anywhere; }
+.outside-why, .outside-notices p { margin: 0 0 var(--space-2); padding: 2px 0 2px var(--space-3); border-left: 3px solid var(--callout-warning); color: var(--text-normal); font-size: var(--font-size-ui); overflow-wrap: anywhere; }
+.outside-left { margin-right: auto; }
+/* Dead for a moment, which nobody should see. */
+.btn.outside-dead { opacity: 1; cursor: default; }
+
+.outside-save { display: flex; flex-direction: column; min-height: 100%; }
+.outside-save > * { flex: none; }
+.outside-how { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin-bottom: var(--space-4); }
+.outside-how label { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-ui); cursor: pointer; }
+.outside-how input, .outside-pictures input { flex: none; margin: 0; accent-color: var(--accent); }
+
+.outside-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: var(--space-2) var(--space-4); font-size: var(--font-size-ui); }
+.outside-fields > :nth-child(odd), .outside-label { color: var(--text-muted); }
+.outside-fields .input, .outside-fields .select { width: 100%; }
+.outside-vault { overflow-wrap: anywhere; padding: var(--space-1) 0; }
+.outside-note { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
+.outside-which { flex: 1 1 12rem; justify-content: flex-start; min-width: 0; overflow: hidden; }
+.outside-which > * { overflow: hidden; text-overflow: ellipsis; }
+.outside-which > small { color: var(--text-muted); font-weight: 400; }
+.outside-note > [aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+
+.outside-notices { margin-top: var(--space-3); }
+.outside-label { margin: var(--space-1) 0; font-size: var(--font-size-ui); }
+.outside-save > .outside-text { flex: 1 0 auto; width: 100%; height: 10rem; min-height: 7rem; font-family: var(--font-mono); font-size: 13px; }
+.outside-words { margin-top: var(--space-1); color: var(--text-muted); font-size: 12px; text-align: right; }
+.outside-pictures { display: flex; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-2); font-size: var(--font-size-ui); cursor: pointer; }
+.outside-pictures input { margin-top: 3px; }
+.outside-pictures small { display: block; color: var(--text-muted); font-size: 12px; }
+
+/* The list of notes lies over the dialog it was opened from (110). */
+.outside-over > .palette-backdrop { z-index: 111; }
+
+/* ---- the settings ---- */
+.outside-settings-text { margin: var(--space-2) 0; color: var(--text-muted); font-size: var(--font-size-ui); line-height: var(--line-height-normal); }
+.outside-bookmark { display: inline-flex; color: var(--text-normal); text-decoration: none; cursor: grab; }
+
+@media (max-width: 800px) {
+  /* All of the room the keyboard of the phone leaves: the text takes what is over, and the buttons are always in sight. */
+  .modal-backdrop:has(.outside-save) { inset: var(--outside-top, 0) 0 auto; height: var(--outside-height, 100dvh); padding: 0; }
+  .modal:has(.outside-save) { width: 100% !important; height: 100%; max-height: none; border: 0; border-radius: 0; }
+  .modal:has(.outside-save) > .modal-footer { flex-wrap: wrap; padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
+  .modal:has(.outside-intro) .btn, .outside-save .input, .outside-save .select, .outside-bookmark, .outside-copy { min-height: 40px; }
+  /* A row of its own, or it is Save that falls into the second one. */
+  .modal:has(.outside-save) > .modal-footer > .outside-left { flex: 1 0 100%; }
+  .outside-how label, .outside-pictures { min-height: 40px; }
+  .outside-how { margin-bottom: var(--space-2); }
+  .outside-save > .outside-text { flex: 1 1 7rem; height: auto; }
+  /* Smaller, and a phone zooms in on the field. */
+  .outside-save .input, .outside-save .select { font-size: 16px; }
+  /* What went wrong is said above the buttons, not over them. */
+  :root:has(.outside-save) .toast-stack { bottom: calc(100dvh - var(--outside-top, 0px) - var(--outside-height, 100dvh) + 72px); }
+  :root:has(.outside-save):has(.outside-left) .toast-stack { bottom: calc(100dvh - var(--outside-top, 0px) - var(--outside-height, 100dvh) + 120px); }
+}

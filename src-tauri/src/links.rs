@@ -1,4 +1,5 @@
-//! The main window's address, what it may navigate to, and where downloads go.
+//! The main window's address, what it may navigate to, the `spacelink://` links
+//! that lead into it, and where downloads go.
 
 use std::path::{Path, PathBuf};
 
@@ -40,6 +41,64 @@ pub fn main_url(role: Role, port: u16, token: &str) -> String {
         Role::Host => handoff_url(port, token),
         Role::Client => format!("{}/#client", origin(port)),
     }
+}
+
+const SCHEME: &str = "spacelink://";
+
+/// What a link may ask for. `shared` is not among them: that is what the web
+/// app's own worker writes (src/core/appAddress.ts, which reads all of it).
+const ACTIONS: [&str; 7] = ["open", "new", "add", "daily", "search", "clip", "safe"];
+
+/// In bytes. More than any honest link holds.
+const MOST_OF_A_LINK: usize = 200_000;
+
+/// Whether this argument is a link, readable or not. Schemes have no case.
+fn is_link(argument: &str) -> bool {
+    argument.get(..SCHEME.len()).is_some_and(|start| start.eq_ignore_ascii_case(SCHEME))
+}
+
+/// The link the system started the app with. Beside one, no other argument is
+/// heard: whoever wrote the link may have found a way to add some.
+pub fn link_in(arguments: &[String]) -> Option<&str> {
+    arguments.iter().map(String::as_str).find(|argument| is_link(argument))
+}
+
+/// `spacelink://new?name=a` becomes `#/new?name=a`, for the web app to read.
+/// `None` for an unknown action, a host, user, port or path in it, a control
+/// character, a fragment, or more than 200,000 bytes. Nothing of it is ever
+/// used as an address to load.
+pub fn app_fragment(link: &str) -> Option<String> {
+    if !is_link(link) || link.len() > MOST_OF_A_LINK || link.contains(|c: char| c == '#' || c.is_ascii_control()) {
+        return None;
+    }
+    let asked = &link[SCHEME.len()..];
+    // Whatever else stands before the `?` makes it another word than these.
+    let action = asked.split('?').next()?;
+    ACTIONS.contains(&action).then(|| format!("#/{asked}"))
+}
+
+/// The script that hands `fragment` to the web app (src/core/startAddress.ts
+/// hears it). Not through `location.hash`: the page may not have read the token
+/// that stands there yet. Whatever the link holds stays inside the string.
+///
+/// It waits for the page's own `load`: WebKit calls a page finished when its
+/// text is there, before the script that listens has run, and the link the app
+/// was started with would be told to nobody.
+pub fn hand_over_script(fragment: &str) -> String {
+    let detail = serde_json::Value::from(fragment)
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    format!(
+        "((tell) => document.readyState === 'complete' ? tell() : addEventListener('load', tell, {{ once: true }}))\
+         (() => dispatchEvent(new CustomEvent('spacelink:address', {{ detail: {detail} }})))"
+    )
+}
+
+/// Whether a page may record sound: the app's own, on this port, and no other.
+pub fn may_record(page: &Url, port: u16) -> bool {
+    page.scheme() == "http" && stays_in_window(page, port)
 }
 
 /// Whether the main window may navigate to `url` itself: its own origin
@@ -201,6 +260,85 @@ mod tests {
         assert!(!may_open_outside(&url("file:///etc/passwd")));
         assert!(!may_open_outside(&url("smb://server/share")));
         assert!(!may_open_outside(&url("javascript:alert(1)")));
+        // The web app opens its own; the system is not asked to start the app again.
+        assert!(!may_open_outside(&url("spacelink://open?path=a")));
+    }
+
+    #[test]
+    fn a_link_is_read_as_the_web_app_reads_it() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            raw: String,
+            #[serde(default)]
+            fragment: Option<String>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!("../../src/core/appAddress.cases.json")).unwrap();
+        let links: Vec<&Case> = cases.iter().filter(|case| !case.raw.starts_with('#')).collect();
+        assert!(links.len() > 20 && links.iter().any(|case| case.fragment.is_some()));
+        for case in links {
+            assert_eq!(app_fragment(&case.raw), case.fragment, "{:?}", case.raw);
+        }
+    }
+
+    #[test]
+    fn a_link_has_a_longest_length_and_strange_ones_do_no_harm() {
+        let start = "spacelink://new?text=";
+        let longest = format!("{start}{}", "a".repeat(200_000 - start.len()));
+        assert!(app_fragment(&longest).is_some());
+        assert_eq!(app_fragment(&format!("{longest}a")), None);
+        for link in ["", "spacelink:", "spacelin\u{212A}://open", "é", "spacelink://opené", "spacelink://daily\u{7f}"]
+        {
+            assert_eq!(app_fragment(link), None, "{link:?}");
+        }
+        assert_eq!(app_fragment("spacelink://search?q=値 ?").as_deref(), Some("#/search?q=値 ?"));
+    }
+
+    #[test]
+    fn a_link_can_name_neither_a_server_nor_a_token() {
+        let fragment = app_fragment("spacelink://open?token=x&server=y").unwrap();
+        // The app takes a token from `#token=` and nowhere else, and reads this
+        // as an `open` without a path (src/core/appAddress.cases.json).
+        assert_eq!(fragment, "#/open?token=x&server=y");
+        assert_eq!(main_url(Role::Host, 1, "tok"), "http://127.0.0.1:1/#token=tok");
+        assert_eq!(app_fragment("spacelink://token=x"), None);
+        assert_eq!(app_fragment("spacelink://client"), None);
+    }
+
+    #[test]
+    fn beside_a_link_no_other_argument_is_heard() {
+        let words = |text: &str| text.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(link_in(&words("spacelink-desktop --hidden --settings")), None);
+        assert_eq!(link_in(&words("app --settings SPACELINK://daily spacelink://safe")), Some("SPACELINK://daily"));
+        // One that cannot be read is one as well: it still opens the window only.
+        assert_eq!(link_in(&words("app spacelink://what --settings")), Some("spacelink://what"));
+        assert_eq!(link_in(&words("app /home/you/spacelink://daily")), None);
+    }
+
+    #[test]
+    fn a_link_stays_inside_its_string() {
+        let fragment = "#/add?text=\"'`</script>\\\u{2028}\u{2029}${a}";
+        let script = hand_over_script(fragment);
+        let (before, rest) = script.split_once("new CustomEvent('spacelink:address', { detail: ").unwrap();
+        let detail = rest.strip_suffix(" })))").unwrap();
+        assert!(before.contains("addEventListener('load'"), "not before the app listens: {before}");
+        assert_eq!(serde_json::from_str::<String>(detail).unwrap(), fragment);
+        assert!(!script.contains(['<', '\u{2028}', '\u{2029}']), "{script}");
+    }
+
+    #[test]
+    fn only_the_apps_own_page_may_record() {
+        assert!(may_record(&url("http://127.0.0.1:48100/#token=a"), 48100));
+        for other in [
+            "http://127.0.0.1:48101/",
+            "http://localhost:48100/",
+            "https://127.0.0.1:48100/",
+            "https://example.com/",
+            "about:blank",
+            "data:text/html,a",
+            "blob:http://127.0.0.1:48100/6c9f",
+        ] {
+            assert!(!may_record(&url(other), 48100), "{other}");
+        }
     }
 
     #[test]

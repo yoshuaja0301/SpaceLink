@@ -6,6 +6,9 @@
  * `OutgoingLinks`, and what talks about the same thing in `RelatedNotes`. Both
  * are fetched when the pane is first shown.
  *
+ * The cards of canvases that lead here are in `CanvasMentions`, which is fetched
+ * too and says only how many there are.
+ *
  * *Linked mentions* come straight from the link index (`backlinksFor`), grouped
  * by source note. *Unlinked mentions* are computed here, because nothing else
  * needs them: every other note is scanned for the target's title, filename or
@@ -34,6 +37,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { BacklinkGroup, Note, NotePath } from '../types'
 import { whyNot } from '../core/vault/access'
 import { useAppStore } from '../state/store'
+import type { CanvasMentionsProps } from './CanvasMentions'
 import { Guard } from './Guard'
 import { Icon } from './Icon'
 import { fetched } from './lazy'
@@ -41,6 +45,9 @@ import { openAtLine } from './openAtLine'
 
 const OutgoingLinks = fetched<{ path: NotePath }>(null, async () => ({
   default: (await import('./findingParts')).OutgoingLinks,
+}))
+const CanvasMentions = fetched<CanvasMentionsProps>(null, async () => ({
+  default: (await import('./findingParts')).CanvasMentions,
 }))
 const RelatedNotes = fetched<{ path: NotePath }>(null, async () => ({ default: (await import('./meaningParts')).RelatedNotes }))
 
@@ -356,7 +363,7 @@ export function splitContext(context: string, targetText: string): ContextParts 
   for (let match = wiki.exec(context); match !== null; match = wiki.exec(context)) {
     const inner = match[1]!
     const pipe = inner.indexOf('|')
-    const linkPart = pipe === -1 ? inner : inner.slice(0, pipe)
+    const linkPart = pipe === -1 ? inner : inner.slice(0, pipe).replace(/\\$/, '')
     const fragment = linkPart.search(/[#^]/)
     const target = (fragment === -1 ? linkPart : linkPart.slice(0, fragment)).trim().toLowerCase()
     if (target === wanted) {
@@ -569,6 +576,8 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
     [scanned, notes],
   )
 
+  /** Cards of canvases that lead here. */
+  const [cards, setCards] = useState(0)
   const linkedCount = useMemo(() => linked.reduce((total, group) => total + group.edges.length, 0), [linked])
   const unlinkedCount = useMemo(
     () => unlinked.reduce((total, group) => total + group.mentions.length, 0),
@@ -606,13 +615,13 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
     <div className="backlinks-panel">
       <Section
         title="Linked mentions"
-        count={linkedCount}
+        count={linkedCount + cards}
         collapsed={collapse.linked}
         onToggle={() => toggle('linked')}
       >
         {linked.length === 0 ? (
           <div className="empty-state">
-            <p>No linked mentions.</p>
+            <p>{cards > 0 ? 'No note links here, only canvases.' : 'No linked mentions.'}</p>
             <p>
               Write <code>[[{targetName || 'this note'}]]</code> somewhere to link here.
             </p>
@@ -725,6 +734,11 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
         )}
       </Section>
 
+      {visible && (
+        <Guard quiet of={path}>
+          <CanvasMentions path={path} onCount={setCards} />
+        </Guard>
+      )}
       {visible && (
         <Guard quiet of={path}>
           <OutgoingLinks path={path} />

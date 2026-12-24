@@ -8,6 +8,7 @@ import { createMemoryVault } from '../../core/vault/memoryVault'
 import { documentAt, openDocument, saveDocument, setDocumentText } from '../../state/documents'
 import { useAppStore } from '../../state/store'
 import type { VaultAdapter } from '../../types'
+import { mergeNotes, planMerge } from '../composeNotes'
 import { canvas } from '../packs/canvas'
 import { followMoves } from './followMoves'
 import { isLocked, setLocked } from './lock'
@@ -16,6 +17,10 @@ const PRISTINE = useAppStore.getState()
 const store = () => useAppStore.getState()
 const of = (...files: string[]): string =>
   JSON.stringify({ nodes: files.map((file, at) => ({ id: `n${at}`, type: 'file', file, x: at * 300, y: 0, width: 200, height: 100 })), edges: [] })
+/** A canvas with a card for each text. */
+const texts = (...all: string[]): string =>
+  JSON.stringify({ nodes: all.map((text, at) => ({ id: `t${at}`, type: 'text', text, x: at * 300, y: 0, width: 200, height: 100 })), edges: [] })
+const textsIn = (text: string): unknown[] => modelOf(text).nodes.map((node) => node.text)
 const filesIn = (text: string): unknown[] => modelOf(text).nodes.map((node) => node.file)
 
 beforeEach(() => {
@@ -94,4 +99,63 @@ it('is done once for a folder of files, and the lock goes along', async () => {
   expect(filesIn(await vault.read('New/Plan.canvas')).every((file) => String(file).startsWith('New/'))).toBe(true)
   expect(write.mock.calls.filter(([path]) => path === 'New/Plan.canvas').length).toBeLessThanOrEqual(1)
   expect([isLocked('New/Plan.canvas'), isLocked('Old/Plan.canvas')]).toEqual([true, false])
+})
+
+/** Let the pack hear of what is moved, as in the app. */
+async function moved(run: () => Promise<unknown>, canvasPath: string, vault: VaultAdapter, expected: unknown[]): Promise<void> {
+  render(createElement(canvas.background!))
+  await act(async () => void (await run()))
+  await vi.waitFor(async () => expect(textsIn(await vault.read(canvasPath))).toEqual(expected), 4000)
+}
+
+it('changes the links in the texts of the cards as those of a note', async () => {
+  const vault = await vaultOf({
+    'Plan.md': '# Plan', 'In/Other.md': 'x', 'pic.png': 'x',
+    'One.canvas': texts('See [[Plan#Goals|the plan]] and ![[Plan]], not `[[Plan]]`', '[[Other]]'),
+  })
+  await moved(() => store().renameNote('Plan.md', 'In/Launch.md'), 'One.canvas', vault, [
+    'See [[Launch#Goals|the plan]] and ![[Launch]], not `[[Plan]]`', '[[Other]]',
+  ])
+  expect(store().toasts).toEqual([])
+})
+
+it('changes them in one round for a folder of 200 files', async () => {
+  const files = Object.fromEntries(Array.from({ length: 200 }, (_, at) => [`Old/${at}.md`, 'x']))
+  const vault = await vaultOf({ ...files, 'Plan.canvas': texts(...Array.from({ length: 200 }, (_, at) => `[[Old/${at}]]`)) })
+  const write = vi.spyOn(vault, 'write')
+  await moved(
+    async () => {
+      for (const path of Object.keys(files)) await store().renameNote(path, path.replace('Old/', 'New/'))
+    },
+    'Plan.canvas', vault, Array.from({ length: 200 }, (_, at) => `[[New/${at}]]`),
+  )
+  expect(write.mock.calls.filter(([path]) => path === 'Plan.canvas')).toHaveLength(1)
+})
+
+it('changes them in a canvas that is open with unsaved cards', async () => {
+  const vault = await vaultOf({ 'Plan.md': 'x', 'One.canvas': texts('[[Plan]]') })
+  const release = openDocument('One.canvas', mergeCanvas)
+  await saveDocument('One.canvas')
+  setDocumentText('One.canvas', texts('[[Plan]]', 'New [[Plan]]'))
+  await moved(() => store().renameNote('Plan.md', 'Launch.md'), 'One.canvas', vault, ['[[Launch]]', 'New [[Launch]]'])
+  release()
+})
+
+it('leaves them in a canvas nobody here may change, and says so', async () => {
+  const text = texts('[[Plan]]')
+  const vault = await vaultOf({ 'Plan.md': 'x', 'Work/One.canvas': text, 'Two.canvas': text }, { accessOf: (path) => (path.startsWith('Work/') ? 'read' : 'write') })
+  await moved(() => store().renameNote('Plan.md', 'Launch.md'), 'Two.canvas', vault, ['[[Launch]]'])
+  expect(await vault.read('Work/One.canvas')).toBe(text)
+  expect(store().toasts.map((toast) => toast.message)).toContain('1 canvas you are not allowed to change still shows Plan.')
+})
+
+it('leads to the note that another was joined to', async () => {
+  const vault = await vaultOf({ 'Plan.md': 'x', 'Launch.md': 'y', 'One.canvas': texts('[[Plan]] [[Launch]]') })
+  const merge = { from: 'Plan.md', target: { path: 'Launch.md' }, where: 'end' as const }
+  await moved(() => mergeNotes(merge, planMerge(merge)!, {}), 'One.canvas', vault, ['[[Launch]] [[Launch]]'])
+})
+
+it('writes out what would lead elsewhere once the canvas itself is moved', async () => {
+  const vault = await vaultOf({ 'Plan.md': 'x', 'In/Plan.md': 'y', 'In/One.canvas': texts('[[Plan]]') })
+  await moved(() => store().renameFile('In/One.canvas', 'One.canvas'), 'One.canvas', vault, ['[[In/Plan]]'])
 })

@@ -155,6 +155,32 @@ describe('what is in the file', () => {
     expect(screen.getAllByRole('button', { name: 'Download' })).toHaveLength(1)
   })
 
+  it('a recorded sound is drawn as a sound, whatever its name says, and its length is found out', async () => {
+    const { container } = await open('Recording.webm', 'x', { subpath: 't=2' })
+    const film = container.querySelector('video')!
+    Object.defineProperty(film, 'videoWidth', { value: 640, configurable: true })
+    fireEvent.loadedMetadata(film)
+    expect(container.querySelector('video')).toBe(film)
+    Object.defineProperty(film, 'videoWidth', { value: 0 })
+    fireEvent.loadedMetadata(film)
+    expect(container.querySelector('video')).toBeNull()
+
+    const sound = container.querySelector('audio')!
+    expect(sound.getAttribute('src')).toMatch(/#t=2$/)
+    let length = Infinity
+    Object.defineProperty(sound, 'duration', { get: () => length })
+    sound.currentTime = 2
+    fireEvent.loadedMetadata(sound)
+    expect(sound.currentTime).toBeGreaterThan(1e6)
+    length = 12
+    fireEvent.durationChange(sound)
+    expect(sound.currentTime).toBe(2)
+    // Once: from now on the time is the reader's.
+    sound.currentTime = 5
+    fireEvent.durationChange(sound)
+    expect(sound.currentTime).toBe(5)
+  })
+
   it('a text is shown as it is, in the letters it was written in', async () => {
     const { container } = await open('data.json', '{"a": "<b>é</b>"}')
     expect(container.querySelector('pre')!.textContent).toBe('{"a": "<b>é</b>"}')

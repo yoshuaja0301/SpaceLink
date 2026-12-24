@@ -33,10 +33,14 @@
     },
     "macOS": {
       "signingIdentity": "-",
+      "entitlements": "Entitlements.plist",
       "minimumSystemVersion": "11.0"
     },
     "linux": {
       "deb": { "depends": [] }
     }
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["spacelink"] } }
   }
 }

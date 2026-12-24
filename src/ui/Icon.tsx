@@ -50,6 +50,8 @@ export type IconName =
   | 'bookmark'
   | 'board'
   | 'image'
+  | 'microphone'
+  | 'globe'
 
 export interface IconProps {
   name: IconName
@@ -104,6 +106,18 @@ const SHAPES: Record<IconName, ReactNode> = {
       <rect x="3.5" y="4" width="4.6" height="16" rx="1.2" />
       <rect x="9.9" y="4" width="4.6" height="10" rx="1.2" />
       <rect x="16.3" y="4" width="4.6" height="13" rx="1.2" />
+    </>
+  ),
+  microphone: (
+    <>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6" />
+    </>
+  ),
+  globe: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17" />
     </>
   ),
   image: (

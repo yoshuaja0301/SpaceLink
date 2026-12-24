@@ -1,0 +1,732 @@
+{
+  "reading": [
+    {
+      "name": "under a paragraph, with an answer",
+      "text": "The hall costs 1,200 for two evenings.\n\n> [!comment] Rina, 2026-12-24 14:05\n> Is this still the price?\n>\n> **Claude Code, 2026-12-24 14:20:** Yes, the offer runs until the end of January.\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 6,
+          "about": "The hall costs 1,200 for two evenings.",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "Is this still the price?"
+            },
+            {
+              "name": "Claude Code",
+              "time": "2026-12-24 14:20",
+              "text": "Yes, the offer runs until the end of January."
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "The hall costs 1,200 for two evenings.\n"
+    },
+    {
+      "name": "no comment at all",
+      "text": "Just text.\n\n> [!note] Rina\n> A note\n",
+      "comments": [],
+      "without": "Just text.\n\n> [!note] Rina\n> A note\n"
+    },
+    {
+      "name": "no time in the title",
+      "text": "Text\n\n> [!comment] Rina\n> Hm\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "",
+              "text": "Hm"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "no name in the title",
+      "text": "Text\n\n> [!comment] 2026-12-24 14:05\n> Hm\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "",
+              "time": "2026-12-24 14:05",
+              "text": "Hm"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "nothing in the title",
+      "text": "Text\n\n> [!comment]\n> Hm\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "",
+              "time": "",
+              "text": "Hm"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "capitals, and a fold sign",
+      "text": "Text\n\n> [!COMMENT]- Rina, 2026-12-24 14:05\n> Hm\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "Hm"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "the time with a T and seconds",
+      "text": "Text\n\n> [!comment] Rina 2026-12-24T14:05:30\n> Hm\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24T14:05:30",
+              "text": "Hm"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "a comma in a name",
+      "text": "Text\n\n> [!comment] Rina, the cook, 2026-12-24 14:05\n> Hm\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina, the cook",
+              "time": "2026-12-24 14:05",
+              "text": "Hm"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "several paragraphs and a list",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n>\n> - two\n> - three\n>\n> **Budi, 2026-12-24 14:20:** Four\n>\n> five\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 11,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "One\n\n- two\n- three"
+            },
+            {
+              "name": "Budi",
+              "time": "2026-12-24 14:20",
+              "text": "Four\n\nfive"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "bold words are not an answer",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> **Budi:** said so\n> **2026** was good\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 5,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "**Budi:** said so\n**2026** was good"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "an answer in code is code",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> ```\n> **Budi, 2026-12-24 14:20:** no\n> ```\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 6,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "```\n**Budi, 2026-12-24 14:20:** no\n```"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "in the item of a list",
+      "text": "- Hall\n- Food\n  > [!comment] Rina, 2026-12-24 14:05\n  > For how many?\n- Music\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Food",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "For how many?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "- Hall\n- Food\n- Music\n"
+    },
+    {
+      "name": "in an item of an item",
+      "text": "- Hall\n  1. Chairs\n     > [!comment] Rina, 2026-12-24 14:05\n     > How many?\n  2. Tables\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Chairs",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "How many?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "- Hall\n  1. Chairs\n  2. Tables\n"
+    },
+    {
+      "name": "in an item with a tab",
+      "text": "-\tHall\n\t> [!comment] Rina, 2026-12-24 14:05\n\t> Which?\n",
+      "comments": [
+        {
+          "line": 2,
+          "end": 3,
+          "about": "Hall",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "Which?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "-\tHall\n"
+    },
+    {
+      "name": "under a table, about a row",
+      "text": "| Thing | Price |\n| --- | --- |\n| Hall | 1,200 |\n\n> [!comment] Rina, 2026-12-24 14:05\n> \"Row 1, 1,200\": Is it?\n",
+      "comments": [
+        {
+          "line": 5,
+          "end": 6,
+          "about": "| Thing | Price |\n| --- | --- |\n| Hall | 1,200 |",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "\"Row 1, 1,200\": Is it?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "| Thing | Price |\n| --- | --- |\n| Hall | 1,200 |\n"
+    },
+    {
+      "name": "under a heading",
+      "text": "# Plan\n\n> [!comment] Rina, 2026-12-24 14:05\n> Which year?\n\nText\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "# Plan",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "Which year?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "# Plan\n\nText\n"
+    },
+    {
+      "name": "under code",
+      "text": "```js\nlet a = 1\n\n  a += 1\n```\n\n> [!comment] Rina, 2026-12-24 14:05\n> \"Line 1, let a = 1\": Why?\n",
+      "comments": [
+        {
+          "line": 7,
+          "end": 8,
+          "about": "```js\nlet a = 1\n\n  a += 1\n```",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "\"Line 1, let a = 1\": Why?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "```js\nlet a = 1\n\n  a += 1\n```\n"
+    },
+    {
+      "name": "in code it is none",
+      "text": "```\n> [!comment] Rina, 2026-12-24 14:05\n> no\n```\n\n    > [!comment] Rina\n",
+      "comments": [],
+      "without": "```\n> [!comment] Rina, 2026-12-24 14:05\n> no\n```\n\n    > [!comment] Rina\n"
+    },
+    {
+      "name": "in hidden text it is none",
+      "text": "Text %%\n\n> [!comment] Rina\n> no\n\n%%\n\n<!--\n> [!comment] Rina\n-->\n",
+      "comments": [],
+      "without": "Text %%\n\n> [!comment] Rina\n> no\n\n%%\n\n<!--\n> [!comment] Rina\n-->\n"
+    },
+    {
+      "name": "in a formula it is none",
+      "text": "$$\n> [!comment] Rina\n$$\n",
+      "comments": [],
+      "without": "$$\n> [!comment] Rina\n$$\n"
+    },
+    {
+      "name": "in the properties it is none",
+      "text": "---\nabout: |\n  > [!comment] Rina\n---\nText\n\n> [!comment] Budi\n> yes\n",
+      "comments": [
+        {
+          "line": 7,
+          "end": 8,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Budi",
+              "time": "",
+              "text": "yes"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "---\nabout: |\n  > [!comment] Rina\n---\nText\n"
+    },
+    {
+      "name": "without an empty line above",
+      "text": "Text\n> [!comment] Rina\n> Hm\n",
+      "comments": [
+        {
+          "line": 2,
+          "end": 3,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "",
+              "text": "Hm"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "with the lines of its quote gone",
+      "text": "Text\n\n> [!comment] Rina\n> One\ntwo\n\nMore\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 5,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "",
+              "text": "One\ntwo"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n\nMore\n"
+    },
+    {
+      "name": "two under one paragraph",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n\n> [!comment] Budi, 2026-12-24 14:20\n> Two\n\nMore\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "One"
+            }
+          ],
+          "nth": 0
+        },
+        {
+          "line": 6,
+          "end": 7,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Budi",
+              "time": "2026-12-24 14:20",
+              "text": "Two"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n\nMore\n"
+    },
+    {
+      "name": "the same twice",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "One"
+            }
+          ],
+          "nth": 0
+        },
+        {
+          "line": 6,
+          "end": 7,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "One"
+            }
+          ],
+          "nth": 1
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "a comment in a comment is text",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n>\n> > [!comment] Budi, 2026-12-24 14:20\n> > Two\n>\n> Three\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 9,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "One\n\n> [!comment] Budi, 2026-12-24 14:20\n> Two\n\nThree"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "inside a quote",
+      "text": "> Said long ago\n> by somebody\n>\n> > [!comment] Rina, 2026-12-24 14:05\n> > By whom?\n>\n> The end\n",
+      "comments": [
+        {
+          "line": 4,
+          "end": 5,
+          "about": "Said long ago\nby somebody",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "By whom?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "> Said long ago\n> by somebody\n>\n> The end\n"
+    },
+    {
+      "name": "under a quote",
+      "text": "> Said long ago\n> by somebody\n\n> [!comment] Rina, 2026-12-24 14:05\n> By whom?\n",
+      "comments": [
+        {
+          "line": 4,
+          "end": 5,
+          "about": "> Said long ago\n> by somebody",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "By whom?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "> Said long ago\n> by somebody\n"
+    },
+    {
+      "name": "a line far to the right is still in it",
+      "text": "Text\n\n> [!comment] Rina\n>\n    > far\n\nMore\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 5,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "",
+              "text": "far"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n\nMore\n"
+    },
+    {
+      "name": "at the start and at the end",
+      "text": "> [!comment] Rina\n> First\n\nText\n\n> [!comment] Budi\n> Last",
+      "comments": [
+        {
+          "line": 1,
+          "end": 2,
+          "about": "",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "",
+              "text": "First"
+            }
+          ],
+          "nth": 0
+        },
+        {
+          "line": 6,
+          "end": 7,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Budi",
+              "time": "",
+              "text": "Last"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\n"
+    },
+    {
+      "name": "lines that end as on Windows",
+      "text": "Text\r\n\r\n> [!comment] Rina, 2026-12-24 14:05\r\n> One\r\n>\r\n> **Budi, 2026-12-24 14:20:** Two\r\n\r\nMore\r\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 6,
+          "about": "Text",
+          "entries": [
+            {
+              "name": "Rina",
+              "time": "2026-12-24 14:05",
+              "text": "One"
+            },
+            {
+              "name": "Budi",
+              "time": "2026-12-24 14:20",
+              "text": "Two"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Text\r\n\r\nMore\r\n"
+    },
+    {
+      "name": "letters of other scripts",
+      "text": "Größe — 値段\n\n> [!comment] Søren 李, 2026-12-24 14:05\n> 😀 そう?\n",
+      "comments": [
+        {
+          "line": 3,
+          "end": 4,
+          "about": "Größe — 値段",
+          "entries": [
+            {
+              "name": "Søren 李",
+              "time": "2026-12-24 14:05",
+              "text": "😀 そう?"
+            }
+          ],
+          "nth": 0
+        }
+      ],
+      "without": "Größe — 値段\n"
+    }
+  ],
+  "answering": [
+    {
+      "name": "under a paragraph, with an answer",
+      "text": "The hall costs 1,200 for two evenings.\n\n> [!comment] Rina, 2026-12-24 14:05\n> Is this still the price?\n>\n> **Claude Code, 2026-12-24 14:20:** Yes, the offer runs until the end of January.\n",
+      "comment": 0,
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n- one"
+      },
+      "result": "The hall costs 1,200 for two evenings.\n\n> [!comment] Rina, 2026-12-24 14:05\n> Is this still the price?\n>\n> **Claude Code, 2026-12-24 14:20:** Yes, the offer runs until the end of January.\n>\n> **Claude Code, 2026-12-24 15:00:** Yes.\n>\n> - one\n"
+    },
+    {
+      "name": "an answer in code is code",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> ```\n> **Budi, 2026-12-24 14:20:** no\n> ```\n",
+      "comment": 0,
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n- one"
+      },
+      "result": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> ```\n> **Budi, 2026-12-24 14:20:** no\n> ```\n>\n> **Claude Code, 2026-12-24 15:00:** Yes.\n>\n> - one\n"
+    },
+    {
+      "name": "in the item of a list",
+      "text": "- Hall\n- Food\n  > [!comment] Rina, 2026-12-24 14:05\n  > For how many?\n- Music\n",
+      "comment": 0,
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n- one"
+      },
+      "result": "- Hall\n- Food\n  > [!comment] Rina, 2026-12-24 14:05\n  > For how many?\n  >\n  > **Claude Code, 2026-12-24 15:00:** Yes.\n  >\n  > - one\n- Music\n"
+    },
+    {
+      "name": "the same twice",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n",
+      "comment": 0,
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n- one"
+      },
+      "result": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n>\n> **Claude Code, 2026-12-24 15:00:** Yes.\n>\n> - one\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n"
+    },
+    {
+      "name": "a comment in a comment is text",
+      "text": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n>\n> > [!comment] Budi, 2026-12-24 14:20\n> > Two\n>\n> Three\n",
+      "comment": 0,
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n- one"
+      },
+      "result": "Text\n\n> [!comment] Rina, 2026-12-24 14:05\n> One\n>\n> > [!comment] Budi, 2026-12-24 14:20\n> > Two\n>\n> Three\n>\n> **Claude Code, 2026-12-24 15:00:** Yes.\n>\n> - one\n"
+    },
+    {
+      "name": "inside a quote",
+      "text": "> Said long ago\n> by somebody\n>\n> > [!comment] Rina, 2026-12-24 14:05\n> > By whom?\n>\n> The end\n",
+      "comment": 0,
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n- one"
+      },
+      "result": "> Said long ago\n> by somebody\n>\n> > [!comment] Rina, 2026-12-24 14:05\n> > By whom?\n> >\n> > **Claude Code, 2026-12-24 15:00:** Yes.\n> >\n> > - one\n>\n> The end\n"
+    },
+    {
+      "name": "at the start and at the end",
+      "text": "> [!comment] Rina\n> First\n\nText\n\n> [!comment] Budi\n> Last",
+      "comment": 0,
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n- one"
+      },
+      "result": "> [!comment] Rina\n> First\n>\n> **Claude Code, 2026-12-24 15:00:** Yes.\n>\n> - one\n\nText\n\n> [!comment] Budi\n> Last"
+    },
+    {
+      "name": "lines that end as on Windows",
+      "text": "Text\r\n\r\n> [!comment] Rina, 2026-12-24 14:05\r\n> One\r\n>\r\n> **Budi, 2026-12-24 14:20:** Two\r\n\r\nMore\r\n",
+      "comment": 0,
+      "entry": {
+        "name": "Claude Code",
+        "time": "2026-12-24 15:00",
+        "text": "Yes.\n\n- one"
+      },
+      "result": "Text\r\n\r\n> [!comment] Rina, 2026-12-24 14:05\r\n> One\r\n>\r\n> **Budi, 2026-12-24 14:20:** Two\r\n>\r\n> **Claude Code, 2026-12-24 15:00:** Yes.\r\n>\r\n> - one\r\n\r\nMore\r\n"
+    }
+  ]
+}

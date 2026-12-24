@@ -5,6 +5,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/spacelink-bases",
     "crates/spacelink-server",
     "crates/spacelink-memory",
     "src-tauri",

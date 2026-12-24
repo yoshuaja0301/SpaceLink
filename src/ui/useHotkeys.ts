@@ -177,7 +177,9 @@ export function parseShortcut(spec: string): ParsedShortcut {
 export function formatShortcut(spec: string): string {
   const parts = splitSpec(spec)
   if (!parts.key && !parts.mod && !parts.shift && !parts.alt) return ''
-  const key = parts.key.length === 1 ? parts.key.toUpperCase() : parts.key
+  const upper = parts.key.toUpperCase()
+  // `ß` would become `SS`, which is no key.
+  const key = parts.key.length === 1 && upper.length === 1 ? upper : parts.key
   if (isMacPlatform()) {
     return `${parts.alt ? '⌥' : ''}${parts.shift ? '⇧' : ''}${parts.mod ? '⌘' : ''}${key}`
   }
@@ -205,20 +207,35 @@ function cachedParse(spec: string): ParsedShortcut {
  * `KeyboardEvent.key`, lowercased. Falls back to the physical key when the
  * layout produced nothing usable (dead keys, IME candidates).
  */
-function eventKey(event: KeyboardEvent): string {
+export function eventKey(event: KeyboardEvent): string {
   const key = event.key
   const code = event.code || ''
   // With Option held, macOS reports the Option-layer character — `∫` for
   // ⌥B — so no Alt+letter binding could ever match by `key`. The physical
-  // key is what the binding names.
-  if (event.altKey && /^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase()
-  if (event.altKey && /^Digit\d$/.test(code)) return code.slice(5)
+  // key is what the binding names. A plain letter is the one that is written on
+  // the key, which is elsewhere on a German, French or Dvorak keyboard.
+  if (event.altKey && !/^[a-z]$/i.test(key)) {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase()
+    if (/^Digit\d$/.test(code)) return code.slice(5)
+  }
   if (!key || key === 'Unidentified' || key === 'Dead' || key === 'Process') {
     if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase()
     if (/^Digit\d$/.test(code)) return code.slice(5)
     return ''
   }
   return normalizeKey(key)
+}
+
+/**
+ * AltGr writes `ć` on a Polish keyboard and `@` on a German one, and Windows reports
+ * it as Ctrl and Alt together. A Mac has no such key, and Firefox names Option so
+ * there. On Windows Firefox names Ctrl and Alt so too: then a plain letter, which a
+ * keyboard has without it, or the digit of its key was not written with it.
+ */
+export function isWrittenWithAltGr(event: KeyboardEvent): boolean {
+  if (isMacPlatform() || !event.getModifierState?.('AltGraph')) return false
+  if (event.key === 'Dead') return true
+  return [...event.key].length === 1 && !/^[a-z]$/i.test(event.key) && event.code !== `Digit${event.key}`
 }
 
 export function matchesShortcut(event: KeyboardEvent, parsed: ParsedShortcut): boolean {
@@ -230,7 +247,7 @@ export function matchesShortcut(event: KeyboardEvent, parsed: ParsedShortcut): b
   const foreign = mac ? event.ctrlKey : event.metaKey
   if (mod !== parsed.mod || foreign) return false
   if (event.shiftKey !== parsed.shift) return false
-  if (event.altKey !== parsed.alt) return false
+  if (event.altKey !== parsed.alt || (parsed.alt && isWrittenWithAltGr(event))) return false
   return eventKey(event) === parsed.key
 }
 
@@ -324,6 +341,9 @@ export function useHotkeys(commands: Command[]): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.isComposing) return
+      // This hears a key before the element does that it is meant for: a dialog
+      // with keys of its own, or a field that takes the keys of a shortcut.
+      if (event.target instanceof Element && event.target.closest('[data-own-keys]')) return
 
       for (const binding of PALETTE_BINDINGS) {
         if (!matchesShortcut(event, cachedParse(binding.spec))) continue

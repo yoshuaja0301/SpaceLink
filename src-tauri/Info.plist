@@ -12,5 +12,10 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>SpaceLink connects to the PC that shares your notes, and lets your other PCs connect to this one.</string>
+	<!-- Without this macOS ends an app that asks for the microphone. It also takes
+	     the right in Entitlements.plist, since the app is signed for the
+	     hardened runtime. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>SpaceLink records sound when you press Record.</string>
 </dict>
 </plist>

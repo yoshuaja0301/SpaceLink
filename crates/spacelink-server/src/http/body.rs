@@ -2,9 +2,10 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
@@ -57,6 +58,84 @@ where
     }
 }
 
+/// A request body lent to a route. What the route has not read when it lets go
+/// of it, because it refused the request, comes back to the [`Unread`] of
+/// [`lend`]: whichever route it was, somebody has to see to the rest.
+pub(super) struct Lent<B: Body + Unpin> {
+    inner: Option<B>,
+    back: Arc<Mutex<Option<B>>>,
+}
+
+/// Where the rest of a [`Lent`] body is, once the route is done.
+pub(super) struct Unread<B>(Arc<Mutex<Option<B>>>);
+
+pub(super) fn lend<B: Body + Unpin>(body: B) -> (Lent<B>, Unread<B>) {
+    let back = Arc::new(Mutex::new(None));
+    (Lent { inner: Some(body), back: Arc::clone(&back) }, Unread(back))
+}
+
+impl<B: Body + Unpin> Body for Lent<B> {
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<B::Data>, B::Error>>> {
+        let Some(inner) = &mut self.inner else { return Poll::Ready(None) };
+        let polled = Pin::new(inner).poll_frame(cx);
+        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
+            // Read to its end, or to where it broke: there is no rest.
+            self.inner = None;
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.as_ref().is_none_or(Body::is_end_stream)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.as_ref().map_or_else(|| SizeHint::with_exact(0), Body::size_hint)
+    }
+}
+
+impl<B: Body + Unpin> Drop for Lent<B> {
+    fn drop(&mut self) {
+        if let Some(rest) = self.inner.take().filter(|rest| !rest.is_end_stream()) {
+            *self.back.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(rest);
+        }
+    }
+}
+
+/// How much of a refused body is read before the answer, so that the connection
+/// can be kept, and for how long. More than that is let go of after the answer.
+const SMALL_REST: u64 = 64 * 1024;
+const SMALL_REST_MS: u64 = 100;
+
+impl<B: Body + Unpin> Unread<B> {
+    /// Whether nothing of the body is left on the wire. A short rest is read
+    /// here, as Node reads it. False when there is more: then the connection has
+    /// to end after the answer (`ConnectionHints::body_abandoned`).
+    pub(super) async fn came_whole(self) -> bool {
+        let rest = self.0.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+        let Some(mut rest) = rest else { return true };
+        if rest.size_hint().lower() > SMALL_REST {
+            return false;
+        }
+        let read = async {
+            let mut left = SMALL_REST as usize;
+            while let Some(frame) = rest.frame().await {
+                let Ok(frame) = frame else { return false };
+                let length = frame.data_ref().map_or(0, bytes::Buf::remaining);
+                if length > left {
+                    return false;
+                }
+                left -= length;
+            }
+            true
+        };
+        tokio::time::timeout(Duration::from_millis(SMALL_REST_MS), read).await.unwrap_or(false)
+    }
+}
+
 /// An empty response body that does not say it is empty, so hyper frames it
 /// as chunked, as Node frames `response.end()` with no length.
 pub(super) fn unsized_empty() -> ResponseBody {
@@ -87,8 +166,8 @@ pub(super) enum BodyError {
 /// A body whose declared length is already over the limit is refused before a
 /// byte of it is read. Node reads up to the limit first and then refuses; the
 /// answer is the same, and there is no point holding 32 MiB to throw it away.
-/// The body is dropped on return either way, which tells hyper not to read the
-/// rest as the next request (it closes the connection instead).
+/// The body is dropped on return either way. Its rest goes back to the router,
+/// which sees that it is never read as the next request ([`Lent`]).
 pub(super) async fn read_body<B>(mut body: B, limit: usize) -> Result<Bytes, BodyError>
 where
     B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
@@ -163,6 +242,31 @@ mod tests {
         let body = Timed::new(Full::new(Bytes::from_static(b"abc")), Instant::now(), Arc::clone(&expired));
         assert_eq!(&read_body(body, 16).await.unwrap()[..], b"abc");
         assert!(!expired.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn what_a_route_leaves_unread_comes_back() {
+        // Read to its end, or empty from the start: nothing is left.
+        let (body, rest) = lend(chunked(vec![b"0123456789"]));
+        read_body(body, 16).await.unwrap();
+        assert!(rest.0.lock().unwrap().is_none());
+        assert!(rest.came_whole().await);
+        let (body, rest) = lend(Full::new(Bytes::new()));
+        drop(body);
+        assert!(rest.0.lock().unwrap().is_none());
+
+        // Not looked at, or given up on part-way: a short rest is read, a long one is not.
+        let (body, rest) = lend(chunked(vec![b"0123456789", b"0123456"]));
+        assert!(matches!(read_body(body, 5).await, Err(BodyError::TooLarge)));
+        assert_eq!(rest.0.lock().unwrap().as_ref().unwrap().0.len(), 1);
+        assert!(rest.came_whole().await);
+        let (body, rest) = lend(Full::new(Bytes::from(vec![b'x'; SMALL_REST as usize + 1])));
+        drop(body);
+        assert!(!rest.came_whole().await);
+        const PIECE: &[u8] = &[b'x'; 40 * 1024];
+        let (body, rest) = lend(chunked(vec![PIECE, PIECE]));
+        drop(body);
+        assert!(!rest.came_whole().await);
     }
 
     #[tokio::test]

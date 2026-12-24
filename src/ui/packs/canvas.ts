@@ -42,7 +42,7 @@ const commands = (): CommandSpec[] => [
 /** Lets the cards of every canvas follow a file that gets another name. */
 function Background(): null {
   useEffect(() => {
-    let moves: { from: NotePath; to: NotePath }[] = []
+    let moves: { from: NotePath; to: NotePath; joined: boolean }[] = []
     let timer: ReturnType<typeof setTimeout> | undefined
     // One round at a time, or two would change the same canvas at once.
     let round = Promise.resolve()
@@ -59,8 +59,8 @@ function Background(): null {
         }
       })
     }
-    const off = whenMoved((from, to) => {
-      moves.push({ from, to })
+    const off = whenMoved((from, to, joined) => {
+      moves.push({ from, to, joined })
       clearTimeout(timer)
       timer = setTimeout(start, REST_MS)
     })

@@ -14,9 +14,10 @@
  * Clicking a tag hands the query to the search panel (`tag:project`) and brings
  * that panel to the front, which is the whole point of the pane.
  *
- * Below the tags are the properties of all notes, in `PropertiesSection`.
+ * What else can be done with a tag is in `TagTools`, and below the tags are the
+ * properties of all notes, in `PropertiesSection`. Both are fetched.
  */
-import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, SyntheticEvent } from 'react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 
 import type { TagTreeNode } from '../core/graph/index'
@@ -25,7 +26,11 @@ import { useAppStore } from '../state/store'
 import { Guard } from './Guard'
 import { Icon } from './Icon'
 import { fetched } from './lazy'
+import type { AskedTag } from './TagTools'
 
+const TagTools = fetched<{ asked: AskedTag | null; onClose: () => void }>(null, async () => ({
+  default: (await import('./findingParts')).TagTools,
+}))
 const PropertiesSection = fetched<object>(null, async () => ({
   default: (await import('./findingParts')).PropertiesSection,
 }))
@@ -128,6 +133,9 @@ export function TagPanel(): JSX.Element {
   const [filter, setFilter] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
 
+  /** The tag whose menu is open. */
+  const [asked, setAsked] = useState<AskedTag | null>(null)
+
   const rowRefs = useRef(new Map<string, HTMLDivElement>())
 
   const tree = useMemo(() => getTagTree(index), [index])
@@ -154,6 +162,16 @@ export function TagPanel(): JSX.Element {
     },
     [setSearchQuery, setSidebarPanel, sidebarPanel],
   )
+
+  /** At the pointer, or below what was asked with the keyboard. */
+  const openMenu = useCallback((event: SyntheticEvent<HTMLElement>, tag: string): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    const { left, bottom } = event.currentTarget.getBoundingClientRect()
+    const { clientX, clientY } = event.nativeEvent as MouseEvent
+    setAsked({ tag, x: clientX || left, y: clientY || bottom, row: event.currentTarget })
+  }, [])
+  const closeMenu = useCallback((): void => setAsked(null), [])
 
   const setNodeCollapsed = useCallback((fullTag: string, next: boolean): void => {
     setCollapsed((prev) => {
@@ -191,8 +209,13 @@ export function TagPanel(): JSX.Element {
       switch (event.key) {
         case 'Enter':
         case ' ':
+          // A button in the row does what it says.
+          if (event.target !== event.currentTarget) break
           event.preventDefault()
           openTag(row.node.fullTag)
+          break
+        case 'F10':
+          if (event.shiftKey) openMenu(event, row.node.fullTag)
           break
         case 'ArrowDown':
           event.preventDefault()
@@ -218,7 +241,7 @@ export function TagPanel(): JSX.Element {
           break
       }
     },
-    [effectiveCollapsed, focusRow, openTag, setNodeCollapsed],
+    [effectiveCollapsed, focusRow, openMenu, openTag, setNodeCollapsed],
   )
 
   const registerRow = useCallback((fullTag: string) => {
@@ -264,6 +287,9 @@ export function TagPanel(): JSX.Element {
       </div>
 
       <div className="sidebar-body">
+        <Guard quiet>
+          <TagTools asked={asked} onClose={closeMenu} />
+        </Guard>
         {tree.length === 0 ? (
           <div className="empty-state">
             <p>No tags yet.</p>
@@ -295,6 +321,7 @@ export function TagPanel(): JSX.Element {
                   aria-expanded={hasChildren ? !isCollapsed : undefined}
                   title={`#${node.fullTag} — ${node.totalCount} note${node.totalCount === 1 ? '' : 's'}`}
                   onClick={() => openTag(node.fullTag)}
+                  onContextMenu={(event) => openMenu(event, node.fullTag)}
                   onKeyDown={(event) => onRowKeyDown(event, row, position)}
                 >
                   {hasChildren ? (
@@ -316,6 +343,17 @@ export function TagPanel(): JSX.Element {
                   )}
                   <span className="tag-tree-name">{node.name}</span>
                   <span className="tag-count">{node.totalCount}</span>
+                  <button
+                    type="button"
+                    className="finding-more"
+                    aria-haspopup="menu"
+                    aria-label={`More for #${node.fullTag}`}
+                    title="More"
+                    tabIndex={-1}
+                    onClick={(event) => openMenu(event, node.fullTag)}
+                  >
+                    <Icon name="more" size={14} />
+                  </button>
                 </div>
               )
             })}

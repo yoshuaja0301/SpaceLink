@@ -7,6 +7,7 @@ import {
   getOrphans,
   getTagTree,
   getUnresolvedLinks,
+  isCanvasNode,
   resolveLinkTarget,
 } from './index'
 
@@ -538,6 +539,38 @@ describe('getTagTree', () => {
 /* ------------------------------------------------------------------ *
  * Graph
  * ------------------------------------------------------------------ */
+
+describe('buildGraphData with canvases', () => {
+  const notes = new Map([['A.md', fixture('A.md', '[[B]]')], ['B.md', fixture('B.md', '#tag')]])
+  const index = buildIndex(notes)
+  const plain = { showUnresolved: true, showTags: false }
+  const canvases = [
+    { path: 'In/Plan.canvas', to: ['A.md', 'A.md', 'Gone.md', 'Other.canvas', 'In/Plan.canvas'] },
+    { path: 'Other.canvas', to: [] },
+  ]
+
+  it('gives each a node, and an edge to what is there', () => {
+    const { nodes, edges } = buildGraphData(notes, index, { ...plain, canvases })
+    expect(nodes.map(({ id, label, unresolved }) => [id, label, unresolved])).toEqual([
+      ['A.md', 'A', false], ['B.md', 'B', false], ['In/Plan.canvas', 'Plan', false], ['Other.canvas', 'Other', false],
+    ])
+    expect(nodes.map(isCanvasNode)).toEqual([false, false, true, true])
+    expect(edges).toEqual([
+      { source: 'A.md', target: 'B.md', count: 1 },
+      { source: 'In/Plan.canvas', target: 'A.md', count: 2 },
+      { source: 'In/Plan.canvas', target: 'Other.canvas', count: 1 },
+    ])
+  })
+
+  it('keeps those near the note in the middle', () => {
+    const { nodes } = buildGraphData(notes, index, { ...plain, canvases, focus: { path: 'B.md', depth: 2 } })
+    expect(nodes.map(({ id }) => id)).toEqual(['A.md', 'B.md', 'In/Plan.canvas'])
+  })
+
+  it('changes nothing where they are left out', () => {
+    expect(buildGraphData(notes, index, { ...plain, canvases: undefined })).toEqual(buildGraphData(notes, index, plain))
+  })
+})
 
 describe('buildGraphData', () => {
   const notes = vault(

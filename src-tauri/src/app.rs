@@ -13,7 +13,7 @@ use serde::Serialize;
 use spacelink_server::StartError;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
-use tauri::webview::{DownloadEvent, NewWindowResponse};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::DialogExt as _;
@@ -110,9 +110,47 @@ impl AppState {
     }
 }
 
+/// The `spacelink://` links on their way to the web app, the oldest first, as the
+/// fragments that [`links::app_fragment`] made of them. Before a folder is chosen
+/// they wait for long, and each may hold somebody's text.
+#[derive(Default)]
+struct Pending(Mutex<Waiting>);
+
+#[derive(Default)]
+struct Waiting {
+    fragments: Vec<String>,
+    /// Whether the web app is there to hear it.
+    loaded: bool,
+}
+
+/// A page can open as many as it likes. The web app asks about two of them, and
+/// says that it left out the others.
+const MOST_LINKS: usize = 10;
+
+impl Pending {
+    fn keep(&self, fragment: String) {
+        let mut waiting = self.0.lock().unwrap();
+        if waiting.fragments.len() < MOST_LINKS {
+            waiting.fragments.push(fragment);
+        }
+    }
+
+    fn set_loaded(&self, loaded: bool) {
+        self.0.lock().unwrap().loaded = loaded;
+    }
+
+    /// The links, once, and only when there is a page to hear them.
+    fn take(&self) -> Vec<String> {
+        let mut waiting = self.0.lock().unwrap();
+        if waiting.loaded { std::mem::take(&mut waiting.fragments) } else { Vec::new() }
+    }
+}
+
 /// Starts the app. Never returns.
 pub fn run() {
     let app = tauri::Builder::default()
+        // Before `setup`: macOS may bring the link the app was started with earlier.
+        .manage(Pending::default())
         // First, so a second launch is caught before anything binds a port or
         // watches the folder (docs/rust-port/tauri.md §6.1).
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| second_launch(app, &argv)))
@@ -154,6 +192,15 @@ pub fn run() {
         RunEvent::Exit => shutdown(app),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { has_visible_windows: false, .. } => show_main_or_settings(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            let links: Vec<String> = urls.into_iter().map(String::from).collect();
+            for link in &links {
+                if let Some(link) = links::link_in(std::slice::from_ref(link)) {
+                    open_link(app, link);
+                }
+            }
+        }
         _ => {}
     });
 }
@@ -190,8 +237,14 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     quit_on_signal(app);
 
     let args: Vec<String> = std::env::args().collect();
-    let hidden = args.iter().any(|arg| arg == HIDDEN_ARG);
-    let wants_settings = args.iter().any(|arg| arg == SETTINGS_ARG);
+    let link = links::link_in(&args);
+    let hidden = link.is_none() && args.iter().any(|arg| arg == HIDDEN_ARG);
+    let wants_settings = link.is_none() && args.iter().any(|arg| arg == SETTINGS_ARG);
+    if let Some(fragment) = link.and_then(links::app_fragment) {
+        // The window that is made below gets it once its page is there. Without
+        // a folder it waits for one, and is gone when the app is closed.
+        app.state::<Pending>().keep(fragment);
+    }
 
     if state.config().vault.is_none() {
         // First run: the settings window is the welcome screen.
@@ -345,10 +398,32 @@ fn shutdown(app: &AppHandle) {
 }
 
 fn second_launch(app: &AppHandle, argv: &[String]) {
-    if argv.iter().any(|arg| arg == SETTINGS_ARG) {
+    if let Some(link) = links::link_in(argv) {
+        open_link(app, link);
+    } else if argv.iter().any(|arg| arg == SETTINGS_ARG) {
         open_settings(app);
     } else {
         show_main_or_settings(app);
+    }
+}
+
+/// Follows a `spacelink://` link, or only comes forward for one that cannot be
+/// read. What it says goes in no log: it may be somebody's text.
+fn open_link(app: &AppHandle, link: &str) {
+    if let Some(fragment) = links::app_fragment(link) {
+        app.state::<Pending>().keep(fragment);
+    }
+    if app.try_state::<AppState>().is_some() {
+        show_main_or_settings(app);
+        hand_over(app);
+    }
+}
+
+/// Gives the waiting links to the web app, if it is there.
+fn hand_over(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN) else { return };
+    for fragment in app.state::<Pending>().take() {
+        let _ = window.eval(links::hand_over_script(&fragment));
     }
 }
 
@@ -402,6 +477,8 @@ fn reload_main(app: &AppHandle) {
         show_main(app, true);
         return;
     };
+    // A link that comes now is for the page that comes, not for the one that goes.
+    app.state::<Pending>().set_loaded(false);
     let same = window.url().map(|current| links::same_document(&current, &target)).unwrap_or(false);
     if same {
         // Only the part after `#` differs: the browser would just scroll.
@@ -439,6 +516,28 @@ fn build_main(app: &AppHandle, url: Url, visible: bool) -> tauri::Result<Webview
         .on_new_window(move |url, _features| {
             open_outside(&opening, &url);
             NewWindowResponse::Deny
+        })
+        .on_page_load(|window, page| {
+            let app = window.app_handle();
+            // The script that hands it over waits for the app's own, which keeps
+            // a link until somebody can follow it.
+            let here = matches!(page.event(), PageLoadEvent::Finished)
+                && main_url(&app.state::<AppState>()).is_some_and(|main| links::same_document(page.url(), &main));
+            app.state::<Pending>().set_loaded(here);
+            if here {
+                hand_over(app);
+            }
+        })
+        .on_permission_request(|webview, kind| match kind {
+            // The app asks when "Record" is pressed; the system may ask as well.
+            PermissionKind::Microphone => {
+                let port = webview.state::<AppState>().port.load(Ordering::SeqCst);
+                match webview.url() {
+                    Ok(page) if links::may_record(&page, port) => PermissionResponse::Allow,
+                    _ => PermissionResponse::Deny,
+                }
+            }
+            _ => PermissionResponse::Default,
         })
         .on_download(|webview, event| match event {
             DownloadEvent::Requested { destination, .. } => {
@@ -1090,6 +1189,34 @@ mod tests {
         assert!(host.share_addr().is_some());
         assert_eq!(host.history(), wanted.options());
         host.shutdown().await;
+    }
+
+    #[test]
+    fn a_link_waits_for_the_page_and_is_handed_over_once() {
+        let pending = Pending::default();
+        pending.keep("#/daily".into());
+        assert!(pending.take().is_empty(), "no page yet");
+        pending.keep("#/safe".into());
+        pending.set_loaded(true);
+        assert_eq!(pending.take(), ["#/daily", "#/safe"], "a second one takes no place from the first");
+        assert!(pending.take().is_empty(), "once");
+        // One that comes while the page is loaded anew is for the next page.
+        pending.set_loaded(false);
+        pending.keep("#/daily".into());
+        assert!(pending.take().is_empty());
+        pending.set_loaded(true);
+        assert_eq!(pending.take(), ["#/daily"]);
+        for _ in 0..50 {
+            pending.keep("#/daily".into());
+        }
+        assert_eq!(pending.take().len(), MOST_LINKS);
+    }
+
+    #[test]
+    fn a_link_never_starts_what_ai_apps_start() {
+        for link in ["spacelink://mcp", "spacelink://memory", "SPACELINK://mcp"] {
+            assert_eq!(assistant::run([std::ffi::OsString::from(link)].into_iter()), None, "{link}");
+        }
     }
 
     #[test]

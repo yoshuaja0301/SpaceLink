@@ -70,7 +70,12 @@ export interface GraphOptions {
   showTags: boolean
   /** Restrict to a note and everything within N hops; null = whole vault. */
   focus?: { path: NotePath; depth: number } | null
+  /** Each canvas, and once for every card what it leads to. Left out: none is shown. */
+  canvases?: readonly { path: NotePath; to: readonly NotePath[] }[] | undefined
 }
+
+/** Whether a node of the graph is a canvas: its id is the path. */
+export const isCanvasNode = ({ id, unresolved }: Pick<GraphNode, 'id' | 'unresolved'>): boolean => !unresolved && /\.canvas$/i.test(id)
 
 /* ------------------------------------------------------------------ *
  * Small helpers
@@ -107,7 +112,23 @@ export function cleanTarget(target: string): string {
   if (pipe !== -1) text = text.slice(0, pipe)
   const fragment = text.search(/[#^]/)
   if (fragment !== -1) text = text.slice(0, fragment)
-  return text.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').trim()
+  // One at the end is no part of a name: it stood before the `|` of a link in a table.
+  return text.trim().replace(/\\$/, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').trim()
+}
+
+/**
+ * What a link that says `written` has to say to lead to the note or file at
+ * `to`, where `find` tells what a link finds from the place it stands in. A bare
+ * name stays one while it finds it; then the whole path, and last with `.md`:
+ * `[[Plan]]` for a note at the top finds the one of that name next door, and
+ * `[[Plan.md]]` does not. Null when nothing finds it.
+ */
+export function spellLink(to: NotePath, written: string, find: (target: string) => NotePath | null): string | null {
+  const clean = cleanTarget(written)
+  const short = /\.md$/i.test(clean) ? to : to.replace(/\.md$/i, '')
+  const forms = [short, to]
+  if (!clean.includes('/')) forms.unshift(short.slice(short.lastIndexOf('/') + 1))
+  return forms.find((form) => find(form) === to) ?? null
 }
 
 /** `cleanTarget`, lowercased — the exact key shape stored in `byName`. */
@@ -480,7 +501,7 @@ function makeNode(id: string, label: string, unresolved: boolean, tags: string[]
  * Build the node-link model the graph view renders.
  *
  * - one node per note, plus (optionally) one per unresolved target
- *   (id `?target`, lowercased) and one per tag (id `#tag`);
+ *   (id `?target`, lowercased), one per tag (id `#tag`) and one per canvas;
  * - parallel links between the same ordered pair collapse into a single edge
  *   whose `count` records how many there were; self-links are dropped;
  * - `degree` is the number of distinct edges touching a node *after* focus
@@ -541,6 +562,11 @@ export function buildGraphData(
       for (const path of paths) addEdge(path, id)
     }
   }
+
+  /* Canvases. A card that leads nowhere is no missing note, and makes no node. */
+  const { canvases = [] } = options
+  for (const { path } of canvases) nodes.set(path, makeNode(path, basenameOf(path).replace(/\.canvas$/i, ''), false, []))
+  for (const { path, to } of canvases) for (const target of to) if (nodes.has(target)) addEdge(path, target)
 
   /* Focus: keep only what is within `depth` hops of `focus.path`. */
   let kept: Set<string> | null = null

@@ -6,7 +6,7 @@
  * the one before it, and a text leaves its old place only once it is in the new
  * one. Wherever this stops, the text is in one of the two notes or in both.
  */
-import { buildIndex, resolveLinkTarget } from '../core/graph/index'
+import { buildIndex, cleanTarget, resolveLinkTarget, spellLink } from '../core/graph/index'
 import { slugifyHeading, splitBlockId } from '../core/markdown/parse'
 import { addText, bodyStart, cutOut, findAgain, joinNotes, joinProperties } from '../core/compose'
 import type { Difference, Where } from '../core/compose'
@@ -77,8 +77,7 @@ interface Links {
 
 /** How a link in the note at `at` is written to lead to `path`: by its name while that finds it. */
 function linkTo(path: NotePath, at: NotePath, index: VaultIndex): string {
-  const name = basename(path)
-  return resolveLinkTarget(name, at, index) === path ? name : path.replace(/\.md$/i, '')
+  return spellLink(path, '', (target) => resolveLinkTarget(target, at, index)) ?? path.replace(/\.md$/i, '')
 }
 
 /** `content` with another target in one of its links. */
@@ -96,18 +95,22 @@ const fromTheEnd = (note: Note): WikiLink[] => [...note.parsed.links].reverse()
 
 /** `note` with its links to `from` leading to `to`, which has the text now. A task's own links as well. */
 function relinked(note: Note, from: NotePath, to: NotePath, { before, after }: Links): string {
-  let content = rewriteLinksTo(note, from, to, before, after)
+  let content = note.content
+  const name = basename(from).toLowerCase()
   // An alias still finds it, as the aliases were put together. Not when that
   // could not be done, or when another note has the same one.
-  for (const link of fromTheEnd(makeNote(note.path, content, 0))) {
+  for (const link of fromTheEnd(note)) {
     if (link.target.trim() === '' || resolveLinkTarget(link.target, note.path, before) !== from) continue
     if (resolveLinkTarget(link.target, note.path, after) === to) continue
+    // Its name is written anew below.
+    if (basename(cleanTarget(link.target)).toLowerCase() === name) continue
     // The words that are read stay the same. Not in a table, where a `|` would end the cell.
     const line = content.slice(content.lastIndexOf('\n', link.start) + 1).split('\n', 1)[0]!
     const plain = !link.embed && link.heading === undefined && link.blockId === undefined && !line.includes('|')
     const words = plain ? `|${link.target.trim()}` : ''
     content = retarget(content, link, linkTo(to, note.path, after) + words)
   }
+  content = rewriteLinksTo(content === note.content ? note : makeNote(note.path, content, 0), from, to, before, after)
   return renameInTask(content, note.path, from, to, linkResolver(before), linkResolver(after))
 }
 
@@ -388,7 +391,7 @@ export async function mergeNotes(merge: Merge, plan: MergePlan, progress: Progre
   if (answer === 'failed') {
     return stopped(`"${name}" could not be deleted and was kept. Its text is in "${basename(into)}" as well.`)
   }
-  sayMoved(from, into, vaultEpoch)
+  sayMoved(from, into, vaultEpoch, true)
   store().openPath(into)
   store().pushToast(`"${name}" was merged into "${basename(into)}".`, 'success')
   return { done: true }

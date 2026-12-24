@@ -27,6 +27,7 @@ import type { RefObject } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
 import type { GraphData, GraphNode } from '../../types'
+import { isCanvasNode } from '../../core/graph/index'
 import { ForceLayout } from '../../core/graph/layout'
 
 /* ------------------------------------------------------------------ *
@@ -92,6 +93,8 @@ const DEFAULT_WIDTH = 800
 const DEFAULT_HEIGHT = 600
 
 const TAU = Math.PI * 2
+/** Half the side of a square that covers as much as a circle, by its radius. */
+const SQUARE = Math.sqrt(Math.PI) / 2
 
 /* ------------------------------------------------------------------ *
  * Geometry — pure, exported, unit-tested
@@ -185,6 +188,7 @@ export interface GraphPalette {
   node: string
   nodeCurrent: string
   nodeTag: string
+  nodeCanvas: string
   nodeUnresolved: string
   label: string
   labelStrong: string
@@ -197,6 +201,7 @@ const FALLBACK_PALETTE: GraphPalette = {
   node: 'GrayText',
   nodeCurrent: 'AccentColor',
   nodeTag: 'VisitedText',
+  nodeCanvas: 'LinkText',
   nodeUnresolved: 'GrayText',
   label: 'GrayText',
   labelStrong: 'CanvasText',
@@ -225,6 +230,7 @@ export function readGraphPalette(root?: Element | null): GraphPalette {
     node: read('--text-muted', FALLBACK_PALETTE.node),
     nodeCurrent: read('--accent', FALLBACK_PALETTE.nodeCurrent),
     nodeTag: read('--tag-text', FALLBACK_PALETTE.nodeTag),
+    nodeCanvas: read('--callout-info', FALLBACK_PALETTE.nodeCanvas),
     nodeUnresolved: read('--link-unresolved', FALLBACK_PALETTE.nodeUnresolved),
     label: read('--text-muted', FALLBACK_PALETTE.label),
     labelStrong: read('--text-normal', FALLBACK_PALETTE.labelStrong),
@@ -517,11 +523,14 @@ function createEngine(context: EngineContext): Engine {
       const isCurrent = node.id === currentId
       const isFocus = node.id === focusId
       const alpha = opacityOf(node.id)
-      const isTag = !node.unresolved && node.id.startsWith('#')
+      const isCanvas = isCanvasNode(node)
+      const isTag = !node.unresolved && !isCanvas && node.id.startsWith('#')
 
       painter.globalAlpha = alpha
       painter.beginPath()
-      painter.arc(at.x, at.y, radius, 0, TAU)
+      // A square as large as the circle, so that colour is not all that tells them apart.
+      if (isCanvas) painter.rect(at.x - radius * SQUARE, at.y - radius * SQUARE, 2 * radius * SQUARE, 2 * radius * SQUARE)
+      else painter.arc(at.x, at.y, radius, 0, TAU)
       if (node.unresolved) {
         // Placeholder for a note that does not exist yet: hollow and dashed.
         painter.setLineDash([2, 3])
@@ -530,7 +539,7 @@ function createEngine(context: EngineContext): Engine {
         painter.stroke()
         painter.setLineDash([])
       } else {
-        painter.fillStyle = isCurrent ? palette.nodeCurrent : isTag ? palette.nodeTag : palette.node
+        painter.fillStyle = isCurrent ? palette.nodeCurrent : isCanvas ? palette.nodeCanvas : isTag ? palette.nodeTag : palette.node
         painter.fill()
       }
 

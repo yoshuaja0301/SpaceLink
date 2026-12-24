@@ -58,7 +58,7 @@ describe('merging', () => {
       '---\nstatus: done\naliases: [Thoughts]\n---\n# Plan\n\nFrom [[Plan]] and [[Plan]].\n\n# Ideas\n\nSee [[#Later]], [[Plan]] and [[Home]].\n\n## Later\n',
     )
     expect(await vault.read('Home.md')).toBe('[[Plan]] [[Plan|mine]] [[Plan#Later]] [[Thoughts]] ![[Plan]] [[Plan]]\n')
-    expect(heard).toHaveBeenCalledExactlyOnceWith('Ideas.md', 'Plan.md')
+    expect(heard).toHaveBeenCalledExactlyOnceWith('Ideas.md', 'Plan.md', true)
     expect(store().activeTab()?.path).toBe('Plan.md')
     expect(store().dirty.size).toBe(0)
   })

@@ -55,6 +55,10 @@ Notes:
 - Links, tags and headings inside fenced code blocks (``` / ~~~), inline code
   spans, HTML comments and `%%comments%%` must be **ignored**. A comment is no part
   of an excerpt, a heading or a task either; `%%` inside code or math is text.
+- A fence stands inside the quotes and list items its line is in, and ends with
+  them: `> ``` ` is code until the quote is over. `crates/spacelink-memory` reads
+  the same, but for one thing: in a list item without a quote it takes the lines
+  after an open fence for code until that is closed.
 - A `^id` at the end of a block is no part of its text (heading, task, excerpt).
 - `#tag` must not match `#` used for headings, `#` inside a URL fragment, or a
   bare `#`. Tags may contain `/`, `-`, `_` and unicode letters; a tag that is
@@ -234,12 +238,35 @@ export const WEEKDAY_NAMES: readonly string[]  // from Sunday
   format somebody saved must not change its meaning; there `dddd` and `ddd` are
   the weekday too.
 
+## `src/core/startAddress.ts` and `src/core/download.ts`
+
+```ts
+/** Take a `#/…` address out of the address bar. The first thing `main.tsx` does. */
+export function takeStartAddress(): void
+/** Those that wait, and every later one. One listener at a time. Returns the way to stop. */
+export function onAddress(tell: (raw: string) => void): () => void
+/** `#/safe` came at the start of this window. */
+export function startedSafe(): boolean
+
+export function downloadFile(fileName: string, content: string, mime: string): boolean
+export function downloadBlob(fileName: string, blob: Blob): boolean
+```
+
+- An address comes from strangers. `startAddress.ts` only keeps it and reads nothing;
+  `core/appAddress.ts` says what is asked. Up to ten wait until somebody listens. In a
+  frame of another page the address is taken away and nobody is told.
+- `#token=…`, `#client` and `#a-heading` have no `/` and stay. The two functions of
+  `remoteConnection.ts` that look for a token pass over everything with one, so no
+  link into the app can pair a device.
+- The desktop app says an address with the event `spacelink:address`.
+
 ## `src/core/vaultLists.ts`
 
 ```ts
 export type VaultList =
   | 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
   | 'reviewSeen' | 'tasksReminded' | 'weekWritten' | 'workspaces' | 'canvasLocked'
+  | 'clips' | 'websites'
 export type VaultNames = readonly string[]
 export function namesOf(adapter: VaultAdapter): VaultNames
 export function loadVaultList(list: VaultList, names: VaultNames): string[]
@@ -253,7 +280,9 @@ export function firstTime(list: VaultList, names: VaultNames, entries: readonly 
 Lists of names this browser keeps for each vault. `names` is `listsOf` of the
 store. `reviewSeen`, `tasksReminded` and `weekWritten` are for the review, the
 reminders and the weekly note; an entry of `workspaces` is a named layout as JSON,
-and one of `canvasLocked` the path of a canvas. All of these start empty, and only
+and one of `canvasLocked` the path of a canvas. `clips` has one entry, the folder
+for pages of the web, and an entry of `websites` is the choices for one folder as
+JSON. All of these start empty, and only
 the first four are taken over from the time when all vaults shared them.
 
 ## `src/core/templates.ts`
@@ -481,6 +510,8 @@ export function emptyIndex(): VaultIndex
 export function buildIndex(notes: Map<NotePath, Note>): VaultIndex
 /** Obsidian-style resolution: exact path, then path+`.md`, then basename, then alias. Case-insensitive. */
 export function resolveLinkTarget(target: string, fromPath: NotePath, index: VaultIndex): NotePath | null
+/** `to` as a link would write it, `written` being how it was; null when no way of writing finds it. */
+export function spellLink(to: NotePath, written: string, find: (target: string) => NotePath | null): string | null
 export function getBacklinks(path: NotePath, index: VaultIndex, notes: Map<NotePath, Note>): BacklinkGroup[]
 export function getUnresolvedLinks(index: VaultIndex): { target: string; count: number }[]
 export function getOrphans(notes: Map<NotePath, Note>, index: VaultIndex): NotePath[]
@@ -507,6 +538,9 @@ Notes:
 - `buildIndex` must run over a 5,000-note vault without pathological cost:
   build `byName` once, then resolve. No nested scans over all notes per link.
 - `byName` maps lowercased basename **and** every frontmatter alias to paths.
+- `spellLink` is the one rule for a link that has to follow a note: its bare name while
+  that finds the note, else the path without `.md`, else the path. Notes, the `needs` of
+  tasks and the cards of canvases use it, so all of them come out the same.
 - Backlink `context` is the trimmed source line the link sits on.
 - Graph nodes start at deterministic positions (a golden-angle spiral around the
   origin) — no `Math.random()`, so the layout is reproducible in tests.
@@ -1227,7 +1261,7 @@ export function resolveFileTarget(target: string, fromPath: NotePath, files: rea
 export function plainName(path: NotePath): string  // the name a tab shows: `Plan`, `Report.pdf`
 export function nameSettled(path: NotePath): Promise<void> | undefined
 export function textOfNewNote(template: string, title: string, extra?: Record<string, string>): string
-export function whenMoved(listener: (from: NotePath, to: NotePath) => void): () => void
+export function whenMoved(listener: (from: NotePath, to: NotePath, joined: boolean) => void): () => void
 ```
 
 Tabs:
@@ -1308,6 +1342,11 @@ Changes:
   to its own. A folder moves a file at a time, so there may be hundreds in a row.
 - It also tells of a note that was merged into another and is gone, as `(merged, into)`:
   `into` is a note that was there before, so it may be listed already (`sayMoved`).
+  `joined` is true for that alone.
+- A rename also writes out the links that meant **another** note of the new name:
+  `[[Plan]]` for `A/Plan.md` becomes `[[A/Plan]]` when `B/Old.md` is called `B/Plan.md`
+  and would take it. This holds for notes, their own links and links by an alias, for
+  files and for canvases. Links in notes that may not be changed are counted and said.
 - `deleteNote` with `base` deletes the note only while it is that text (`\n` for line
   ends), here and in the vault, and says nothing of `deleted` and `changed`: the
   caller does. Why it `failed` has been said.
@@ -1394,6 +1433,16 @@ in `src/styles/theme.css` — never hardcode a hex value in a component.
 - A dialog of a feature is one line in `OVERLAYS` (`Overlays.tsx`): the event that
   opens it, and its view, which gets the `detail` of the event and `onClose`. Make the
   view with `fetched(null, …)`, so that one that could not be loaded is fetched again.
+- The settings of a pack are a section of their own, fetched with `fetched(null, …)`. One
+  that has nothing to show yet, or not in this vault, says so with `useShown`.
+- The styles of a feature are in `src/styles/<name>.css`, imported by its fetched
+  views and not by `main.tsx`; its classes begin with `<name>-`.
+- A view in which somebody approves something, signs in or decides about what cannot simply be taken
+  back has a class of its own in `PLAIN` of `ui/look/wear.ts`: no look of one's own is worn while it is
+  on the page. A question of `askConfirm` with a message or a red button has one already.
+- Keys pressed inside an element with `data-own-keys` run no command: for a field that
+  records keys, or a dialog with keys of its own. `Modal` closes with `Esc` all the same,
+  but from inside `data-own-keys="escape"`. With `AltGr` a key writes a character and runs nothing either.
 - What leads to a note outside the reading view has `data-preview`, the target as a
   link has it (`Plan#Risks`, `Plan#^id`, or a path), and `data-preview-from`, the note
   it is written in, when it is in one. `previewOf(element)` in `ui/ask.ts` reads both.
@@ -1499,6 +1548,8 @@ export type IconName =
   | 'chevron-right' | 'chevron-down' | 'close' | 'plus' | 'folder' | 'folder-open'
   | 'file' | 'edit' | 'eye' | 'columns' | 'split' | 'trash' | 'link' | 'pin'
   | 'sun' | 'moon' | 'calendar' | 'more' | 'arrow-left' | 'arrow-right' | 'check' | 'copy'
+  | 'table' | 'history' | 'tasks' | 'shield' | 'base' | 'canvas' | 'bookmark' | 'board' | 'image'
+  | 'microphone' | 'globe'
 export function Icon(props: { name: IconName; size?: number; className?: string }): JSX.Element
 ```
 
@@ -1528,8 +1579,14 @@ rather than by threading props through the workspace. Both sides are binding.
 | `spacelink:workspaces` | — | `openWorkspaces`: command | **WorkspacesDialog**, through `Overlays` |
 | `spacelink:canvas` | `CanvasRequest` (`'picture'`) | `askCanvas` in `ui/canvas/canvasEvents.ts`: command | **CanvasView** of the active pane |
 | `spacelink:preview-link` | `PreviewRequest` (`{ target; from; anchor: Element }`) | `askForPreview(element)`: `Space` in the file list, a command in the editor | **packs/reading** — shows the card of the link beside `anchor`. |
+| `spacelink:save-to-notes` | `SaveRequest` (`{ raw }`, the address that asks) | `askToSave`: **packs/outside**, command | **outside/SaveDialog**, through `Overlays` |
+| `spacelink:website` | `WebsiteRequest` (`{ folder }`) | `askForWebsite`: folder menu, command | **publish/WebsiteDialog**, through `Overlays` |
+| `spacelink:look` | `LookRequest` (`{ path }`) | `lookAtCss`: settings, toast | **look/LookDialog**, through `Overlays` |
+| `spacelink:safe` | — | `takeLookOff`: **packs/outside**, for `#/safe` in a window that is open | **packs/look** — takes the look of one's own off. At the start `startedSafe()` tells it. |
+| `spacelink:address` | the address as a string, `#/new?…` | the desktop app | `startAddress.ts`, which tells the one listening with `onAddress` |
 
-Of the last six, all but `spacelink:canvas`: their names, types and senders, are in `src/ui/ask.ts`.
+From `insert-template` on, all but `spacelink:canvas` and `spacelink:address` have their
+names, types and senders in `src/ui/ask.ts`.
 
 Rules: emit with `window.dispatchEvent(new CustomEvent(name, { detail }))`;
 every listener must ignore events for a different `path`/`paneId`, and must be

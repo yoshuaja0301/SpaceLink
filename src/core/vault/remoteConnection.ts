@@ -220,7 +220,8 @@ export function isLoopbackOrigin(origin: string): boolean {
  */
 export function takeHandoffConnection(location: Location, history: History): RemoteConnection | null {
   const hash = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash
-  if (!hash) return null
+  // A link into the app (`startAddress.ts`), which anybody can write: no token in it counts.
+  if (!hash || hash.startsWith('/')) return null
 
   let token: string | null
   try {
@@ -262,7 +263,7 @@ export function takeHandoffConnection(location: Location, history: History): Rem
  */
 export function takeClientMarker(location: Location, history: History): boolean {
   const hash = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash
-  if (!hash) return false
+  if (!hash || hash.startsWith('/')) return false
   let client: boolean
   try {
     client = new URLSearchParams(hash).has('client')

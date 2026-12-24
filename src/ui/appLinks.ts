@@ -13,10 +13,17 @@ export function openAppLink(link: string): boolean {
   if (asked === null) return false
   if (asked.open === 'graph') store.openView('graph')
   else if (asked.open === 'folder') store.openTable(asked.path)
-  else if (parseQuery(asked.query).regexes.length === 0) searchFor(asked.query)
-  // Whoever wrote the note wrote the pattern, and one such as /(a+)+$/ stops the app for minutes.
-  else store.pushToast('This link holds a search pattern. SpaceLink runs those only when you type them.', 'info')
+  else searchFromLink(asked.query)
   return true
+}
+
+/**
+ * Search for what a link asks. Not with a pattern: whoever wrote the note or the
+ * page wrote that, and one such as /(a+)+$/ stops the app for minutes.
+ */
+export function searchFromLink(query: string): void {
+  if (parseQuery(query).regexes.length === 0) searchFor(query)
+  else useAppStore.getState().pushToast('This link holds a search pattern. SpaceLink runs those only when you type them.', 'info')
 }
 
 /** Show the search, with this in it. */

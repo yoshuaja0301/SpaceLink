@@ -86,6 +86,26 @@ describe('Modal', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('leaves Escape to a field that takes keys, and to that alone', () => {
+    const onClose = vi.fn()
+    const heard = vi.fn()
+    render(
+      <Modal open title="Settings" onClose={onClose}>
+        <button type="button" data-own-keys="escape" onKeyDown={(event) => heard(event.key)}>
+          Press the new keys
+        </button>
+        <div data-own-keys="">
+          <button type="button">Inside</button>
+        </div>
+      </Modal>,
+    )
+    fireEvent.keyDown(screen.getByText('Press the new keys'), { key: 'Escape' })
+    expect(heard).toHaveBeenCalledWith('Escape')
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByText('Inside'), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('is a labelled modal dialog and moves focus inside on open', () => {
     render(
       <Modal open title="Settings" onClose={noop}>
@@ -587,7 +607,8 @@ describe('SettingsModal', () => {
     })
     const createObjectURL = vi.fn(() => 'blob:fake')
     const revokeObjectURL = vi.fn()
-    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
+    // The rest of it stays: the sections that are fetched need it.
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }))
     open()
 
     await act(async () => {
@@ -602,7 +623,7 @@ describe('SettingsModal', () => {
 
   it('reports an error when the browser refuses downloads', async () => {
     seed()
-    vi.stubGlobal('URL', {})
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: undefined }))
     open()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /export/i }))
@@ -744,14 +765,16 @@ describe('SettingsModal', () => {
     expect(pushToast.mock.calls[0]![1]).toBe('error')
   })
 
-  it('lists the app version, a source link and a shortcut cheat sheet', () => {
+  it('lists the app version, a source link and a shortcut cheat sheet', async () => {
     open()
     expect(screen.getByText(/^v\d+\.\d+\.\d+$/)).toBeTruthy()
     const link = screen.getByRole('link', { name: /source/i }) as HTMLAnchorElement
     expect(link.target).toBe('_blank')
     expect(link.rel).toBe('noopener noreferrer')
 
-    const table = document.querySelector('.settings-shortcuts')!
+    // The keys are a section of their own, which is fetched.
+    const table = await screen.findByRole('table')
+    expect(table.closest('section')!.textContent).toContain('Keyboard shortcuts')
     expect(table.querySelectorAll('tbody tr').length).toBeGreaterThan(8)
     expect(screen.getByRole('rowheader', { name: 'Go to file' })).toBeTruthy()
     // Rendered per platform by `formatShortcut`, never as the raw "Mod+" spec.

@@ -253,23 +253,71 @@ function isIndentedCode(line: string, from: number): boolean {
   return column - from - behind >= 4
 }
 
+/** Where the text behind the spaces at `from` begins, and the column it stands in: a tab reaches to the next fourth one. */
+function pastBlanks(line: string, from: number, column: number): { at: number; column: number } {
+  let at = from
+  let to = column
+  for (; line[at] === ' ' || line[at] === '\t'; at += 1) to += line[at] === '\t' ? 4 - (to % 4) : 1
+  return { at, column: to }
+}
+
+/** A fence, and what it stands in on its own line, from the outside in. */
+interface PlacedFence extends Fence {
+  /** For a quote -1. For a list item, how many columns further in than the quote around it its text stands. */
+  within: number[]
+}
+
+const ITEM_MARK = /(?:[-+*]|\d{1,9}[.)])(?=[ \t])/y
+
 /**
- * Where the fence that was opened just above `from` stops. Stricter than the
- * mask, and like markdown-it: it ends with the quote or the list item it stands
- * in, closed or not. Otherwise a forgotten ``` in a list would make code of the
- * rest of the note, and show the comments in it.
+ * The fence that `line` opens, also behind the marks of quotes and list items:
+ * `> 1. ~~~`. Its `indent` is counted from the last quote sign.
  */
-function fenceEnd(body: string, from: number, fence: Fence, depth: number, inItem: boolean): number {
+function openPlacedFence(line: string): PlacedFence | null {
+  // Most lines hold none, and this is asked about every line there is.
+  if (!line.includes('```') && !line.includes('~~~')) return null
+  const within: number[] = []
+  let quoted = { at: 0, column: 0 }
+  let spot = pastBlanks(line, 0, 0)
+  for (;;) {
+    if (line[spot.at] === '>') {
+      within.push(-1)
+      const gap = line[spot.at + 1] === ' ' ? 2 : 1
+      quoted = { at: spot.at + gap, column: spot.column + gap }
+      spot = pastBlanks(line, quoted.at, quoted.column)
+      continue
+    }
+    ITEM_MARK.lastIndex = spot.at
+    const mark = ITEM_MARK.exec(line)?.[0]
+    if (mark === undefined) break
+    spot = pastBlanks(line, spot.at + mark.length, spot.column + mark.length)
+    within.push(spot.column - quoted.column)
+  }
+  const fence = openFence(line.slice(spot.at))
+  return fence && { ...fence, indent: spot.at - quoted.at, within }
+}
+
+/**
+ * Where the fence that was opened just above `from` stops, like in markdown-it:
+ * it ends with the quote or the list item it stands in, closed or not.
+ * Otherwise a forgotten ``` in a list would make code of the rest of the note,
+ * and show the comments in it.
+ */
+function fenceEnd(body: string, from: number, fence: PlacedFence): number {
   let at = from
   while (at < body.length) {
     const lineEnd = lineEndAfter(body, at)
     const line = chomp(body.slice(at, lineEnd))
-    const quote = quotePrefix(line, depth)
-    if (quote.depth < depth) return at
-    const rest = line.slice(quote.length)
-    const text = rest.trimStart()
-    if (inItem && text !== '' && rest.length - text.length < fence.indent) return at
-    if (closesFence(rest, fence)) return lineEnd
+    let quoted = { at: 0, column: 0 }
+    for (const further of fence.within) {
+      const text = pastBlanks(line, quoted.at, quoted.column)
+      if (further === -1) {
+        if (line[text.at] !== '>') return at
+        const gap = line[text.at + 1] === ' ' ? 2 : 1
+        quoted = { at: text.at + gap, column: text.column + gap }
+      } else if (text.at < line.length && text.column - quoted.column < further) return at
+    }
+    if (closesFence(line.slice(quoted.at), fence)) return lineEnd
     at = lineEnd + 1
   }
   return body.length
@@ -325,9 +373,9 @@ function findComments(body: string): Array<[number, number]> {
         const inItem = ITEM_START.test(rest)
         if (inItem) inList = true
         else if (afterBlank && text === rest) inList = false
-        const fence = isIndented && !inList ? null : openFence(rest)
+        const fence = isIndented && !inList ? null : openPlacedFence(line)
         if (fence) {
-          i = fenceEnd(body, lineEnd + 1, fence, quote.depth, inItem)
+          i = fenceEnd(body, lineEnd + 1, fence)
           // Text that is not indented enough has ended the fence, and the list with it.
           if (inItem && body[i - 1] === '\n') inList = false
           continue
@@ -445,7 +493,8 @@ function atBlockStart(text: string, offset: number): boolean {
  * Build the inert-region mask for `body`, whose `%%comments%%` are gone already.
  *
  * Pass 1 walks lines and blanks fenced code blocks (``` and ~~~, with or
- * without an info string; an unclosed fence runs to the end of the note).
+ * without an info string; an unclosed fence runs to the end of the quote or the
+ * list item it stands in, and of the note where it stands in none).
  * Pass 2 walks what survives and blanks inline code spans, HTML comments and
  * `$$…$$` math blocks.
  */
@@ -455,26 +504,17 @@ function buildMask(body: string): string {
 
   /* ---- pass 1: fenced code blocks ---------------------------------- */
   let lineStart = 0
-  let fence: (Fence & { start: number }) | null = null
-  while (lineStart <= n) {
-    let lineEnd = body.indexOf('\n', lineStart)
-    if (lineEnd === -1) lineEnd = n
-    const line = chomp(body.slice(lineStart, lineEnd))
-
+  while (lineStart < n) {
+    let end = lineEndAfter(body, lineStart)
+    const fence = openPlacedFence(chomp(body.slice(lineStart, end)))
     if (fence) {
-      if (closesFence(line, fence)) {
-        blank(out, fence.start, lineEnd)
-        fence = null
-      }
-    } else {
-      const open = openFence(line)
-      if (open) fence = { ...open, start: lineStart }
+      end = fenceEnd(body, end + 1, fence)
+      blank(out, lineStart, end)
+      // It ended before a line that is not part of it, and that has to be read.
+      if (body[end - 1] === '\n') end -= 1
     }
-
-    if (lineEnd === n) break
-    lineStart = lineEnd + 1
+    lineStart = end + 1
   }
-  if (fence) blank(out, fence.start, n)
 
   /* ---- pass 2: inline code, comments, block math -------------------- */
   let moreComments = true
@@ -613,7 +653,8 @@ export function extractWikiLinks(body: string, bodyOffset: number): WikiLink[] {
     if (isEscaped(mask, m.index + m[1]!.length)) continue
     const inner = dropGaps(m[2]!)
     const pipe = inner.indexOf('|')
-    const linkPart = pipe === -1 ? inner : inner.slice(0, pipe)
+    // In a table it is written `[[Note\|words]]`, or the `|` would end the cell.
+    const linkPart = pipe === -1 ? inner : inner.slice(0, pipe).replace(/\\$/, '')
     const aliasPart = pipe === -1 ? '' : inner.slice(pipe + 1).trim()
 
     let target = linkPart

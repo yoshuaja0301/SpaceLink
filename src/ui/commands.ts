@@ -27,6 +27,8 @@ import type { AppState } from '../state/store'
 import { isDenied, mayMakeIn } from '../core/vault/access'
 import { buildExport } from '../core/vault/transfer'
 import { downloadFile } from '../core/download'
+import type { OwnShortcuts } from '../core/shortcuts'
+import { shortcutOf, useShortcuts } from '../core/shortcuts'
 import { documentAt, saveDocument, unsavedDocuments } from '../state/documents'
 import { basename, dirname, joinPath, sanitizeFileName, useAppStore } from '../state/store'
 import { filePathNamed } from './FileExplorer'
@@ -295,8 +297,16 @@ export interface CommandSpec {
   run: () => void | Promise<void>
 }
 
-function toCommand(spec: CommandSpec): Command {
-  return { ...spec, shortcut: spec.shortcut ? formatShortcut(spec.shortcut) : undefined }
+/** The commands with the keys they have on this device, as this platform writes them. */
+export function withKeys(specs: readonly CommandSpec[], own: OwnShortcuts): Command[] {
+  // What somebody chose wins over the preset of another command. The settings ask
+  // first; this is for keys that a newer version gives to something else.
+  const taken = new Set(specs.map(({ id }) => (own[id] ?? '').toLowerCase()))
+  return specs.map((spec) => {
+    const preset = taken.has((spec.shortcut ?? '').toLowerCase()) ? undefined : spec.shortcut
+    const keys = shortcutOf(spec.id, preset, own)
+    return { ...spec, shortcut: keys && formatShortcut(keys) }
+  })
 }
 
 export interface CommandContext {
@@ -324,7 +334,8 @@ function editorCommand(
   }
 }
 
-export function buildCommands(context: CommandContext): Command[] {
+/** Every command there is now, with the keys it comes with. */
+export function commandSpecs(context: CommandContext): CommandSpec[] {
   const kind = context.activeFile ? 'file' : 'note'
   const specs: CommandSpec[] = [
     /* ---------------------------------------------------------- File */
@@ -756,22 +767,32 @@ export function buildCommands(context: CommandContext): Command[] {
   ]
 
   specs.push(...fromPacks((pack) => pack.commands?.(context)))
-  return specs.map(toCommand)
+  return specs
 }
+
+export const buildCommands = (context: CommandContext, own: OwnShortcuts = {}): Command[] => withKeys(commandSpecs(context), own)
 
 /**
  * The full command list. Rebuilt only when something that changes a *label*
  * changes — every `run`/`enabled` closure reads the store itself.
  */
-export function useCommands(): Command[] {
+export function useCommandSpecs(): CommandSpec[] {
   const activePath = useAppStore(selectActivePath)
   const activeFile = useAppStore(selectActiveFile)
   const starred = useAppStore((s) => s.starred)
   const isStarred = activePath !== null && starred.includes(activePath)
 
+  return useMemo(() => commandSpecs({ activePath, isStarred, activeFile }), [activePath, isStarred, activeFile])
+}
+
+/** The same with the keys they have on this device. */
+export function useCommands(): Command[] {
+  const specs = useCommandSpecs()
+  const own = useShortcuts()
+
   // Pane history has to be watched from the moment the app renders, not from
   // the first Back — otherwise there is nothing to go back to.
   useEffect(() => attachNavigationTracking(), [])
 
-  return useMemo(() => buildCommands({ activePath, isStarred, activeFile }), [activePath, isStarred, activeFile])
+  return useMemo(() => withKeys(specs, own), [specs, own])
 }

@@ -9,7 +9,7 @@
  * is not shown at all, an SVG only as a picture (see `pictureUrl`), and nothing
  * but a real PDF goes in a frame.
  */
-import type { JSX, ReactNode } from 'react'
+import type { JSX, ReactNode, SyntheticEvent } from 'react'
 import { useEffect, useState } from 'react'
 
 import type { MediaKind } from '../core/mediaKinds'
@@ -175,11 +175,34 @@ function timeIn(subpath: string | undefined): string {
 const isIOS = (): boolean =>
   /iP(?:hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 
+/**
+ * A sound that was recorded in a browser does not say how long it is, and then
+ * shows no length and cannot be moved in. The browser finds it out when it is
+ * sent far past the end; after that it goes back to where it was.
+ */
+function findLength(player: HTMLMediaElement): void {
+  if (player.duration !== Infinity) return
+  const from = player.currentTime
+  const known = (): void => {
+    if (player.duration === Infinity) return
+    player.removeEventListener('durationchange', known)
+    player.currentTime = from
+  }
+  player.addEventListener('durationchange', known)
+  player.currentTime = Number.MAX_SAFE_INTEGER
+}
+
 function Player({ kind, src, name, message }: { kind: 'audio' | 'video'; src: string; name: string; message: Message }): JSX.Element {
   const [broken, setBroken] = useState(false)
+  /** A film with no picture in it, as every recorded sound in a WebM file is: as low as a sound, and not a black box. */
+  const [dark, setDark] = useState(false)
   if (broken) return message('This browser cannot play this file.')
-  const same = { src, controls: true, preload: 'metadata', 'aria-label': name, onError: () => setBroken(true) } as const
-  return kind === 'audio' ? <audio className="file-audio" {...same} /> : <video className="file-video" playsInline {...same} />
+  const onLoadedMetadata = ({ currentTarget }: SyntheticEvent<HTMLMediaElement>): void => {
+    if (currentTarget instanceof HTMLVideoElement && currentTarget.videoWidth === 0) setDark(true)
+    else findLength(currentTarget)
+  }
+  const same = { src, controls: true, preload: 'metadata', 'aria-label': name, onError: () => setBroken(true), onLoadedMetadata } as const
+  return kind === 'audio' || dark ? <audio className="file-audio" {...same} /> : <video className="file-video" playsInline {...same} />
 }
 
 type Message = (text: string, more?: ReactNode) => JSX.Element

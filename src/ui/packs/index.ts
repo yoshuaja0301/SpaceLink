@@ -8,15 +8,21 @@ import { bases } from './bases'
 import { canvas } from './canvas'
 import { changes } from './changes'
 import { finding } from './finding'
+import { look } from './look'
 import { meaning } from './meaning'
 import { media } from './media'
+import { outside } from './outside'
+import { publish } from './publish'
 import { reading } from './reading'
+import { recorder } from './recorder'
 import { review } from './review'
 import { tasks } from './tasks'
 import type { Pack, PackPanel, PackSettings, PackTab } from './types'
 import { writing } from './writing'
 
-export const packs: readonly Pack[] = [changes, tasks, review, meaning, bases, media, canvas, writing, finding, reading]
+export const packs: readonly Pack[] = [
+  changes, tasks, review, meaning, bases, media, canvas, writing, finding, reading, look, outside, publish, recorder,
+]
 
 /** Who draws tabs of this kind, if a pack does. */
 export function packTab(kind: TabKind): PackTab | undefined {

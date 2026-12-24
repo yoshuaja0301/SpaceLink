@@ -9,6 +9,7 @@
 
 pub mod access;
 mod app;
+pub mod canvas;
 pub mod cli;
 mod client;
 mod front;

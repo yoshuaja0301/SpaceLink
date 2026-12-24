@@ -104,7 +104,10 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   neighbourhood at any depth, with unresolved links and tags as optional nodes
 - Outline panel, note info panel (word count, reading time, link counts,
   frontmatter properties)
-- Tag tree with nested tags and counts
+- Tag tree with nested tags and counts. Right-click a tag to rename it everywhere, in the text, in
+  properties and in bases, and take that back
+- **Canvases in the graph and in the backlinks**: which canvases a note lies on, and which card. See
+  [docs/CANVAS.md](docs/CANVAS.md#which-canvases-lead-to-a-note)
 
 **Finding things**
 - Full-text search with operators: `tag:`, `path:`, `file:`, `"exact phrase"`,
@@ -170,6 +173,30 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   click. What is dismissed stays so on every device, as a line in an ordinary note
 - An AI app looks for contradictions when you ask it to, and what it found stands in the same list. A
   short note about each week can be written too. See [docs/TASKS.md](docs/TASKS.md#the-review)
+
+**From outside into your notes**
+- A link in a mail or another program opens a note, or brings a text to keep. Nothing a link brings is
+  saved before you have seen it and pressed **Save**
+- A bookmark for your browser saves the page you are reading as a note, and an installed app is in the
+  share sheet of an Android phone. See [docs/LINKS.md](docs/LINKS.md)
+
+**A folder as a website**
+- **Make a website of this folder** gives you a zip with plain web pages, for a web host or a USB stick.
+  SpaceLink itself sends nothing anywhere
+- Before that it lists the notes your pages name and that are not published. With a guide in Bahasa
+  Indonesia: [docs/PUBLISHING.md](docs/PUBLISHING.md)
+
+**A look and keys of your own**
+- Use a CSS file of the vault as the look of the app. It is asked about before it stays, it goes back by
+  itself when nobody answers, and one that an AI changed is not used before you agreed to it. Where you
+  decide about something, the changes of an AI say, the app always has its plain look
+- Give every command the keys you like. Both are kept on this device. The names you can rely on, the way
+  back when a look hides the app, and a guide in Bahasa Indonesia: [docs/OWN-LOOK.md](docs/OWN-LOOK.md)
+
+**Recording sound**
+- **Record sound** puts what the microphone hears into the note you are in, while you go on writing. It is
+  kept on this device until the vault has the file, through a reload, a crash and a server that is away.
+  With a guide in Bahasa Indonesia: [docs/RECORDING.md](docs/RECORDING.md)
 
 **Your vault, your files**
 - **Open a folder** — reads and writes real `.md` files on disk through the
@@ -276,7 +303,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 6656 unit and component tests
+npm test         # vitest — 8127 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -289,7 +316,7 @@ request, all on Linux:
 - `e2e`: the end-to-end suites in Chromium;
 - `rust`: `cargo fmt --check`, `cargo clippy -- -D warnings` and
   `cargo test --workspace` over the Rust server and the desktop app, a check of
-  each crate on the oldest Rust it claims (`rust-version`: 1.92 for the server and the AI memory,
+  each crate on the oldest Rust it claims (`rust-version`: 1.92 for the server, the AI memory and the bases,
   1.94 for the desktop app), then a release build of `spacelink-server` and the
   black-box server suite run against it.
 
@@ -314,8 +341,8 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 504 real
-user flows — 318 of them in desktop Chromium, 170 on phone-sized screens (Pixel 7
+`npm run e2e` starts the preview server, opens a real browser and walks 668 real
+user flows — 404 of them in desktop Chromium, 248 on phone-sized screens (Pixel 7
 and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
@@ -444,6 +471,9 @@ first. A container that ships one at the root of `PLAYWRIGHT_BROWSERS_PATH` is
 found without being told.
 
 ## Keyboard shortcuts
+
+These are what the commands come with. You can change them:
+[docs/OWN-LOOK.md](docs/OWN-LOOK.md#your-own-keys).
 
 | Shortcut | Action |
 | --- | --- |

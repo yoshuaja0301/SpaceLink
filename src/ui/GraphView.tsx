@@ -2,7 +2,7 @@
  * SpaceLink — the graph view.
  *
  * A canvas rendering of the vault's link graph: notes as circles, links as
- * lines, tags and unresolved links as optional extra nodes. The component
+ * lines, tags, unresolved links and canvases as optional extra nodes. The component
  * itself is deliberately thin — it turns store state into `GraphData`, renders
  * the controls, and hands the canvas to `useGraphCanvas`, which owns the
  * simulation, the painting and every pointer/keyboard gesture.
@@ -16,13 +16,17 @@
  * `compact` drops the chrome for the sidebar embedding.
  */
 import type { ChangeEvent, JSX } from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 
 import type { AppState } from '../state/store'
-import type { Note, NotePath, VaultIndex } from '../types'
-import { buildGraphData } from '../core/graph/index'
+import type { GraphData, Note, NotePath, VaultIndex } from '../types'
+import { buildGraphData, isCanvasNode } from '../core/graph/index'
+import type { GraphOptions } from '../core/graph/index'
+import { endOfLink, useCanvasLinks } from '../state/canvasLinks'
+import type { CanvasLinks } from '../state/canvasLinks'
 import { useAppStore } from '../state/store'
 import { useGraphCanvas } from './graph/useGraphCanvas'
+import { useRested } from './useRested'
 
 /** Hops shown around the focused note in a local graph, before the user changes it. */
 const DEFAULT_LOCAL_DEPTH = 1
@@ -91,17 +95,56 @@ function graphSignature(notes: Map<NotePath, Note>, index: VaultIndex): string {
   return parts.join('\n')
 }
 
+/** The canvases and where their cards lead, or undefined while they are not shown. The same object until one of them leads elsewhere. */
+function useCanvasNodes(on: boolean, { links }: CanvasLinks): GraphOptions['canvases'] {
+  const attachments = useAppStore((state) => state.attachments)
+  const epoch = useAppStore((state) => state.vaultEpoch)
+  const index = useRested(useAppStore((state) => state.index), epoch)
+  const now = useMemo(() => {
+    if (!on) return undefined
+    // What the graph can show is a note or a canvas: a link to a picture needs no looking up.
+    const files = attachments.filter(({ path }) => /\.canvas$/i.test(path))
+    const to = new Map<NotePath, NotePath[]>(files.map(({ path }) => [path, []]))
+    for (const link of links) {
+      const end = endOfLink(link, index, files)
+      if (end !== null) to.get(link.canvas)?.push(end)
+    }
+    return [...to].map(([path, ends]) => ({ path, to: ends }))
+  }, [on, attachments, links, index])
+  const signature = useMemo(() => JSON.stringify(now), [now])
+  // The index is another one after every pause in typing. The graph would be laid out anew each time.
+  return useMemo(() => now, [signature])
+}
+
+const MOST_SPOKEN = 200
+
+/** The drawing says nothing to a screen reader. That its nodes are of two kinds is said here. */
+const SpokenCanvases = memo(function SpokenCanvases({ data }: { data: GraphData }): JSX.Element | null {
+  const canvases = data.nodes.filter(isCanvasNode)
+  if (canvases.length === 0) return null
+  return (
+    <ul className="finding-spoken" aria-label="Canvases in the graph">
+      {canvases.slice(0, MOST_SPOKEN).map(({ id, label, degree }) => (
+        <li key={id}>{`Canvas "${label}", ${plural(degree, 'link', 'links')}`}</li>
+      ))}
+      {canvases.length > MOST_SPOKEN && <li>{`and ${canvases.length - MOST_SPOKEN} more`}</li>}
+    </ul>
+  )
+})
+
 export function GraphView({ focusPath = null, local = false, compact = false }: GraphViewProps): JSX.Element {
   const notes = useAppStore((state) => state.notes)
   const index = useAppStore((state) => state.index)
   const showUnresolved = useAppStore((state) => state.settings.graphShowUnresolved)
   const showTags = useAppStore((state) => state.settings.graphShowTags)
+  const showCanvases = useAppStore((state) => state.settings.graphShowCanvases)
   const linkDistance = useAppStore((state) => state.settings.graphLinkDistance)
   const charge = useAppStore((state) => state.settings.graphChargeStrength)
   const hoveredPath = useAppStore((state) => state.hoveredPath)
   const activePath = useAppStore(selectActivePath)
 
   const openPath = useAppStore((state) => state.openPath)
+  const openFile = useAppStore((state) => state.openFile)
   const openView = useAppStore((state) => state.openView)
   const setHoveredPath = useAppStore((state) => state.setHoveredPath)
   const setSearchQuery = useAppStore((state) => state.setSearchQuery)
@@ -119,21 +162,24 @@ export function GraphView({ focusPath = null, local = false, compact = false }: 
    * identity. Both are still read from the current render, so the rebuilds
    * that do happen always see fresh data.
    */
+  const cards = useCanvasLinks(showCanvases)
+  const canvases = useCanvasNodes(showCanvases, cards)
   const signature = useMemo(() => graphSignature(notes, index), [notes, index])
   const data = useMemo(
     () =>
       buildGraphData(notes, index, {
         showUnresolved,
         showTags,
+        canvases,
         focus: local && centre ? { path: centre, depth } : null,
       }),
     // `signature` deliberately stands in for `notes` and `index` here.
-    [signature, showUnresolved, showTags, local, centre, depth],
+    [signature, showUnresolved, showTags, canvases, local, centre, depth],
   )
 
   /**
-   * Node ids are not all note paths: `#tag` marks a tag node and `?target` an
-   * unresolved link. A real note always wins the lookup, so a file whose name
+   * Node ids are not all note paths: `#tag` marks a tag node, `?target` an
+   * unresolved link, and a canvas has its own path. A real note always wins the lookup, so a file whose name
    * happens to start with one of those characters still opens.
    */
   const handleOpen = useCallback(
@@ -142,16 +188,21 @@ export function GraphView({ focusPath = null, local = false, compact = false }: 
         openPath(id, { newTab })
         return
       }
+      const node = data.nodes.find((one) => one.id === id)
+      if (node && isCanvasNode(node)) {
+        openFile(id, { newTab })
+        return
+      }
       if (id.startsWith('#')) {
         // Tag nodes hand off to search rather than opening anything.
         setSearchQuery(`tag:${id.slice(1)}`)
         openView('search')
         return
       }
-      const label = data.nodes.find((node) => node.id === id)?.label ?? id.replace(/^\?/, '')
+      const label = node?.label ?? id.replace(/^\?/, '')
       pushToast(`"${label}" has no note yet`, 'info')
     },
-    [data, notes, openPath, openView, pushToast, setSearchQuery],
+    [data, notes, openFile, openPath, openView, pushToast, setSearchQuery],
   )
 
   const handleHover = useCallback(
@@ -192,6 +243,7 @@ export function GraphView({ focusPath = null, local = false, compact = false }: 
         role="application"
         aria-label={`Knowledge graph — ${summary}`}
       />
+      <SpokenCanvases data={data} />
 
       {!compact && (
         <div className="graph-controls">
@@ -211,6 +263,15 @@ export function GraphView({ focusPath = null, local = false, compact = false }: 
               className="switch"
               checked={showTags}
               onChange={(event) => updateSettings({ graphShowTags: event.target.checked })}
+            />
+          </label>
+          <label>
+            <span>Show canvases</span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={showCanvases}
+              onChange={(event) => updateSettings({ graphShowCanvases: event.target.checked })}
             />
           </label>
 
@@ -279,6 +340,11 @@ export function GraphView({ focusPath = null, local = false, compact = false }: 
           </div>
 
           <span className="graph-counts">{summary}</span>
+          {showCanvases && cards.state === 'reading' && <span className="graph-counts" role="status">Reading the canvases…</span>}
+          {cards.left > 0 && (
+            <span className="graph-counts">{`${plural(cards.left, 'canvas is', 'canvases are')} too large to look through.`}</span>
+          )}
+          {cards.failed > 0 && <span className="graph-counts">{`${plural(cards.failed, 'canvas', 'canvases')} could not be read.`}</span>}
           {data.nodes.length === 0 && <span className="graph-empty">Nothing to graph yet.</span>}
         </div>
       )}
@@ -288,6 +354,7 @@ export function GraphView({ focusPath = null, local = false, compact = false }: 
           <span>Note</span>
           {showUnresolved && <span className="is-unresolved">Unresolved</span>}
           {showTags && <span className="is-tag">Tag</span>}
+          {showCanvases && <span className="is-canvas">Canvas</span>}
         </div>
       )}
     </div>

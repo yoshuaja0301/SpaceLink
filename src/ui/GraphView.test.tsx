@@ -6,6 +6,7 @@ import type { AppState } from '../state/store'
 import type { Note, NotePath } from '../types'
 import { buildIndex, emptyIndex } from '../core/graph/index'
 import { ForceLayout } from '../core/graph/layout'
+import { createMemoryVault } from '../core/vault/memoryVault'
 import { DEFAULT_SETTINGS, makeNote, useAppStore } from '../state/store'
 import { GraphView } from './GraphView'
 import {
@@ -654,5 +655,55 @@ describe('GraphView', () => {
     await sleep(80)
 
     expect(clearRect.mock.calls.length).toBe(drawnAtUnmount)
+  })
+})
+
+describe('GraphView with canvases', () => {
+  const canvasOf = (...links: string[]): string =>
+    JSON.stringify({ nodes: links.map((text, at) => ({ id: `${at}`, type: 'text', text, x: at * 300, y: 0, width: 200, height: 100 })), edges: [] })
+  const label = (container: HTMLElement): string => canvasEl(container).getAttribute('aria-label')!
+
+  async function openVault(files: Record<string, string>): Promise<void> {
+    useAppStore.setState({ ...PRISTINE, vaultEpoch: useAppStore.getState().vaultEpoch + 100 }, true)
+    await useAppStore.getState().openVault(createMemoryVault(files))
+  }
+
+  it('shows them when asked, with what their cards lead to, and keeps that in the settings', async () => {
+    await openVault({ 'A.md': 'x', 'B.md': '[[A]]', 'Plan.canvas': canvasOf('[[A]] [[B]]', '[[Nothing]] ![[pic.png]]') })
+    const { container } = render(<GraphView />)
+    expect(label(container)).toContain('2 nodes · 1 link')
+    expect(container.querySelector('.graph-legend')!.textContent).not.toContain('Canvas')
+    fireEvent.click(screen.getByLabelText('Show canvases'))
+    expect(useAppStore.getState().settings.graphShowCanvases).toBe(true)
+    await waitFor(() => expect(label(container)).toContain('3 nodes · 3 links'))
+    expect(container.querySelector('.graph-legend')!.textContent).toContain('Canvas')
+    expect(screen.getByRole('list', { name: 'Canvases in the graph' }).textContent).toBe('Canvas "Plan", 2 links')
+    fireEvent.click(screen.getByLabelText('Show canvases'))
+    expect(label(container)).toContain('2 nodes · 1 link')
+  })
+
+  it('draws one as a square, and opens it', async () => {
+    const { context } = createContext2D()
+    const rect = vi.fn()
+    Object.assign(context, { rect })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context)
+    await openVault({ 'Plan.canvas': canvasOf('x') })
+    useAppStore.getState().updateSettings({ graphShowCanvases: true })
+    const { container } = render(<GraphView />)
+    await waitFor(() => expect(rect).toHaveBeenCalled())
+    fireEvent.click(canvasEl(container), { clientX: CENTRE_X, clientY: CENTRE_Y })
+    expect(useAppStore.getState().activeTab()).toMatchObject({ kind: 'canvas', path: 'Plan.canvas' })
+  })
+
+  it('stays as it is while a note is typed in', async () => {
+    await openVault({ 'A.md': 'x', 'Plan.canvas': canvasOf('[[A]]') })
+    useAppStore.getState().updateSettings({ graphShowCanvases: true })
+    const setData = vi.spyOn(ForceLayout.prototype, 'setData')
+    const { container } = render(<GraphView />)
+    await waitFor(() => expect(label(container)).toContain('2 nodes · 1 link'))
+    const calls = setData.mock.calls.length
+    act(() => useAppStore.getState().setNoteContent('A.md', 'more words'))
+    await act(async () => void (await sleep(600)))
+    expect(setData.mock.calls.length).toBe(calls)
   })
 })

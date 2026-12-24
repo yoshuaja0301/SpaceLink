@@ -1167,6 +1167,13 @@ mod tests {
     }
 
     #[test]
+    fn what_looks_like_a_comment_in_code_stays() {
+        for code in ["```\na %% c %% b\n```", "> ```\n> a %% c %% b\n> ```", "- > ```\n  > a %% c %% b\n  > ```"] {
+            assert_eq!(without_comments(&format!("{code}\n\nx %%gone%% y")), format!("{code}\n\nx  y"));
+        }
+    }
+
+    #[test]
     fn lines_are_read_as_the_app_reads_them() {
         for case in shared(include_str!("../tests/review/lines.json")) {
             let read = read_entry(case["line"].as_str().unwrap());

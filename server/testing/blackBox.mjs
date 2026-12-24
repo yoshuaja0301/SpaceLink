@@ -23,6 +23,8 @@ const FILES = [
   'server/accessRandom.test.mjs',
   'server/proposals.test.mjs',
   'server/meaning.test.mjs',
+  'server/framing.test.mjs',
+  'server/unread.test.mjs',
   'src/core/vault/remoteVault.test.ts',
 ]
 

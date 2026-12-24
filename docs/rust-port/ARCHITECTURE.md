@@ -315,9 +315,9 @@ connection layer also has to do things that `axum::serve` hides:
 
 - **HTTP/1.1 only.** The SSE response sends `connection: keep-alive`, which is illegal
   on HTTP/2 (tauri.md §7). TLS offers only `http/1.1` over ALPN.
-- **The 413.** After an oversized body, the server answers, half-closes and drains
-  before it closes. Otherwise Linux resets the connection and the 413 is lost (http.md
-  §2.4). That needs the socket back after hyper is done with it
+- **A body left unread.** After an oversized body, or a refusal that did not look at the
+  body, the server answers, half-closes and drains before it closes. Otherwise Linux resets
+  the connection and the answer is lost (http.md §2.4). That needs the socket back after hyper is done with it
   (`Connection::without_shutdown`).
 - **Shutdown.** Idle keep-alive connections close at once, busy ones finish, and there
   is a 2 s cap (cli.md §10.1). That is `Connection::graceful_shutdown` per connection,

@@ -1,5 +1,6 @@
 /**
- * SpaceLink — a file got another name, and the cards that show it follow.
+ * SpaceLink — a file got another name, and the cards that show it or have a
+ * `[[link]]` to it in their text follow.
  *
  * Every canvas is read for that, one after the other and in the background, and
  * changed through the same document its own tab would use, so a canvas that is
@@ -8,19 +9,35 @@
 import { readCanvas, writeCanvas } from '../../core/canvas/canvasFile'
 import { mergeCanvas } from '../../core/canvas/merge'
 import { replaceFile } from '../../core/canvas/ops'
+import { knownBefore, relinker } from '../../core/canvas/relink'
+import type { Move } from '../../core/canvas/relink'
+import { textIn } from '../../core/canvas/types'
+import type { CanvasModel } from '../../core/canvas/types'
 import { isDenied } from '../../core/vault/access'
 import { documentAt, openDocument, saveDocument, setDocumentText } from '../../state/documents'
 import { plainName, useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
 import { moveLock } from './lock'
 
-export interface Move {
-  from: NotePath
-  to: NotePath
+type Relink = (model: CanvasModel, canvas: NotePath) => CanvasModel
+
+/**
+ * What the links in the texts have to be, by the notes and files as they are at
+ * this moment. Worked out when the first link is met: it takes an index of the
+ * whole vault as it was before, and most canvases have no link in a text.
+ */
+function relinkFor(moves: readonly Move[]): Relink {
+  const { notes, index, attachments } = useAppStore.getState()
+  let relink: Relink | null = null
+  return (model, canvas) => {
+    if (!model.nodes.some((node) => textIn(node, 'text').includes('[['))) return model
+    relink ??= relinker(moves, knownBefore(notes, attachments, moves), { index, files: attachments })
+    return relink(model, canvas)
+  }
 }
 
 /** Whether nothing is left to be done. `denied`: something is, and this reader may not do it. */
-async function updateOne(path: NotePath, moves: readonly Move[]): Promise<boolean | 'denied'> {
+async function updateOne(path: NotePath, moves: readonly Move[], relink: Relink): Promise<boolean | 'denied'> {
   const release = openDocument(path, mergeCanvas)
   try {
     // It is read in the queue of the document, and this comes after it.
@@ -31,7 +48,7 @@ async function updateOne(path: NotePath, moves: readonly Move[]): Promise<boolea
     if (doc.status !== 'ready') return false
     const read = readCanvas(doc.text)
     if (!read.ok) return true
-    const next = moves.reduce((model, { from, to }) => replaceFile(model, from, to), read.model)
+    const next = relink(moves.reduce((model, { from, to }) => replaceFile(model, from, to), read.model), path)
     if (next === read.model) return true
     if (doc.readOnly) return isDenied(useAppStore.getState().adapter, path) && 'denied'
     setDocumentText(path, writeCanvas(next, doc.text))
@@ -49,11 +66,12 @@ export async function followMoves(moves: readonly Move[]): Promise<void> {
   for (const { from, to } of moves) moveLock(from, to)
   const { vaultEpoch, attachments, adapter } = useAppStore.getState()
   if (!adapter?.writable) return
+  const relink = relinkFor(moves)
   const failed: NotePath[] = []
   let denied = 0
   for (const { path } of attachments) {
     if (!/\.canvas$/i.test(path)) continue
-    const done = await updateOne(path, moves)
+    const done = await updateOne(path, moves, relink)
     if (useAppStore.getState().vaultEpoch !== vaultEpoch) return
     if (done === 'denied') denied += 1
     else if (!done) failed.push(path)

@@ -203,6 +203,7 @@ describe('stylesheets', () => {
     for (const [name, css] of [
       ['app.css', appCss],
       ['markdown.css', markdownCss],
+      ...['outside.css', 'publish.css', 'look.css', 'look-question.css', 'recorder.css'].map((name) => [name, read(`./${name}`)] as const),
     ] as const) {
       expect({ name, literals: stripComments(css).match(/#[0-9a-f]{3,8}\b|\brgba?\(/gi) }).toEqual({
         name,

@@ -61,9 +61,14 @@ pub const KEEP_ALIVE_TIMEOUT_MS: u64 = 5_000;
 pub const REQUEST_TIMEOUT_MS: u64 = 300_000;
 /// The largest request head accepted; over it hyper answers 431, as Node does (http.md §1).
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
-/// After a request body was refused part-way, how long the unread rest is read
-/// and thrown away before the connection is closed (http.md §2.4).
+/// After a request body was refused unread or part-way, its rest is read and
+/// thrown away before the connection is closed (http.md §2.4): until nothing has
+/// arrived for this long.
 pub const DRAIN_MS: u64 = 2_000;
+/// The longest that goes on, for a phone that sends a picture over a slow line.
+pub const DRAIN_TOTAL_MS: u64 = 120_000;
+/// The most that is read so.
+pub const DRAIN_BYTES: u64 = 4 * MAX_BODY_BYTES as u64;
 
 /// Errors a response body can fail with. A body that fails part-way makes hyper
 /// abort the connection without a terminating chunk: the bundle relies on that

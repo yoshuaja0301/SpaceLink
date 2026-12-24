@@ -1,4 +1,5 @@
 import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
+import type { JSX } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { modelOf } from '../../core/canvas/testing'
@@ -7,7 +8,7 @@ import { createMemoryVault } from '../../core/vault/memoryVault'
 import { documentAt, documentRenamed, documentRightsChanged, saveDocument, setDocumentText } from '../../state/documents'
 import { useAppStore } from '../../state/store'
 import type { VaultAdapter } from '../../types'
-import { CanvasView } from './CanvasView'
+import { CanvasTab, CanvasView } from './CanvasView'
 import { drawCanvas, THEMED } from './picture'
 
 const PRISTINE = useAppStore.getState()
@@ -526,5 +527,46 @@ describe('the pointer', () => {
     await settle(50)
     expect(scale()).toBe(before)
     expect(layer.style.transform).not.toBe(place)
+  })
+})
+
+describe('a card that a list of links leads to', () => {
+  /** The tab as the store has it, like in the workspace. */
+  function Shown(): JSX.Element | null {
+    const pane = useAppStore((state) => state.panes[0]!)
+    const tab = pane.tabs.find(({ id }) => id === pane.activeTabId)
+    return tab?.kind === 'canvas' ? <CanvasTab tab={tab} paneId={pane.id} /> : null
+  }
+  const goTo = async (id: string): Promise<void> => {
+    act(() => store().openFile(PATH, { subpath: id }))
+    await vi.waitFor(() => expect(screen.getByRole('application')).toBeTruthy())
+    await settle()
+  }
+  const chosen = (): (string | null)[] => [...document.querySelectorAll('[data-node].is-chosen')].map((one) => one.getAttribute('data-node'))
+
+  it('is chosen and brought near, as often as it is asked for', async () => {
+    vault = createMemoryVault({ [PATH]: file([text('a', 0, 0), text('far', 90_000, 0)]) })
+    await store().openVault(vault)
+    render(<Shown />)
+    await goTo('far')
+    expect(chosen()).toEqual(['far'])
+    expect(document.activeElement).toBe(sheet())
+    expect(cardAt('a')).toBeNull()
+    // A reload stays where the reader is by then.
+    expect(store().activeTab()!.subpath).toBe('')
+    await goTo('a')
+    expect(chosen()).toEqual(['a'])
+    press('Escape')
+    await goTo('a')
+    expect(chosen()).toEqual(['a'])
+  })
+
+  it('may be gone by then, and that is said', async () => {
+    vault = createMemoryVault({ [PATH]: file([text('a', 0, 0)]) })
+    await store().openVault(vault)
+    render(<Shown />)
+    await goTo('b')
+    expect(chosen()).toEqual([])
+    expect(store().toasts.map(({ message }) => message)).toEqual(['That card is not on this canvas any more.'])
   })
 })

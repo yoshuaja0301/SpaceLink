@@ -10,6 +10,7 @@ use url::Url;
 
 use super::api::{ApiOutcome, ApiRequest, NO_CREDENTIAL, handle_api};
 use super::auth::{self, bearer_token, identify};
+use super::body::lend;
 use super::caller::Opened;
 use super::response::{ApiError, SOMETHING_WENT_WRONG, cors_headers, empty, respond, send_error};
 use super::server::ConnectionHints;
@@ -37,6 +38,10 @@ where
     let raw_target = request.uri().to_string();
     let method = request.method().clone();
     let cors = headers::joined_raw(request.headers(), "origin").map(|origin| cors_headers(&origin));
+    let hints = request.extensions().get::<ConnectionHints>().cloned();
+    let (parts, body) = request.into_parts();
+    let (body, unread) = lend(body);
+    let request = Request::from_parts(parts, body);
     let mut response = match route(state, request, peer).await {
         Ok(response) => response,
         // `handle`'s catch (layer 3): the target as it came, without what is asked. The
@@ -47,6 +52,15 @@ where
             send_error(500, SOMETHING_WENT_WRONG)
         }
     };
+    // A client that is still sending when the connection closes never sees the
+    // answer: a browser sends all of a save first, and would take a refused key
+    // for being offline. So the connection has to know of every body that no
+    // route has read to its end, whatever the reason.
+    if !unread.came_whole().await
+        && let Some(hints) = &hints
+    {
+        hints.body_abandoned();
+    }
     // The CORS headers go on every response when `Origin` was sent: static
     // files, 401s, 404s, 500s, the stream and the 204 alike. Node sets them
     // before the response writes its own, so they come first on the wire too,
@@ -70,11 +84,6 @@ where
 {
     let (parts, body) = request.into_parts();
     let hints = parts.extensions.get::<ConnectionHints>().cloned();
-    let abandon = || {
-        if let Some(hints) = &hints {
-            hints.body_abandoned();
-        }
-    };
     let target = parse_target(&parts.uri.to_string());
     let method = &parts.method;
 
@@ -83,6 +92,8 @@ where
     }
 
     if !target.pathname.starts_with("/api/") {
+        // What is posted here (a share sheet does, where the app's own worker did
+        // not catch it) is not looked at.
         return Ok(statics::serve_static(&state.dist_dir, &target.pathname).await);
     }
 
@@ -100,7 +111,7 @@ where
         }
     };
     if target.pathname == "/api/auth/login" && method == Method::POST {
-        return Ok(layer_two(auth::login(state, &parts.headers, body, peer, &abandon).await));
+        return Ok(layer_two(auth::login(state, &parts.headers, body, peer).await));
     }
     if target.pathname == "/api/auth/logout" && method == Method::POST {
         return Ok(layer_two(auth::logout(state, &parts.headers).await));
@@ -139,7 +150,7 @@ where
         credential: &credential,
         identity: &identity,
     };
-    match handle_api(request, body, context, &abandon).await {
+    match handle_api(request, body, context).await {
         Ok(ApiOutcome::Response(response)) => Ok(response),
         Ok(ApiOutcome::Events(caller)) => {
             let stop = hints.as_ref().map_or_else(|| state.shutdown.clone(), |hints| hints.stop.clone());

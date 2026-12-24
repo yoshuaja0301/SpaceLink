@@ -11,6 +11,11 @@ export const COMPOSE_EVENT = 'spacelink:compose'
 export const SLIDES_EVENT = 'spacelink:slides'
 export const WORKSPACES_EVENT = 'spacelink:workspaces'
 export const PREVIEW_EVENT = 'spacelink:preview-link'
+export const SAVE_EVENT = 'spacelink:save-to-notes'
+export const WEBSITE_EVENT = 'spacelink:website'
+export const LOOK_EVENT = 'spacelink:look'
+/** Somebody followed `#/safe` in a window that is open: the look of their own goes off in it. */
+export const SAFE_EVENT = 'spacelink:safe'
 
 export interface TemplateRequest {
   /** The pane with the editor it goes into (`editorOf`). */
@@ -36,11 +41,30 @@ export interface PreviewRequest {
   anchor: Element
 }
 
+export interface SaveRequest {
+  /** The address that asks for it, as `onAddress` tells it; `#/clip?` for an empty dialog. */
+  raw: string
+}
+
+export interface WebsiteRequest {
+  /** Its notes become the pages; '' for the whole vault. */
+  folder: NotePath
+}
+
+export interface LookRequest {
+  /** The CSS file to look at. */
+  path: NotePath
+}
+
 const say = (event: string, detail?: unknown): void => void window.dispatchEvent(new CustomEvent(event, { detail }))
 
 export const askForTemplate = (request: TemplateRequest): void => say(TEMPLATE_EVENT, request)
 export const askToCompose = (request: ComposeRequest): void => say(COMPOSE_EVENT, request)
 export const startSlides = (request: SlidesRequest): void => say(SLIDES_EVENT, request)
+export const askToSave = (request: SaveRequest): void => say(SAVE_EVENT, request)
+export const askForWebsite = (request: WebsiteRequest): void => say(WEBSITE_EVENT, request)
+export const lookAtCss = (request: LookRequest): void => say(LOOK_EVENT, request)
+export const takeLookOff = (): void => say(SAFE_EVENT)
 export const openWorkspaces = (): void => say(WORKSPACES_EVENT)
 
 /** What `target`, or what it is in, leads to: an element with `data-preview`. Null when it leads nowhere. */

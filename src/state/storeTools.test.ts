@@ -99,7 +99,7 @@ describe('whenMoved', () => {
     const heard = vi.fn()
     const stops = [whenMoved(() => { throw new Error('No.') }), whenMoved(heard)]
     expect(await store().renameNote('A.md', 'B.md')).toBe(true)
-    expect(heard).toHaveBeenCalledWith('A.md', 'B.md')
+    expect(heard).toHaveBeenCalledWith('A.md', 'B.md', false)
     stops.forEach((stop) => stop())
     error.mockRestore()
   })

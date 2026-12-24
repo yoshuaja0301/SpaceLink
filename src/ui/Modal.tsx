@@ -24,6 +24,8 @@ export interface ModalProps {
   footer?: ReactNode
   /** Override the default width, in px. */
   width?: number
+  /** Id of the sentence in it that says what it is about, read out after the title. */
+  describedBy?: string
 }
 
 /**
@@ -52,7 +54,7 @@ function focusableWithin(root: HTMLElement): HTMLElement[] {
   )
 }
 
-export function Modal({ open, title, onClose, children, footer, width }: ModalProps): JSX.Element | null {
+export function Modal({ open, title, onClose, children, footer, width, describedBy }: ModalProps): JSX.Element | null {
   const titleId = useId()
   const dialogRef = useRef<HTMLDivElement | null>(null)
   /** Whatever had focus when the modal opened, so it can be handed back. */
@@ -119,11 +121,13 @@ export function Modal({ open, title, onClose, children, footer, width }: ModalPr
     const onKeyDown = (event: KeyboardEvent): void => {
       const dialog = dialogRef.current
       if (!dialog) return
-      // With one modal over another, the key is for the one on top, which is
-      // the last on the page. Both heard an Escape, and both closed.
-      if ([...document.querySelectorAll('.modal[aria-modal="true"]')].at(-1) !== dialog) return
+      // With one modal over another, or a list to choose from over it, the key is
+      // for the one on top, which is the last on the page. Both heard an Escape, and both closed.
+      if ([...document.querySelectorAll('.modal[aria-modal="true"], .palette[aria-modal="true"]')].at(-1) !== dialog) return
 
       if (event.key === 'Escape') {
+        // For a field that takes keys it ends that, and not the dialog around it.
+        if (event.target instanceof Element && event.target.closest('[data-own-keys="escape"]')) return
         event.preventDefault()
         event.stopPropagation()
         onClose()
@@ -186,6 +190,7 @@ export function Modal({ open, title, onClose, children, footer, width }: ModalPr
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={describedBy}
         tabIndex={-1}
         ref={dialogRef}
         // Geometry only — every colour still comes from the stylesheet.

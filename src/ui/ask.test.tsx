@@ -3,13 +3,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   COMPOSE_EVENT,
+  LOOK_EVENT,
   PREVIEW_EVENT,
+  SAVE_EVENT,
   SLIDES_EVENT,
   TEMPLATE_EVENT,
+  WEBSITE_EVENT,
   WORKSPACES_EVENT,
   askForPreview,
   askForTemplate,
+  askForWebsite,
   askToCompose,
+  askToSave,
+  lookAtCss,
   openWorkspaces,
   startSlides,
 } from './ask'
@@ -27,6 +33,9 @@ vi.mock('./TemplatePicker', () => stub('TemplatePicker'))
 vi.mock('./NoteComposer', () => stub('NoteComposer'))
 vi.mock('./Slides', () => stub('Slides'))
 vi.mock('./WorkspacesDialog', () => stub('WorkspacesDialog'))
+vi.mock('./outside/SaveDialog', () => stub('SaveDialog'))
+vi.mock('./publish/WebsiteDialog', () => stub('WebsiteDialog'))
+vi.mock('./look/LookDialog', () => stub('LookDialog'))
 
 afterEach(() => {
   cleanup()
@@ -39,6 +48,9 @@ describe('asking for a dialog', () => {
     [COMPOSE_EVENT, 'NoteComposer', () => askToCompose({ mode: 'extract', path: 'A.md' }), { mode: 'extract', path: 'A.md' }],
     [SLIDES_EVENT, 'Slides', () => startSlides({ path: 'A.md' }), { path: 'A.md' }],
     [WORKSPACES_EVENT, 'WorkspacesDialog', openWorkspaces, null],
+    [SAVE_EVENT, 'SaveDialog', () => askToSave({ raw: '#/new?text=a' }), { raw: '#/new?text=a' }],
+    [WEBSITE_EVENT, 'WebsiteDialog', () => askForWebsite({ folder: 'Garden' }), { folder: 'Garden' }],
+    [LOOK_EVENT, 'LookDialog', () => lookAtCss({ path: 'look.css' }), { path: 'look.css' }],
   ])('%s opens %s', async (_event, name, ask, detail) => {
     render(<Overlays />)
     await act(async () => ask())

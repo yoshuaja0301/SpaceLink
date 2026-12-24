@@ -1,5 +1,5 @@
 /** What the review adds to the shell: a button with a dot, a tab, two commands, and the runner behind them. */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { weekAt } from '../../core/guardian/week'
@@ -9,6 +9,9 @@ import { Ribbon } from '../Ribbon'
 import { Workspace } from '../Workspace'
 import { useReview } from '../reviewState'
 import { review } from './review'
+
+// The tab is fetched when it is opened, which takes more than a second on a busy machine.
+configure({ asyncUtilTimeout: 10_000 })
 
 const PRISTINE = useAppStore.getState()
 const store = () => useAppStore.getState()

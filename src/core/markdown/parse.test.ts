@@ -1,6 +1,9 @@
+import MarkdownIt from 'markdown-it'
+
 import {
   extractHeadings,
   headingElementId,
+  hideComments,
   extractMarkdownLinks,
   extractTags,
   extractTasks,
@@ -306,6 +309,17 @@ describe('extractWikiLinks', () => {
 /* ------------------------------------------------------------------ *
  * Markdown links
  * ------------------------------------------------------------------ */
+
+describe('extractWikiLinks in a table', () => {
+  it('takes the backslash before the | for what it is there', () => {
+    const links = extractWikiLinks('| [[Note\\|words]] | ![[Note#Part\\|x]] | [[A\\B]] |', 0)
+    expect(links.map(({ target, heading, alias }) => [target, heading, alias])).toEqual([
+      ['Note', undefined, 'words'],
+      ['Note', 'Part', 'x'],
+      ['A\\B', undefined, undefined],
+    ])
+  })
+})
 
 describe('extractMarkdownLinks', () => {
   it('parses text, url, titles and angle-bracket destinations', () => {
@@ -864,6 +878,72 @@ describe('the parser agrees with the reading view', () => {
     expect(p.links.map((l) => l.target)).toEqual(['After'])
     expect(p.tags).toEqual([])
     expect(parseNote('1. ```\n   [[in]]\n   ```', 'A.md').links).toEqual([])
+  })
+
+  it('knows a code block in a quote, and in a quote in a list', () => {
+    const tagsOf = (text: string): string[] => extractTags(text, 0).map((t) => t.tag)
+    expect(tagsOf('> ```\n> #no [[No]]\n> ```\n> #yes')).toEqual(['yes'])
+    expect(tagsOf('- > ```\n  > #no\n  > ```\n- #yes')).toEqual(['yes'])
+    expect(tagsOf('> 1. > ~~~ts\n>    > #no\n>    > ~~~\n> #yes')).toEqual(['yes'])
+    expect(tagsOf('>>```\n>>#no\n>>```\n>>#yes')).toEqual(['yes'])
+    // It ends with the quote or the item it stands in, closed or not.
+    expect(tagsOf('> ```\n> #no\n#yes')).toEqual(['yes'])
+    expect(tagsOf('- > ```\n  > #no\n\n  #yes')).toEqual(['yes'])
+    expect(tagsOf('> - ```\n>   #no\n> - #yes')).toEqual(['yes'])
+    expect(tagsOf('>> ```\n>> #no\n> #yes')).toEqual(['yes'])
+    // A quote sign inside a code block that stands in no quote is code.
+    expect(tagsOf('```\n> ```\n#no\n```\n#yes')).toEqual(['yes'])
+    expect(parseNote('> ```\n> [[No]] [no](No.md)\n> ```\n> [[Yes]]', 'A.md').links.map((l) => l.target)).toEqual(['Yes'])
+  })
+
+  it('leaves what looks like a comment in a code block, wherever that stands', () => {
+    for (const code of [
+      '> ```\n> a %% c %% b\n> ```',
+      '- > ```\n  > a %% c %% b\n  > ```',
+      '- - ```\n    a %% c %% b\n    ```',
+      '> 1. > ~~~ts\n>    > a %% c %% b\n>    > ~~~',
+      '-\t```\n\ta %% c %% b\n\t```',
+    ]) {
+      expect(hideComments(code)).toBe(code)
+      expect(hideComments(`${code}\n\n%%gone%%`)).toBe(`${code}\n\n        `)
+    }
+    expect(hideComments('- > ```\n  > a\n\n  b %%c%%')).toBe('- > ```\n  > a\n\n  b      ')
+  })
+
+  it('takes the same lines for code as the reading view, in quotes and lists of any depth', () => {
+    let seed = 7
+    const pick = <T,>(from: readonly T[]): T => {
+      seed = (seed * 48271) % 2147483647
+      return from[seed % from.length]!
+    }
+    const reader = new MarkdownIt({ html: true })
+    for (let round = 0; round < 3000; round += 1) {
+      const lines: string[] = []
+      for (let block = 0; block < 3; block += 1) {
+        // How the block begins, and how each further line of it does.
+        let first = ''
+        let next = ''
+        for (let depth = pick([0, 1, 1, 2, 3]); depth > 0; depth -= 1) {
+          const mark = pick(['> ', '> ', '- ', '1. '])
+          first += mark
+          next += mark === '> ' ? mark : ' '.repeat(mark.length)
+        }
+        const fence = pick(['```', '~~~~'])
+        const word = (): string => `#w${lines.length} %%c${lines.length}%% x`
+        lines.push(first + pick([fence, `${fence}js`]))
+        for (let count = pick([0, 1, 2]); count > 0; count -= 1) lines.push(next + word())
+        if (pick([true, true, false])) lines.push(next + fence)
+        lines.push(pick([next, '']) + word(), '')
+      }
+      const text = lines.join('\n')
+      const tokens = reader.parse(text, {})
+      if (tokens.some((token) => token.type === 'code_block')) continue
+      const code = tokens.flatMap((token) => (token.type === 'fence' ? token.content.match(/#w\d+/g) ?? [] : []))
+      const all = text.match(/#w\d+/g) ?? []
+      const shown = hideComments(text)
+      expect({ text, tags: extractTags(text, 0).map((t) => `#${t.tag}`) }).toEqual({ text, tags: all.filter((word) => !code.includes(word)) })
+      expect({ text, kept: all.filter((word) => shown.includes(`%%${word.replace('#w', 'c')}%%`)) }).toEqual({ text, kept: code })
+    }
   })
 
   it('takes every line of a multi-line setext heading, as the reading view does', () => {

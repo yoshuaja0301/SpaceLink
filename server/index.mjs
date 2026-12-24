@@ -317,8 +317,7 @@ function sendJson(response, status, body, headers = {}) {
 }
 
 /**
- * The headers for an answer sent to a request whose body was not read to its
- * end — which is to say, one `readBody` gave up on.
+ * The 413 for a body `readBody` gave up on, and the end of its connection.
  *
  * Those unread bytes are still queued on the connection, and a keep-alive
  * connection is where the next request is parsed from: leaving it open meant
@@ -326,12 +325,31 @@ function sendJson(response, status, body, headers = {}) {
  * as three unrelated tests failing right after this one, with ECONNRESET and
  * a timeout. Saying `close` is what ends it, and the leftovers go with it.
  *
- * @param {unknown} error
+ * But Node ends such a connection as soon as the answer is, and a browser looks
+ * for the answer only once it has sent everything: it was still sending, and saw
+ * a broken connection. So the answer goes out at once, and is ended when the
+ * rest has come and was thrown away. `requestTimeout` ends one that never stops.
+ *
+ * @param {import('node:http').IncomingMessage} request
+ * @param {import('node:http').ServerResponse} response
+ * @param {string} message
  */
-function tornDown(error) {
-  return /** @type {Record<string, string>} */ (
-    /** @type {any} */ (error)?.status === 413 ? { connection: 'close' } : {}
-  )
+function refuseTooLarge(request, response, message) {
+  const payload = JSON.stringify({ error: message })
+  response.writeHead(413, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-store',
+    connection: 'close',
+  })
+  response.write(payload)
+  if (request.readableEnded || request.destroyed) {
+    response.end()
+    return
+  }
+  request.once('end', () => response.end())
+  request.once('close', () => response.end())
+  request.resume()
 }
 
 /**
@@ -2167,7 +2185,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       /** @type {{ error: string, currentHash?: string }} */
       const body = { error: known === null ? 'Something went wrong.' : error.message }
       if (error instanceof VaultConflictError) body.currentHash = error.currentHash
-      sendJson(response, known ?? 500, body, tornDown(error))
+      if (known === 413) refuseTooLarge(request, response, body.error)
+      else sendJson(response, known ?? 500, body)
     }
   }
 
@@ -2759,13 +2778,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       } catch (error) {
         // A body over the limit is not a syntax error, and calling it one
         // sends somebody hunting for a typo in a request that was only too big.
-        const known = deliberateStatus(error)
-        sendJson(
-          response,
-          known ?? 400,
-          { error: known === null ? 'The request body is not valid JSON.' : error.message },
-          tornDown(error),
-        )
+        if (deliberateStatus(error) === 413) refuseTooLarge(request, response, error.message)
+        else sendJson(response, 400, { error: 'The request body is not valid JSON.' })
         return true
       }
       /** @type {any} */
@@ -3403,6 +3417,23 @@ function watchEachFolder(root, facade, refused) {
 }
 
 /**
+ * No other website may show the app in a frame and lay something over it. The
+ * app itself may: that is how it shows a PDF. The second is for browsers that do
+ * not know the first.
+ *
+ * The third takes the window away from a website that has opened the app in it.
+ * It could count the frames there, and a PDF is shown in one: so it learned
+ * whether the vault has a file of the name it had put in the link.
+ */
+const FOR_NO_OTHER_SITE = {
+  'content-security-policy': "frame-ancestors 'self'",
+  'x-frame-options': 'SAMEORIGIN',
+  'cross-origin-opener-policy': 'same-origin',
+}
+
+/**
+ * The built app for every address outside `/api/`, whatever the method. What is
+ * posted there is not looked at.
  * @param {string} pathname
  * @param {import('node:http').ServerResponse} response
  * @param {string} distDir
@@ -3418,12 +3449,15 @@ async function serveStatic(pathname, response, distDir) {
   }
   const candidate = resolve(distDir, `.${decoded}`)
   const inside = candidate === distDir || candidate.startsWith(`${distDir}/`) || candidate.startsWith(`${distDir}\\`)
-  const target = inside && decoded !== '/' ? candidate : join(distDir, 'index.html')
+  const shell = join(distDir, 'index.html')
+  let target = inside && decoded !== '/' ? candidate : shell
 
   let body = await readFile(target).catch(() => null)
   if (body === null) {
-    // Unknown path: hand back the app shell so client-side routing still works.
-    body = await readFile(join(distDir, 'index.html')).catch(() => null)
+    // Unknown path: hand back the app shell so client-side routing still works,
+    // as the page it is and not as what the address looks like.
+    target = shell
+    body = await readFile(shell).catch(() => null)
     if (body === null) {
       sendJson(response, 404, {
         error: 'The app has not been built yet. Run `npm run build`, then start the server again.',
@@ -3432,11 +3466,15 @@ async function serveStatic(pathname, response, distDir) {
     }
   }
   const type = CONTENT_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream'
+  const isPage = type.startsWith('text/html')
+  const isHashed = /^assets[\\/]/.test(relative(distDir, target)) && !target.endsWith('.html')
   response.writeHead(200, {
     'content-type': type,
     'content-length': body.length,
-    // The bundle is content-hashed; index.html must never be held onto.
-    'cache-control': target.endsWith('.html') ? 'no-cache' : 'public, max-age=31536000, immutable',
+    // The bundle is content-hashed. What keeps its name must never be held onto:
+    // the page, the worker, what the phone knows of the installed app.
+    'cache-control': isHashed ? 'public, max-age=31536000, immutable' : 'no-cache',
+    ...(isPage ? FOR_NO_OTHER_SITE : {}),
   })
   response.end(body)
 }

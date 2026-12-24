@@ -20,7 +20,6 @@ import { Modal } from './Modal'
 import { Guard } from './Guard'
 import { usePackSettings } from './packs'
 import { Row, Section } from './settings/parts'
-import { formatShortcut } from './useHotkeys'
 
 /** Kept in step with `package.json` by hand — importing JSON would bloat the bundle. */
 const APP_VERSION = '0.4.0'
@@ -46,27 +45,6 @@ const FONT_SUGGESTIONS: { label: string; value: string }[] = [
   { label: 'System mono', value: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' },
   { label: 'Inter / Helvetica', value: 'Inter, "Helvetica Neue", Helvetica, Arial, sans-serif' },
   { label: 'Georgia', value: 'Georgia, "Times New Roman", serif' },
-]
-
-const SHORTCUTS: { spec: string; action: string }[] = [
-  { spec: 'Mod+P', action: 'Go to file' },
-  { spec: 'Mod+O', action: 'Open quick switcher' },
-  { spec: 'Mod+Shift+F', action: 'Search in vault' },
-  { spec: 'Mod+Shift+O', action: 'Go to heading' },
-  { spec: 'Mod+G', action: 'Open graph view' },
-  { spec: 'Mod+N', action: 'New note' },
-  { spec: 'Mod+Shift+D', action: "Open today's daily note" },
-  { spec: 'Mod+S', action: 'Save current note' },
-  { spec: 'Mod+E', action: 'Toggle edit / preview' },
-  { spec: 'Mod+\\', action: 'Split right' },
-  { spec: 'Mod+Alt+B', action: 'Toggle left sidebar' },
-  { spec: 'Mod+W', action: 'Close tab' },
-  { spec: 'Mod+,', action: 'Open settings' },
-  { spec: 'Mod+B', action: 'Bold' },
-  { spec: 'Mod+I', action: 'Italic' },
-  { spec: 'Mod+K', action: 'Insert link' },
-  { spec: 'Mod+Shift+K', action: 'Insert wiki link' },
-  { spec: 'Mod+Enter', action: 'Toggle task checkbox' },
 ]
 
 const VAULT_KINDS: Record<string, string> = {
@@ -570,22 +548,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             View the source
           </a>
         </Row>
-
-        <div className="settings-row">
-          <table className="settings-shortcuts">
-            <caption className="settings-row-description">Keyboard shortcuts</caption>
-            <tbody>
-              {SHORTCUTS.map((entry) => (
-                <tr key={entry.spec}>
-                  <th scope="row">{entry.action}</th>
-                  <td>
-                    <kbd>{formatShortcut(entry.spec)}</kbd>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </Section>
     </Modal>
   )

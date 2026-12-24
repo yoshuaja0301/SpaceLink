@@ -100,7 +100,7 @@ name, VS:697; a conditional write over a missing or unreadable file, VS:600-602)
 | `VaultNotFoundError` | 404 | VS:127-134 |
 | `VaultConflictError` | 409, plus `currentHash` | VS:154-165 |
 | `VaultUnreachableError` | 503 | VS:145-152 |
-| A body over its limit (from `readBody`) | 413, plus `connection: close` | IX:171-192, IX:149-153 |
+| A body over its limit (from `readBody`) | 413, plus `connection: close`; the socket is closed only once the client has sent the rest (§2.4) | IX:171-192, IX:149-153 |
 | Anything else | 500, with the message replaced by ‹Something went wrong.› | IX:816 |
 
 Where errors are caught. There are three layers, and each logs differently:
@@ -115,7 +115,8 @@ Where errors are caught. There are three layers, and each logs differently:
      `SpaceLink: ${method} ${url.pathname} stopped part-way (${message}).\n` and ends the
      response **cleanly** (`response.end()`: the chunked body gets its terminating chunk)
      (IX:809-815). For a non-deliberate error both lines are written.
-   - `tornDown(error)` adds `connection: close` only when `error.status === 413` (IX:149-153).
+   - `refuseTooLarge` answers when `error.status === 413`: with `connection: close`, and it ends the
+     answer only once the client has sent the rest of the body (§2.4).
 2. **`handleAuth`, login and logout** (IX:764-770). *Any* error that escapes answers 500
    ‹Something went wrong.› and logs `SpaceLink: ${method} ${url.pathname} failed (${message}).\n`.
    Deliberate statuses are **not** honoured here. Login answers its own 413 and 400 before
@@ -133,14 +134,17 @@ Where errors are caught. There are three layers, and each logs differently:
   refused. The count is of raw received bytes, after transfer decoding.
 - **On overflow:** stop reading (pause the stream, but do **not** destroy the socket) and
   reject with status 413 and the route's message. The route answers with that message and
-  `connection: close` (IX:149-153). The unread rest of the body is then never parsed as the
+  `connection: close` at once, then throws away what still comes, and only then ends the
+  answer (`refuseTooLarge`): a browser looks for an answer once it has sent everything. The unread rest of the body is then never parsed as the
   next request on a keep-alive connection. The 413 must actually reach the client: the
   test "refuses a 33 MiB note and keeps serving" sends 33 MiB on one keep-alive socket,
   expects the 413 JSON, then expects the next request from the same agent to succeed.
   - Port note: closing a TCP socket while unread request bytes sit in the kernel's receive
-    buffer makes Linux send RST, which can destroy the 413 before the client reads it. After
-    writing the 413, shut down the write half and keep reading and discarding for a
-    bounded time or size (for example up to 2 s, or until EOF) before closing.
+    buffer makes Linux send RST, which can destroy the answer before the client reads it.
+    So after an answer that left a body unread, the 413 and every other, the port shuts down
+    the write half and keeps reading and discarding until the client closes, nothing has come
+    for 2 s, 120 s have passed or 128 MiB have come (`DRAIN_*` in `http/mod.rs`). While the
+    server is stopping that is 2 s in all.
 - Limits:
   - `MAX_BODY_BYTES = 32 * 1024 * 1024` = 33 554 432 (IX:70). Message ‹That file is too large
     to sync.› (IX:171). Used by `PUT /api/file` and `POST /api/rename`. Rename turns it into a
@@ -149,12 +153,15 @@ Where errors are caught. There are three layers, and each logs differently:
     (IX:1057).
 - A body whose declared `content-length` is already over the limit is refused before a byte of
   it is read; Node reads up to the limit and then refuses. Status, body and headers are the
-  same; the port answers sooner, and then reads and throws away what the client still sends for
-  up to 2 s, so the client is not reset before it reads the answer.
+  same; the port answers sooner, and then reads and throws away what the client still sends, as
+  above, so the client is not reset before it reads the answer.
 - A body-stream error (the client aborted mid-upload) rejects with a non-deliberate error.
   That gives 500 for `PUT` and 400 for login (§6.2 step 2) and rename (§6.11).
 - The request `content-type` is never checked. Routes that do not read a body (GET routes,
-  DELETE, logout, health, OPTIONS, 404s) ignore it, and Node drains it.
+  DELETE, logout, health, OPTIONS, 404s, and every refusal before the body: 401, 403, 400) ignore
+  it, and Node drains it. The port reads up to 64 KiB of it that are there within 100 ms and keeps
+  the connection; for more it says `connection: close` and drains as above.
+  `server/unread.test.mjs` holds both to it.
 
 ---
 
@@ -594,7 +601,11 @@ Any other `/api/…` request that passed auth: `404` ‹No such endpoint: ${meth
 ## 7. Static files (`serveStatic`, IX:1512-1544)
 
 Static files are served for every pathname that does not start with `/api/`, with **any
-method** (a POST to `/` serves the shell) and **no auth**.
+method** (a POST to `/` serves the shell) and **no auth**. The body of such a request is
+let go of, not kept and not logged: a share sheet posts one where the app's worker did not
+catch it. The two headers against framing are on pages only, never on `/api/`: the app shows
+a PDF of its own origin in a frame. The third, on pages too, leaves a website that has opened
+the app in a window nothing to look at: it could count the frames in it.
 
 ### 7.1 Algorithm
 
@@ -609,10 +620,13 @@ inside    = candidate == distDir
 target    = (inside && decoded != "/") ? candidate : distDir/index.html     (IX:1521-1523)
 body      = readFile(target), any error (ENOENT, EISDIR, NUL in the name…) → null
 if body is null:
-    body = readFile(distDir/index.html)
+    target = distDir/index.html; body = readFile(target)
     if still null → 404 JSON ‹The app has not been built yet. Run `npm run build`, then start the server again.›
 content-type  = CONTENT_TYPES[lowercased extname(target)] ?? application/octet-stream
-cache-control = target ends with ".html" ? "no-cache" : "public, max-age=31536000, immutable"
+cache-control = target is under assets/ and no ".html" ? "public, max-age=31536000, immutable" : "no-cache"
+if content-type is text/html:  content-security-policy: frame-ancestors 'self'
+                               x-frame-options: SAMEORIGIN
+                               cross-origin-opener-policy: same-origin
 200, content-type, content-length, cache-control, the whole file                (IX:1536-1543)
 ```
 
@@ -701,7 +715,7 @@ Query parameters read: `path` (file routes), `token` (`/api/events` only) and th
 - `etag`: `"<sha256hex>"`, on `GET` and `PUT /api/file`.
 - `x-spacelink-mtime`: on `GET /api/file`.
 - `retry-after`: on the login 429.
-- `connection: close`: on the two 413s.
+- `connection: close`: on the two 413s, and in the port on every answer that left a large body unread (§2.4).
 - `connection: keep-alive` and `x-accel-buffering: no`: on SSE.
 - `transfer-encoding: chunked`: on the bundle, set explicitly. Node adds it to SSE as well.
 - The CORS set (§3).
@@ -835,13 +849,13 @@ Query parameters read: `path` (file routes), `token` (`/api/events` only) and th
    the app, and the bad response is pinned in its cache.
    - Port: when falling back to `index.html`, send `text/html; charset=utf-8` and `no-cache`.
      No test depends on the wrong values.
-   - Node fix: compute `type` and `cache-control` from the file actually read.
+   - Node: done, `type` and `cache-control` come from the file actually read.
 2. **Files that are not content-hashed are cached as immutable for a year**: `sw.js`,
    `manifest.webmanifest`, the icons, `*.map`. Only files under `assets/` are content-hashed.
    App updates still arrive, because browsers bypass the HTTP cache for the service-worker
    script, but icon and manifest changes may never reach a browser.
    - Port: `immutable` only for paths under `/assets/`; `no-cache` for everything else.
-   - Node fix: the same rule in `serveStatic`.
+   - Node: done, the same rule in `serveStatic`.
 3. **A truncated bundle looks complete.** When a bundle fails after its head, Node ends the
    chunked body cleanly without the `end` record, and the client (remoteVault.ts, bundle
    reader) does not check for `end`, so it loads a partial vault silently.

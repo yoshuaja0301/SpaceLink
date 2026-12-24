@@ -79,7 +79,7 @@
 .file-embed.is-base .file-embed-name { padding: 0; background: none; }
 .file-embed-content { display: flex; flex-direction: column; min-width: 0; height: var(--embed-height, auto); }
 .file-embed.is-pdf .file-embed-content { height: var(--embed-height, 600px); }
-.file-embed.is-audio .file-audio { width: 100%; padding: var(--space-3); }
+.file-embed .file-audio { width: 100%; padding: var(--space-3); }
 .file-embed .file-video { width: 100%; max-height: 80vh; min-height: 0; background: #000; }
 .file-message.is-embedded { padding: var(--space-4); }
 

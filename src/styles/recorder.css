@@ -1,0 +1,42 @@
+/* SpaceLink — recording sound: the bar while it runs, and its settings. */
+
+.recorder-spoken { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* A row of its own between the page and the status bar, so that it covers nothing. */
+.app:has(> .recorder) { grid-template-rows: minmax(0, 1fr) auto auto; }
+.app:has(> .recorder) > .statusbar { grid-row: 3; }
+.recorder {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+  max-height: 45vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-strong);
+  background: var(--bg-secondary);
+  color: var(--text-normal);
+  font-size: var(--font-size-ui);
+}
+.recorder-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-4); }
+.recorder-row + .recorder-row { border-top: 1px solid var(--border); }
+
+.recorder-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--text-error); animation: recorder-beat 1.6s ease-in-out infinite; }
+.recorder-dot.is-paused { background: var(--text-faint); animation: none; }
+@keyframes recorder-beat { 50% { opacity: 0.35; } }
+.recorder-state { font-weight: 650; }
+.recorder-clock { min-width: 3.4em; font-variant-numeric: tabular-nums; }
+.recorder-note { flex: 1 1 16em; min-width: 0; color: var(--text-muted); }
+.recorder-text { flex: 1 1 16em; min-width: 0; overflow-wrap: anywhere; }
+.recorder-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-left: auto; }
+.recorder-close { display: inline-flex; align-items: center; justify-content: center; padding-inline: var(--space-2); }
+
+/* What is shown over the page ends above it. */
+:root .toast-stack { bottom: calc(var(--statusbar-height) + var(--recorder-height, 0px) + var(--space-4)); }
+
+.recorder-list { margin-top: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); }
+
+@media (max-width: 800px) {
+  .recorder-row { padding: var(--space-2) var(--space-3); }
+  .recorder .btn, .recorder-list .btn { min-height: 40px; padding-inline: var(--space-3); }
+  .recorder-close { min-width: 40px; }
+  :root .sidebar, :root .right-sidebar, :root .sidebar-scrim { bottom: calc(var(--statusbar-height) + var(--recorder-height, 0px)); }
+}

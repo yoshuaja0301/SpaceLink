@@ -41,7 +41,10 @@ use tokio_util::task::TaskTracker;
 use super::body::Timed;
 use super::guard::{BAD_REQUEST, Guarded, Report, Verdict};
 use super::response::{SOMETHING_WENT_WRONG, send_error};
-use super::{DRAIN_MS, HEADER_TIMEOUT_MS, KEEP_ALIVE_TIMEOUT_MS, MAX_HEADER_BYTES, REQUEST_TIMEOUT_MS, ResponseBody};
+use super::{
+    DRAIN_BYTES, DRAIN_MS, DRAIN_TOTAL_MS, HEADER_TIMEOUT_MS, KEEP_ALIVE_TIMEOUT_MS, MAX_HEADER_BYTES,
+    REQUEST_TIMEOUT_MS, ResponseBody,
+};
 use crate::common::{ServerState, StartError, TlsFiles};
 
 /// Node's listen backlog.
@@ -52,7 +55,7 @@ const BACKLOG: i32 = 511;
 /// them out).
 #[derive(Clone)]
 pub(super) struct ConnectionHints {
-    /// Set when a route stopped reading a request body part-way. hyper then
+    /// Set when a request body was not read to its end. hyper then
     /// closes the connection instead of parsing the rest as a request, and
     /// this side drains what the client is still sending before closing.
     abandoned: Arc<AtomicBool>,
@@ -362,10 +365,10 @@ async fn serve_connection<S>(
         Some(Verdict::HangUp) => {}
         Some(Verdict::BadRequest) => {
             if tokio::time::timeout(grace, stream.write_all(BAD_REQUEST)).await.is_ok() {
-                close_politely(&mut stream, true).await;
+                close_politely(&mut stream, true, &cancel).await;
             }
         }
-        None => close_politely(&mut stream, hints.abandoned.load(Ordering::Relaxed)).await,
+        None => close_politely(&mut stream, hints.abandoned.load(Ordering::Relaxed), &cancel).await,
     }
 }
 
@@ -554,11 +557,15 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
 
 /// Ends a connection hyper is done with. The write half is shut first, so the
 /// client reads everything sent, including the last answer, before it sees the
-/// end. When a request body was refused part-way, what the client is still
-/// sending is read and thrown away for a while (or until it stops): closing
-/// with unread bytes in the kernel's buffer makes Linux send RST, and the RST
-/// can destroy the 413 before the client has read it.
-async fn close_politely<S>(stream: &mut S, drain: bool)
+/// end. When a request body was refused unread or part-way, what the client is
+/// still sending is read and thrown away: closing with unread bytes in the
+/// kernel's buffer makes Linux send RST, which breaks the client's sending and
+/// can destroy the answer before the client has read it. A browser looks for the
+/// answer only once it has sent everything, so this goes on for as long as
+/// something arrives, up to [`DRAIN_TOTAL_MS`] and [`DRAIN_BYTES`]: nobody can
+/// make the server read without end. A server that stops waits no longer than
+/// [`DRAIN_MS`].
+async fn close_politely<S>(stream: &mut S, drain: bool, stopping: &CancellationToken)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -566,16 +573,21 @@ where
     if tokio::time::timeout(grace, stream.shutdown()).await.is_err() || !drain {
         return;
     }
-    let _ = tokio::time::timeout(grace, async {
+    let read = async {
         let mut sink = vec![0u8; 64 * 1024];
-        loop {
-            match stream.read(&mut sink).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+        let mut left = DRAIN_BYTES;
+        while let Ok(Ok(length @ 1..)) = tokio::time::timeout(grace, stream.read(&mut sink)).await {
+            left = left.saturating_sub(length as u64);
+            if left == 0 {
+                break;
             }
         }
-    })
-    .await;
+    };
+    tokio::select! {
+        () = read => {}
+        () = tokio::time::sleep(Duration::from_millis(DRAIN_TOTAL_MS)) => {}
+        () = async { stopping.cancelled().await; tokio::time::sleep(grace).await } => {}
+    }
 }
 
 /// The sign-in limiter's address key for a peer (http.md §6.2 step 6):
@@ -764,6 +776,51 @@ mod tests {
         let _ = writer.await;
         state.shutdown.cancel();
         serving.closed().await;
+    }
+
+    /// A client that has been refused and goes on sending, `piece` at a time.
+    /// Gives when the server had enough, or panics after `most`.
+    async fn sends_on_and_on(piece: usize, pause: Duration, most: Duration, stop: Option<Duration>) -> Duration {
+        let (state, address, serving) = running(PathBuf::from("/nowhere/dist")).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let head = "PUT /api/file?path=Big.md HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999\r\n\r\n";
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let (head, body) = read_response(&mut reader).await;
+        assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+        assert!(head.contains("\r\nconnection: close\r\n"), "{head}");
+        assert_eq!(body, r#"{"error":"A valid access token is required."}"#);
+        let began = Instant::now();
+        if let Some(after) = stop {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                state.shutdown.cancel();
+            });
+        }
+        let piece = vec![b'x'; piece];
+        let ended = tokio::time::timeout(most, async {
+            while reader.get_mut().write_all(&piece).await.is_ok() {
+                tokio::time::sleep(pause).await;
+            }
+        });
+        ended.await.expect("the server reads without end");
+        let took = began.elapsed();
+        state.shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(3), serving.closed()).await.expect("the connection is gone");
+        took
+    }
+
+    #[tokio::test]
+    async fn a_stranger_cannot_make_the_server_read_without_end() {
+        let took = sends_on_and_on(1024 * 1024, Duration::ZERO, Duration::from_secs(60), None).await;
+        assert!(took > Duration::ZERO);
+        // Nor keep it from stopping, by sending a little now and then.
+        let began = Instant::now();
+        let soon = Some(Duration::from_millis(3_000));
+        sends_on_and_on(16, Duration::from_millis(50), Duration::from_secs(10), soon).await;
+        // Until then what still arrives is read, longer than one pause may last.
+        assert!(began.elapsed() > Duration::from_millis(3_000));
     }
 
     #[tokio::test]

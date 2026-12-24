@@ -37,16 +37,18 @@ export function whyNoBookmarks(): string | null {
 const may = (): boolean => whyNoBookmarks() === null
 
 /** What is loaded for it may be out of reach. */
-async function bookmarking(run: (module: typeof import('../bookmarking')) => unknown): Promise<void> {
+async function parts(run: (parts: typeof import('../findingParts')) => unknown): Promise<void> {
   let module
   try {
-    module = (await import('../findingParts')).bookmarking
+    module = await import('../findingParts')
   } catch {
     store().pushToast('That could not be loaded. Check the connection and try again.', 'error')
     return
   }
   await run(module)
 }
+
+const bookmarking = (run: (module: typeof import('../bookmarking')) => unknown): Promise<void> => parts((module) => run(module.bookmarking))
 
 /** Whether there is something in the tab that a bookmark can lead to. */
 const canKeep = (tab: Tab | null): tab is Tab =>
@@ -88,6 +90,13 @@ const commands = (): CommandSpec[] => [
     run: () => bookmarking((module) => module.bookmarkBlock()),
   },
   { id: 'finding:random', title: 'Open a random note', section: 'Navigation', run: () => bookmarking((module) => module.openRandomNote()) },
+  {
+    id: 'finding:rename-tag',
+    title: 'Rename a tag everywhere…',
+    section: 'File',
+    enabled: () => store().adapter?.writable === true,
+    run: () => parts((module) => module.askForTagToRename()),
+  },
 ]
 
 const item = (run: () => unknown, label = 'Bookmark'): ContextMenuItem[] =>

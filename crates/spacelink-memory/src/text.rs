@@ -122,45 +122,113 @@ pub fn dated(text: &str) -> Option<(NaiveDate, &str)> {
 #[derive(Default)]
 pub struct Fence(Option<Opener>);
 
-#[derive(Clone, Copy)]
 struct Opener {
     mark: char,
     length: usize,
-    /// How far in it stands.
+    /// How far in it stands; in a quote, how far behind its last sign.
     column: usize,
+    /// What a block in a quote stands in, from the outside in: a quote, or an item
+    /// with how far in its text begins. It ends with these, closed or not. Empty for a
+    /// block that is in no quote.
+    within: Vec<Option<usize>>,
+}
+
+/// `line` without the spaces it begins with, and the column that is then reached.
+fn past_blanks(line: &str, mut column: usize) -> (&str, usize) {
+    let bare = line.trim_start_matches([' ', '\t']);
+    for sign in line[..line.len() - bare.len()].bytes() {
+        column += if sign == b'\t' { 4 - column % 4 } else { 1 };
+    }
+    (bare, column)
+}
+
+/// What follows a quote sign that stands in `column`; one space is part of it.
+fn past_quote(line: &str, column: usize) -> Option<(&str, usize)> {
+    let rest = line.strip_prefix('>')?;
+    Some(rest.strip_prefix(' ').map_or((rest, column + 1), |rest| (rest, column + 2)))
+}
+
+/// What follows the quote signs and the list markers of `line`, with what those are
+/// and the column the last quote's text begins in.
+fn containers(line: &str) -> (&str, Vec<Option<usize>>, usize) {
+    let (mut within, mut quoted) = (Vec::new(), 0);
+    let (mut bare, mut column) = past_blanks(line, 0);
+    loop {
+        if let Some((rest, begin)) = past_quote(bare, column) {
+            within.push(None);
+            quoted = begin;
+            (bare, column) = past_blanks(rest, begin);
+        } else if let Some(rest) = list_item(bare) {
+            let mark = bare[..bare.len() - rest.len()].trim_end().len();
+            (bare, column) = past_blanks(&bare[mark..], column + mark);
+            within.push(Some(column - quoted));
+        } else {
+            return (bare, within, column - quoted);
+        }
+    }
+}
+
+impl Opener {
+    /// What `line` says inside the quotes it stands in, or nothing if one of them, or
+    /// an item, has ended before it.
+    fn inside<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let (mut bare, mut quoted) = (line.trim_end_matches(['\r', '\n']), 0);
+        for further in &self.within {
+            let (text, column) = past_blanks(bare, quoted);
+            match further {
+                None => (bare, quoted) = past_quote(text, column)?,
+                Some(further) if !text.is_empty() && column - quoted < *further => return None,
+                Some(_) => {}
+            }
+        }
+        Some(bare)
+    }
 }
 
 impl Fence {
-    /// The line that would end the block it is in.
+    /// The line that would end the block it is in. One in a quote ends with that.
     pub fn open(&self) -> Option<String> {
-        self.0.map(|open| format!("{}{}", " ".repeat(open.column), open.mark.to_string().repeat(open.length)))
+        let open = self.0.as_ref().filter(|open| open.within.is_empty())?;
+        Some(format!("{}{}", " ".repeat(open.column), open.mark.to_string().repeat(open.length)))
     }
 
     pub fn holds(&mut self, line: &str) -> bool {
-        let mut bare = line.trim_start();
-        // A block may start on the line of a list item, as in the app's parser.
-        if self.0.is_none() {
-            bare = list_item(bare).unwrap_or(bare);
-        }
-        let column = line.len() - bare.len();
-        let mark = bare.chars().next().unwrap_or(' ');
-        let run = bare.chars().take_while(|c| *c == mark).count();
-        let is_mark = matches!(mark, '`' | '~') && run >= 3;
-        match self.0 {
-            Some(open) => {
+        let run_of = |bare: &str| {
+            let mark = bare.chars().next().filter(|mark| matches!(mark, '`' | '~'))?;
+            let run = bare.chars().take_while(|c| *c == mark).count();
+            (run >= 3).then_some((mark, run))
+        };
+        if let Some(open) = &self.0 {
+            if let Some(line) = open.inside(line) {
+                let bare = line.trim_start();
                 // Further in than its opener it is a line of the code.
-                let ends = is_mark && mark == open.mark && run >= open.length && column <= open.column.max(3);
-                if ends && bare[run..].trim().is_empty() {
+                let ends = line.len() - bare.len() <= open.column.max(3)
+                    && run_of(bare).is_some_and(|(mark, run)| {
+                        mark == open.mark && run >= open.length && bare[run..].trim().is_empty()
+                    });
+                if ends {
                     self.0 = None;
                 }
-                true
+                return true;
             }
-            None if is_mark && !(mark == '`' && bare[run..].contains('`')) => {
-                self.0 = Some(Opener { mark, length: run, column });
-                true
-            }
-            None => false,
+            self.0 = None;
         }
+        // Most lines hold none.
+        if !line.contains("```") && !line.contains("~~~") {
+            return false;
+        }
+        // A block may start on the line of a list item or a quote, as in the app's parser.
+        let (bare, mut within, mut column) = containers(line);
+        let Some((mark, length)) = run_of(bare) else { return false };
+        if mark == '`' && bare[length..].contains('`') {
+            return false;
+        }
+        if !within.contains(&None) {
+            within.clear();
+            column = line.len() - bare.len();
+        }
+        self.0 = Some(Opener { mark, length, column, within });
+        true
     }
 }
 
@@ -539,6 +607,28 @@ mod tests {
         }
         assert_eq!(links("-```\n[[Ana]]"), ["Ana"]);
         assert_eq!(links("> ```\n[[Ana]]"), ["Ana"]);
+    }
+
+    #[test]
+    fn a_code_block_in_a_quote_is_code() {
+        for text in [
+            "> ```\n> [[code]] #code\n> ```\n> [[Ana]] #vip",
+            "- > ```\n  > [[code]] #code\n  > ```\n- [[Ana]] #vip",
+            "> 1. > ~~~ts\n>    > [[code]] #code\n>    > ~~~\n> [[Ana]] #vip",
+            ">>```\n>>[[code]] #code\n>>```\n>>[[Ana]] #vip",
+            "- - ```\n    [[code]] #code\n    ```\n- [[Ana]] #vip",
+            // It ends with the quote or the item in it, closed or not.
+            "> ```\n> [[code]] #code\n[[Ana]] #vip",
+            "- > ```\n  > [[code]] #code\n\n  [[Ana]] #vip",
+            "> - ```\n>   [[code]] #code\n> - [[Ana]] #vip",
+            ">> ```\n>> [[code]] #code\n> [[Ana]] #vip",
+            // A quote sign in a code block that stands in no quote is code.
+            "```\n> ```\n[[code]] #code\n```\n[[Ana]] #vip",
+        ] {
+            assert_eq!((links(text), tags(text)), (vec!["Ana".into()], vec!["vip".into()]), "{text}");
+        }
+        // The quote ends before whatever is written after it, so nothing is left open.
+        assert_eq!(closed("> ```\n> ls"), "> ```\n> ls");
     }
 
     #[test]

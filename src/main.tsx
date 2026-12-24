@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 
 import App from './App'
 import { adoptRenamedStorage } from './core/renamedStorage'
+import { takeStartAddress } from './core/startAddress'
 // KaTeX ships the glyph metrics as CSS; without it math renders as
 // unpositioned spans instead of typeset formulae.
 import './styles/app.css'
@@ -19,6 +20,10 @@ import './styles/canvas.css'
 import './styles/writing.css'
 import './styles/finding.css'
 import './styles/tools.css'
+
+// Before anything else reads the address: a link into the app is not for the
+// functions that look for a token there.
+takeStartAddress()
 
 // Before anything reads a setting: this app used to file everything under
 // `spacefore.` and now files it under `spacelink.`. See core/renamedStorage.

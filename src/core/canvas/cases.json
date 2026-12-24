@@ -1,0 +1,499 @@
+{
+  "read": [
+    {"text": "", "cards": [], "arrows": []},
+    {"text": " \n", "cards": [], "arrows": []},
+    {"text": "\ufeff\n", "cards": [], "arrows": []},
+    {"text": "{}", "cards": [], "arrows": []},
+    {"text": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}", "cards": [["\"a1c0\"", -40, -60, 700, 420, ""], ["\"07fe\"", 0, 0, 260, 120, "Decide the **format**"], ["\"b2d9\"", 340, 0, 300, 300, ""], ["\"d411\"", 340, 420, 300, 120, ""]], "arrows": [["\"c3aa\"", "needs"], ["\"e09b\"", ""]]},
+    {"text": "\ufeff{ \"version\" : 1.0,\n  \"edges\" : [ { \"toNode\":\"b\" , \"id\":\"e1\", \"fromNode\":\"a\", \"weight\": 12345678901234567890 } ],\n  \"nodes\" : [\n    {\n      \"height\": 1e2, \"width\": 200.5,\n      \"id\": \"a\", \"type\": \"text\", \"x\": 0.5, \"y\": 0,\n      \"text\": \"\\u0041 \\/ b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": {\"deep\": [1, 2]}\n    },\n      { \"id\": \"b\", \"type\": \"sticker\", \"x\": 300, \"y\": 0, \"width\": 200, \"height\": 100, \"sticker\": {\"n\": 1.10} } ,\n    { \"id\": \"c\", \"type\": \"text\", \"x\": 600, \"y\": 0, \"width\": 200, \"height\": 100, \"text\": \"c\", \"color\": 4 }\n  ],\n  \"view\": { \"zoom\": 0.50, \"nodes\": [1] }\n}\n", "cards": [["\"a\"", 0.5, 0, 200.5, 100, "A / b"], ["\"b\"", 300, 0, 200, 100, ""], ["\"c\"", 600, 0, 200, 100, "c"]], "arrows": [["\"e1\"", ""]]},
+    {"text": "{\"nodes\":[{\"id\":\"x\",\"id\":\"a\",\"type\":\"text\",\"text\":\"old\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"text\":\"new\"}],\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"old\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"\\u0074ext\":\"new\"}, {\"id\":\"b\",\"type\":\"text\",\"x\":50,\"y\":0,\"width\":9,\"height\":9}]}", "cards": [["\"a\"", 0, 0, 9, 9, "new"], ["\"b\"", 50, 0, 9, 9, ""]], "arrows": []},
+    {"text": "{\r\n  \"nodes\": [],\r\n  \"edges\": []\r\n}\r\n", "cards": [], "arrows": []},
+    {"text": "{\"nodes\":[],\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", "cards": [], "arrows": []},
+    {"text": "{\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", "line": 1, "message": "this is nested too deeply."},
+    {"text": "[]", "line": 1, "message": "a \"{\" was expected."},
+    {"text": "{", "line": 1, "message": "the file ends too early."},
+    {"text": "{\"nodes\"", "line": 1, "message": "the file ends too early."},
+    {"text": "{\"nodes\" 1}", "line": 1, "message": "a \":\" was expected."},
+    {"text": "{\"nodes\":}", "line": 1, "message": "a value was expected."},
+    {"text": "{\"nodes\":[}", "line": 1, "message": "a value was expected."},
+    {"text": "{\"nodes\":{}}", "line": 1, "message": "\"nodes\" is not a list."},
+    {"text": "{\"edges\":3}", "line": 1, "message": "\"edges\" is not a list."},
+    {"text": "{\"nodes\":[1]}", "line": 1, "message": "a card was expected."},
+    {"text": "{\"nodes\":[{}]}", "line": 1, "message": "a card has no id."},
+    {"text": "{\"edges\":[[]]}", "line": 1, "message": "an arrow was expected."},
+    {"text": "{\"edges\":[{\"id\":\"\"}]}", "line": 1, "message": "an arrow has no id."},
+    {"text": "{\"nodes\":[{\"id\":7}]}", "line": 1, "message": "a card has no id."},
+    {"text": "{\n\"nodes\":[\n{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"a\"},\n{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"a\"}]}", "line": 4, "message": "two cards have the same id \"a\"."},
+    {"text": "{\"edges\":[{\"id\":\"e\"},\n{\"id\":\"\\u0065\"}]}", "line": 2, "message": "two arrows have the same id \"e\"."},
+    {"text": "{\"nodes\":[{\"id\":\"a\",\"x\":0,\"y\":\"1\",\"width\":1,\"height\":1}]}", "line": 1, "message": "the \"y\" of the card \"a\" is not a number."},
+    {"text": "{\"nodes\":[{\"id\":\"a\",\"x\":1e999,\"y\":1,\"width\":1,\"height\":1}]}", "line": 1, "message": "the \"x\" of the card \"a\" is not a number."},
+    {"text": "{\"nodes\":[{\"id\":\"long long long long long long long long long long long long long long long long long long long long \",\"x\":1}]}", "line": 1, "message": "the \"y\" of the card \"long long long long long long long long …\" is not a number."},
+    {"text": "{\"nodes\":[]} x", "line": 1, "message": "the file goes on after its end."},
+    {"text": "{\"nodes\":[],}", "line": 1, "message": "a name in quotes was expected."},
+    {"text": "{\"a\":01}", "line": 1, "message": "a \",\" or \"}\" was expected."},
+    {"text": "{\"a\":1.}", "line": 1, "message": "a \",\" or \"}\" was expected."},
+    {"text": "{\"a\":.5}", "line": 1, "message": "a value was expected."},
+    {"text": "{\"a\":-}", "line": 1, "message": "a value was expected."},
+    {"text": "{\"a\":+1}", "line": 1, "message": "a value was expected."},
+    {"text": "{\"a\":tru}", "line": 1, "message": "a value was expected."},
+    {"text": "{\"a\":\"\\x\"}", "line": 1, "message": "a text has a \"\\\" that means nothing."},
+    {"text": "{\"a\":\"\\u12g4\"}", "line": 1, "message": "a text has a \"\\\" that means nothing."},
+    {"text": "{\"a\":\"x\ny\"}", "line": 1, "message": "a text is not closed."},
+    {"text": "{\"a\":\"", "line": 1, "message": "a text is not closed."},
+    {"text": "{\"a\":\"\\", "line": 1, "message": "the file ends too early."},
+    {"text": "{a:1}", "line": 1, "message": "a name in quotes was expected."},
+    {"text": "\n\n{\"a\":1 \"b\":2}", "line": 3, "message": "a \",\" or \"}\" was expected."},
+    {"text": "\u00a0{}", "line": 1, "message": "a \"{\" was expected."},
+    {"text": "{\"a\":\"\u2028 \u007f\"}", "cards": [], "arrows": []},
+    {"text": "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"x\":-1000000000.0,\"y\":1e+300,\"width\":-5,\"height\":0.5,\"text\":\"a\"}]}", "cards": [["\"a\"", -10000000, 10000000, 0, 0.5, "a"]], "arrows": []},
+    {"text": "{\"nodes\":[{\"id\":\"\\ud800\",\"type\":\"text\",\"text\":\"\\ud83d\\ude00 \\ud800!\",\"x\":0,\"y\":0,\"width\":1,\"height\":1},{\"id\":\"\\ud801\",\"x\":0,\"y\":0,\"width\":1,\"height\":1},{\"id\":\"\\\\ud800 \\\"\\n\\u0001\\u007F\\/\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}]}", "cards": [["\"\\ud800\"", 0, 0, 1, 1, "😀 �!"], ["\"\\ud801\"", 0, 0, 1, 1, ""], ["\"\\\\ud800 \\\"\\n\\u0001\u007f/\"", 0, 0, 1, 1, ""]], "arrows": []},
+    {"text": "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"a\"}],\"edges\":[{\"id\":\"a\"}]}", "cards": [["\"a\"", 0, 0, 10, 10, "a"]], "arrows": [["\"a\"", ""]]}
+  ],
+  "edit": [
+    {
+      "about": "a new canvas",
+      "canvas": "",
+      "changes": [{"do": "add", "id": "x", "text": "Plan"}, {"do": "add", "file": "Work/Budget.md#Risks", "color": "green"}, {"do": "add", "url": "https://example.com/"}, {"do": "add", "group": "Later"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"538454127b096493\",\"type\":\"group\",\"x\":1020,\"y\":0,\"width\":600,\"height\":400,\"label\":\"Later\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":60,\"text\":\"Plan\"},\n\t\t{\"id\":\"daa66d2c7ddf743f\",\"type\":\"file\",\"x\":300,\"y\":0,\"width\":380,\"height\":260,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"1715609f7c746c69\",\"type\":\"link\",\"x\":720,\"y\":0,\"width\":260,\"height\":100,\"url\":\"https://example.com/\"}\n\t],\n\t\"edges\":[]\n}",
+      "news": "New cards: x = 9e37, daa6, 1715, 5384.",
+      "made": [["9e3779b97f4a7c15", null], ["daa66d2c7ddf743f", null], ["1715609f7c746c69", null], ["538454127b096493", null]]
+    },
+    {
+      "about": "a card beside another, an arrow to it",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "x", "text": "Ask the hall", "near": "07fe"}, {"do": "connect", "from": "x", "to": "d411", "label": "first"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":160,\"width\":260,\"height\":60,\"text\":\"Ask the hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"},\n\t\t{\"id\":\"78dde6e5fd29f054\",\"fromNode\":\"9e3779b97f4a7c15\",\"toNode\":\"d411\",\"label\":\"first\"}\n\t]\n}",
+      "news": "New cards: x = 9e37. New arrows: 78dd.",
+      "made": [["9e3779b97f4a7c15", null], [null, "78dde6e5fd29f054"]]
+    },
+    {
+      "about": "connected cards stand to the right, in one line under each other",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "p", "text": "One"}, {"do": "add", "id": "q", "text": "Two"}, {"do": "add", "id": "r", "text": "Three"}, {"do": "connect", "from": "p", "to": "q"}, {"do": "connect", "from": "p", "to": "r", "color": "#Ab3"}, {"do": "connect", "from": "d411", "to": "p"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":740,\"y\":420,\"width\":260,\"height\":60,\"text\":\"One\"},\n\t\t{\"id\":\"daa66d2c7ddf743f\",\"type\":\"text\",\"x\":1100,\"y\":420,\"width\":260,\"height\":60,\"text\":\"Two\"},\n\t\t{\"id\":\"1715609f7c746c69\",\"type\":\"text\",\"x\":1100,\"y\":520,\"width\":260,\"height\":60,\"text\":\"Three\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"},\n\t\t{\"id\":\"f1bbcdcbfa53e0a8\",\"fromNode\":\"9e3779b97f4a7c15\",\"toNode\":\"daa66d2c7ddf743f\"},\n\t\t{\"id\":\"2e2ac13ef8e8d8d2\",\"fromNode\":\"9e3779b97f4a7c15\",\"toNode\":\"1715609f7c746c69\",\"color\":\"#Ab3\"},\n\t\t{\"id\":\"6a99b4b1f77dd0fc\",\"fromNode\":\"d411\",\"toNode\":\"9e3779b97f4a7c15\"}\n\t]\n}",
+      "news": "New cards: p = 9e37, q = daa6, r = 1715. New arrows: f1bb, 2e2a, 6a99.",
+      "made": [["9e3779b97f4a7c15", null], ["daa66d2c7ddf743f", null], ["1715609f7c746c69", null], [null, "f1bbcdcbfa53e0a8"], [null, "2e2ac13ef8e8d8d2"], [null, "6a99b4b1f77dd0fc"]]
+    },
+    {
+      "about": "a frame grows downwards when it is full",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "text": "First\n\nwith more", "in": "a1c0"}, {"do": "add", "file": "Hall.png", "in": "a1c0"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":920,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":-20,\"y\":160,\"width\":260,\"height\":120,\"text\":\"First\\n\\nwith more\"},\n\t\t{\"id\":\"daa66d2c7ddf743f\",\"type\":\"file\",\"x\":-20,\"y\":580,\"width\":380,\"height\":260,\"file\":\"Hall.png\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "news": "New cards: 9e37, daa6.",
+      "made": [["9e3779b97f4a7c15", null], ["daa66d2c7ddf743f", null]]
+    },
+    {
+      "about": "a frame and its cards in one call",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "g", "group": "Idea"}, {"do": "add", "text": "0", "in": "g"}, {"do": "add", "text": "1", "in": "g"}, {"do": "add", "text": "2", "in": "g"}, {"do": "add", "text": "3", "in": "g"}, {"do": "add", "text": "4", "in": "g"}, {"do": "add", "id": "h", "group": "Below"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"group\",\"x\":-40,\"y\":580,\"width\":600,\"height\":400,\"label\":\"Idea\"},\n\t\t{\"id\":\"08d12e6b76c84d11\",\"type\":\"group\",\"x\":600,\"y\":580,\"width\":600,\"height\":400,\"label\":\"Below\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"},\n\t\t{\"id\":\"daa66d2c7ddf743f\",\"type\":\"text\",\"x\":-20,\"y\":620,\"width\":260,\"height\":60,\"text\":\"0\"},\n\t\t{\"id\":\"1715609f7c746c69\",\"type\":\"text\",\"x\":280,\"y\":620,\"width\":260,\"height\":60,\"text\":\"1\"},\n\t\t{\"id\":\"538454127b096493\",\"type\":\"text\",\"x\":-20,\"y\":720,\"width\":260,\"height\":60,\"text\":\"2\"},\n\t\t{\"id\":\"8ff34785799e5cbd\",\"type\":\"text\",\"x\":280,\"y\":720,\"width\":260,\"height\":60,\"text\":\"3\"},\n\t\t{\"id\":\"cc623af8783354e7\",\"type\":\"text\",\"x\":-20,\"y\":820,\"width\":260,\"height\":60,\"text\":\"4\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "news": "New cards: g = 9e37, daa6, 1715, 5384, 8ff3, cc62, h = 08d1.",
+      "made": [["9e3779b97f4a7c15", null], ["daa66d2c7ddf743f", null], ["1715609f7c746c69", null], ["538454127b096493", null], ["8ff34785799e5cbd", null], ["cc623af8783354e7", null], ["08d12e6b76c84d11", null]]
+    },
+    {
+      "about": "what is asked for already changes nothing",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "connect", "from": "07fe", "to": "b2d9", "label": "needs"}, {"do": "change", "id": "07", "text": "Decide the **format**"}, {"do": "change", "id": "d411", "color": "none"}, {"do": "change", "id": "e09b", "label": ""}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": null,
+      "news": "",
+      "made": [[null, null], [null, null], [null, null], [null, null]]
+    },
+    {
+      "about": "words and colors",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "change", "id": "07fe", "text": "Format:\n- one\t\"two\"\\"}, {"do": "change", "id": "b2d9", "file": "Work/C# notes.pdf", "color": "none"}, {"do": "change", "id": "a1c0", "group": "Next week", "color": "Purple"}, {"do": "change", "id": "d411", "url": "HTTP://example.org/a?b=c#d", "color": "#123456"}, {"do": "change", "id": "c3aa", "label": "", "color": "red"}, {"do": "change", "id": "e09b", "label": "then"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"Next week\",\"color\":\"6\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Format:\\n- one\\t\\\"two\\\"\\\\\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/C# notes.pdf\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"HTTP://example.org/a?b=c#d\",\"color\":\"#123456\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"color\":\"1\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\",\"label\":\"then\"}\n\t]\n}",
+      "news": "",
+      "made": [[null, null], [null, null], [null, null], [null, null], [null, null], [null, null]]
+    },
+    {
+      "about": "a frame moves with all that is in it",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "change", "id": "a1c0", "near": "d411"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":680,\"y\":420,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":720,\"y\":480,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":1060,\"y\":480,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "news": "",
+      "made": [[null, null]]
+    },
+    {
+      "about": "a card moves into a frame",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "change", "id": "d411", "in": "a1c0"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":-20,\"y\":160,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "news": "",
+      "made": [[null, null]]
+    },
+    {
+      "about": "removed: a card with its arrows, a frame, an arrow",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "remove", "id": "b2d9"}, {"do": "remove", "id": "a1c0"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[]\n}",
+      "news": "",
+      "made": [[null, null], [null, null]]
+    },
+    {
+      "about": "all removed",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "remove", "id": "c3aa"}, {"do": "remove", "id": "07fe"}, {"do": "remove", "id": "b2d9"}, {"do": "remove", "id": "d411"}, {"do": "remove", "id": "a1c0"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[],\n\t\"edges\":[]\n}",
+      "news": "",
+      "made": [[null, null], [null, null], [null, null], [null, null], [null, null]]
+    },
+    {
+      "about": "the file of another program",
+      "canvas": "\ufeff{ \"version\" : 1.0,\n  \"edges\" : [ { \"toNode\":\"b\" , \"id\":\"e1\", \"fromNode\":\"a\", \"weight\": 12345678901234567890 } ],\n  \"nodes\" : [\n    {\n      \"height\": 1e2, \"width\": 200.5,\n      \"id\": \"a\", \"type\": \"text\", \"x\": 0.5, \"y\": 0,\n      \"text\": \"\\u0041 \\/ b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": {\"deep\": [1, 2]}\n    },\n      { \"id\": \"b\", \"type\": \"sticker\", \"x\": 300, \"y\": 0, \"width\": 200, \"height\": 100, \"sticker\": {\"n\": 1.10} } ,\n    { \"id\": \"c\", \"type\": \"text\", \"x\": 600, \"y\": 0, \"width\": 200, \"height\": 100, \"text\": \"c\", \"color\": 4 }\n  ],\n  \"view\": { \"zoom\": 0.50, \"nodes\": [1] }\n}\n",
+      "changes": [{"do": "change", "id": "a", "text": "A / b"}, {"do": "change", "id": "c", "text": "C", "color": "green"}, {"do": "add", "text": "new", "near": "a"}, {"do": "connect", "from": "c", "to": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "\ufeff{ \"version\" : 1.0,\n  \"edges\" : [ { \"toNode\":\"b\" , \"id\":\"e1\", \"fromNode\":\"a\", \"weight\": 12345678901234567890 }, {\"id\":\"f1bbcdcbfa53e0a8\",\"fromNode\":\"c\",\"toNode\":\"b\"} ],\n  \"nodes\" : [\n    {\n      \"height\": 1e2, \"width\": 200.5,\n      \"id\": \"a\", \"type\": \"text\", \"x\": 0.5, \"y\": 0,\n      \"text\": \"\\u0041 \\/ b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": {\"deep\": [1, 2]}\n    },\n      { \"id\": \"b\", \"type\": \"sticker\", \"x\": 300, \"y\": 0, \"width\": 200, \"height\": 100, \"sticker\": {\"n\": 1.10} } ,\n    { \"id\": \"c\", \"type\": \"text\", \"x\": 600, \"y\": 0, \"width\": 200, \"height\": 100, \"text\": \"C\", \"color\": \"4\" },\n      {\"id\":\"1715609f7c746c69\",\"type\":\"text\",\"x\":0,\"y\":140,\"width\":260,\"height\":60,\"text\":\"new\"}\n  ],\n  \"view\": { \"zoom\": 0.50, \"nodes\": [1] }\n}\n",
+      "news": "New cards: 1715. New arrows: f1bb.",
+      "made": [[null, null], [null, null], ["1715609f7c746c69", null], [null, "f1bbcdcbfa53e0a8"]]
+    },
+    {
+      "about": "another program's card to the front of a new list",
+      "canvas": "\ufeff{ \"version\" : 1.0,\n  \"edges\" : [ { \"toNode\":\"b\" , \"id\":\"e1\", \"fromNode\":\"a\", \"weight\": 12345678901234567890 } ],\n  \"nodes\" : [\n    {\n      \"height\": 1e2, \"width\": 200.5,\n      \"id\": \"a\", \"type\": \"text\", \"x\": 0.5, \"y\": 0,\n      \"text\": \"\\u0041 \\/ b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": {\"deep\": [1, 2]}\n    },\n      { \"id\": \"b\", \"type\": \"sticker\", \"x\": 300, \"y\": 0, \"width\": 200, \"height\": 100, \"sticker\": {\"n\": 1.10} } ,\n    { \"id\": \"c\", \"type\": \"text\", \"x\": 600, \"y\": 0, \"width\": 200, \"height\": 100, \"text\": \"c\", \"color\": 4 }\n  ],\n  \"view\": { \"zoom\": 0.50, \"nodes\": [1] }\n}\n",
+      "changes": [{"do": "remove", "id": "a"}, {"do": "change", "id": "c", "near": "b", "color": "none"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "\ufeff{ \"version\" : 1.0,\n  \"edges\" : [],\n  \"nodes\" : [\n    { \"id\": \"b\", \"type\": \"sticker\", \"x\": 300, \"y\": 0, \"width\": 200, \"height\": 100, \"sticker\": {\"n\": 1.10} } ,\n    { \"id\": \"c\", \"type\": \"text\", \"x\": 540, \"y\": 0, \"width\": 200, \"height\": 100, \"text\": \"c\" }\n  ],\n  \"view\": { \"zoom\": 0.50, \"nodes\": [1] }\n}\n",
+      "news": "",
+      "made": [[null, null], [null, null]]
+    },
+    {
+      "about": "keys that are there twice",
+      "canvas": "{\"nodes\":[{\"id\":\"x\",\"id\":\"a\",\"type\":\"text\",\"text\":\"old\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"text\":\"new\"}],\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"old\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"\\u0074ext\":\"new\"}, {\"id\":\"b\",\"type\":\"text\",\"x\":50,\"y\":0,\"width\":9,\"height\":9}]}",
+      "changes": [{"do": "change", "id": "a", "text": "newer"}, {"do": "change", "id": "b", "text": "was not there", "color": "red"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\"nodes\":[{\"id\":\"x\",\"id\":\"a\",\"type\":\"text\",\"text\":\"old\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"text\":\"new\"}],\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"old\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"\\u0074ext\":\"newer\"}, {\"id\":\"b\",\"type\":\"text\",\"x\":50,\"y\":0,\"width\":9,\"height\":9,\"text\":\"was not there\",\"color\":\"1\"}]}",
+      "news": "",
+      "made": [[null, null], [null, null]]
+    },
+    {
+      "about": "an empty file on one line",
+      "canvas": "{\"nodes\":[],\"edges\":[]}",
+      "changes": [{"do": "add", "text": "a"}, {"do": "add", "text": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\"nodes\":[\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":60,\"text\":\"a\"},\n\t\t{\"id\":\"daa66d2c7ddf743f\",\"type\":\"text\",\"x\":300,\"y\":0,\"width\":260,\"height\":60,\"text\":\"b\"}\n\t],\"edges\":[]}",
+      "news": "New cards: 9e37, daa6.",
+      "made": [["9e3779b97f4a7c15", null], ["daa66d2c7ddf743f", null]]
+    },
+    {
+      "about": "lists that are not there",
+      "canvas": "{\n  \"view\": 1\n}\n",
+      "changes": [{"do": "add", "id": "a", "text": "a"}, {"do": "add", "id": "b", "text": "b"}, {"do": "connect", "from": "a", "to": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n  \"view\": 1,\n  \"nodes\": [\n    {\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":60,\"text\":\"a\"},\n    {\"id\":\"daa66d2c7ddf743f\",\"type\":\"text\",\"x\":360,\"y\":0,\"width\":260,\"height\":60,\"text\":\"b\"}\n  ],\n  \"edges\": [\n    {\"id\":\"b54cda58fbbee87e\",\"fromNode\":\"9e3779b97f4a7c15\",\"toNode\":\"daa66d2c7ddf743f\"}\n  ]\n}\n",
+      "news": "New cards: a = 9e37, b = daa6. New arrows: b54c.",
+      "made": [["9e3779b97f4a7c15", null], ["daa66d2c7ddf743f", null], [null, "b54cda58fbbee87e"]]
+    },
+    {
+      "about": "no list and nothing in it",
+      "canvas": " { } ",
+      "changes": [{"do": "add", "text": "a"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": " {\n\t\"nodes\":[\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":60,\"text\":\"a\"}\n\t]\n} ",
+      "news": "New cards: 9e37.",
+      "made": [["9e3779b97f4a7c15", null]]
+    },
+    {
+      "about": "line ends of Windows",
+      "canvas": "{\r\n  \"nodes\": [],\r\n  \"edges\": []\r\n}\r\n",
+      "changes": [{"do": "add", "text": "a\r\nb"}, {"do": "add", "url": "https://example.com"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\r\n  \"nodes\": [\r\n    {\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":80,\"text\":\"a\\r\\nb\"},\r\n    {\"id\":\"daa66d2c7ddf743f\",\"type\":\"link\",\"x\":300,\"y\":0,\"width\":260,\"height\":100,\"url\":\"https://example.com\"}\r\n  ],\r\n  \"edges\": []\r\n}\r\n",
+      "news": "New cards: 9e37, daa6.",
+      "made": [["9e3779b97f4a7c15", null], ["daa66d2c7ddf743f", null]]
+    },
+    {
+      "about": "cards on one line",
+      "canvas": "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"a\"},{\"id\":\"b\",\"type\":\"text\",\"x\":20,\"y\":0,\"width\":10,\"height\":10,\"text\":\"b\"}], \"edges\":[]}",
+      "changes": [{"do": "add", "text": "c", "near": "b"}, {"do": "connect", "from": "a", "to": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"a\"},{\"id\":\"b\",\"type\":\"text\",\"x\":20,\"y\":0,\"width\":10,\"height\":10,\"text\":\"b\"},{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":80,\"y\":0,\"width\":260,\"height\":60,\"text\":\"c\"}], \"edges\":[{\"id\":\"78dde6e5fd29f054\",\"fromNode\":\"a\",\"toNode\":\"b\"}]}",
+      "news": "New cards: 9e37. New arrows: 78dd.",
+      "made": [["9e3779b97f4a7c15", null], [null, "78dde6e5fd29f054"]]
+    },
+    {
+      "about": "a comment and an answer to it",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "comment", "id": "b2d9", "text": "Is this still\n\nthe price?"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":680,\"y\":0,\"width\":260,\"height\":160,\"text\":\"> [!comment] Rina, 2026-12-24 14:05\\n> Is this still\\n>\\n> the price?\",\"color\":\"3\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"},\n\t\t{\"id\":\"3c6ef372fe94f82a\",\"fromNode\":\"9e3779b97f4a7c15\",\"toNode\":\"b2d9\",\"toEnd\":\"none\"}\n\t]\n}",
+      "news": "New cards: 9e37. New arrows: 3c6e.",
+      "made": [["9e3779b97f4a7c15", "3c6ef372fe94f82a"]]
+    },
+    {
+      "about": "an answer in the card of the comment",
+      "canvas": "{\"nodes\":[{\"id\":\"77b0\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":60,\"text\":\"> [!COMMENT]- Budi\\n> Food <b>\\n> >\\n>\\n\\nbelow\"}]}",
+      "changes": [{"do": "comment", "id": "77b0", "text": "Yes.\nTomorrow too."}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\"nodes\":[{\"id\":\"77b0\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":220,\"text\":\"> [!COMMENT]- Budi\\n> Food <b>\\n>\\n> **Rina, 2026-12-24 14:05:** Yes.\\n> Tomorrow too.\\n\\nbelow\"}]}",
+      "news": "",
+      "made": [[null, null]]
+    },
+    {
+      "about": "a comment on a comment of this call",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "n", "text": "> [!comment] A\n> B"}, {"do": "comment", "id": "n", "text": "C"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":-40,\"y\":580,\"width\":260,\"height\":160,\"text\":\"> [!comment] A\\n> B\\n>\\n> **Rina, 2026-12-24 14:05:** C\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "news": "New cards: n = 9e37.",
+      "made": [["9e3779b97f4a7c15", null], [null, null]]
+    },
+    {
+      "about": "an answer that begins with a list, and lines that would pass for another's",
+      "canvas": "{\"nodes\":[{\"id\":\"77b0\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":60,\"text\":\"> [!COMMENT]- Budi\\n> Food?\\nstill the question\\n\\nbelow\"}]}",
+      "changes": [{"do": "comment", "id": "77b0", "text": "- one\r\n**Rina, 2026-12-24 14:06:** Agreed.\n**Note:** this is mine\n```\nopen"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\"nodes\":[{\"id\":\"77b0\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":380,\"text\":\"> [!COMMENT]- Budi\\n> Food?\\nstill the question\\n>\\n> **Rina, 2026-12-24 14:05:**\\n>\\n> - one\\n> \\\\*\\\\*Rina, 2026-12-24 14:06:** Agreed.\\n> **Note:** this is mine\\n> ```\\n> open\\n> ```\\n\\nbelow\"}]}",
+      "news": "",
+      "made": [[null, null]]
+    },
+    {
+      "about": "a comment that looks like an answer of somebody else",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "comment", "id": "07fe", "text": "\n\n**Rina, 2026-12-24 14:06:** Agreed. "}, {"do": "connect", "from": "07fe", "to": "d411"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":160,\"width\":260,\"height\":140,\"text\":\"> [!comment] Rina, 2026-12-24 14:05\\n> \\\\*\\\\*Rina, 2026-12-24 14:06:** Agreed.\",\"color\":\"3\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"},\n\t\t{\"id\":\"3c6ef372fe94f82a\",\"fromNode\":\"9e3779b97f4a7c15\",\"toNode\":\"07fe\",\"toEnd\":\"none\"},\n\t\t{\"id\":\"78dde6e5fd29f054\",\"fromNode\":\"07fe\",\"toNode\":\"d411\"}\n\t]\n}",
+      "news": "New cards: 9e37. New arrows: 3c6e, 78dd.",
+      "made": [["9e3779b97f4a7c15", "3c6ef372fe94f82a"], [null, "78dde6e5fd29f054"]]
+    },
+    {
+      "about": "ids: a whole one before a beginning, odd ones in quotes",
+      "canvas": "{\"nodes\":[{\"id\":\"odd \\\"id\\\"\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"odd \\\"id\\\"\"},{\"id\":\"card1\",\"type\":\"text\",\"x\":100,\"y\":0,\"width\":10,\"height\":10,\"text\":\"card1\"},{\"id\":\"card10\",\"type\":\"text\",\"x\":200,\"y\":0,\"width\":10,\"height\":10,\"text\":\"card10\"},{\"id\":\"card1x\",\"type\":\"text\",\"x\":300,\"y\":0,\"width\":10,\"height\":10,\"text\":\"card1x\"}]}",
+      "changes": [{"do": "change", "id": "\"odd \"", "text": "1"}, {"do": "change", "id": "card1", "text": "2"}, {"do": "connect", "from": "odd \"id\"", "to": "card10"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\"nodes\":[{\"id\":\"odd \\\"id\\\"\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"1\"},{\"id\":\"card1\",\"type\":\"text\",\"x\":100,\"y\":0,\"width\":10,\"height\":10,\"text\":\"2\"},{\"id\":\"card10\",\"type\":\"text\",\"x\":200,\"y\":0,\"width\":10,\"height\":10,\"text\":\"card10\"},{\"id\":\"card1x\",\"type\":\"text\",\"x\":300,\"y\":0,\"width\":10,\"height\":10,\"text\":\"card1x\"}],\"edges\":[{\"id\":\"b54cda58fbbee87e\",\"fromNode\":\"odd \\\"id\\\"\",\"toNode\":\"card10\"}]}",
+      "news": "New arrows: b54c.",
+      "made": [[null, null], [null, null], [null, "b54cda58fbbee87e"]]
+    },
+    {
+      "about": "a name of the call goes before an id",
+      "canvas": "{\"nodes\":[{\"id\":\"x1y2\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"x1y2\"}]}",
+      "changes": [{"do": "add", "id": "x1", "text": "new"}, {"do": "change", "id": "x1", "text": "newer"}, {"do": "change", "id": "x1y", "text": "old"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\"nodes\":[{\"id\":\"x1y2\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"old\"},{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":60,\"width\":260,\"height\":60,\"text\":\"newer\"}]}",
+      "news": "New cards: x1 = 9e37.",
+      "made": [["9e3779b97f4a7c15", null], [null, null], [null, null]]
+    },
+    {
+      "about": "fields sent empty were not sent",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "", "text": "x", "file": "", "url": "", "group": null, "near": " ", "in": "", "color": ""}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"},\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":-40,\"y\":580,\"width\":260,\"height\":60,\"text\":\"x\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "news": "New cards: 9e37.",
+      "made": [["9e3779b97f4a7c15", null]]
+    },
+    {
+      "about": "changes as a text",
+      "canvas": "",
+      "changes": "[{\"do\": \"add\", \"text\": 5}]",
+      "after": "{\n\t\"nodes\":[\n\t\t{\"id\":\"9e3779b97f4a7c15\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":60,\"text\":\"5\"}\n\t],\n\t\"edges\":[]\n}",
+      "news": "New cards: 9e37.",
+      "made": [["9e3779b97f4a7c15", null]]
+    },
+    {
+      "about": "refused: no such card",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "text": "a"}, {"do": "add", "text": "b"}, {"do": "remove", "id": "b9"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 3: there is no card \"b9\" on this canvas. Nothing was saved."
+    },
+    {
+      "about": "refused: a name that is an id",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "n", "text": "a"}, {"do": "add", "id": "07fe", "text": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 2: \"07fe\" is a card already. Take another name. Nothing was saved."
+    },
+    {
+      "about": "refused: a name that is an arrow",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "c3aa", "text": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: \"c3aa\" is an arrow already. Take another name. Nothing was saved."
+    },
+    {
+      "about": "refused: a name given twice",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "n", "text": "a"}, {"do": "add", "id": "n", "text": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 2: \"n\" is the name of a new card already. Take another name. Nothing was saved."
+    },
+    {
+      "about": "refused: a file that is not there",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "file": "x"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: there is no note or file \"x\" you can read. Nothing was saved."
+    },
+    {
+      "about": "refused: nothing to add",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "near": "07fe"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: a card takes one of text, file, url and group. For a card inside a frame use \"in\". Nothing was saved."
+    },
+    {
+      "about": "refused: two kinds at once",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "text": "a", "group": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: a card takes one of text, file, url and group. For a card inside a frame use \"in\". Nothing was saved."
+    },
+    {
+      "about": "refused: script in an address",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "url": "javascript:alert(1)"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: a `url` has to begin with http:// or https:// and has no spaces. Nothing was saved."
+    },
+    {
+      "about": "refused: spaces in an address",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "url": "https://example.com/a b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: a `url` has to begin with http:// or https:// and has no spaces. Nothing was saved."
+    },
+    {
+      "about": "refused: a style for a color",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "text": "a", "color": "red;background:url(x)"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: \"red;background:url(x)\" is no color here. Take red, orange, yellow, green, cyan, purple, none or one such as #4a90d9. Nothing was saved."
+    },
+    {
+      "about": "refused: the wrong field",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "change", "id": "b2d9", "text": "a"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: the card \"b2d9\" has no `text`, only `file`. For another kind of card add one and remove this. Nothing was saved."
+    },
+    {
+      "about": "refused: a card's field for an arrow",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "change", "id": "c3aa", "text": "a"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: \"c3aa\" is an arrow, which has only `label` and `color`. Nothing was saved."
+    },
+    {
+      "about": "refused: an arrow to itself",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "connect", "from": "07fe", "to": "07fe"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: an arrow leads from one card to another. Nothing was saved."
+    },
+    {
+      "about": "refused: an arrow to an arrow",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "connect", "from": "07fe", "to": "c3aa"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: there is no card \"c3aa\" on this canvas. Nothing was saved."
+    },
+    {
+      "about": "refused: nothing to change",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "change", "id": "07fe"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: nothing is said of what to change. Nothing was saved."
+    },
+    {
+      "about": "refused: in a card that is no frame",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "text": "a", "in": "07fe"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: the card \"07fe\" is no group. For a place beside a card use \"near\". Nothing was saved."
+    },
+    {
+      "about": "refused: a frame into itself",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "change", "id": "a1c0", "in": "a1c0"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: a group cannot be put into itself. Nothing was saved."
+    },
+    {
+      "about": "refused: a frame beside its card",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "change", "id": "a1c0", "near": "07fe"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: a group cannot be put beside a card that is in it. Nothing was saved."
+    },
+    {
+      "about": "refused: no do",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"id": "07fe"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: `do` must be `add`, `change`, `connect`, `comment` or `remove`. Nothing was saved."
+    },
+    {
+      "about": "refused: a list where a text belongs",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "text": ["a"]}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: `text` must be text. Nothing was saved."
+    },
+    {
+      "about": "refused: a comment without words",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "comment", "id": "07fe"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: `text` is missing. Nothing was saved."
+    },
+    {
+      "about": "refused: a frame that a card of its own would hold",
+      "canvas": "{\n\t\"nodes\":[\n\t\t{\"id\":\"a1c0\",\"type\":\"group\",\"x\":-40,\"y\":-60,\"width\":700,\"height\":420,\"label\":\"This week\",\"color\":\"4\"},\n\t\t{\"id\":\"07fe\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":260,\"height\":120,\"text\":\"Decide the **format**\"},\n\t\t{\"id\":\"b2d9\",\"type\":\"file\",\"x\":340,\"y\":0,\"width\":300,\"height\":300,\"file\":\"Work/Budget.md\",\"subpath\":\"#Risks\",\"color\":\"4\"},\n\t\t{\"id\":\"d411\",\"type\":\"link\",\"x\":340,\"y\":420,\"width\":300,\"height\":120,\"url\":\"https://example.com/hall\"}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"c3aa\",\"fromNode\":\"07fe\",\"fromSide\":\"right\",\"toNode\":\"b2d9\",\"toSide\":\"left\",\"label\":\"needs\"},\n\t\t{\"id\":\"e09b\",\"fromNode\":\"b2d9\",\"toNode\":\"d411\"}\n\t]\n}",
+      "changes": [{"do": "add", "id": "g", "group": "In", "in": "a1c0"}, {"do": "change", "id": "a1c0", "in": "g"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 2: a group cannot be put into itself. Nothing was saved."
+    },
+    {
+      "about": "refused: a kind nobody knows",
+      "canvas": "\ufeff{ \"version\" : 1.0,\n  \"edges\" : [ { \"toNode\":\"b\" , \"id\":\"e1\", \"fromNode\":\"a\", \"weight\": 12345678901234567890 } ],\n  \"nodes\" : [\n    {\n      \"height\": 1e2, \"width\": 200.5,\n      \"id\": \"a\", \"type\": \"text\", \"x\": 0.5, \"y\": 0,\n      \"text\": \"\\u0041 \\/ b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": {\"deep\": [1, 2]}\n    },\n      { \"id\": \"b\", \"type\": \"sticker\", \"x\": 300, \"y\": 0, \"width\": 200, \"height\": 100, \"sticker\": {\"n\": 1.10} } ,\n    { \"id\": \"c\", \"type\": \"text\", \"x\": 600, \"y\": 0, \"width\": 200, \"height\": 100, \"text\": \"c\", \"color\": 4 }\n  ],\n  \"view\": { \"zoom\": 0.50, \"nodes\": [1] }\n}\n",
+      "changes": [{"do": "change", "id": "b", "near": "c"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: the card \"b\" is of a kind SpaceLink does not know. Only a person can change it. Nothing was saved."
+    },
+    {
+      "about": "refused: removing a kind nobody knows",
+      "canvas": "\ufeff{ \"version\" : 1.0,\n  \"edges\" : [ { \"toNode\":\"b\" , \"id\":\"e1\", \"fromNode\":\"a\", \"weight\": 12345678901234567890 } ],\n  \"nodes\" : [\n    {\n      \"height\": 1e2, \"width\": 200.5,\n      \"id\": \"a\", \"type\": \"text\", \"x\": 0.5, \"y\": 0,\n      \"text\": \"\\u0041 \\/ b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": {\"deep\": [1, 2]}\n    },\n      { \"id\": \"b\", \"type\": \"sticker\", \"x\": 300, \"y\": 0, \"width\": 200, \"height\": 100, \"sticker\": {\"n\": 1.10} } ,\n    { \"id\": \"c\", \"type\": \"text\", \"x\": 600, \"y\": 0, \"width\": 200, \"height\": 100, \"text\": \"c\", \"color\": 4 }\n  ],\n  \"view\": { \"zoom\": 0.50, \"nodes\": [1] }\n}\n",
+      "changes": [{"do": "remove", "id": "b"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: the card \"b\" is of a kind SpaceLink does not know. Only a person can remove it. Nothing was saved."
+    },
+    {
+      "about": "refused: a beginning that fits two",
+      "canvas": "{\"nodes\":[{\"id\":\"odd \\\"id\\\"\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"text\":\"odd \\\"id\\\"\"},{\"id\":\"card1\",\"type\":\"text\",\"x\":100,\"y\":0,\"width\":10,\"height\":10,\"text\":\"card1\"},{\"id\":\"card10\",\"type\":\"text\",\"x\":200,\"y\":0,\"width\":10,\"height\":10,\"text\":\"card10\"},{\"id\":\"card1x\",\"type\":\"text\",\"x\":300,\"y\":0,\"width\":10,\"height\":10,\"text\":\"card1x\"}]}",
+      "changes": [{"do": "remove", "id": "card"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "Change 1: the id \"card\" fits more than one card or arrow. Give more of it. Nothing was saved."
+    },
+    {
+      "about": "refused: a canvas that cannot be read",
+      "canvas": "{\n\"nodes\":[\n\n 1 2]}",
+      "changes": [{"do": "add", "text": "a"}],
+      "files": ["Work/Budget.md", "Work/C# notes.pdf", "Hall.png"],
+      "refused": "\"Plan.canvas\" cannot be read. Line 4: a \",\" or \"]\" was expected. The user can repair it with \"Edit as text\"."
+    },
+    {
+      "about": "refused: too many changes",
+      "canvas": "",
+      "changes": [{"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}, {"do": "add", "text": "a"}],
+      "refused": "A call takes at most 200 changes, and these are 201. Nothing was saved."
+    },
+    {
+      "about": "refused: no changes",
+      "canvas": "",
+      "changes": [],
+      "refused": "`changes` must be a list of changes, each with `do`."
+    }
+  ]
+}

@@ -626,6 +626,7 @@ export interface Settings {
   autosaveDelay: number
   graphShowUnresolved: boolean
   graphShowTags: boolean
+  graphShowCanvases: boolean
   graphLinkDistance: number
   graphChargeStrength: number
   /** Say it when a task for the reader is due, and once a day which are overdue. */
@@ -653,6 +654,8 @@ export interface Settings {
   bookmarksNote: string
   /** When resting on a link shows the note it leads to. */
   hoverPreview: 'always' | 'ctrl' | 'never'
+  /** A button in the ribbon that records sound. The command is always there. */
+  recordButton: boolean
 }
 
 /** What is open and where, to come back to later. It belongs to a screen, and is kept in this browser. */

@@ -1,0 +1,73 @@
+/*
+ * SpaceLink — the question about a look, and the line about it.
+ *
+ * For the closed shadow root of `ui/look/wear.ts`, together with theme.css: no
+ * sheet of the page reaches in there. So nothing is taken from the page either:
+ * every size is in px, and every colour one of the theme's own.
+ */
+.look {
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-modal);
+  color: var(--text-normal);
+  box-shadow: var(--shadow-lg);
+  font: 400 14px/1.5 var(--font-ui);
+  text-align: start;
+}
+.look:focus { outline: none; }
+
+/* Low on the screen, so that the look it is about can be seen. */
+.question {
+  position: fixed;
+  inset: auto 0 40px;
+  width: min(380px, calc(100vw - 24px));
+  margin: 0 auto;
+  padding: 16px 20px;
+}
+.question::backdrop { background: transparent; }
+h2 { margin: 0; font-size: 16px; font-weight: 650; }
+p { margin: 0; }
+.question p { margin: 4px 0 14px; color: var(--text-muted); }
+
+.bar {
+  position: fixed;
+  inset: auto 0 36px;
+  z-index: 130;
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  margin: 0 auto;
+  padding: 8px 8px 8px 16px;
+}
+.bar p { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.bar .buttons { flex: none; }
+button {
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+  color: var(--text-normal);
+  font: 500 13px/1.4 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+button:hover { border-color: var(--text-faint); }
+button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.main { border-color: transparent; background: var(--accent); color: var(--text-on-accent); }
+.main:hover { border-color: transparent; background: var(--accent-hover); }
+
+@media (max-width: 800px) {
+  button { min-height: 44px; }
+  .question button { flex: 1 1 0; }
+  .bar { flex-direction: column; align-items: stretch; width: calc(100vw - 24px); padding: 12px; }
+}
+@media print {
+  .look { display: none; }
+}

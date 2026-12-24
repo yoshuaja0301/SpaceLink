@@ -1328,6 +1328,7 @@ ul, ol { margin: 0; padding: 0; }
   box-shadow: var(--shadow-md);
 }
 .graph-controls label { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); color: var(--text-muted); font-size: 12px; }
+.graph-counts { color: var(--text-muted); font-size: 12px; }
 .graph-legend {
   position: absolute;
   bottom: var(--space-3);
@@ -1348,6 +1349,7 @@ ul, ol { margin: 0; padding: 0; }
 .graph-legend > span::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .graph-legend > span.is-unresolved::before { background: transparent; border: 1.5px dashed var(--link-unresolved); }
 .graph-legend > span.is-tag::before { background: var(--tag-text); }
+.graph-legend > span.is-canvas::before { border-radius: 0; background: var(--callout-info); }
 /* The compact graph in the right sidebar has no room for chrome. */
 .graph-view.is-compact .graph-controls, .graph-view.is-compact .graph-legend { display: none; }
 
@@ -1409,6 +1411,9 @@ button.statusbar-item:hover { background: var(--bg-hover); color: var(--text-nor
 .dialog-message { margin: 0; color: var(--text-muted); }
 .dialog-input { width: 100%; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+@media (max-width: 800px) {
+  .dialog-actions > .btn, .dialog-input, .modal:has(> .modal-body > .dialog-form) > .modal-header > .btn { min-height: 40px; min-width: 40px; }
+}
 
 .btn {
   display: inline-flex;

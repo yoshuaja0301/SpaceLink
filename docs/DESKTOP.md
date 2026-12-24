@@ -362,6 +362,62 @@ Quitting stops sharing first; the other PCs then see the sharing PC as off.
 
 ---
 
+## Links that open SpaceLink
+
+A link that starts with `spacelink://` opens SpaceLink on this PC, from a web
+page, a mail, a calendar or another program. If SpaceLink is closed it starts;
+if it is in the tray its window comes back.
+
+| Link | What it does |
+| --- | --- |
+| `spacelink://open?path=Work%2FPlan.md` | Opens the note `Work/Plan.md` |
+| `spacelink://new?name=Call%20with%20Mia&text=…` | A new note with that name and text |
+| `spacelink://add?path=Work%2FPlan.md&text=…` | Puts the text at the end of a note |
+| `spacelink://add?daily=1&text=…` | Puts it at the end of today's note |
+| `spacelink://daily` | Opens today's note |
+| `spacelink://search?q=tag%3Awork` | Fills in the search field |
+| `spacelink://safe` | Shows the app without your own look, if that made it unusable |
+
+Spaces and signs such as `/`, `&` and `#` have to be written as `%20`, `%2F`,
+`%26` and `%23`. **Copy link to this note** does that for you.
+
+**A link cannot do anything behind your back.** One that brings text shows you
+the text first, and nothing is saved until you say so. A link can name no server
+and no token, so nobody can send you one that connects you to their notes. One
+that SpaceLink does not understand only brings its window to the front.
+
+What has to be there first:
+
+- **Windows:** nothing. Both installers register the links.
+- **macOS:** SpaceLink has to be in **Applications**. Opened from the disk image
+  or from Downloads, it may not be found.
+- **Linux:** install the `.deb` or the `.rpm`. An **AppImage registers nothing**,
+  so links do nothing with it, unless a tool for AppImages adds the app to your
+  menu and registers its links as well.
+- **A notes folder.** On a PC where SpaceLink was never set up, the welcome window
+  comes first. The link waits until you are done, and is forgotten if you close
+  the app before that.
+
+Your browser may ask whether the page may open SpaceLink. Keep the text in a link
+short: how much of it is passed on depends on the system and the browser.
+
+## Recording sound
+
+SpaceLink asks for the microphone only when you choose **Record
+sound**. [RECORDING.md](RECORDING.md) says how it works.
+
+- **Windows:** if it does not record, look in **Settings → Privacy & security →
+  Microphone** whether *Let desktop apps access your microphone* is on.
+- **macOS:** the first time, macOS asks whether SpaceLink may use the microphone.
+  If you said no, turn it on in **System Settings → Privacy & Security →
+  Microphone**, then start SpaceLink again. Since the app is ad-hoc signed, macOS
+  may ask again after an update.
+- **Linux:** it depends on what your system's WebKitGTK can do. Where it cannot
+  record, **Record sound** says so. Open SpaceLink in your browser instead
+  ([SERVER.md](SERVER.md)).
+
+---
+
 ## How many PCs
 
 There is no fixed limit. Each connected PC holds one open connection for live
@@ -800,6 +856,14 @@ SpaceLink again (from the app grid, or run the AppImage again): a second launch
 brings the running window back. To quit, use **File → Quit** (`Ctrl+Q`) in that
 window.
 
+### A `spacelink://` link does nothing
+
+- Is SpaceLink installed, and not run as an AppImage or from the disk image?
+  See [Links that open SpaceLink](#links-that-open-spacelink).
+- Was it installed before it knew these links? Install the new version over it.
+- On Linux, `xdg-mime query default x-scheme-handler/spacelink` names the app that
+  gets the links. If it names nothing, sign out and in again.
+
 ### Settings say the settings file could not be read
 
 The file was damaged or written by something else. SpaceLink renamed it to
@@ -902,6 +966,34 @@ pengaturan PC yang menyimpan catatan, di bagian *Old versions*.
 Riwayat disimpan di `.spacelink/history` di dalam folder catatan. Kata sandi yang
 terlanjur ditempel lalu dihapus dari catatan masih ada di sana; hapus lewat
 *Erase this note's history…* di tab **History**.
+
+### Tautan yang membuka SpaceLink
+
+Tautan yang diawali `spacelink://` membuka SpaceLink di PC ini, misalnya dari
+halaman web, email atau kalender. Contoh:
+
+- `spacelink://open?path=Work%2FPlan.md` membuka catatan `Work/Plan.md`.
+- `spacelink://new?name=Rapat&text=…` membuat catatan baru.
+- `spacelink://add?daily=1&text=…` menambahkan teks di akhir catatan hari ini.
+- `spacelink://daily` membuka catatan hari ini.
+- `spacelink://safe` membuka aplikasi tanpa tampilan buatan Anda sendiri, kalau
+  tampilan itu membuatnya tidak bisa dipakai.
+
+Spasi ditulis `%20` dan garis miring `%2F`. Teks dari tautan selalu ditunjukkan
+dulu; tidak ada yang disimpan sebelum Anda setuju. Tautan tidak bisa menyebut
+server atau token.
+
+Di **Windows** tautan langsung bisa dipakai setelah pemasangan. Di **macOS**,
+SpaceLink harus ada di folder Applications. Di **Linux**, pasang lewat `.deb` atau
+`.rpm`; AppImage tidak mendaftarkan tautan ini.
+
+### Merekam suara
+
+SpaceLink baru meminta mikrofon saat Anda menekan **Record**. Di macOS, pilih
+**Allow** saat ditanya. Kalau sudah terlanjur menolak, nyalakan di **System
+Settings → Privacy & Security → Microphone**, lalu buka lagi SpaceLink. Di Windows
+tempatnya di **Settings → Privacy & security → Microphone**. Di sebagian PC Linux
+perekaman tidak bisa dipakai di aplikasi ini; pakai SpaceLink lewat browser.
 
 ### Jangan buka port ke internet
 

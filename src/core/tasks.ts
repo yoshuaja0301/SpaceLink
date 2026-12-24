@@ -18,6 +18,7 @@
  * only added to, apart from the one place that is changed.
  */
 import type { Note, NoteFrontmatter, NotePath, ParsedNote, TaskRef } from '../types'
+import { spellLink } from './graph/index'
 import { editProperty, serializeFrontmatter, type PropertyValue } from './markdown/frontmatter'
 import { extractHeadings, extractTasks, parseFrontmatter, splitBlockId } from './markdown/parse'
 import { baseName, comparePaths, dirName, displayName } from './vault/paths'
@@ -1217,9 +1218,8 @@ export function renameInTask(
     // An alias is no name of the file: renaming that does not change it.
     const named = was === from && sameName(withoutMd(last), withoutMd(baseName(from)))
     if (!named && after(target, here) === wanted) return written
-    const spell = /\.md$/i.test(last) ? (name: string) => name : withoutMd
-    const bare = spell(baseName(wanted))
-    const replacement = named && !/[\\/]/.test(target) && after(bare, here) === wanted ? bare : spell(wanted)
+    const replacement =
+      spellLink(wanted, target, (name) => after(name, here)) ?? (/\.md$/i.test(last) ? wanted : withoutMd(wanted))
     const at = written.indexOf(target)
     return written.slice(0, at) + replacement + written.slice(at + target.length)
   }

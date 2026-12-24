@@ -381,7 +381,14 @@ function summariser(model: BaseModel, view: BaseViewModel, reader: Reader): Summ
   const columns = Object.entries(view.summaries).map(([id, name]): [PropertyId, (values: Value[]) => Value] => {
     if (!Object.hasOwn(model.summaries, name)) {
       const unknown: Value = { t: 'error', message: `This base has no summary called "${name}".` }
-      return [id, (values) => summarize(name, values) ?? unknown]
+      return [
+        id,
+        (values) => {
+          // Null is an answer: there was nothing to sum up. Only undefined is a name that is not there.
+          const value = summarize(name, values)
+          return value === undefined ? unknown : value
+        },
+      ]
     }
     // One of the base's own goes first, also when it is called as one of ours.
     const answer = compile(model.summaries[name]!)

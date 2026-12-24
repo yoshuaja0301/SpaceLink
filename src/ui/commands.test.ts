@@ -7,12 +7,13 @@ import type { EditorView } from '@codemirror/view'
 
 import type { Command, Note, NotePath } from '../types'
 import { buildIndex } from '../core/graph/index'
+import { saveShortcut } from '../core/shortcuts'
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { documentAt, openDocument, setDocumentText } from '../state/documents'
 import { makeNote, useAppStore } from '../state/store'
 import { registerEditor } from './editor/markdownCommands'
 import { parseShortcut } from './useHotkeys'
-import { SECTIONS, resetNavigationHistory, useCommands } from './commands'
+import { SECTIONS, buildCommands, resetNavigationHistory, useCommands } from './commands'
 import { back as historyBack, canForward as historyCanForward, snapshot as historySnapshot } from './paneHistory'
 
 const PRISTINE = useAppStore.getState()
@@ -112,6 +113,26 @@ describe('the command table', () => {
     expect(find(list, 'file:daily-note').shortcut).toBe('Ctrl+Shift+D')
     expect(find(list, 'nav:back').shortcut).toBe('Alt+Left')
     expect(find(list, 'file:rename').shortcut).toBe('F2')
+  })
+
+  it('gives a command the keys somebody chose, and takes them from the one that came with them', () => {
+    const context = { activePath: null, isStarred: false }
+    const list = buildCommands(context, { 'file:daily-note': 'Mod+E', 'file:save': '', gone: 'Mod+G' })
+    expect(find(list, 'file:daily-note').shortcut).toBe('Ctrl+E')
+    expect(find(list, 'view:toggle-preview').shortcut).toBeUndefined()
+    expect(find(list, 'file:save').shortcut).toBeUndefined()
+    // Kept for a command that is not there takes nothing away.
+    expect(list.filter((command) => command.shortcut === 'Ctrl+G')).toHaveLength(1)
+  })
+
+  it('has new keys at once', () => {
+    localStorage.clear()
+    const rendered = commands()
+    expect(find(rendered.current, 'file:daily-note').shortcut).toBe('Ctrl+Shift+D')
+    act(() => void saveShortcut('file:daily-note', 'Mod+Shift+J'))
+    expect(find(rendered.current, 'file:daily-note').shortcut).toBe('Ctrl+Shift+J')
+    act(() => void saveShortcut('file:daily-note', null))
+    expect(find(rendered.current, 'file:daily-note').shortcut).toBe('Ctrl+Shift+D')
   })
 
   it('keeps the identity of the list stable across unrelated renders', () => {

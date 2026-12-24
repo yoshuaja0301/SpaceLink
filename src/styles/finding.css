@@ -44,6 +44,8 @@ a.nav-item { color: var(--text-muted); text-decoration: none; }
   color: var(--text-faint);
 }
 .finding-more:hover { background: var(--bg-hover); color: var(--text-normal); }
+/* A tag keeps the height it has without the button. */
+.tag-tree-item > .finding-more { margin: -3px -2px; }
 
 .finding-grip {
   display: flex;
@@ -58,7 +60,8 @@ a.nav-item { color: var(--text-muted); text-decoration: none; }
 }
 /* With a pointer that can rest, the grip and the menu come when it does. */
 @media (hover: hover) {
-  .finding-grip, .finding-list .finding-more { opacity: 0; }
+  .finding-grip, .finding-list .finding-more, .tag-tree-item > .finding-more { opacity: 0; }
+  .tag-tree-item:is(:hover, :focus-within) > .finding-more,
   .finding-row:hover > .finding-grip, .finding-row:hover > .finding-more, .finding-row:focus-within > .finding-more, .is-dragged > .finding-grip { opacity: 1; }
 }
 .finding-row.is-dragged { opacity: 0.5; }
@@ -94,6 +97,8 @@ a.nav-item { color: var(--text-muted); text-decoration: none; }
 
 @media (max-width: 800px) {
   .finding-row > .nav-item, .finding-line > .nav-item, .finding-inner .nav-item, .finding-links .nav-item { min-height: 40px; }
+  .backlink-group > .nav-item { min-height: 40px; }
+  .backlink-context { padding-block: 11px; }
   .finding-more, .finding-grip { width: 40px; height: 40px; }
   .finding-grip { width: 28px; }
   .finding-do, .finding-actions .btn { min-width: 40px; min-height: 40px; font-size: 14px; }

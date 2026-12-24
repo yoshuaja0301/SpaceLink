@@ -119,7 +119,13 @@ unsigned for now; that workflow's header says what signing would take.
 - **macOS** builds are ad-hoc signed (`signingIdentity: "-"`), so an unsigned
   download opens after the reader allows it in Privacy & Security, instead of
   being reported as damaged. `Info.plist` allows local networking and explains
-  the local network prompt.
+  the local network prompt and the one for the microphone. Tauri signs for the
+  hardened runtime, where the microphone also takes `Entitlements.plist`.
+- **`spacelink://` links** are registered by the installers, from
+  `plugins.deep-link` in `tauri.conf.json`. The bundler reads that by itself: the
+  deep-link plugin is not used. Windows and Linux start the app with the link as
+  an argument, macOS sends `RunEvent::Opened`; `links::app_fragment` says what is
+  passed on, and `app.rs` hands it to the page as an event.
 - **Windows** installers embed the WebView2 bootstrapper (about 1.8 MB). It
   does nothing on the Windows 10 and 11 PCs that already have WebView2, and
   downloads it on one that does not. The offline installer would make each

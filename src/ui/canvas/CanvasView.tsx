@@ -36,7 +36,7 @@ import { useGestures } from './useGestures'
 import { nameNow, useCanvasDocument } from './useCanvasDocument'
 import { useSheet } from './useSheet'
 import type { Editing, Sheet } from './useSheet'
-import { ViewportContext, createViewport, keepPlace, placeOf, useFollowsView, useRegion, useViewport } from './viewport'
+import { ViewportContext, createViewport, FAR, keepPlace, placeOf, useFollowsView, useRegion, useViewport } from './viewport'
 import { arrowsOf, byPlace, labelOf, plural } from './words'
 
 const USED = 'a[href], button, input, summary, audio[controls], video[controls], iframe, [tabindex="0"]'
@@ -151,7 +151,14 @@ interface Left {
 }
 const leftIn = new Map<string, Left>()
 
-function Board({ path, paneId }: { path: NotePath; paneId: string }): JSX.Element {
+interface BoardProps {
+  path: NotePath
+  paneId: string
+  /** The card to go to, if one was asked for. */
+  wanted?: string | undefined
+}
+
+function Board({ path, paneId, wanted }: BoardProps): JSX.Element {
   const root = useRef<HTMLDivElement | null>(null)
   const bar = useRef<HTMLDivElement | null>(null)
   const viewport = useViewport()
@@ -207,6 +214,20 @@ function Board({ path, paneId }: { path: NotePath; paneId: string }): JSX.Elemen
     if (caret.current && field instanceof HTMLTextAreaElement) field.setSelectionRange(...caret.current)
     if (editing) caret.current = null
   }, [editing])
+
+  // A list of links leads to one of the cards. Asked for once: the tab forgets it, or a reload would go there again.
+  useEffect(() => {
+    if (!wanted) return
+    const card = latest.current.model.nodes.find(({ id }) => id === wanted)
+    if (card) {
+      latest.current.choose([wanted])
+      // From too far to read, it is brought near.
+      if (viewport.get().zoom < FAR) viewport.set(fit(boundsOf([card]), viewport.size()))
+      else latest.current.reveal(wanted)
+      root.current!.focus({ preventScroll: true })
+    } else useAppStore.getState().pushToast('That card is not on this canvas any more.', 'info')
+    useAppStore.getState().openFile(path, { paneId, subpath: '' })
+  }, [wanted, path, paneId, viewport])
 
   /* -- the picture --------------------------------------------------- */
 
@@ -597,7 +618,7 @@ function Board({ path, paneId }: { path: NotePath; paneId: string }): JSX.Elemen
  * ------------------------------------------------------------------ */
 
 /** A board that can be read. It is measured first, so that all of it is seen when it opens. */
-function Sized({ path, paneId, first }: { path: NotePath; paneId: string; first: readonly CanvasNode[] }): JSX.Element {
+function Sized({ path, paneId, wanted, first }: BoardProps & { first: readonly CanvasNode[] }): JSX.Element {
   const frame = useRef<HTMLElement | null>(null)
   const size = useRef({ width: 1, height: 1 })
   const [viewport] = useState(() => createViewport(() => size.current))
@@ -635,21 +656,21 @@ function Sized({ path, paneId, first }: { path: NotePath; paneId: string; first:
     <section ref={frame} className="canvas" aria-label={plainName(path)}>
       {ready && (
         <ViewportContext.Provider value={viewport}>
-          <Board path={path} paneId={paneId} />
+          <Board path={path} paneId={paneId} wanted={wanted} />
         </ViewportContext.Provider>
       )}
     </section>
   )
 }
 
-export function CanvasView({ path, paneId }: { path: NotePath; paneId: string }): JSX.Element {
+export function CanvasView({ path, paneId, wanted }: BoardProps): JSX.Element {
   const { doc, read } = useCanvasDocument(path)
   if (read === null) return <TextFileView path={path} paneId={paneId} />
   if (!read.ok) return <TextFileView path={path} paneId={paneId} problem={{ ...(read.line === undefined ? {} : { line: read.line }), message: read.message }} />
-  return <Sized key={doc.path} path={path} paneId={paneId} first={read.model.nodes} />
+  return <Sized key={doc.path} path={path} paneId={paneId} wanted={wanted} first={read.model.nodes} />
 }
 
 /** What the shell draws for a tab. */
 export function CanvasTab({ tab, paneId }: { tab: Tab; paneId: string }): JSX.Element {
-  return <CanvasView path={tab.path ?? ''} paneId={paneId} />
+  return <CanvasView path={tab.path ?? ''} paneId={paneId} wanted={tab.subpath} />
 }

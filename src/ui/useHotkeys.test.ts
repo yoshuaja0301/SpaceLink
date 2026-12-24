@@ -102,6 +102,11 @@ describe('formatShortcut', () => {
     expect(formatShortcut('F2')).toBe('F2')
   })
 
+  it('leaves a letter alone that has no big one of its own', () => {
+    expect(formatShortcut('Mod+ß')).toBe('Ctrl+ß')
+    expect(parseShortcut(formatShortcut('Mod+ß')).key).toBe('ß')
+  })
+
   it('round-trips through parseShortcut on both platforms', () => {
     const canonical = parseShortcut('Mod+Shift+D')
     expect(parseShortcut(formatShortcut('Mod+Shift+D'))).toEqual(canonical)
@@ -412,5 +417,69 @@ describe('what the third bug hunt found', () => {
     expect(other).toHaveBeenCalledTimes(1)
     editor.remove()
     input.remove()
+  })
+})
+
+describe('keys that are not meant for a command', () => {
+  it('leaves a letter typed with AltGr alone, which Windows reports as Ctrl and Alt', () => {
+    const run = vi.fn()
+    renderHook(() => useHotkeys(['Mod+Alt+C', 'Mod+Alt+\\', 'Mod+Alt+Enter', 'Mod+Alt+N'].map((shortcut) => command({ shortcut, run }))))
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    const altGr = { ctrlKey: true, altKey: true, modifierAltGraph: true }
+    for (const typed of [
+      { key: 'ć', code: 'KeyC' },
+      { key: '\\', code: 'Minus' },
+      // An accent that waits for its letter.
+      { key: 'Dead', code: 'KeyN' },
+    ]) {
+      expect(press({ ...typed, ...altGr }, input).defaultPrevented).toBe(false)
+    }
+    expect(run).not.toHaveBeenCalled()
+    // Ctrl and Alt themselves run it, also where the browser takes these two for AltGr.
+    press({ key: 'c', code: 'KeyC', ctrlKey: true, altKey: true }, input)
+    press({ key: 'c', code: 'KeyC', ...altGr }, input)
+    press({ key: 'Enter', code: 'Enter', ...altGr }, input)
+    expect(run).toHaveBeenCalledTimes(3)
+    input.remove()
+  })
+
+  it('still knows Option on a Mac, which Firefox reports as AltGr', () => {
+    setPlatform('MacIntel')
+    const event = new KeyboardEvent('keydown', { key: 'ç', code: 'KeyC', metaKey: true, altKey: true, modifierAltGraph: true })
+    expect(matchesShortcut(event, parseShortcut('Mod+Alt+C'))).toBe(true)
+  })
+
+  it('goes by the letter that is on the key, also with Alt', () => {
+    const fires = (shortcut: string, init: KeyboardEventInit): boolean => matchesShortcut(new KeyboardEvent('keydown', init), parseShortcut(shortcut))
+    // German Z, French A and Dvorak T: none is where an American keyboard has it.
+    for (const [key, code, there] of [['z', 'KeyY', 'Y'], ['a', 'KeyQ', 'Q'], ['t', 'KeyK', 'K']] as const) {
+      for (const down of [{ altKey: true }, { altKey: true, ctrlKey: true }, { altKey: true, ctrlKey: true, modifierAltGraph: true }]) {
+        const mod = 'ctrlKey' in down ? 'Mod+' : ''
+        expect([key, fires(`${mod}Alt+${key}`, { key, code, ...down })]).toEqual([key, true])
+        expect([key, fires(`${mod}Alt+${there}`, { key, code, ...down })]).toEqual([key, false])
+      }
+      expect(fires(`Alt+Shift+${key}`, { key: key.toUpperCase(), code, altKey: true, shiftKey: true })).toBe(true)
+    }
+    // A Russian one has no such letter: the place decides, as before.
+    expect(fires('Mod+Alt+B', { key: 'и', code: 'KeyB', altKey: true, ctrlKey: true })).toBe(true)
+  })
+
+  it('keeps every key for an element that asks for its own', () => {
+    const run = vi.fn()
+    renderHook(() => useHotkeys([command({ shortcut: 'Mod+Enter', run }), command({ shortcut: 'F2', run })]))
+    const dialog = document.createElement('div')
+    dialog.dataset.ownKeys = ''
+    const field = dialog.appendChild(document.createElement('textarea'))
+    document.body.appendChild(dialog)
+    for (const key of [{ key: 'Enter', ctrlKey: true }, { key: 'F2' }, { key: 'p', ctrlKey: true }]) {
+      expect(press(key, field).defaultPrevented).toBe(false)
+      expect(press(key, dialog).defaultPrevented).toBe(false)
+    }
+    expect(run).not.toHaveBeenCalled()
+    expect(useAppStore.getState().palette).toBeNull()
+    press({ key: 'Enter', ctrlKey: true })
+    expect(run).toHaveBeenCalledTimes(1)
+    dialog.remove()
   })
 })

@@ -988,6 +988,7 @@ describe('FileExplorer — context menu', () => {
       'Open',
       'Open in new tab',
       'Open to the right',
+      'Copy link to this note',
       'Rename',
       'Delete',
       'Star',
@@ -1034,6 +1035,7 @@ describe('FileExplorer — context menu', () => {
       'New note here',
       'New subfolder',
       'Open as a table',
+      'Make a website of this folder…',
       'Rename',
       'Delete',
     ])

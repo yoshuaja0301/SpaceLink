@@ -573,6 +573,35 @@ describe('math before KaTeX has been fetched', () => {
   })
 })
 
+describe('math for one who draws it another way', () => {
+  it('leaves the TeX in its place and does not fetch KaTeX for it', async () => {
+    vi.resetModules()
+    const fresh = await import('./render')
+    const el = dom(
+      fresh.renderMarkdown('a $x < y$ $$z$$ b\n\n$$\n\\int x\n$$\n\n![[Sums]]', {
+        ...ctx(),
+        math: 'source',
+        resolveLink: () => 'Sums.md',
+        getEmbedContent: () => '$c$',
+      }),
+    )
+    const found = [...el.querySelectorAll('.math')].map((one) => [
+      one.textContent?.replace(/\s+/g, ' ').trim(),
+      one.hasAttribute('data-display'),
+    ])
+    expect(found).toEqual([
+      ['x < y', false],
+      ['z', true],
+      ['\\int x', true],
+      ['c', false],
+    ])
+    expect(el.querySelector('.math-pending, .katex')).toBeNull()
+    // Long enough for a fetch that was started by mistake.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(fresh.isMathReady()).toBe(false)
+  })
+})
+
 describe('math', () => {
   // KaTeX is fetched on demand rather than bundled, so a test that wants to see
   // rendered mathematics has to wait for it the way the preview does.

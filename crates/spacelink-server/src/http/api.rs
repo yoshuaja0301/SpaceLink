@@ -265,13 +265,6 @@ async fn wait_for_the_drive(request: &ApiRequest<'_>, context: &VaultContext) ->
     refuse_a_silent_drive(request.state.vaults.answers(context.root()).await)
 }
 
-/// Lets go of a body that is not read, because the change is refused without it.
-fn leave_unread<B: hyper::body::Body>(body: B, body_abandoned: &(dyn Fn() + Sync)) {
-    if !body.is_end_stream() {
-        body_abandoned();
-    }
-}
-
 /// What `handleApi` decided.
 pub(super) enum ApiOutcome {
     Response(Response<ResponseBody>),
@@ -284,11 +277,7 @@ pub(super) enum ApiOutcome {
 /// share one catch in Node, so an oversized or broken body is "not valid JSON"
 /// too, with no `connection: close`. `holding` is what it is to hold, for
 /// whoever sent something else.
-async fn read_object<B>(
-    body: B,
-    holding: &str,
-    body_abandoned: &(dyn Fn() + Sync),
-) -> Result<serde_json::Map<String, Value>, ApiError>
+async fn read_object<B>(body: B, holding: &str) -> Result<serde_json::Map<String, Value>, ApiError>
 where
     B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
     B::Error: Into<BoxError>,
@@ -296,11 +285,7 @@ where
     let not_json = || ApiError::Vault(VaultError::Path("The request body is not valid JSON.".into()));
     let raw = match read_body(body, MAX_BODY_BYTES).await {
         Ok(raw) => raw,
-        Err(BodyError::TooLarge) => {
-            body_abandoned();
-            return Err(not_json());
-        }
-        Err(BodyError::Failed(_)) => return Err(not_json()),
+        Err(BodyError::TooLarge | BodyError::Failed(_)) => return Err(not_json()),
     };
     parse_object(&raw)
         .ok_or_else(not_json)?
@@ -363,13 +348,10 @@ fn strip_quotes(value: &str) -> &str {
 }
 
 /// `handleApi(request, response, url, context)` up to its catch (IX:831-1032).
-/// `body_abandoned` is called when a body was refused part-way, so the
-/// connection drains and closes instead of reading the rest as a request.
 pub(super) async fn handle_api<B>(
     request: ApiRequest<'_>,
     body: B,
     context: &Arc<VaultContext>,
-    body_abandoned: &(dyn Fn() + Sync),
 ) -> Result<ApiOutcome, ApiError>
 where
     B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
@@ -455,14 +437,12 @@ where
             let relative = match relative {
                 Ok(relative) => relative,
                 Err(refusal) => {
-                    leave_unread(body, body_abandoned);
                     return Err(refusal.into());
                 }
             };
             let body = match read_body(body, MAX_BODY_BYTES).await {
                 Ok(body) => body,
                 Err(BodyError::TooLarge) => {
-                    body_abandoned();
                     return Err(ApiError::TooLarge("That file is too large to sync."));
                 }
                 Err(BodyError::Failed(message)) => return Err(ApiError::Internal(message)),
@@ -516,7 +496,7 @@ where
         }
 
         ("/api/rename", &Method::POST) => {
-            let body = read_object(body, "a from and a to", body_abandoned).await?;
+            let body = read_object(body, "a from and a to").await?;
             let from = js_string_or_empty(body.get("from"));
             let to = js_string_or_empty(body.get("to"));
             let now = refuse_if_too_late(&request, context).await?;
@@ -606,7 +586,7 @@ where
         }
 
         ("/api/proposals/settle", &Method::POST) => {
-            let body = read_object(body, "an id and a result", body_abandoned).await?;
+            let body = read_object(body, "an id and a result").await?;
             let caller = refuse_if_too_late(&request, context).await?;
             let Some(id) = body.get("id").and_then(Value::as_str) else {
                 let message = "The request body must be a JSON object with an id and a result.".to_string();
@@ -638,7 +618,7 @@ where
         }
 
         ("/api/history/forget", &Method::POST) => {
-            let body = read_object(body, "a path", body_abandoned).await?;
+            let body = read_object(body, "a path").await?;
             let path = js_string_or_empty(body.get("path"));
             let caller = refuse_if_too_late(&request, context).await?;
             if caller.actor.kind != ActorKind::Person {
@@ -654,7 +634,7 @@ where
 
         ("/api/events", &Method::GET) => return Ok(ApiOutcome::Events(caller)),
 
-        _ => match meaning(&request, body, context, &caller, body_abandoned).await? {
+        _ => match meaning(&request, body, context, &caller).await? {
             Some(response) => response,
             None => send_json(404, error_body(&format!("No such endpoint: {} {}", method.as_str(), pathname)), &[]),
         },
@@ -671,7 +651,6 @@ async fn meaning<B>(
     body: B,
     context: &Arc<VaultContext>,
     caller: &access::Caller,
-    body_abandoned: &(dyn Fn() + Sync),
 ) -> Result<Option<Response<ResponseBody>>, ApiError>
 where
     B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
@@ -691,18 +670,12 @@ where
         // An empty body changes nothing, and says who may not change anything
         // before theirs has come.
         match ask(b"").await {
-            Some(refusal) if refusal.status == 403 => {
-                leave_unread(body, body_abandoned);
-                Some(refusal)
-            }
+            Some(refusal) if refusal.status == 403 => Some(refusal),
             _ => {
                 let body = match read_body(body, LONGEST_SWITCH).await {
                     Ok(body) => body,
                     // Refused in the words for an empty one.
-                    Err(BodyError::TooLarge) => {
-                        body_abandoned();
-                        Bytes::new()
-                    }
+                    Err(BodyError::TooLarge) => Bytes::new(),
                     Err(BodyError::Failed(message)) => return Err(ApiError::Internal(message)),
                 };
                 let answer = ask(&body).await;

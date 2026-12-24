@@ -1,0 +1,90 @@
+/* SpaceLink — a look of your own and keys of your own: their settings, and the dialog that shows a file. */
+
+.look-choice { width: 100%; max-width: 280px; }
+.look-none { color: var(--text-muted); }
+.look-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) 0;
+}
+.look-note { margin: 0; color: var(--text-muted); font-size: var(--font-size-ui); line-height: 1.5; overflow-wrap: anywhere; }
+.look-note + .look-note { margin-top: var(--space-2); }
+.look-note.is-refused { color: var(--text-error); }
+.look-state .look-note { flex: 1 1 240px; min-width: 0; }
+.look-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* ---- keys ---------------------------------------------------------------- */
+
+.keys-find { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; }
+.keys-find .input { flex: 1 1 auto; min-width: 0; }
+.keys-find-count { flex: none; color: var(--text-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* It has to be there to be read out, but takes no room. */
+.keys-find-count:empty { margin-inline-start: calc(-1 * var(--space-3)); }
+/* As long as the list is, the sections below it have to stay within reach. */
+.keys-list {
+  position: relative;
+  max-height: min(420px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The name of the section stays above what is scrolled to. */
+  scroll-padding-top: 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.keys-list:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.keys-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-ui); }
+.keys-table caption, .keys-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.keys-table th, .keys-table td { padding: 0 var(--space-3); text-align: start; vertical-align: middle; }
+.keys-table .keys-section {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 30px;
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.keys-row { border-top: 1px solid var(--divider); }
+.keys-row > th { padding-block: var(--space-2); font-weight: 500; overflow-wrap: anywhere; }
+.keys-row > td { padding-block: var(--space-1); }
+.keys-remark { display: block; margin-top: 1px; color: var(--text-faint); font-size: 12px; font-weight: 400; line-height: 1.4; }
+.keys-row > .keys-now { width: 1%; white-space: nowrap; }
+.keys-row > .keys-do { width: 1%; padding-inline-start: 0; white-space: nowrap; text-align: end; }
+.keys-do .btn { height: 26px; padding: 0 var(--space-3); font-size: 12px; }
+.keys-do .btn + .btn { margin-inline-start: var(--space-1); }
+.keys-without { color: var(--text-faint); font-size: 12px; }
+.keys-ask { padding: var(--space-3); background: var(--bg-secondary); }
+.keys-table td.keys-ask-cell { padding: 0; }
+.keys-ask-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.keys-ask .input { flex: 0 1 200px; min-width: 0; }
+.keys-ask .look-note { margin-top: var(--space-2); }
+.keys-none { padding: var(--space-4); }
+
+@media (max-width: 800px) {
+  /* Beside a field there is no room left for what it is about. */
+  .look-settings .settings-row { flex-direction: column; align-items: stretch; gap: var(--space-2); }
+  .look-settings .settings-row-control { display: grid; }
+  .keys-find { flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
+  .keys-find label { flex: 1 0 100%; }
+  .keys-find .input { flex-basis: 0; }
+  .look-choice { max-width: none; height: 44px; }
+  .look-button, .keys-find .input, .keys-ask .input, .keys-ask .btn { height: 44px; }
+  /* A name and its keys above, and what can be done below. */
+  .keys-row { display: grid; grid-template-columns: 1fr auto; }
+  .keys-row > .keys-now, .keys-row > .keys-do { width: auto; }
+  .keys-row > th { align-self: center; }
+  .keys-row > td { display: flex; align-items: center; justify-content: flex-end; }
+  .keys-row > .keys-do { grid-column: 1 / -1; padding-inline-start: var(--space-3); }
+  .keys-do .btn { height: 40px; min-width: 72px; font-size: 13px; }
+}

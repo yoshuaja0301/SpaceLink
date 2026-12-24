@@ -10,7 +10,7 @@ import type { ComponentType, JSX } from 'react'
 import { Suspense, useEffect, useState } from 'react'
 
 import { useAppStore } from '../state/store'
-import { COMPOSE_EVENT, SLIDES_EVENT, TEMPLATE_EVENT, WORKSPACES_EVENT } from './ask'
+import { COMPOSE_EVENT, LOOK_EVENT, SAVE_EVENT, SLIDES_EVENT, TEMPLATE_EVENT, WEBSITE_EVENT, WORKSPACES_EVENT } from './ask'
 import { Guard } from './Guard'
 import { fetched } from './lazy'
 
@@ -33,6 +33,9 @@ const OVERLAYS: readonly Overlay[] = [
   { event: COMPOSE_EVENT, view: fetched(null, () => import('./NoteComposer')) },
   { event: SLIDES_EVENT, view: fetched(null, () => import('./Slides')) },
   { event: WORKSPACES_EVENT, view: fetched(null, () => import('./WorkspacesDialog')) },
+  { event: SAVE_EVENT, view: fetched(null, () => import('./outside/SaveDialog')) },
+  { event: WEBSITE_EVENT, view: fetched(null, () => import('./publish/WebsiteDialog')) },
+  { event: LOOK_EVENT, view: fetched(null, () => import('./look/LookDialog')) },
 ]
 
 /** `overlays` never changes while the app runs. */

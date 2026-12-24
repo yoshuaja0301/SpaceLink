@@ -3,13 +3,15 @@
  *
  * Deliberately small, because a service worker that guesses wrong is worse than
  * none: it can serve a stale app forever, or hand back yesterday's note as if
- * it were today's. Two rules only:
+ * it were today's. Three rules only:
  *
  *   1. `/api/` is never touched. Notes always come from the server, so a device
  *      can never show content the vault no longer has.
  *   2. Built assets are content-hashed, so they are safe to keep forever.
  *      Everything else — the app shell above all — is fetched fresh, with the
  *      cached copy used only when the network genuinely fails.
+ *   3. What a phone shares with the app arrives as a form. It is kept here for
+ *      the app to ask about, and no server is told.
  *
  * Caching only what it intercepts is not enough to be usable offline, though.
  * A worker is not in charge of the page that installs it — that page has
@@ -28,6 +30,12 @@ const PRECACHE = self.__SPACELINK_PRECACHE__ ?? ['./']
  * without the plugin gets 'dev' and behaves as it always did.
  */
 const CACHE = `spacelink-${self.__SPACELINK_BUILD__ ?? 'dev'}`
+
+/** What was shared and is not answered yet. It belongs to no build. `src/ui/outside/act.ts` reads it. */
+const SHARED = 'spacelink-shared'
+/** Any website can send such a text, so there is an end to it. */
+const MOST_SHARED = 20
+const MOST_CHARACTERS = 100_000
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -54,7 +62,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       for (const name of await caches.keys()) {
-        if (name !== CACHE) await caches.delete(name)
+        if (name !== CACHE && name !== SHARED) await caches.delete(name)
       }
       await self.clients.claim()
     })(),
@@ -76,8 +84,50 @@ self.addEventListener('activate', (event) => {
  */
 const BY_URL = { ignoreVary: true }
 
+/** The share before this one: two at once would take the same key, and one would be gone. */
+let before = Promise.resolve()
+
+/**
+ * Keep the text of a form for the app. Answers what the app says about it when
+ * it was not kept: whoever shared it still has it, and one that waits here may
+ * be nowhere else. So a new one never pushes out an old one.
+ */
+async function keepShared(request) {
+  const form = await request.formData()
+  let cut = false
+  const part = (name) => {
+    const value = form.get(name)
+    if (typeof value !== 'string') return ''
+    if (value.length <= MOST_CHARACTERS) return value
+    cut = true
+    // Never half of a character.
+    return value.slice(0, MOST_CHARACTERS).replace(/[\uD800-\uDBFF]$/, '')
+  }
+  const shared = { title: part('title'), text: part('text'), url: part('url'), ...(cut && { cut }) }
+  if (`${shared.title}${shared.text}${shared.url}`.trim() === '') return 'empty'
+  const cache = await caches.open(SHARED)
+  const taken = (await cache.keys()).map(({ url }) => Number(url.slice(url.lastIndexOf('/') + 1)))
+  if (taken.length >= MOST_SHARED) return 'full'
+  const at = Math.max(Date.now(), ...taken.map((one) => one + 1))
+  await cache.put(new URL(`./shared-text/${at}`, self.registration.scope).href, new Response(JSON.stringify({ ...shared, at })))
+  return null
+}
+
+/** Keep it, and show the app. Any website can send such a form, so it ends in the dialog that asks, as a link does. */
+async function takeShared(request) {
+  // Not a form, or no room on the phone.
+  const kept = before.then(() => keepShared(request)).catch(() => 'failed')
+  before = kept
+  const not = await kept
+  return Response.redirect(new URL(`./#/shared${not === null ? '' : `?not=${not}`}`, self.registration.scope).href, 303)
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request
+  if (request.method === 'POST' && request.url === new URL('./share', self.registration.scope).href) {
+    event.respondWith(takeShared(request))
+    return
+  }
   if (request.method !== 'GET') return
 
   const url = new URL(request.url)

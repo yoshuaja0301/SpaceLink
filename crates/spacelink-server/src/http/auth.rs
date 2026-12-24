@@ -249,7 +249,6 @@ pub(super) async fn login<B>(
     request_headers: &HeaderMap,
     body: B,
     peer: Option<SocketAddr>,
-    body_abandoned: &(dyn Fn() + Sync),
 ) -> Result<Response<ResponseBody>, ApiError>
 where
     B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
@@ -257,12 +256,6 @@ where
 {
     // 1. No accounts: the body is not read.
     let Some(file) = state.accounts_file.as_deref() else {
-        // A body left unread ends the connection after this answer; an
-        // empty one does not.
-        if !body.is_end_stream() {
-            body_abandoned();
-        }
-        drop(body);
         return Ok(send_error(404, "This server has no accounts. It is reached with an access token."));
     };
 
@@ -270,7 +263,6 @@ where
     let raw = match read_body(body, LOGIN_BODY_BYTES).await {
         Ok(raw) => raw,
         Err(BodyError::TooLarge) => {
-            body_abandoned();
             return Ok(ApiError::TooLarge("That sign-in request is too large.").to_response());
         }
         Err(BodyError::Failed(_)) => return Ok(send_error(400, "The request body is not valid JSON.")),

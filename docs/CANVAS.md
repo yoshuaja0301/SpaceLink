@@ -96,6 +96,17 @@ arrows lead from and to it.
 - **Lock** keeps a canvas from being moved by accident. It holds in this browser
   only.
 
+### Which canvases lead to a note
+
+- **In the backlinks:** below the notes that link to it, *In canvases* lists every card
+  that shows the note or links to it in its text. Click one, and the canvas opens with
+  that card chosen. The number at the top counts these cards too.
+- **In the graph:** switch on *Show canvases*. Each canvas is a square, with a line to
+  every note its cards lead to. Click it to open the canvas.
+
+SpaceLink reads up to 500 canvases for this, 50 MB in all, and says how many it left
+out. A canvas you may not see is not in either list.
+
 ### What to know first
 
 - **Two people can work on one canvas.** What each of them does shows on the other
@@ -104,12 +115,12 @@ arrows lead from and to it.
   the other version. Nothing is thrown away.
 - **Undo goes back to the last change somebody else made**, and not further. It
   never takes back what they did.
-- **A card follows its note** when you rename or move the note in SpaceLink. When
-  you do so with another program, the card says that the file is not in this vault.
-  Links you typed in the text of a card do not follow. A canvas you may only read
-  keeps the old name, and SpaceLink tells you how many do.
-- **The search and the graph do not look into canvases.** They find the notes on
-  them, and not the text of the cards.
+- **A card follows its note** when you rename or move the note in SpaceLink, and so do
+  the links in the text of a card. When you do so with another program, the card says
+  that the file is not in this vault. A canvas you may only read keeps the old name,
+  and SpaceLink tells you how many do.
+- **The search does not look into canvases.** It finds the notes on them, and not the
+  text of the cards. A base does not count links in cards either.
 - Nothing on a canvas asks a website for anything until you click. A picture of a
   website in a card is a button first.
 - A canvas holds up to 5,000 cards, 10,000 arrows and 5 MB.
@@ -164,9 +175,14 @@ this canvas as a picture* di daftar perintah.
 - Dua orang boleh bekerja di canvas yang sama pada saat yang sama. Jika keduanya
   mengubah teks kartu yang sama persis bersamaan, muncul file kedua dengan kata
   `conflict` di namanya. Tidak ada tulisan yang hilang.
-- Jika catatan diganti namanya **di SpaceLink**, kartunya ikut. Jika diganti dengan
-  program lain, kartunya tidak menemukan catatan itu lagi.
-- Pencarian dan grafik tidak membaca teks di dalam kartu, hanya catatan biasa.
+- Jika catatan diganti namanya **di SpaceLink**, kartunya ikut, begitu juga tautan di
+  dalam teks kartu. Jika diganti dengan program lain, kartunya tidak menemukan catatan
+  itu lagi.
+- **Canvas mana yang memuat catatan ini?** Lihat *In canvases* di panel tautan balik
+  (*Backlinks*). Klik salah satu kartunya, dan canvas terbuka dengan kartu itu terpilih.
+- Di grafik, nyalakan *Show canvases*: setiap canvas tampil sebagai kotak, dengan garis
+  ke catatan yang ada di kartunya.
+- Pencarian tidak membaca teks di dalam kartu, hanya catatan biasa.
 - **Lock** mencegah kartu tergeser tanpa sengaja, hanya di browser ini.
 - Tidak ada yang diambil dari internet sebelum Anda mengekliknya.
 

@@ -164,6 +164,9 @@ export function documentAt(path: NotePath): TextDocument | undefined {
   return useDocuments.getState().documents.get(path)
 }
 
+/** Hear of every change of an open document, outside a component. */
+export const onDocuments = (heard: (now: DocumentsState, before: DocumentsState) => void): (() => void) => useDocuments.subscribe(heard)
+
 /** The paths of the documents with unsaved text, for the marks on tabs and in the explorer. */
 export function useDirtyDocuments(): ReadonlySet<NotePath> {
   return useDocuments((state) => state.dirty)

@@ -1,11 +1,16 @@
-/** Trigger a browser download. Returns false when the browser refuses. */
+/** Trigger a browser download of a text. Returns false when the browser refuses. */
 export function downloadFile(fileName: string, content: string, mime: string): boolean {
+  return downloadBlob(fileName, new Blob([content], { type: `${mime};charset=utf-8` }))
+}
+
+/** The same for what is no text. */
+export function downloadBlob(fileName: string, blob: Blob): boolean {
   if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
     return false
   }
   let url = ''
   try {
-    url = URL.createObjectURL(new Blob([content], { type: `${mime};charset=utf-8` }))
+    url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
     anchor.download = fileName
