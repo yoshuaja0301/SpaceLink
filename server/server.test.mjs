@@ -1598,7 +1598,7 @@ syncBuiltinESMExports()
       expect(await (await fetch(`${at}/api/vault`, { headers })).json()).toEqual({
         name: 'Notes',
         writable: true,
-        features: ['history', 'proposals', 'access'],
+        features: ['history', 'proposals', 'access', 'meaning'],
         you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' },
         access: [{ folder: '', access: 'write' }],
         history: { working: true, days: 90 },

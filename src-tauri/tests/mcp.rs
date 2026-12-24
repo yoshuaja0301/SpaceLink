@@ -115,7 +115,7 @@ fn an_app_of_the_older_protocol_remembers_and_recalls() {
     assert!(hello["result"]["instructions"].as_str().unwrap().contains("memory_overview"));
     program.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let tools = program.ask(2, "tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 15);
     let call = |name: &str, arguments: Value| json!({ "name": name, "arguments": arguments });
     let done = program.ask(3, "tools/call", call("remember", json!({ "text": "Likes tea." })));
     assert_eq!(done["result"]["isError"], false, "{done}");
@@ -127,7 +127,7 @@ fn an_app_of_the_older_protocol_remembers_and_recalls() {
     let unknown = program.ask(6, "tools/call", call("nothing", json!({})));
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     let prompts = program.ask(7, "prompts/list", json!({}));
-    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 3);
+    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 4);
     program.finish();
 }
 
@@ -505,4 +505,165 @@ fn a_change_of_an_ai_app_waits_for_the_user() {
         assert_eq!(kept.count(), 1);
         office.close();
     }
+}
+
+const WEBSITE: &str = "# Website\n\n- 2026-10-02 (Claude): The site runs on the old server.\n";
+const SERVERS: &str = "# Servers\n\n- 2026-12-20 (ChatGPT Codex): The website was moved to the new server.\n";
+const NOTHING: &str = "There is nothing to judge: no two statements look as if they might disagree.";
+
+/// The ids of the pairs in an answer of `review`.
+fn pairs(told: &str) -> Vec<String> {
+    let id = |line: &str| line.strip_prefix("[p-").and_then(|line| line.strip_suffix(']')).map(|id| format!("p-{id}"));
+    told.lines().filter_map(id).collect()
+}
+
+/// Four AI apps are given the same pairs and file all of them in the same moment: each
+/// is filed once, under one name, and each app is told rightly which were its own.
+#[test]
+fn four_ai_apps_that_file_at_once_file_each_pair_once() {
+    let clients = ["claude-code", "codex-mcp-client", "gemini-cli", "Open Bot"];
+    for with in [With::AppClosed, With::AppOpen, With::OtherPcs] {
+        let mut office = Office::new(with, &clients);
+        fs::create_dir_all(office.notes.join("Memory")).unwrap();
+        let rounds = rounds().min(20);
+        for round in 0..rounds {
+            // Two statements of one thing, and eight things that share no word.
+            let lines = |what: &str| -> String {
+                (0..8)
+                    .map(|n| format!("- Door{round}x{n} hinge{round}x{n} paint{round}x{n} {what}{round}x{n}.\n"))
+                    .collect()
+            };
+            fs::write(office.notes.join(format!("Memory/A{round}.md")), lines("blue")).unwrap();
+            fs::write(office.notes.join(format!("Memory/B{round}.md")), lines("green")).unwrap();
+            let told = office.programs[round % 4].does("review", json!({ "limit": 30 })).unwrap();
+            let ids = pairs(&told);
+            assert_eq!(ids.len(), 8, "{with:?}: {told}");
+            for (nth, program) in office.programs.iter_mut().enumerate() {
+                let verdict = ["contradiction", "fine", "outdated", "fine"][nth];
+                let one = |id: &String| json!({ "id": id, "verdict": verdict, "why": format!("Said by {nth}.") });
+                program.call("file_review", json!({ "findings": ids.iter().map(one).collect::<Vec<_>>() }));
+            }
+            let mut filed = 0;
+            for said in office.programs.iter_mut().map(Program::said).collect::<Vec<_>>() {
+                match said {
+                    Ok(said) => {
+                        let n = said.strip_prefix("Filed ").and_then(|rest| rest.split(':').next()).unwrap();
+                        filed += n.parse::<usize>().unwrap();
+                    }
+                    Err(why) => {
+                        assert!(
+                            why.starts_with("Nothing was filed. ") && why.ends_with(": it is filed already."),
+                            "{why}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(filed, ids.len(), "{with:?}");
+            let note = fs::read_to_string(office.notes.join("Memory/Review.md")).unwrap();
+            for id in &ids {
+                assert_eq!(note.matches(&format!(" ^{id}\n")).count(), 1, "{with:?}: {note}");
+            }
+            for program in &mut office.programs {
+                assert_eq!(program.does("review", json!({})).unwrap(), NOTHING, "{with:?}");
+            }
+        }
+        office.close();
+    }
+}
+
+/// Many findings, each in a call of its own, all go into the one review note: an app that
+/// is overtaken by the others again and again still gets its turn.
+#[test]
+fn four_ai_apps_that_file_many_in_calls_of_their_own_all_get_their_turn() {
+    for with in [With::AppClosed, With::AppOpen, With::OtherPcs] {
+        let mut office = Office::new(with, &["claude-code", "codex-mcp-client", "gemini-cli", "Open Bot"]);
+        fs::create_dir_all(office.notes.join("Memory")).unwrap();
+        let lines = |what: &str| -> String {
+            (0..28).map(|n| format!("- Door{n}x hinge{n}x paint{n}x {what}{n}x.\n")).collect()
+        };
+        fs::write(office.notes.join("Memory/A.md"), lines("blue")).unwrap();
+        fs::write(office.notes.join("Memory/B.md"), lines("green")).unwrap();
+        let ids = pairs(&office.programs[0].does("review", json!({ "limit": 30, "max_tokens": 4000 })).unwrap());
+        assert_eq!(ids.len(), 28);
+        for (nth, id) in ids.iter().enumerate() {
+            let finding = json!({ "findings": [{ "id": id, "verdict": "outdated", "why": "It moved." }] });
+            let call = json!({ "name": "file_review", "arguments": finding });
+            office.programs[nth % 4]
+                .send(&json!({ "jsonrpc": "2.0", "id": 10 + nth, "method": "tools/call", "params": call }));
+        }
+        for nth in 0..ids.len() {
+            // In whichever order they are done.
+            let mut line = String::new();
+            office.programs[nth % 4].output.read_line(&mut line).unwrap();
+            assert!(line.contains("Filed 1: 1 outdated."), "{with:?}: {line}");
+        }
+        let note = fs::read_to_string(office.notes.join("Memory/Review.md")).unwrap();
+        for id in &ids {
+            assert_eq!(note.matches(&format!(" ^{id}\n")).count(), 1, "{with:?}: {note}");
+        }
+        office.close();
+    }
+}
+
+/// Where an AI app has to ask before it writes in the memory folder, what it files waits
+/// as one suggestion, and nothing goes into the notes behind the user's back.
+#[test]
+fn what_is_filed_waits_where_an_ai_app_has_to_ask() {
+    for with in [With::AppClosed, With::AppOpen, With::OtherPcs] {
+        let mut office = Office::new(with, &["claude-code"]);
+        fs::create_dir_all(office.notes.join("Memory")).unwrap();
+        fs::write(office.notes.join("Memory/Website.md"), WEBSITE).unwrap();
+        fs::write(office.notes.join("Memory/Servers.md"), SERVERS).unwrap();
+        let keys = json!({ "version": 1, "keys": [{ "id": "*", "kind": "app", "name": "*", "access": [{ "folder": "", "access": "propose" }] }] });
+        let settings = office.home.path().join("md.spacelink.desktop").join(config::FILE_NAME);
+        fs::write(config::keys_file(&settings), keys.to_string()).unwrap();
+        let claude = &mut office.programs[0];
+        let id = pairs(&claude.does("review", json!({})).unwrap()).remove(0);
+        let finding = json!({ "findings": [{ "id": id, "verdict": "fine" }] });
+        let told = claude.does("file_review", finding.clone()).unwrap();
+        assert!(told.starts_with("Not saved yet: the user has to approve"), "{with:?}: {told}");
+        let told = claude.does("file_review", finding).unwrap_err();
+        assert!(told.starts_with("What you filed last still waits for the user's approval"), "{with:?}: {told}");
+        assert!(!office.notes.join("Memory/Review.md").exists());
+        let kept = fs::read_dir(office.notes.join(".spacelink/proposals")).unwrap();
+        let kept = kept.filter(|file| file.as_ref().unwrap().path().extension().is_some_and(|kind| kind == "json"));
+        assert_eq!(kept.count(), 1);
+        office.close();
+    }
+}
+
+/// By commands, with the list as a word and from standard input.
+#[test]
+fn pairs_are_judged_by_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let notes = set_up(home.path(), true);
+    fs::create_dir_all(notes.join("Memory")).unwrap();
+    fs::write(notes.join("Memory/Website.md"), WEBSITE).unwrap();
+    fs::write(notes.join("Memory/Servers.md"), SERVERS).unwrap();
+    let memory = |words: &[&str], input: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spacelink-desktop"));
+        command.arg("memory").args(words).env("XDG_CONFIG_HOME", home.path());
+        let pipes = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = pipes.spawn().unwrap();
+        // One that does not read it may have ended.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let ran = child.wait_with_output().unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim_end().to_string();
+        if ran.status.success() { Ok(text(ran.stdout)) } else { Err(text(ran.stderr)) }
+    };
+    let told = memory(&["review", "--limit", "5"], "").unwrap();
+    assert!(told.contains("\nFile them by command: echo '[{\"id\": "), "{told}");
+    let id = pairs(&told).remove(0);
+    let finding = json!([{ "id": id, "verdict": "outdated", "why": "It moved." }]).to_string();
+    let why = memory(&["file-review", "-"], "").unwrap_err();
+    assert!(why.contains("`findings` must be a list such as"), "{why}");
+    assert_eq!(memory(&["file-review", "-", "--as", "OpenBot"], &finding).unwrap(), "Filed 1: 1 outdated.");
+    let why = memory(&["file-review", &finding], "").unwrap_err();
+    assert!(why.ends_with(&format!("Nothing was filed. {id}: it is filed already.")), "{why}");
+    assert_eq!(memory(&["review"], "").unwrap(), NOTHING);
+    let note = fs::read_to_string(notes.join("Memory/Review.md")).unwrap();
+    assert!(
+        note.contains(&format!(" (OpenBot): outdated: It moved. [[Memory/Website]] [[Memory/Servers]] ^{id}\n")),
+        "{note}"
+    );
 }

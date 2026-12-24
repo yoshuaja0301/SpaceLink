@@ -770,6 +770,95 @@ the log names.
 
 ---
 
+## Search by meaning: finding a note that uses other words
+
+The ordinary search finds the words you type. Search by meaning also finds a note
+that says it in other words, or in another language: `mobil mogok` finds the note
+that says "the car will not start". It is **off until you turn it on**, and your
+own server does all of it.
+
+Turn it on in the app, under **Settings → Search by meaning**, or on the machine
+that holds the notes:
+
+```bash
+npm run server -- --get-meaning       # fetch the language model, and stop
+npm run server -- --remove-meaning    # delete it again
+```
+
+A server that is running notices either with the next request. Only the access
+token may turn it on or off in the app: not an account, not a key, and not an AI
+that uses your token.
+
+What it gives you, once it is on:
+
+- **In the search**, a list under the notes with your words, **Close in meaning**.
+  The list above it stays as it is. Only plain words are asked: a
+  search with an operator, such as `tag:` or `"…"`, means exactly what it says.
+- **Beside a note**, under *Backlinks*, **Related notes**: those that are about
+  the same and that no link leads to yet. **Link** copies one for you to paste.
+- **Your AI apps** find what they remembered in other words
+  ([DESKTOP.md](DESKTOP.md#finding-by-meaning)).
+
+### What is fetched, and what is not sent
+
+Turning it on fetches one language model, once, from huggingface.co:
+**[blink-multilingual-64M-int8](https://huggingface.co/minishlab/blink-multilingual-64M-int8)**
+by minishlab, **76 MB**, under the **MIT licence** by what its page there says. It is
+always the same version, and what arrives is compared with a checksum that is
+part of SpaceLink; anything else is thrown away.
+
+**No note, no search and no name is ever sent**, then or later. Fetching two files is
+the only time that this goes online. huggingface.co sees what every download shows: the
+address of your network, and which files were asked for. After it, everything
+works without internet.
+
+The model is in `~/.spacelink/meaning/blink-multilingual-64M-int8/`, 76 MB on disk.
+Turning it off deletes it. What the server knows of your notes is kept in memory
+only and made anew at every start, so nothing derived from them is left behind.
+
+**Without internet, or behind a proxy** (a proxy setting is not used for this
+download): fetch `model.safetensors` and `tokenizer.json` on another machine and
+put both into that folder. They must be of the version SpaceLink knows, whose
+addresses are at the top of `server/meaning.mjs`. The next request finds and checks them.
+
+### What to know about it
+
+- **How good it is.** Indonesian and English were tried, also a question in one that is
+  answered in the other: 118 questions about 160 short notes that we wrote for it. The
+  right note was the first in about 6 of 10 and among the first five in about 8 or 9 of 10.
+  That is a small test, and not on real notes; `server/testing/meaning-quality/` has it. Indonesian words that
+  mean the same were the weakest part. The model knows other languages, which were
+  not tried.
+- **It compares, it does not understand.** "We use Postgres" and "we no longer use
+  Postgres" are nearly the same to it. It always finds something close, so what is
+  too far off is not shown.
+- **Headings and names help much.** A paragraph counts together with the heading above
+  it and the name of its note. With eight facts in a note called `2026-12-24`, the right
+  note came first in 4 of 10 questions; with each of them under a heading of its own, in 7
+  of 10.
+- **Speed and memory.** The first search after a start waits until the notes have been
+  read. On the machine it was measured on, 5,000 notes took about a second, and 120 MB of memory with Node or 40 MB with the
+  Rust program; for 50,000 notes 11 or 5 seconds, and 340 or 190 MB. A search answers after two
+  seconds at the latest, with what it has by then, and the app says
+  *Still reading your notes, so some may be missing.*
+- **Limits.** Markdown notes only: no canvas, no base, no picture, no PDF. The first
+  1 MB of a note. A vault with more than 400,000 paragraphs and list items leaves out
+  the notes that have been unchanged the longest.
+- **What somebody may not see is not found**, not counted and not named. How long an
+  answer takes may tell how big the whole vault is, as with the listing of files.
+- **The question is part of the address** (`/api/meaning/search?q=…`). SpaceLink writes
+  it down nowhere. A reverse proxy in front of it that logs addresses does, as it does the
+  names of notes.
+
+### An older app, or an older server
+
+- **An older server** does not have it, and the app then shows no sign of it. An
+  older app never asks.
+- **The Node server and the Rust program** share the model, and give the same
+  answers in the same order.
+
+---
+
 ## Security, plainly
 
 - **Three credentials open the API, and nothing else does.** The access token is
@@ -871,7 +960,9 @@ before still hold it.
 
 The server itself holds no state worth backing up beyond `~/.spacelink` — the
 token, the accounts and the keys file if you made any, and `device`, eight characters
-that name this PC in the history. A new one is made when it is lost. If you ran this server when
+that name this PC in the history. A new one is made when it is lost. The language
+model in `~/.spacelink/meaning/`, if there is one, can be left out of a backup: it can
+be fetched again. If you ran this server when
 it was called SpaceFore, `~/.spacefore` is still read when it is the only one
 there, so the token and the accounts survive the rename; back up whichever of
 the two you have. Losing that file loses the
@@ -1027,6 +1118,19 @@ at once, and a reconnect waiting out its back-off goes straight away. An older
 server without the heartbeat is left alone: its streams behave as they always
 did.
 
+**"The model could not be fetched from huggingface.co."** The server, not your
+device, fetches it, so it is the server's machine that needs the internet. What
+has arrived is kept, and *Try again* goes on from there. Where that address is
+blocked, [put the two files there by hand](#what-is-fetched-and-what-is-not-sent).
+
+**"The model's files are damaged."** They are not the ones SpaceLink knows, or the
+disk no longer reads them. Turn search by meaning off and on again, and they are fetched
+anew. The ordinary search is not touched by any of this.
+
+**"The model is in use by another program."** On Windows a file that is open
+cannot be deleted, and an AI app that works while SpaceLink is closed opens it too. Close
+the AI app and turn it off again.
+
 **The app will not load at all.** The server serves the build in `dist/`. Run
 `npm run build` and start it again.
 
@@ -1065,8 +1169,16 @@ is taken in place of a command line, for a path a shell would need quoting for.
 The few tests that can only work in the test process — they call the store or
 the argument parser directly, or reach into the server's own objects — are
 skipped, each with the reason in its name. `e2e/08-sync-server.mjs`,
-`e2e/14-switch-account.mjs`, `e2e/15-history.mjs`, `e2e/25-rules.mjs` and
-`e2e/26-approval.mjs` take the same variable.
+and every later one that has a server (`e2e/14` to `e2e/26`), take the same
+variable.
+
+Two more variables are for the tests of
+[search by meaning](#search-by-meaning-finding-a-note-that-uses-other-words).
+`SPACELINK_MEANING_MANIFEST` names a file that describes another model, which may then
+come from this machine; the tests make a tiny one, so none of them needs the internet. Do
+not set it on a server you use. `SPACELINK_MEANING_HOST` names a program around the
+engine of the other build, to hold the two against each other:
+[rust-port/meaning.md](rust-port/meaning.md#8-testing).
 
 Every server the harness starts gets a home folder of its own, so a test run
 never writes `~/.spacelink/runtime.json` or creates `~/.spacelink` on the
@@ -1095,7 +1207,7 @@ change, whether or not there is such a file.
 | `POST /api/auth/login` | `{ email, password }` → `{ token, email, vault }`. The token is this device's session. `401` for a wrong password *and* for an address with no account — identical byte for byte, and deliberately identical in how long it takes, so neither the message nor the delay says which addresses exist. `429` after a run of wrong guesses, with `Retry-After`. `404` on a server that has no accounts |
 | `POST /api/auth/logout` | end the session in the `Authorization` header — that device only, not the account's others. Always `200`, whether or not there was one |
 | `GET /api/auth/me` | `{ signedIn, email, vault }` for whatever credential was presented |
-| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "proposals", "access"]`: ask for each by its name), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem? }`); an older server has none of them |
+| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "proposals", "access", "meaning"]`: ask for each by its name; `meaning` says that the server knows the search, not that it is on), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem? }`); an older server has none of them |
 | `GET /api/files` | every file with size, mtime and a SHA-256 of its contents |
 | `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash. A session that ends meanwhile breaks the response off |
 | `GET /api/file?path=…` | the file; `ETag` is its hash |
@@ -1108,6 +1220,10 @@ change, whether or not there is such a file.
 | `GET /api/proposals` | `{ proposals, next, waiting }`, what AIs [suggested](RULES.md#ask-me-first), newest first, and how many wait. May be left out: `state` (`waiting` or `settled`), `path`, `limit` and `before`, as for the history. A suggestion has `id`, `time`, `action`, `path`, `from` for a rename, `actor`, `session`, `state`, and the hashes `base` (the text it was made on; for a rename what the file held, whatever its size) and `after`. One that was decided also has `result` (`accepted`, `rejected` or `withdrawn`), `settledAt`, `by`, `reason` and `entry`, the change in the history. An AI gets its own and no others |
 | `GET /api/proposals/text?id=…&side=base` | the text the suggestion was made on, or `after` it, byte for byte. `404`, `There is no such suggestion.`, also for one the caller may not see |
 | `POST /api/proposals/settle` | `{ id, result, reason? }`. A person who may change the note sends `rejected`, with up to 500 characters of `reason` for the AI. The AI itself sends `withdrawn`. `409` when it was decided already. Accepting has no request of its own: see `X-SpaceLink-Proposal` below |
+| `GET /api/meaning` | [search by meaning](#search-by-meaning-finding-a-note-that-uses-other-words): `{ state, model, licence, from, bytes, mayChange }`. `state` is `off`, `downloading` (with `received`, in bytes), `building` or `ready` (with `indexed` and `total`, the notes read and all of them, but not for a caller from whom a folder is hidden), or `failed` (with `error`, a sentence). With the model there, asking starts the reading of the notes |
+| `POST /api/meaning` | `{ "on": true }` or `{ "on": false }` → the same answer. `202` when a download begins, otherwise `200`. `403` for everybody but the access token itself |
+| `GET /api/meaning/search?q=…` | `{ complete, hits }`, the notes closest in meaning, the closest first. A hit has `path`, `line` (the place in it, counted from 1), `score` (1 is the same) and `hash`, the text that line belongs to. `limit` is 1 to 200, 20 when left out; of `q` the first 1,000 characters count. There is always a closest note: the app shows those from 0.25 up. `complete` is `false` while notes are still being read. `409` when it is off, `503` with a sentence when it does not work |
+| `GET /api/meaning/related?path=…` | the same for a whole note: `{ complete, hits }`, a hit being `path` and `score`. `404` for a note that is not there, and in the same words for one the caller may not see |
 | `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request. The stream opens with the comment `: connected`, then carries one `data: <json>` message per change and a heartbeat, `event: ping` / `data: {}`, as it opens and every 25 seconds — a named event, so a client listening with `onmessage` never sees it, while one listening for `ping` can tell a quiet stream from a dead one (see "Changes are not appearing on the other device" above). After the message of a change comes a second named event, `event: history`, with the `id`, `action`, `path` and `actor` of its entry in the history. `event: proposal` tells of a suggestion that was made or decided: its `id`, `path` and `state` |
 
 What a script changes is put down in the history to whoever's credential it

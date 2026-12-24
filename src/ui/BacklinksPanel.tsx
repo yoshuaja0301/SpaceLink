@@ -3,7 +3,8 @@
  *
  * Two sections, both about the same question: what else in the vault talks
  * about this note? What this note talks about itself is below them, in
- * `OutgoingLinks`, which is fetched when the pane is first shown.
+ * `OutgoingLinks`, and what talks about the same thing in `RelatedNotes`. Both
+ * are fetched when the pane is first shown.
  *
  * *Linked mentions* come straight from the link index (`backlinksFor`), grouped
  * by source note. *Unlinked mentions* are computed here, because nothing else
@@ -41,6 +42,7 @@ import { openAtLine } from './openAtLine'
 const OutgoingLinks = fetched<{ path: NotePath }>(null, async () => ({
   default: (await import('./findingParts')).OutgoingLinks,
 }))
+const RelatedNotes = fetched<{ path: NotePath }>(null, async () => ({ default: (await import('./meaningParts')).RelatedNotes }))
 
 /* ------------------------------------------------------------------ *
  * Masking — what the unlinked scan is allowed to see
@@ -512,6 +514,13 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
   // once the typing stops, so a burst of keystrokes costs one scan at most
   // instead of one per character.
   const [scanNotes, setScanNotes] = useState<ReadonlyMap<NotePath, Note>>(notes)
+  // In another vault nothing is left of the last one, which may be another person's.
+  const vaultEpoch = useAppStore((state) => state.vaultEpoch)
+  const [scanOf, setScanOf] = useState(vaultEpoch)
+  if (scanOf !== vaultEpoch) {
+    setScanOf(vaultEpoch)
+    setScanNotes(notes)
+  }
 
   // How much of each source note the reader has asked to see, by section and
   // source. Reset when the note changes: the previous note's groups are gone.
@@ -550,9 +559,14 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
   // set of notes, this note's names or the notes already linking here change.
   // `linkedKey` stands in for `linkedSources`, which changes identity far more
   // often than it changes content.
-  const unlinked = useMemo<readonly UnlinkedGroup[]>(
+  const scanned = useMemo<readonly UnlinkedGroup[]>(
     () => (visible ? findUnlinkedMentions(path, scanNotes, linkedSources) : NO_GROUPS),
     [visible, path, scanNotes, linkedKey],
+  )
+  // A note that went, or was hidden from this person, goes at once.
+  const unlinked = useMemo(
+    () => (scanned.every(({ source }) => notes.has(source)) ? scanned : scanned.filter(({ source }) => notes.has(source))),
+    [scanned, notes],
   )
 
   const linkedCount = useMemo(() => linked.reduce((total, group) => total + group.edges.length, 0), [linked])
@@ -714,6 +728,11 @@ export function BacklinksPanel({ path, visible = true }: BacklinksPanelProps): J
       {visible && (
         <Guard quiet of={path}>
           <OutgoingLinks path={path} />
+        </Guard>
+      )}
+      {visible && adapter?.meaning && (
+        <Guard quiet of={path}>
+          <RelatedNotes path={path} />
         </Guard>
       )}
     </div>

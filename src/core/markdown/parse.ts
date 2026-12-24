@@ -695,6 +695,78 @@ function matchBrackets(mask: string): Int32Array {
   return close
 }
 
+/** The first of `places`, which are in order, from `from` on; -1 when there is none. */
+function firstFrom(places: readonly number[], from: number): number {
+  let lo = 0
+  let hi = places.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (places[mid]! < from) lo = mid + 1
+    else hi = mid
+  }
+  return places[lo] ?? -1
+}
+
+/**
+ * What stands behind the text of a link. Each thing is looked for once in the
+ * whole note: in a row of `[a](` each `[` would search the same rest of it.
+ */
+function behindLinks(mask: string) {
+  /** The spaces that end an address; one behind a backslash does not. */
+  const spaces: number[] = []
+  /** For the `(` behind a `]`, the `)` that closes it in the same address. */
+  const closes = new Map<number, number>()
+  /** For each address that begins behind a space, the first `)` that closes nothing in it. */
+  const lone = new Map<number, number>()
+  const opened: number[] = []
+  let start = 0
+  for (let i = 0; i < mask.length; i += 1) {
+    const c = mask.charCodeAt(i)
+    if (c > 92) continue
+    if (c === 92 /* \ */) i += 1
+    else if (c === 32 || c === 9 || c === 10) {
+      spaces.push(i)
+      opened.length = 0
+      start = i + 1
+    } else if (c === 40 /* ( */) opened.push(i)
+    else if (c === 41 /* ) */) {
+      const from = opened.pop()
+      if (from === undefined) {
+        if (!lone.has(start)) lone.set(start, i)
+      } else if (mask[from - 1] === ']') closes.set(from, i)
+    }
+  }
+
+  const known = new Map<string, number[]>()
+  /** The first of a character from `from` on, or -1. */
+  const next = (character: string, from: number): number => {
+    let places = known.get(character)
+    if (!places) {
+      places = []
+      for (let i = mask.indexOf(character); i !== -1; i = mask.indexOf(character, i + 1)) places.push(i)
+      known.set(character, places)
+    }
+    return firstFrom(places, from)
+  }
+  let blankEnds: number[] | undefined
+  return {
+    next,
+    /** The first character from `from` on that is no blank. */
+    skipBlanks(from: number): number {
+      if (mask[from] !== ' ' && mask[from] !== '\t') return from
+      blankEnds ??= [...mask.matchAll(/[ \t]+/g)].map((run) => run.index + run[0].length)
+      return firstFrom(blankEnds, from + 1)
+    },
+    /** Where the address from `from` on ends: at the `)` for the `(` at `open`, or at a space. */
+    addressEnd(open: number, from: number): number {
+      const closed = from === open + 1 ? closes.get(open) : lone.get(from)
+      if (closed !== undefined) return closed
+      const space = firstFrom(spaces, from)
+      return space === -1 ? mask.length : space
+    },
+  }
+}
+
 /**
  * `[text](url)`, `[text](<url with spaces>)` and `[text](url "title")`.
  *
@@ -704,13 +776,14 @@ function matchBrackets(mask: string): Int32Array {
  */
 export function extractMarkdownLinks(body: string, bodyOffset: number): MarkdownLink[] {
   const { shown, mask, lineStarts } = getContext(body)
-  const n = mask.length
   const out: MarkdownLink[] = []
   const wikiAt = /\[\[[^[\]\n]*\]\]/y
   const closeOf = matchBrackets(mask)
   // Every link ends in `)`, so once the last one is behind us there is nothing
   // left to find — and no reason to re-scan the tail from every `[`.
   const lastParen = mask.lastIndexOf(')')
+  if (lastParen === -1 || !mask.includes('](')) return out
+  const { next, skipBlanks, addressEnd } = behindLinks(mask)
 
   let i = 0
   while (i <= lastParen) {
@@ -747,73 +820,36 @@ export function extractMarkdownLinks(body: string, bodyOffset: number): Markdown
     }
 
     // --- destination ---------------------------------------------------
-    let k = textEnd + 2
-    while (k < n && (mask[k] === ' ' || mask[k] === '\t')) k += 1
-
-    let url: string
-    let ok = true
-    if (mask[k] === '<') {
-      let gt = -1
-      for (let j = k + 1; j < n; j += 1) {
-        const c = mask[j]
-        if (c === '\n') break
-        if (c === '>') {
-          gt = j
-          break
-        }
+    let from = skipBlanks(textEnd + 2)
+    let to: number
+    let k: number
+    if (mask[from] === '<') {
+      from += 1
+      to = next('>', from)
+      const lineEnd = next('\n', from)
+      if (to === -1 || (lineEnd !== -1 && lineEnd < to)) {
+        i += 1
+        continue
       }
-      if (gt === -1) {
-        ok = false
-        url = ''
-      } else {
-        url = dropGaps(shown.slice(k + 1, gt))
-        k = gt + 1
-      }
+      k = skipBlanks(to + 1)
     } else {
-      const from = k
-      let parens = 0
-      while (k < n) {
-        const c = mask[k]
-        if (c === '\\') {
-          k += 2
-          continue
-        }
-        if (c === ' ' || c === '\t' || c === '\n') break
-        if (c === '(') {
-          parens += 1
-          k += 1
-          continue
-        }
-        if (c === ')') {
-          if (parens === 0) break
-          parens -= 1
-          k += 1
-          continue
-        }
-        k += 1
-      }
-      url = dropGaps(shown.slice(from, Math.min(k, n)))
+      to = addressEnd(textEnd + 1, from)
+      k = skipBlanks(to)
     }
 
     // --- optional title ------------------------------------------------
-    if (ok) {
-      while (k < n && (mask[k] === ' ' || mask[k] === '\t')) k += 1
-      const q = mask[k]
-      if (q === '"' || q === "'" || q === '(') {
-        const closer = q === '(' ? ')' : q
-        const close = mask.indexOf(closer, k + 1)
-        if (close === -1) ok = false
-        else k = close + 1
-      }
-      while (k < n && (mask[k] === ' ' || mask[k] === '\t')) k += 1
-      if (mask[k] !== ')') ok = false
+    const quote = mask[k]
+    if (quote === '"' || quote === "'" || quote === '(') {
+      const close = next(quote === '(' ? ')' : quote, k + 1)
+      k = close === -1 ? -1 : skipBlanks(close + 1)
     }
-    if (!ok) {
+    if (mask[k] !== ')') {
       i += 1
       continue
     }
 
     const end = k + 1
+    const url = dropGaps(shown.slice(from, to))
     out.push({
       raw: body.slice(i, end),
       text: dropGaps(shown.slice(i + 1, textEnd)),

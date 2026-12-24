@@ -498,6 +498,10 @@ export interface VaultMeaning {
   /** `complete` is false while notes are still being read. */
   search(query: string, limit: number, signal?: AbortSignal): Promise<{ hits: MeaningHit[]; complete: boolean }>
   related(path: NotePath, limit: number, signal?: AbortSignal): Promise<{ hits: MeaningHit[]; complete: boolean }>
+  /** Whether `text` is the version of a note with this hash, as far as this device knows. Without it nobody can tell. */
+  holds?(text: string, hash: string): boolean
+  /** Calls `tell` each time the server is in reach again. Ends with the function it gives back. */
+  watch?(tell: () => void): () => void
 }
 
 /* ------------------------------------------------------------------ *
@@ -628,6 +632,8 @@ export interface Settings {
   taskReminders: boolean
   /** The same as a notification of the system, where the browser may show one. */
   taskNotifications: boolean
+  /** Write a note about each week once it is over (`core/guardian/week.ts`). */
+  weeklyReview: boolean
   /** Folder the templates to insert are looked for in. */
   templateFolder: string
   /** What `{{date}}` and `{{time}}` of a template give, in the tokens of `formatMoment`. */

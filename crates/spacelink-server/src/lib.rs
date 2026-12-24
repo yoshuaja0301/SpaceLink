@@ -12,7 +12,7 @@
 //! - [`history`]: every change, with who made it and the text before.
 //! - [`keys`]: the keys of AIs and people, and the rules for AI apps.
 //! - [`proposals`]: changes that AIs suggest, which wait until a person decides.
-//! - [`meaning`]: names and shapes so far; nothing calls them yet.
+//! - [`meaning`]: search by meaning, with a language model kept on this machine.
 //! - [`feed`]: per-folder contexts, echo suppression, watchers, listeners (owner: feed).
 //! - [`http`]: the listener, routing, every endpoint (owner: http, who also owns this file).
 //!
@@ -115,9 +115,11 @@ impl RunningServer {
 
     /// The first step of [`Self::shutdown`], without waiting for anything: every
     /// listener over this state, a second one too, stops accepting, and from now
-    /// on a change to the vault is answered 503.
+    /// on a change to the vault is answered 503, and nothing is searched by
+    /// meaning. A download of its model is broken off.
     pub fn begin_stopping(&self) {
         self.state.shutdown.cancel();
+        self.state.meaning.close();
     }
 
     /// Stops the server (cli.md §10.1, tauri.md §3.3): the watchers stop and the
@@ -134,7 +136,10 @@ impl RunningServer {
         // one of them changes before it is changed, and needs no closing after.
         let written = tokio::task::spawn_blocking(move || state.vaults.close_histories());
         let grace = Duration::from_millis(http::SHUTDOWN_GRACE_MS);
-        let _ = tokio::time::timeout(grace, async { tokio::join!(self.serving.closed(), written) }).await;
+        let _ = tokio::time::timeout(grace, async {
+            tokio::join!(self.serving.closed(), written, self.state.meaning.let_go())
+        })
+        .await;
     }
 }
 

@@ -2215,11 +2215,35 @@ describe('the change stream, when it goes quiet', () => {
     delete (document as { visibilityState?: unknown }).visibilityState
   })
 
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
+
+  /**
+   * The server runs in this process, and so does what carries the requests.
+   * On a busy machine one of their timers was set on the faked clock and
+   * counted as one the vault had left behind. Only the app's own go there.
+   */
+  function fakeOnlyOurClock(): void {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const faked = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
+    const others = new Set<unknown>()
+    globalThis.setTimeout = ((...asked: Parameters<typeof setTimeout>) => {
+      const by = new Error().stack?.split('\n')[2] ?? ''
+      if (/[\\/]src[\\/]core[\\/]/.test(by)) return faked.setTimeout(...asked)
+      const timer = real.setTimeout(...asked)
+      others.add(timer)
+      return timer
+    }) as typeof setTimeout
+    globalThis.clearTimeout = ((timer: Parameters<typeof clearTimeout>[0]) =>
+      others.delete(timer) ? real.clearTimeout(timer) : faked.clearTimeout(timer)) as typeof clearTimeout
+    // Vitest puts the real ones back only where it finds its own.
+    held.push(() => Object.assign(globalThis, faked))
+  }
+
   /** Connect for real, then hand the clock to the test and start watching. */
   async function watching() {
     const remote = await connect()
     await remote.list()
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    fakeOnlyOurClock()
     const listings = countListings()
     const seen: string[] = []
     const stop = remote.watch!((change) => seen.push(`${change.type} ${change.path ?? ''}`.trim()))
@@ -2431,6 +2455,8 @@ describe('the change stream, when it goes quiet', () => {
     expect(seen).toEqual(['refused'])
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     expect(streams.count(), 'a refused device kept reconnecting').toBe(1)
+    // Others ask the server just now, over new connections: the timers of those are not the vault's.
+    await Promise.all(Array.from({ length: 8 }, async () => (await realFetch(`${origin}/api/health`)).text()))
     expect(vi.getTimerCount()).toBe(0)
     stop()
   })

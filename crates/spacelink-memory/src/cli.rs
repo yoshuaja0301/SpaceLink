@@ -24,10 +24,15 @@ pub const USAGE: &str = r#"SpaceLink's memory for AI apps, from the command line
   memory task-claim ["Title"]              take it, or the next free one, before starting on it
   memory task-update "Title" "what was done" --status done --claim c3fa21b9e
 
+  memory review [--limit 5]                pairs of statements that may contradict each other
+  echo '[{"id": "p-…", "verdict": "fine"}]' | memory file-review -
+                                           what was concluded: contradiction, outdated or
+                                           fine, with "why" for the first two
+
 Options:
   --as "OpenBot"      the AI app that asks; it is written beside what it saves
   --app openbot       its id, when that is not its name in small letters
-  --max-tokens 1500   the size of an answer (overview, recall, read, tasks)
+  --max-tokens 1500   the size of an answer (overview, recall, read, tasks, review)
   --offset 0          where to go on (read, list)
   --folder "Work"     look only there (recall)
   --show waiting      open, mine, waiting, done, all, or checkboxes (tasks)
@@ -37,8 +42,8 @@ Options:
   --status waiting    doing, done, waiting, todo or cancelled (task-update)
   --claim             what task-claim gave; --owner is for whom it is now (task-update)
 
-The text of `remember`, `save`, `task-add` and `task-update` is read from standard
-input when it is `-`.
+The text of `remember`, `save`, `task-add`, `task-update` and `file-review` is read
+from standard input when it is `-`. Use that where the shell takes quotes away.
 Errors go to standard error, with exit code 1."#;
 
 /// A command's tool, what its words are in turn, and its options.
@@ -73,6 +78,8 @@ fn command(name: &str) -> Option<Command> {
         ),
         "task-claim" => ("claim_task", &["task"], &[PROJECT, ("--hours", "hours")]),
         "task-update" => ("update_task", &["task", "text"], &[OWNER, ("--status", "status"), ("--claim", "claim")]),
+        "review" => ("review", &[], &[SIZE, ("--limit", "limit")]),
+        "file-review" => ("file_review", &["findings"], &[]),
         _ => return None,
     })
 }
@@ -90,9 +97,18 @@ fn by_command(name: &str, answer: Answer) -> Answer {
                 "{head}\nBy command: memory task-update \"Title\" \"what was done\" --claim {claim} --status done\n{rest}"
             )
         }
+        // At its end, below the lines of the notes, which may say anything.
+        ("review", _) => match answer.rsplit_once(FILE_EACH) {
+            Some((pairs, how)) => format!("{pairs}{FILE_BY_COMMAND}{how}"),
+            None => answer,
+        },
         _ => answer,
     })
 }
+
+/// What `review` says to do with a pair, and that for one who runs commands.
+const FILE_EACH: &str = "\nFile each with file_review:";
+const FILE_BY_COMMAND: &str = "\nFile them by command: echo '[{\"id\": \"p-…\", \"verdict\": \"outdated\", \"why\": \"…\"}]' | memory file-review -\nThe verdict of each:";
 
 /// Runs one command, `arguments` being what follows `memory`.
 pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer {
@@ -141,10 +157,14 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
     for (nth, argument) in takes.iter().enumerate() {
         let last = nth + 1 == takes.len();
         let mut text = words.drain(..if last { words.len() } else { words.len().min(1) }).collect::<Vec<_>>().join(" ");
-        if text == "-" && matches!(*argument, "text" | "summary" | "description") {
+        if text == "-" && matches!(*argument, "text" | "summary" | "description" | "findings") {
             let mut read = Vec::new();
             input.read_to_end(&mut read).map_err(|error| format!("Could not read the text: {error}."))?;
             text = String::from_utf8_lossy(&read).into_owned();
+            if *argument == "findings" {
+                // `echo` of `cmd` keeps the outer quotes, and PowerShell may add a mark in front.
+                text = text.trim_matches(|c: char| c.is_whitespace() || "\u{feff}'".contains(c)).to_string();
+            }
         }
         if !text.is_empty() {
             given.insert((*argument).into(), Value::String(text));
@@ -193,8 +213,26 @@ mod tests {
             &["task-claim", "Paint", "the", "shed", "--hours", "8", "--project", "Home"],
             &["task-update", "Paint", "Painted", "it.", "--status", "done", "--claim", "c3fa21b9e"],
             &["task-update", "Paint", "-", "--status", "todo", "--owner", "Codex"],
+            &["review"],
+            &["review", "--limit", "5", "--max-tokens=500"],
+            &["file-review", r#"[{"id":"p-0123456789abcdef","verdict":"fine"}]"#, "--as", "OpenBot"],
         ] {
             assert_eq!(told(words).unwrap_err(), "off", "{words:?}");
+        }
+    }
+
+    /// Windows PowerShell takes the inner quotes of a word away, so the list is piped, and
+    /// `echo` of `cmd` leaves the outer ones on.
+    #[test]
+    fn a_list_from_any_shell_is_read() {
+        let list = r#"[{"id":"p-0123456789abcdef","verdict":"fine"}]"#;
+        for piped in [format!("{list}\n"), format!("\u{feff}{list}\r\n"), format!("'{list}' \r\n")] {
+            let arguments = ["file-review", "-"].map(String::from);
+            assert_eq!(
+                run(Box::new(|| Err("off".into())), &arguments, piped.as_bytes()).unwrap_err(),
+                "off",
+                "{piped}"
+            );
         }
     }
 
@@ -213,6 +251,12 @@ mod tests {
             (&["task-claim", "x", "--hours", "a few"], "`hours` must be a whole number"),
             (&["task-claim", "x", "--status", "done"], "no option --status"),
             (&["tasks", "mine"], "takes no \"mine\""),
+            (&["review", "all"], "takes no \"all\""),
+            (&["review", "--limit", "all"], "`limit` must be a whole number"),
+            (&["file-review"], "`findings` must be a list"),
+            // Standard input holds "from input" here.
+            (&["file-review", "-"], "`findings` must be a list"),
+            (&["file-review", "[{id: p-1, verdict: fine}]"], "`findings` must be a list"),
             (&[], "memory overview"),
         ] {
             let said = told(words).unwrap_err();
@@ -224,6 +268,12 @@ mod tests {
             "You have \"A. B\" until 18:05 (4 hours). Your claim is c3fa21b9e.\nBy command: memory task-update \"Title\" \"what was done\" --claim c3fa21b9e --status done\nThe rest.\n\n# A. B"
         );
         assert_eq!(by_command("read", Ok(claimed.into())).unwrap(), claimed);
+        // The last one is ours, whatever a note says.
+        let pairs = "A. a\nFile each with file_review: x\n\nFile each with file_review: contradiction, or fine.\nEnd.";
+        assert_eq!(
+            by_command("review", Ok(pairs.into())).unwrap(),
+            "A. a\nFile each with file_review: x\n\nFile them by command: echo '[{\"id\": \"p-…\", \"verdict\": \"outdated\", \"why\": \"…\"}]' | memory file-review -\nThe verdict of each: contradiction, or fine.\nEnd."
+        );
         assert!(told(&["--help"]).is_ok() && told(&["remember", "-h"]).is_ok() && told(&["recall", "--help"]).is_ok());
     }
 }

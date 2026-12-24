@@ -385,6 +385,59 @@ a rule changes in both, and with it the cases in
   task has moved on meanwhile. When `changeNote` does not say `saved`, the screen
   keeps it in its field.
 
+## `src/core/guardian/`
+
+```ts
+// index.ts
+export interface Input { notes: ReadonlyMap<NotePath, Note>; index: VaultIndex; now: number; hasFile?: HasFile }
+export interface Report { findings: Finding[]; judgedFine: Judged[]; checked: number; review: NotePath | null; folder: string }
+export function* inspect(input: Input): Generator<undefined, Report>    // a step is one note: pause between them
+export function inspectNow(input: Input): Report
+export function groupsOf(findings: readonly Finding[], most = 50): Group[]   // as the review shows them
+
+// types.ts
+export interface Finding { id: string; rule: Rule | Verdict; by: string | null; text: string; places: Place[]; fix?: Fix }
+export interface Place { path: NotePath; line: number; quote: string }   // line from 1
+export interface Fix { label: string; edit: TextEdit }                   // on the note of the first place
+
+// reviewNote.ts: what `Review.md` remembers
+export function readReview(content: string): Review
+export function reviewNote(notes: ReadonlyMap<NotePath, Note>, folder: string): Note | null
+export const reviewPath: (folder: string) => NotePath
+export const NEW_REVIEW: string
+export function dismiss(finding: Finding, now: number): TextEdit
+export function showAgain(id: string): TextEdit
+
+// ids.ts, week.ts
+export function pairId(a: string, b: string): string
+export function weekAt(time: number, further?: number): Week
+export const weekPath: (folder: string, week: Week) => NotePath
+export function weekNote(input: WeekInput): string | null                // null: nothing to say
+```
+
+What each rule finds, and how `Review.md` is written, stands in
+[TASKS.md](TASKS.md#the-review). The AI apps read and write the same note in Rust
+(`crates/spacelink-memory/src/review.rs`). `pair-ids.json` holds pairs of
+statements and their ids, and the tests of both read it: an id that came out
+differently would show again what somebody settled.
+
+- Pure, as `core/tasks.ts` is: no clock, no store, no file. The rules never change a
+  note; `fix.edit` is for `changeNote`, when the person asks for it.
+- `Input.index` is of those very `notes`. What is read from one note is kept with its
+  `Note` object, so the first look costs all notes and a later one those that changed.
+- The test for a rule is that nine of ten findings are worth the look. A new one
+  goes past `testing/notes.ts` first, which has notes that must give nothing.
+- An id is made of what is said and not of where: a moved line stays settled, a
+  changed one is new.
+- `hasFile` is left out while the list of files is not there yet. No file is called
+  missing then.
+
+In the app: `useReview` (`src/ui/reviewState.ts`) holds the last `report`, and
+whether something in it is new to this device. `useGuardian.ts` fills it after the
+vault has been open for a moment, and again once nothing has changed for 30
+seconds; `lookAgain()` does it now. Only `reviewState.ts` is in the first download.
+`showTask(path)` (`src/ui/showTask.ts`) opens the board at a task.
+
 ## `src/ui/editor/blockRange.ts`
 
 ```ts
@@ -565,7 +618,7 @@ Object stores: `files` (key = path) and `meta`. Version 1.
 change?(op: FileChange, marks?: ChangeMarks): Promise<'saved' | 'changed'>
 accessOf?(path: NotePath): Access          // 'none' | 'read' | 'propose' | 'write'
 readonly history?: VaultHistory            // below; only where the server keeps one
-readonly meaning?: VaultMeaning            // state, turn, search, related
+readonly meaning?: VaultMeaning            // below; only where the server has it
 
 type Base = string | null | { hash: string }
 type FileChange =
@@ -635,6 +688,40 @@ watchProposals?(listener: (news: Pick<Proposal, 'id' | 'path' | 'from' | 'state'
   a folder is theirs to read only.
 - `watchProposals` is as `watch`. A suggestion that another PC puts in the folder
   makes no event: it is there the next time the list is asked for.
+
+### `VaultMeaning`
+
+```ts
+state(): Promise<MeaningState | null>      // null: this server does not know it after all
+turn(on: boolean): Promise<MeaningState>
+search(query: string, limit: number, signal?: AbortSignal): Promise<{ hits: MeaningHit[]; complete: boolean }>
+related(path: NotePath, limit: number, signal?: AbortSignal): Promise<{ hits: MeaningHit[]; complete: boolean }>
+holds?(text: string, hash: string): boolean
+
+interface MeaningHit { path: NotePath; score: number; line?: number; hash?: string }
+interface MeaningState {
+  state: 'off' | 'downloading' | 'building' | 'ready' | 'failed'
+  bytes: number; from: string; licence: string   // of the model, to be said before it is fetched
+  mayChange: boolean
+  received?: number                              // while it is fetched
+  indexed?: number; total?: number               // left out for whoever may not read every note
+  error?: string
+}
+```
+
+- There only when the server says `meaning` in `features`. That it is there does not
+  mean that it is on: ask `state`.
+- One hit for each note, the closest first, and of `related` never the note itself.
+  The server gives everything it has, however far away. What is close enough to
+  be shown is for the app to say (`src/ui/useMeaning.ts`).
+- `complete` is false while notes are still being read: what is there may be shown,
+  and it says so.
+- `line` counts from 1, unlike `spacelink:reveal-line`, in the version `hash` names.
+  `holds` says whether a text is that version, as far as this device knows; where it
+  is not, or nobody can tell, the line is not used. A browser cannot make the hash
+  itself, as with `present` above.
+- A search nobody waits for any more is ended with `signal`.
+- What the server refuses is thrown in its own words.
 
 ## `src/core/history/`
 
@@ -1133,6 +1220,7 @@ createTask(task: Omit<NewTask, 'by' | 'now'>): Promise<NotePath | null>
 deleteNote(path: NotePath, base?: string): Promise<'deleted' | 'changed' | 'failed'>
 
 // Functions
+export function makeOnce(path: NotePath, text: string): Promise<'made' | 'there' | 'refused' | 'failed'>
 export function personName(adapter: VaultAdapter | null): string  // the reader in a task: `User`, or the name of their account
 export const linkResolver: (index: VaultIndex) => Resolve         // for `boardOf` and the other rules of core/tasks.ts
 export function resolveFileTarget(target: string, fromPath: NotePath, files: readonly { path: NotePath }[]): NotePath | null
@@ -1204,6 +1292,10 @@ Changes:
   only under a free name. The task is in `notes` when it answers. With `null`
   nothing was made and why has been said: the form keeps what was typed. Ask
   `waitsForItself` before it.
+- `makeOnce` makes the note at `path` and nowhere else, for a note that has its own
+  place (`Review.md`, the note of a week). `'there'` is also one that another device
+  made at that moment, and it is in `notes` then. It says nothing to the person, who
+  may not have asked for it.
 - `createNote` keeps its text as unsaved where the server alone knows that no note
   may be made. With `{ typed: false }`, for a text nobody typed, it does not: why is
   said, and the answer is null.
@@ -1429,6 +1521,7 @@ rather than by threading props through the workspace. Both sides are binding.
 | `spacelink:open-vault-picker` | — | StatusBar, SettingsModal, commands | **App** |
 | `spacelink:open-settings` | — | commands | **App** |
 | `spacelink:task-form` | `TaskFormRequest` (`path` of the task to edit, none for a new one; `done(path)` once it is saved) | `askForTask` in `src/ui/useBoard.ts`: the board, commands | **packs/tasks** — opens the form, unless one is open already. |
+| `spacelink:show-task` | none; `showTask(path)` keeps the path | `showTask` in `src/ui/showTask.ts`: the review | **TaskBoard**, through `whenAsked`, also when it is only fetched after that. |
 | `spacelink:insert-template` | `TemplateRequest` (`{ paneId }`) | `askForTemplate`: command, slash menu | **TemplatePicker**, through `Overlays` |
 | `spacelink:compose` | `ComposeRequest` (`{ mode: 'merge' \| 'extract'; path }`) | `askToCompose`: commands, menus | **NoteComposer**, through `Overlays` |
 | `spacelink:slides` | `SlidesRequest` (`{ path }`) | `startSlides`: command, tab menu | **Slides**, through `Overlays` |

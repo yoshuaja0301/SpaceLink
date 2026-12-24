@@ -1,0 +1,133 @@
+di mana duplikat kunci pintu depan ditaruh	Rumah/Kunci motor=13.6228|Rumah/Kunci cadangan=4.0425|Belanja/Kulkas=2.5143|Teknis/CCTV=2.3413|Komunitas/Arisan=2.2703|Belajar/Gitar=2.1404|Mobil/Servis=2.0809
+langit-langit rembes saat musim penghujan	Rumah/Tagihan air=2.5275|Rumah/Atap bocor=0.9741
+makanan apa yang harus saya hindari	Mobil/Rute mudik=3.0541|Kerja/Lembur=2.9318|Kerja/Cuti=2.6145|Rumah/Kucing=2.2964|Orang/Ana=2.1779|Kesehatan/Obat batuk ibu=2.0901
+susah tidur malam	Acara/Pemakaman kakek=2.6536|Kesehatan/Tidur=2.5811|Komunitas/Futsal=2.4045|Acara/Pernikahan Sari=2.1982|Kesehatan/Tekanan darah=2.1370
+hipertensi	
+dokter gigi	Kesehatan/Tekanan darah=3.5358|Kesehatan/Gigi=3.0113
+siapa yang punya utang ke saya	Keuangan/Hutang Budi=1.1503
+uang untuk keadaan tak terduga	Anak/Uang saku=2.2694
+kredit kendaraan tinggal berapa lama	Mobil/STNK=2.9626|Teknis/Ganti HP=2.7309|Kerja/Gudang=2.6454
+lapor pajak penghasilan	Mobil/STNK=2.8029|Orang/Pak Hendra=2.6545|Keuangan/Pajak=2.1880
+perawatan mobil sebelum pulang kampung	Keuangan/Cicilan mobil=5.1629|Kerja/Cuti=2.0237|Kerja/Klien Surabaya=2.0191|Kerja/Presentasi direksi=1.8344|Teknis/Ganti HP=1.8344|Belajar/Menulis=1.7770|Mobil/Servis=1.5793|Orang/Ana=1.4665|Hukum/Sertifikat tanah=0.7037
+jalan ke kampung halaman saat lebaran	Kerja/Klien Surabaya=2.8967|Rumah/Tagihan air=2.6482|Kesehatan/Tekanan darah=2.5745
+menu MPASI	Belajar/Menulis=6.4744
+minuman kopi dingin manis	Kesehatan/Tidur=4.9599|Resep/Nasi goreng=2.9682|Liburan/Oleh-oleh=2.5309|Kesehatan/Obat batuk ibu=1.8943|Resep/Es kopi susu=1.8558|Kesehatan/Alergi=1.6901
+naik gunung lihat sunrise	Teknis/CCTV=2.6137|Liburan/Bromo=2.3230
+dokumen perjalanan anak kedaluwarsa	Hukum/Wasiat=3.8651|Buku/Laskar Pelangi=2.4184|Kesehatan/Tekanan darah=1.1619
+buah tangan buat rekan kerja	Liburan/Bromo=2.5745|Komunitas/Kerja bakti=2.1926|Kerja/Klien Surabaya=1.6280
+bos saya maunya dikabari bagaimana	
+guru anak perempuan saya	Buku/Laskar Pelangi=7.4949|Hukum/Wasiat=4.2233
+jatah libur yang belum diambil	Kerja/Klien Surabaya=2.1457|Hukum/Sertifikat tanah=1.6704|Kerja/Cuti=1.3785|Kerja/Presentasi direksi=1.0741|Teknis/Ganti HP=1.0741|Belajar/Menulis=1.0269|Mobil/Servis=0.8733
+negosiasi upah	Kerja/Lembur=3.1978|Rumah/Tukang kebun=3.1978
+barang cacat dikembalikan pembeli	Kerja/Retur barang=5.3680|Keuangan/Hutang Budi=1.2549|Belanja/Kulkas=1.1419
+supplier sering telat	Rumah/Listrik=2.6042
+lowongan pegawai	
+komputer lemot	
+password disimpan di mana	Keuangan/Dana darurat=2.7829|Rumah/Kunci cadangan=2.7829|Teknis/Kata sandi=2.7010|Travel/Japan itinerary=2.6166|Keuangan/Emas=1.2388
+pindah ke smartphone baru	Keuangan/Dana darurat=2.9453|Orang/Pak Hendra=2.9453|Teknis/Ganti HP=2.5785|Belajar/Gitar=1.5081|People/Uncle Joe=1.3729|Finance/Credit card=1.1111
+pembagian harta setelah meninggal	Keuangan/Hutang Budi=2.7309|Teknis/Laptop lambat=2.2876|Keuangan/Pajak=1.2099
+gotong royong bersih lingkungan	Komunitas/Kerja bakti=1.4689|Teknis/Laptop lambat=1.2042
+hewan peliharaan disuntik	
+usaha sewa kamar mahasiswa	Ide/Kos-kosan=11.1154|Liburan/Bali=2.6287|Rumah/Kunci motor=2.5198|Rumah/Atap bocor=2.0552
+menyalin foto agar tidak hilang	Teknis/Cadangan data=2.7681|Orang/Ana=2.5873|Buku/Filosofi Teras=2.3518|Buku/Laskar Pelangi=2.2172|Teknis/Server rumah=1.2865
+how do I get online here	
+someone to repair a dripping faucet	Car/Accident=2.7408
+vaccination against influenza	Health/Flu shot=2.8156
+back pain exercises	Health/Physiotherapy=6.2593|Work/Customer refund policy=2.2949|Home/Wifi=1.8826|Home/Paint colours=1.8683|Travel/Visa=1.3953|Dev/Backup=1.2160
+new glasses strength	Health/Eye test=6.8428|Books/Habits=2.4825|Home/Garbage collection=1.9589|Books/Deep Work=1.8822
+training for a race	
+interest on the house loan	Events/Housewarming=1.2323
+how are my savings invested	
+what to charge clients for contracting	Finance/Freelance rates=2.6425|Travel/Packing list=2.5506|Work/Contract Acme=1.5279
+vehicle collision in the car park	Car/Accident=2.2690|Kerja/Rekrutmen=1.8765|Kerja/Gudang=1.8079|Finance/Credit card=1.1712|Ideas/Coffee cart=1.1712
+air in the wheels	Rumah/Atap bocor=2.7766|Rumah/Tagihan air=2.4962
+vegetarian dinner idea	Work/Presentation tips=3.3274|Events/Mother's birthday=3.1315
+baking bread at home	Kids/Science fair=3.3643|Home/Wifi=2.3712|Travel/Flight home=2.1880
+what to take on the trip	
+why did the website go offline	Work/Competitor notes=2.8156
+people got logged off too early	Recipes/Birthday cake=5.6804|Health/Flu shot=2.5141|Books/Sapiens=2.4514|Dev/Printer=2.4034|Work/Presentation tips=2.1103|Learning/Chess=1.8756|Finance/Mortgage=1.7768|Work/Retrospective=1.7055|Work/Remote days=1.6651|Learning/Statistics=1.6606|Work/Competitor notes=1.4593|Car/Accident=1.4537|Dev/Slow search=1.4537|Ideas/App for borrowed things=1.4537|Work/Office rent=1.1182
+how do we release a new version	Books/Habits=2.5008|Health/Eye test=2.5008|Work/Retrospective=2.2978|Books/Deep Work=1.8960|Work/Office rent=1.1470|Home/Moving checklist=0.9363
+where do passwords and tokens for services belong	Rumah/Listrik=1.7325|Finance/Subscriptions=1.7013|Mobil/Servis=0.6007
+why don't we bill per use	Work/Pricing decision=3.1098|Health/Insurance claim=2.2297|Dev/Login bug=2.1066|Finance/Investments=1.4589|Komunitas/Futsal=1.1270|Work/Presentation tips=1.1270|Kerja/Lembur=1.0928|Home/Plumber=1.0017|Film/Watchlist=0.9218|Kerja/Klien Surabaya=0.9218|Kesehatan/BPJS=0.8893|Keuangan/Dana darurat=0.8893|Keuangan/Zakat=0.8893|Komunitas/Arisan=0.8893|Work/Office rent=0.8893|Work/Quarterly goals=0.8590|Recipes/Sourdough=0.7793|Work/Retrospective=0.7793|Finance/Mortgage=0.7560|Ideas/Coffee cart=0.7132|Liburan/Paspor=0.6852|Belajar/Gitar=0.6601|Acara/Pernikahan Sari=0.4265|Kerja/Vendor percetakan=0.4265|Work/Performance review=0.4265
+new employee's first week	Work/Onboarding=7.5783|Books/Habits=2.3270|Health/Eye test=2.3270|Books/Deep Work=1.7643|Kids/Bullying=1.7208|Health/Running plan=1.6325|Home/Electrician=1.6276|Kids/Screen time=1.5167|Ideas/Gift for parents=1.4667
+working from home rules	Dev/Testing=3.1100|Home/Wifi=2.4591|Travel/Flight home=2.2690|Dev/Printer=1.8653|Books/Deep Work=1.3614
+terminate the agreement early	Recipes/Birthday cake=2.4822|Work/Presentation tips=2.4045|Learning/Chess=2.1370|Finance/Mortgage=2.0245|Travel/Flight home=1.4085
+limits on the tablet for the children	Kids/Screen time=3.2092|Learning/Photography=3.2092|Finance/Credit card=2.1218
+focus without distraction	Learning/Photography=3.2694|Kids/Science fair=1.3486|Work/Onboarding=1.2983|Journal/2026-03-02=1.2517|Travel/Visa=1.2517|Ideas/Gift for parents=1.2082|Books/Deep Work=1.1677|Kids/Bullying=1.1298|Recipes/Sourdough=1.1298|Work/Contract Acme=1.0943
+colleague on parental leave	People/Sofia=3.4349|Ideas/Gift for parents=0.7556
+present for mum and dad's anniversary	Kerja/Presentasi direksi=1.3849|Work/Presentation tips=0.9892
+personal data requests from users	Dev/Login bug=2.5782|Work/Retrospective=1.9556|Buku/Filosofi Teras=1.5545|Teknis/Cadangan data=1.4913|Rumah/Atap bocor=1.3215|Dev/Backup=1.2830|People/Marcus=1.2452|Dev/Database choice=1.0439
+ergonomic seat for the office	Travel/Flight home=2.5837|Work/Remote days=2.5309|Dev/Printer=2.2570|Work/Office rent=1.9756
+kata sandi internet rumah	Teknis/Kata sandi=14.1365|Belajar/Menulis=2.7347|Acara/Pemakaman kakek=2.1872|Hukum/Wasiat=1.9218|Rumah/Kunci cadangan=1.9218|Teknis/Cadangan data=1.7614|Teknis/Server rumah=1.5001|Home/Wifi=1.2907
+tukang ledeng	Rumah/Tukang kebun=2.8756
+tukang listrik	Rumah/Listrik=4.8544|Rumah/Tukang kebun=3.1399|Belanja/Kulkas=3.0237|Travel/Packing list=1.4162
+jadwal truk sampah	Anak/Imunisasi=4.9423|Kerja/Rapat mingguan=3.0711|Kesehatan/Obat batuk ibu=1.0749|Resep/Bubur bayi=1.0243|Resep/Rendang=0.9782|Kesehatan/Alergi=0.9360
+sakit kepala sebelah	
+suntik flu kapan	Health/Flu shot=2.8756
+bunga KPR	Keuangan/Zakat=1.7753|Keuangan/Anggaran bulanan=1.7036
+langganan yang harus dihentikan	Kerja/Lembur=2.7442|Kerja/Cuti=2.4472
+asuransi mobil habis kapan	Keuangan/Cicilan mobil=5.8461|Liburan/Paspor=3.1315
+mobil ditabrak di parkiran	Keuangan/Cicilan mobil=5.7207
+jam berapa pesawat pulang	Kesehatan/Tidur=2.2549|Kerja/Rapat mingguan=1.7958|Orang/Bu Ratna=1.7958|Komunitas/Futsal=1.7396|Komunitas/Kerja bakti=1.7396|Orang/Ana=1.7382|Kerja/Lembur=1.6869|Resep/Rendang=1.6869|Acara/Pernikahan Sari=1.5904|Liburan/Bromo=1.5461|Mobil/Rute mudik=1.5043
+syarat visa	Travel/Visa=2.8756
+uang pelanggan dikembalikan	Anak/Uang saku=2.6926|Kerja/Retur barang=2.4907|Resep/Rendang=1.7809|Belajar/Gitar=1.6574|Keuangan/Hutang Budi=1.4439|Belanja/Kulkas=1.3138|Buku/Laskar Pelangi=0.5656
+sewa kantor berakhir	Liburan/Oleh-oleh=3.0945|Liburan/Bali=2.9068|Liburan/Paspor=2.8212|Ide/Kos-kosan=2.6643|Kerja/Cuti=1.2800
+kenapa situs web mati	Belajar/Gitar=2.9767
+pencarian data lambat sekali	Rumah/Tanaman=4.2139|Keuangan/Pajak=2.2605|Teknis/Laptop lambat=1.8716|Buku/Filosofi Teras=1.5702|Teknis/Cadangan data=1.5063|Kerja/Gudang=1.3896|Rumah/Atap bocor=1.3348|Dev/Backup=1.2959|People/Marcus=1.2578|Dev/Database choice=1.0544
+cadangan basis data tiap malam	Teknis/Cadangan data=7.2348|Komunitas/Futsal=4.8564|Rumah/Kunci cadangan=4.5999|Acara/Pemakaman kakek=2.4397|Acara/Pernikahan Sari=2.0210|Kesehatan/Tekanan darah=1.9648|Belajar/Menulis=1.8373|Keuangan/Cicilan mobil=1.8373|Anak/Les renang=1.7816|Keuangan/Zakat=1.7816|Rumah/Tukang kebun=1.7816|Buku/Filosofi Teras=1.5307|Rumah/Atap bocor=1.3012|Dev/Backup=1.2634|People/Marcus=1.2262|Dev/Database choice=1.0279
+anak diejek teman di bus	Hukum/Wasiat=3.9168|Kids/Bullying=2.6805|Buku/Laskar Pelangi=2.4507|Orang/Teman kuliah=2.3464
+ulang tahun ibu ke tujuh puluh	Orang/Ana=6.1613|Kesehatan/Obat batuk ibu=4.3706|Liburan/Oleh-oleh=2.5216|Acara/Pemakaman kakek=2.4795|Kerja/Retur barang=2.2467|Komunitas/Kerja bakti=2.2467|Teknis/CCTV=2.2467|Kerja/Gaji=1.7312|Anak/Imunisasi=1.5736|Belanja/Kulkas=1.5736|Health/Headaches=1.5439|Ide/Kos-kosan=1.4423|Belajar/Bahasa Jepang=1.3207|Kerja/Presentasi direksi=1.3207|Keuangan/Pajak=1.1961|Kesehatan/Tidur=1.1606|Kerja/Cuti=1.1222|Buku/Laskar Pelangi=1.1155|Kerja/Rekrutmen=0.9540|Resep/Bubur bayi=0.9120|Keuangan/Zakat=0.8736
+membentuk kebiasaan baru	Keuangan/Dana darurat=2.7442|Orang/Pak Hendra=2.7442
+harga pesaing	Belanja/Kulkas=3.1978|Keuangan/Emas=3.1978
+kue coklat untuk pesta	
+spare house key	Home/Moving checklist=1.9389|Dev/API keys=1.5316|Events/Housewarming=1.2733
+roof is leaking	Home/Plumber=2.9310|Dev/Memory leak=1.4977
+what am I allergic to	
+blood pressure readings	Car/Tyre pressure=2.5465|Community/Volunteering=2.1469|Health/Eye test=1.9926
+cough medicine for mother	Travel/Packing list=3.6376|Film/Watchlist=2.4045|Events/Mother's birthday=1.8200|Work/Remote days=1.0379|Home/Dog walking=0.8795
+emergency fund	Finance/Investments=2.9322|Dev/Deploy=1.5129
+car loan payments	Kerja/Rekrutmen=2.0002|Kerja/Gudang=1.9271|Finance/Credit card=1.2484|Ideas/Coffee cart=1.2484
+tax return deadline	Work/Travel expenses=2.6255|Kerja/Retur barang=1.5112
+oil change and brake pads	Dev/Git=2.3656
+baby food	
+beef in coconut milk	Recipes/Pancakes=2.6711
+renew the passport	Travel/Packing list=3.9033|Car/Insurance=2.6919|Travel/Japan itinerary=2.2767|Dev/Outage 14 March=2.1703|Finance/Subscriptions=2.1011|Finance/Credit card=2.0361
+vacation days left	Work/Remote days=3.3147|Health/Eye test=2.8301|Finance/Mortgage=2.5318|Film/Watchlist=1.9198|Work/Customer refund policy=1.9198|Kids/Screen time=1.8068|Legal/Privacy law=1.7063|Health/Flu shot=1.6601|Work/Contract Acme=1.6164|Dev/Backup=1.5749
+overtime pay	Dev/Database choice=2.4494|Home/Moving checklist=1.9875
+swimming lessons	
+pocket money for the kids	Work/Customer refund policy=2.8301|Dev/Testing=2.5153
+wedding date and venue	Work/Quarterly goals=1.6820
+land title deed	People/Landlord=1.7252
+who gets the house when I die	Events/Housewarming=1.2323
+security camera footage	
+learning the guitar	Work/Performance review=2.8217
+watering the plants	Recipes/Sourdough=2.4754|Health/Running plan=1.8068
+vegetables on the roof	
+father's test results	Dev/Testing=4.0716|Health/Eye test=1.9351|Dev/Backup=1.6649
+E4021	Dev/Error E4021=10.1688
+HX-2291	Health/Insurance claim=13.6366
+1721-A1	Keuangan/Pajak=16.9706
+192.168.1.20	Teknis/Server rumah=18.9692|Keuangan/Cicilan mobil=2.7879|Dev/Git=1.8466|Kerja/Lembur=1.8466|Kesehatan/BPJS=1.8466|Health/Eye test=1.7922|Keuangan/Anggaran bulanan=1.7922|Dev/Login bug=1.5622
+Marcus	Shopping/Winter clothes=5.2260|People/Marcus=3.8319
+Pak Bambang notaris	Hukum/Wasiat=14.4884|Liburan/Oleh-oleh=2.0060|Rumah/Tukang kebun=1.8843|Ide/Kebun atap=1.6496|Rumah/Atap bocor=1.6361|Kerja/Retur barang=1.5893|Resep/Nasi goreng=1.4810|Orang/Pak Hendra=1.4709
+git reset	Dev/Git=13.6496|Teknis/Ganti HP=2.0831|Belajar/Gitar=1.8776
+JLPT N4	Belajar/Bahasa Jepang=11.7338
+CV Maju Jaya	Kerja/Vendor percetakan=17.6007
+Haneda terminal	Travel/Flight home=10.6973
+Lintang	Buku/Laskar Pelangi=5.1956
+NN 10-H	Home/Paint colours=20.1379|Kerja/Rekrutmen=2.3426|Anak/Uang saku=2.2693|Kerja/Klien Surabaya=2.2693
+jadwal kereta ke Semarang	Kerja/Rapat mingguan=2.9215|Anak/Imunisasi=2.7442
+harga saham teknologi	Belanja/Kulkas=2.7442|Keuangan/Emas=2.7442
+cara menjahit baju	
+turnamen bulu tangkis	Dev/Printer=2.0260
+quantum entanglement	
+sailing licence	Dev/Error E4021=3.9218
+how to tune a piano	
+beekeeping equipment	
+resep sushi	Acara/Pernikahan Sari=2.8001
+sewa kapal pesiar	Liburan/Bali=2.7442|Ide/Kos-kosan=2.5153
+nama ibu kota Mongolia	Kesehatan/Obat batuk ibu=4.3395|Hukum/Sertifikat tanah=3.9568|Liburan/Oleh-oleh=2.5037|Keuangan/Emas=2.4575|Health/Headaches=1.5329
+dinosaur fossils	
+knitting pattern for a scarf	
+cara merawat ikan hias	
+rocket fuel mixture	

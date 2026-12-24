@@ -69,6 +69,15 @@ icu_collator = "2.4.1"
 # One lock per file whatever the composition of its name (APFS takes either).
 # And one account per address and password, however their accents were typed.
 icu_normalizer = "2.4.0"
+# What kind of character each one is, to cut a note into words for the search by
+# meaning. Also here through url's idna.
+icu_properties = "2.4.0"
+
+# Fetching the language model, once and only when asked: blocking, on a thread of
+# its own. As in the memory crate: ring, so Windows builds need no cmake or nasm,
+# and the system's own certificates.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 
 # Folder watching: inotify, FSEvents, ReadDirectoryChangesW.
 notify = "9.0.1"
@@ -81,13 +90,14 @@ if-addrs = "0.16.0"
 crossterm = { version = "0.29.0", default-features = false, features = ["windows"] }
 
 [target.'cfg(unix)'.dependencies]
-# Raising the open-file limit at start, as Node does.
+# Raising the open-file limit at start, as Node does. Whether whoever was
+# fetching the language model is still running.
 libc = "0.2.177"
 
 [target.'cfg(windows)'.dependencies]
 # Folder identity (volume serial and file index) and reparse-point tags, which
-# std does not expose on Windows.
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+# std does not expose on Windows; and whether a process still runs.
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

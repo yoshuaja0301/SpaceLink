@@ -50,6 +50,8 @@ both drive the server this way.
 | `--tls-key <file>` | `tlsKey` | `null` | exactly one of the pair throws ‹--tls-cert and --tls-key must be given together.› (CF:240) |
 | `--history-days <n>` | `historyDays` | `90` | 1 to 3650, digits only (not `Number()`), else ‹--history-days must be a number from 1 to 3650, not "${value}".› with what was typed |
 | `--history-size <MB>` | `historySize` | `1000` | 10 to 100000, the same way (history.md §7) |
+| `--get-meaning` | `getMeaning` | `false` | fetches the language model and stops, §5.7 |
+| `--remove-meaning` | `removeMeaning` | `false` | deletes it and stops, §5.7. Not looked at with `--get-meaning` |
 | `--print-ready` | `printReady` | `false` | §7, §8 |
 | `--help`, `-h` | `help` | `false` | |
 
@@ -140,6 +142,11 @@ Accounts — sign in from any device instead of pasting a token
 +History — every change is kept, with who made it and the text before
 + --history-days <n>      How long old versions are kept, 1 to 3650 (default 90).
 + --history-size <MB>     How much space they may take, 10 to 100000 (default 1000).
++
++Search by meaning — find notes by what they say, also across languages
++ --get-meaning           Fetch the language model (76 MB, once, from
++                         huggingface.co) and stop. No note is ever sent.
++ --remove-meaning        Delete it again.
 
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.
@@ -283,6 +290,13 @@ code point:
 When done: leave raw mode, write `"\n"`, return the text. `rpassword` does not behave like this
 (it reads a cooked line, leaves a pasted remainder in the terminal buffer, and lets Ctrl-C be a
 signal); use `crossterm` raw mode.
+
+### 5.7 `--get-meaning`, `--remove-meaning`
+
+Newer than the port. They come after the commands above and those of the keys, and like them run instead of the server.
+What they do is in [meaning.md](meaning.md) §2; the folder is `<config directory>/meaning`. stdout
+`\n  Search by meaning is ready. The model is in ${folder}.\n\n` or
+`\n  Search by meaning is off. The model was deleted.\n\n`, exit 0. An error as above: stderr, exit 1.
 
 ---
 

@@ -22,6 +22,7 @@ import type { NotePath } from '../types'
 import { ContextMenu } from './ContextMenu'
 import { keyOf } from './fileKeys'
 import { Icon } from './Icon'
+import { whenAsked } from './showTask'
 import { TaskBoxes } from './TaskBoxes'
 import { LostDraft, TaskCard } from './TaskCard'
 import type { CardActions } from './TaskCard'
@@ -177,6 +178,20 @@ function Tasks(): JSX.Element {
     const other = tabs ? '[role="tab"][aria-selected="true"]' : '.task-new'
     root.current?.querySelector<HTMLElement>(other)?.focus()
   }, [move])
+
+  const showCard = useRef<(path: NotePath) => void>(() => {})
+  showCard.current = (path) => {
+    const card = board.byPath.get(path)
+    if (!card) return
+    setFilter('')
+    setWho('')
+    setTab(card.column)
+    // It may be done for longer than the board shows by itself.
+    if (card.column === 'done') setOlder(board.columns.done.length)
+    setLast(keyOf(path))
+    setMove({ path, made: true })
+  }
+  useEffect(() => whenAsked((path) => showCard.current(path)), [])
 
   const go = (key: string, from: NotePath): boolean => {
     const at = COLUMNS.findIndex(({ id }) => lists[id].some(({ task }) => task.path === from))

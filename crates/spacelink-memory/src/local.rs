@@ -22,12 +22,19 @@ impl Local {
     /// files of the history is: with a name of its own, every run of every AI app
     /// would leave a file there. `keys` is the app's file with the rules of the AI
     /// apps, and `history` how long it keeps old versions: an AI may do no more,
-    /// and nothing is thrown away sooner, because a window is closed.
+    /// and nothing is thrown away sooner, because a window is closed. `meaning` is
+    /// where the language model is, if the user has turned search by meaning on.
     ///
     /// Fails for a folder that is not there. The server would make it, and an
     /// empty folder in the place of a disk that is not plugged in reads as
     /// every note being gone.
-    pub fn start(root: &Path, settings: Option<&Path>, keys: &Path, history: HistoryOptions) -> Result<Local, String> {
+    pub fn start(
+        root: &Path,
+        settings: Option<&Path>,
+        keys: &Path,
+        history: HistoryOptions,
+        meaning: Option<&Path>,
+    ) -> Result<Local, String> {
         if !root.is_dir() {
             return Err(format!("the notes folder {} is not there right now", root.display()));
         }
@@ -60,7 +67,7 @@ impl Local {
             history,
             // The app does that; this server is there for a moment.
             record_outside: false,
-            meaning_dir: None,
+            meaning_dir: meaning.map(Path::to_path_buf),
         };
         let server = runtime
             .block_on(spacelink_server::start(config))
@@ -104,7 +111,7 @@ mod tests {
         let root = folder.path().join("notes");
         std::fs::create_dir(&root).unwrap();
         let week = HistoryOptions { days: 7, megabytes: 50 };
-        let local = Local::start(&root, Some(folder.path()), &folder.path().join("keys.json"), week).unwrap();
+        let local = Local::start(&root, Some(folder.path()), &folder.path().join("keys.json"), week, None).unwrap();
         assert!(local.serves(&root, week));
         assert!(!local.serves(&root, HistoryOptions::default()) && !local.serves(folder.path(), week));
         let asked = ureq::get(format!("{}/api/vault", local.address()));

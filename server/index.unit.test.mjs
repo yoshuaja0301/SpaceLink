@@ -5,15 +5,37 @@
  * How it looks to an app is in `history.test.mjs`.
  */
 import { createServer } from 'node:http'
-import { mkdir, mkdtemp, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
+import { createServer as createSecureServer } from 'node:https'
+import { connect } from 'node:net'
+import { mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { addAccount, createSession, setAccess } from './accounts.mjs'
-import { createSyncServer } from './index.mjs'
+import { createSyncServer, watchHandshakes } from './index.mjs'
 import { createKeys } from './keys.mjs'
+
+/**
+ * What the search by meaning was told to let go of, and how often it was closed.
+ * @type {{ forgotten: string[], closed: number }}
+ */
+const told = vi.hoisted(() => ({ forgotten: [], closed: 0 }))
+vi.mock('./meaning.mjs', async (real) => {
+  const actual = /** @type {typeof import('./meaning.mjs')} */ (await real())
+  /** @param {Parameters<typeof actual.createMeaning>[0]} options */
+  const createMeaning = (options) => {
+    const meaning = actual.createMeaning(options)
+    return {
+      ...meaning,
+      /** @param {import('./meaning.mjs').Context} context */
+      forget: (context) => (told.forgotten.push(context.store.root), meaning.forget(context)),
+      close: () => ((told.closed += 1), meaning.close()),
+    }
+  }
+  return { ...actual, createMeaning }
+})
 
 const TOKEN = 'a token that is long enough for this'
 
@@ -223,6 +245,36 @@ it('reads the rules of an account that were given in the moment it was last read
   }
 })
 
+it.skipIf(process.platform === 'win32')('lets go of the index of a vault that became one with another, and of all when it stops', async () => {
+  // Two accounts on one folder that is not there yet, so nobody can tell.
+  const [folder, link] = [join(home, 'Drive'), join(home, 'Link')]
+  await symlink(folder, link)
+  const file = join(home, 'accounts.json')
+  /** @type {string[]} */
+  const tokens = []
+  for (const [email, vault] of [['one@example.com', folder], ['two@example.com', link]]) {
+    const account = await addAccount({ file, email, password: 'a good password', vault })
+    tokens.push(/** @type {any} */ (await createSession({ file, account, device: 'Phone' })).token)
+  }
+  const theirs = createSyncServer({ vault: join(home, 'Notes'), token: TOKEN, accountsFile: file, device: '0123abcd', recordOutside: false })
+  listener.removeAllListeners('request')
+  listener.on('request', (request, response) => void theirs.handle(request, response))
+  const states = () => Promise.all(tokens.map(async (token) => (await ask('/api/meaning', { headers: { authorization: `Bearer ${token}` } })).status))
+  try {
+    await states()
+    told.forgotten.length = 0
+    await mkdir(folder)
+    expect(await states()).toEqual([200, 200])
+    expect([folder, link]).toContain(told.forgotten[0])
+    expect(new Set(told.forgotten).size).toBe(1)
+    const before = told.closed
+    await theirs.beginStopping()
+    expect(told.closed).toBe(before + 1)
+  } finally {
+    await theirs.closeHistory()
+  }
+})
+
 it('takes an empty folder in the place of the vault for no deletion of its notes', { timeout: 40_000 }, async () => {
   const [vault, away] = [join(home, 'Notes'), join(home, 'Away')]
   for (const name of ['One.md', 'Two.md']) await writeFile(join(vault, name), name)
@@ -239,4 +291,20 @@ it('takes an empty folder in the place of the vault for no deletion of its notes
   await rename(away, vault)
   await new Promise((done) => setTimeout(done, 8_000))
   expect(await entries()).toEqual([])
+})
+
+it('hangs up on whoever has connected and not yet said a word of TLS', async () => {
+  const listener = createSecureServer({}, () => {})
+  const hangUp = watchHandshakes(listener)
+  await new Promise((done) => listener.listen(0, '127.0.0.1', () => done(undefined)))
+  const { port } = /** @type {import('node:net').AddressInfo} */ (listener.address())
+  const accepted = new Promise((done) => listener.once('connection', done))
+  const silent = connect(port, '127.0.0.1')
+  await accepted
+  const hungUp = new Promise((done) => silent.once('close', () => done('hung up')))
+  const closed = new Promise((done) => listener.close(done))
+  listener.closeAllConnections()
+  hangUp()
+  await closed
+  expect(await hungUp).toBe('hung up')
 })

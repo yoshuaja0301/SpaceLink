@@ -98,6 +98,11 @@ try {
     must(found.length === 0, `${found.length} of their modules are in the entry chunk, e.g. ${found[0]}`)
   })
 
+  await step('the table of names like &copy; is not in it, as the browser has one', async () => {
+    const found = inEntry(/node_modules\/entities\//)
+    must(found.length === 0, `${found.length} of its modules are in the entry chunk, e.g. ${found[0]}`)
+  })
+
   await step('the graph is not in it', async () => {
     const found = inEntry(/\/src\/ui\/graph\//)
     must(found.length === 0, `the graph renderer is in the entry chunk: ${found[0]}`)
@@ -161,6 +166,18 @@ try {
     must(rendered, 'KaTeX never arrived, so the expression stayed as its source')
     // And the placeholder is gone once it has.
     must(!(await page.locator('.math-pending').count()), 'a pending expression was left behind')
+  })
+
+  await step('a name like &copy; is the sign it stands for, and one that is none stays as it is', async () => {
+    await page.locator('[aria-label="Edit view"]').first().click()
+    await page.locator('.cm-content').first().click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.type('\n\nSigns: &copy; &rarr; &NotEqualTilde; &notit; &lt;b&gt;\n')
+    await page.locator('[aria-label="Preview view"]').first().click()
+    const line = page.locator('.markdown-preview p', { hasText: 'Signs:' }).last()
+    const said = await line.innerText()
+    must(said === 'Signs: © → \u2242\u0338 &notit; <b>', `the line reads ${JSON.stringify(said)}`)
+    must((await line.locator('b').count()) === 0, 'a name became a tag')
   })
 } finally {
   await browser.close()

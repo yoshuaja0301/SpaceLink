@@ -528,6 +528,39 @@ the notes. There is nobody there to say who was first, so two AI apps can both t
 the same task. Let one PC keep the notes and [connect the
 others](#connecting-five-or-more-pcs).
 
+### Finding by meaning
+
+An AI app finds what it remembered by the words in it. *Search by meaning* lets it find
+the same thing said in other words too, and in the other language: "mobil mogok" finds
+the note that says "the car will not start". It serves you as well: the search in SpaceLink shows
+such notes under **Close in meaning**, and the panel beside a note shows **Related notes**.
+
+It is off until you turn it on, in the SpaceLink window under **Settings → Search by
+meaning** (not in the settings of the tray icon). The PC that keeps the notes then
+fetches a language model, once: 76 MB from huggingface.co, under the MIT licence by what
+its page there says. No note and no question is ever sent, and after that it works without
+internet. *Turn off* deletes the model again.
+
+It works for your AI apps with SpaceLink closed too, and for the PCs that connect to
+this one, which need no model of their own. Those with a key or an account can use it,
+and not turn it on or off. A fact is found best when it stands under a heading that
+names it. [SERVER.md](SERVER.md#search-by-meaning-finding-a-note-that-uses-other-words) has the
+limits, how well it does, and what to do without internet.
+
+Something is always a little close, also when no note answers the question. So an AI app is
+shown at most five passages from notes that have none of its words, and the names of up to 15 more,
+which it can open. What `Review.md` and the notes of the weeks say comes last, since they repeat
+other notes.
+
+### Having your notes checked
+
+Say to an AI app: **"Check my notes for contradictions."** It is given lines from the
+memory folder that seem to be about the same thing, says of each two whether both can be
+true now, and files what it found. You see that in SpaceLink under **Review**, with the
+name of the app and its reason, beside what SpaceLink finds by itself: dates that have
+passed, links that lead nowhere, notes that are there twice. Nothing in your notes is
+changed by it. [TASKS.md](TASKS.md#the-review) has the rest.
+
 ### What it can do
 
 | Tool | What it does |
@@ -542,16 +575,19 @@ others](#connecting-five-or-more-pcs).
 | `create_task` | Leaves a task for another AI app, for you or for anyone |
 | `claim_task` | Takes a task before starting on it, or the next one that is free |
 | `update_task` | Reports on a task: progress, the result, a question to you, or hands it back |
+| `review` | Gives pairs of lines from the memory that may [contradict each other](TASKS.md#contradictions-ask-an-ai-app), when you ask for it |
+| `file_review` | Files what it concluded about them, for you to see under **Review** |
 
 It has no tool for deleting a note. It replaces a note only when it has read all
 of the version that is there: when you, or another PC, changed the note
 meanwhile, it has to read it again first. Changing a piece of a note, or adding
 to it, leaves the rest as it is. Whose a task is, and whether it is done, it can
-change with the tools for tasks only.
+change with the tools for tasks only, and what was concluded about your notes with
+`file_review` only.
 
-Apps that offer the prompts of an MCP server in a menu have three of them there:
-*Start with what SpaceLink remembers*, *Save this conversation in SpaceLink* and
-*Do the next task*.
+Apps that offer the prompts of an MCP server in a menu have four of them there:
+*Start with what SpaceLink remembers*, *Save this conversation in SpaceLink*,
+*Do the next task* and *Check my notes for contradictions*.
 
 ### Seeing and undoing what an AI did
 
@@ -595,12 +631,16 @@ spacelink-desktop memory tasks --show mine --as "OpenBot"
 spacelink-desktop memory task-add "Test the payment" "With a real card." --owner "Codex" --due 2026-12-30 --as "OpenBot"
 spacelink-desktop memory task-claim "Test the payment" --as "OpenBot"
 spacelink-desktop memory task-update "Test the payment" "Works." --status done --claim c3fa21b9e --as "OpenBot"
+spacelink-desktop memory review --limit 5 --as "OpenBot"
+echo '[{"id": "p-3f9a1c2b7d4e5061", "verdict": "fine"}]' | spacelink-desktop memory file-review - --as "OpenBot"
 spacelink-desktop memory help
 ```
 
 `--as` is the name the app goes by in what it saves and in the history. Each
 command is a program of its own and remembers nothing of the one before it, so
-`task-update` needs the claim that `task-claim` gave.
+`task-update` needs the claim that `task-claim` gave. `file-review` takes its list from
+standard input, as above: PowerShell on Windows takes the quotation marks out of a list
+that is written behind the command.
 
 The switches, the hidden folders and what each app may do count here too. Answers go to
 standard output; errors go to standard error, with exit code 1. In PowerShell on
@@ -616,6 +656,9 @@ Windows, add `| Out-String`, or nothing is shown.
   for your notes.
 - Every connected AI app can read what the others wrote, passwords included if
   you let one write them down. The apps are told not to.
+- **What it files about your notes quotes them**, in `Memory/Review.md`, where every connected AI app
+  and everybody who may see the memory folder reads it:
+  [what to know](TASKS.md#what-to-know-about-the-review).
 - An AI app decides by itself when to remember and when to look something up. If
   it does not, ask it to; adding "use SpaceLink as your memory" to its own
   instructions helps.
@@ -919,6 +962,22 @@ memakai SpaceLink yang sama. Jika folder catatan disalin antar-PC oleh OneDrive,
 Syncthing atau Dropbox, dan tiap PC menyimpan catatannya sendiri, dua AI bisa
 mengambil tugas yang sama. Panduan lengkapnya ada di
 [TASKS.md](TASKS.md#panduan-singkat-bahasa-indonesia).
+
+**Mencari berdasarkan makna.** Dengan fitur ini, AI (dan kotak pencarian Anda sendiri)
+juga menemukan catatan yang memakai kata lain atau bahasa lain: "mobil mogok" menemukan
+catatan "the car will not start". Awalnya mati. Nyalakan di jendela SpaceLink, **Settings →
+Search by meaning → Turn on**. PC yang menyimpan catatan mengunduh sebuah model bahasa
+satu kali, 76 MB dari huggingface.co, dengan lisensi MIT menurut halamannya di sana. Catatan dan
+pencarian Anda **tidak pernah dikirim**, dan sesudahnya fitur ini berjalan tanpa internet.
+**Turn off** menghapus modelnya lagi. PC lain yang menyambung tidak perlu mengunduh apa-apa.
+Hasilnya paling baik jika tiap fakta ditulis di bawah judul yang menyebut pokoknya. Yang
+sudah dicoba hanya bahasa Indonesia dan Inggris. Dari catatan yang tidak memuat satu pun
+kata yang dicari, AI diberi paling banyak lima kutipan dan nama 15 catatan lain, supaya
+jawabannya tetap pendek.
+
+**Memeriksa catatan.** Minta AI: "Periksa catatan saya, apakah ada yang bertentangan."
+Hasilnya muncul di SpaceLink pada tombol **Review**, tanpa mengubah catatan Anda. Penjelasannya
+ada di [TASKS.md](TASKS.md#memeriksa-catatan-review).
 
 Di PC yang memakai catatan PC lain, isi juga alamat dan token PC itu di bagian
 yang sama. Ingatannya berupa file Markdown biasa di folder `Memory`, bisa Anda

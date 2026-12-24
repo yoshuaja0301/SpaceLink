@@ -14,10 +14,11 @@ import { currentLayout, openLayout } from './layout'
 import { Modal } from './Modal'
 import type { OverlayProps } from './Overlays'
 
+const counted = (count: number, what: string): string => `${count} ${what}${count === 1 ? '' : 's'}`
+
 /** What is in one, for the line under its name. */
 function contentsOf({ panes }: WorkspaceLayout): string {
   const tabs = panes.reduce((sum, pane) => sum + pane.tabs.length, 0)
-  const counted = (count: number, what: string): string => `${count} ${what}${count === 1 ? '' : 's'}`
   return panes.length > 1 ? `${counted(tabs, 'tab')} in ${counted(panes.length, 'pane')}` : counted(tabs, 'tab')
 }
 
@@ -28,6 +29,8 @@ export function WorkspacesDialog({ onClose }: OverlayProps): JSX.Element {
   const [stored, setStored] = useState(0)
   const entries = useMemo(() => (void stored, loadVaultList('workspaces', names)), [names, stored])
   const saved = useMemo(() => workspacesIn(entries), [entries])
+  /** They are kept, and count when it is full: so they are not passed over in silence. */
+  const unread = entries.length - saved.length
   const [name, setName] = useState('')
   const [opening, setOpening] = useState(false)
   const [said, setSaid] = useState('')
@@ -138,7 +141,13 @@ export function WorkspacesDialog({ onClose }: OverlayProps): JSX.Element {
             ))}
           </ul>
         ) : (
-          <p className="workspaces-about">None saved yet.</p>
+          entries.length === 0 && <p className="workspaces-about">None saved yet.</p>
+        )}
+        {unread > 0 && (
+          <p className="workspaces-about">
+            {counted(unread, 'workspace')} cannot be read here. A newer version of SpaceLink may have saved {unread === 1 ? 'it' : 'them'}: reload
+            the page to get that version.
+          </p>
         )}
       </div>
     </Modal>

@@ -874,7 +874,7 @@ describe('what each level lets somebody do', { timeout: 60_000 }, () => {
     /** @param {Caller} caller @param {string} about @param {(path: string) => string} expected */
     const check = async (caller, about, expected) => {
       const said = await caller.about()
-      expect(said.features, about).toEqual(['history', 'proposals', 'access'])
+      expect(said.features, about).toEqual(['history', 'proposals', 'access', 'meaning'])
       const list = /** @type {{ folder: string, access: string }[]} */ (said.access)
       expect(list.filter(({ folder }) => folder === ''), about).toHaveLength(1)
       expect(list.filter(({ folder, access }) => access === 'none' && folder !== ''), about).toEqual([])
@@ -898,7 +898,7 @@ describe('what each level lets somebody do', { timeout: 60_000 }, () => {
         lower(accessFor(rules(levels), 'person', path), accessFor(rules(lists[other]), 'ai', path)))
     }
     const mine = await owner(server).about()
-    expect(mine).toMatchObject({ writable: true, features: ['history', 'proposals', 'access'], access: [{ folder: '', access: 'write' }], you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' } })
+    expect(mine).toMatchObject({ writable: true, features: ['history', 'proposals', 'access', 'meaning'], access: [{ folder: '', access: 'write' }], you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' } })
   })
 })
 

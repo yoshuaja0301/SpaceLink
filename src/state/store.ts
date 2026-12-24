@@ -115,6 +115,7 @@ export const DEFAULT_SETTINGS: Settings = {
   graphChargeStrength: -180,
   taskReminders: true,
   taskNotifications: false,
+  weeklyReview: false,
   templateFolder: 'Templates',
   templateDateFormat: 'YYYY-MM-DD',
   templateTimeFormat: 'HH:mm',
@@ -1823,6 +1824,29 @@ async function moveFile(adapter: VaultAdapter, from: NotePath, to: NotePath, mar
 async function createOnly(adapter: VaultAdapter, path: NotePath, text: string): Promise<'saved' | 'changed'> {
   if (adapter.change) return adapter.change({ kind: 'write', path, data: text, base: null })
   return writeOver(adapter, path, text, null)
+}
+
+/**
+ * Make the note at `path` and nowhere else: `'there'` when there is one, here or
+ * in the vault, also one another device has made meanwhile. Nothing is said to
+ * the person, who may not have asked for it; whoever did says it for them.
+ */
+export async function makeOnce(path: NotePath, text: string): Promise<'made' | 'there' | 'refused' | 'failed'> {
+  const { adapter, notes, vaultEpoch } = useAppStore.getState()
+  if (notes.has(path)) return 'there'
+  if (!adapter?.writable || isDenied(adapter, path)) return 'refused'
+  const work = async (): Promise<'made' | 'there'> =>
+    (await adapter.exists(path)) || (await createOnly(adapter, path, text)) === 'changed' ? 'there' : 'made'
+  try {
+    const outcome = await asOneChange(adapter, work())
+    // In a vault that is not the one open now there is nothing to show.
+    if (useAppStore.getState().vaultEpoch !== vaultEpoch) return 'failed'
+    if (outcome === 'made') showWritten(path, { content: text, lineEnding: '\n' })
+    else await useAppStore.getState().applyVaultChange({ type: 'upsert', path })
+    return outcome
+  } catch {
+    return 'failed'
+  }
 }
 
 /** Save the note once nothing has been typed in it for a while. */

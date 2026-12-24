@@ -111,6 +111,11 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   `-excluded`, `/regex/`, `[property]` and `[property:value]`
 - **Bookmarks** for notes, headings, blocks, folders and searches, in groups you
   arrange. They are links in one ordinary note, `Bookmarks.md`
+- **Search by meaning**, when you turn it on: notes that say it in other words or in another
+  language stand under the ordinary results, and **Related notes** beside a note. It needs a sync
+  server or the desktop app, which fetches a language model once (76 MB) and then does all of it
+  without internet. No note and no search leaves your server. See
+  [docs/SERVER.md](docs/SERVER.md#search-by-meaning-finding-a-note-that-uses-other-words)
 - *Open a random note*, to meet an old one again
 - `Ctrl+P` quick switcher with fuzzy matching, `Ctrl+Shift+P` command palette,
   `Ctrl+Shift+O` go-to-heading
@@ -156,6 +161,15 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - Each task is a note with a log in it. Checkboxes in all other notes are listed
   below the board, and what is due is told while the app is open. See
   [docs/TASKS.md](docs/TASKS.md)
+
+**A second look at your notes**
+- **Review** lists what is worth one: dates that have passed, links to a heading or a file that is gone,
+  names with a slip in them, notes that are there twice, two values for the same thing, what the last
+  conversation with an AI app left open, tasks that are stuck
+- It changes nothing by itself. Dismiss a finding, make a task of it, or put a link right with one
+  click. What is dismissed stays so on every device, as a line in an ordinary note
+- An AI app looks for contradictions when you ask it to, and what it found stands in the same list. A
+  short note about each week can be written too. See [docs/TASKS.md](docs/TASKS.md#the-review)
 
 **Your vault, your files**
 - **Open a folder** — reads and writes real `.md` files on disk through the
@@ -262,7 +276,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 5810 unit and component tests
+npm test         # vitest — 6656 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -300,8 +314,8 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 458 real
-user flows — 295 of them in desktop Chromium, 147 on phone-sized screens (Pixel 7
+`npm run e2e` starts the preview server, opens a real browser and walks 504 real
+user flows — 318 of them in desktop Chromium, 170 on phone-sized screens (Pixel 7
 and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
@@ -364,9 +378,17 @@ A sixth has **two AI apps want the same task**, each through a program of its
 own (`spacelink-desktop mcp`). One gets it, the other is told who has it; the one
 that has it asks something, the person answers on the board, and it finishes. A
 task taken back from an app is not written over by it, and half an answer is still
-there after a reload. These two use the program that was built last in `target/`, or
+there after a reload. Then the **review** shows what is wrong in the same notes, one finding is
+dismissed and stays so on a second device, and a contradiction an AI app files is on the
+screen without a reload. These two use the program that was built last in `target/`, or
 the one `SPACELINK_MCP_CMD` names. Where there is none that knows suggestions or
 tasks, as in the `e2e` job, they play the AI apps by requests and say so.
+
+A seventh turns on **search by meaning**, with a tiny model that the test makes and serves
+itself. The download fails, is stopped in the middle and is finished; an Indonesian note is
+found with English words; somebody with a key is never told of a note in a folder they may not
+see, nor how many there are; the model's address is asked for two files and for nothing else.
+With an older server the app has to look as if there were no such thing.
 
 They exist because a whole class of defect passes every unit test and still
 breaks the app: a keymap CodeMirror swallows before the app sees it, a panel
@@ -460,6 +482,7 @@ src/
                          working a suggestion into it
     canvas/             reading, changing and joining canvases
     tasks.ts            the tasks shared with AI apps: reading, sorting and changing them
+    guardian/           the review: what in the notes is worth a second look
     vault/              memory / IndexedDB / File System Access / sync-server adapters
   ui/                   editor, preview, graph, explorer, panels, palette, shell
   styles/               design tokens and theme, one dark-first system
@@ -478,8 +501,8 @@ survive.
 
 ```
 server/                 the sync server: one folder per account, an HTTP API,
-                        a change feed, a history of every change, and passwords
-                        hashed with scrypt
+                        a change feed, a history of every change, search by
+                        meaning, and passwords hashed with scrypt
 e2e/                    browser-driven suites; see "End-to-end tests" above
 ```
 

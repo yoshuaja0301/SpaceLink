@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use super::commands::{run_account_command, run_keys_command};
+use super::commands::{run_account_command, run_keys_command, run_meaning_command};
 use super::prompt::PasswordPrompt;
 use super::runtime::{
     BannerInfo, ReadyInfo, banner, local_ipv4_addresses, ready_line, remove_runtime_file, write_runtime_file,
@@ -35,7 +35,8 @@ const RUNTIME_WRITE_WAIT: Duration = Duration::from_millis(500);
 /// 2. `accounts_file = --accounts ?? ConfigPaths::detect().accounts_file`, and
 ///    `keys_file = --keys ??` the `keys.json` beside it; `tighten_mode` on both,
 ///    errors ignored;
-/// 3. an account command or one for keys, if one was asked for;
+/// 3. an account command, one for keys or one for the language model, if one was
+///    asked for;
 /// 4. `accounts::load_accounts` as a check (error: `\n  ${message}\n\n`, exit 1),
 ///    and the keys file (error: said on stderr, and no more);
 /// 5. the token: `--token`, or `load_or_create_token`; then the name of this PC,
@@ -85,6 +86,10 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
     let mut prompt = PasswordPrompt::new();
     let done = match run_account_command(&options, &accounts_file, &mut prompt).await {
         Ok(None) => run_keys_command(&options, &accounts_file, &keys_file).await,
+        done => done,
+    };
+    let done = match done {
+        Ok(None) => run_meaning_command(&options, &paths.meaning_dir).await,
         done => done,
     };
     match done {
@@ -170,7 +175,16 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
         hold_the_leash(stop_tx.clone());
     }
 
-    let server = match crate::start(server_config(&options, &accounts_file, &keys_file, &token, device)).await {
+    let server = match crate::start(server_config(
+        &options,
+        &accounts_file,
+        &keys_file,
+        &token,
+        device,
+        paths.meaning_dir,
+    ))
+    .await
+    {
         Ok(server) => server,
         Err(error) => return unhandled(&error.message),
     };
@@ -259,6 +273,7 @@ fn server_config(
     keys_file: &str,
     token: &str,
     device: Option<String>,
+    meaning_dir: PathBuf,
 ) -> ServerConfig {
     ServerConfig {
         vault: options.vault.clone(),
@@ -273,7 +288,7 @@ fn server_config(
         device,
         history: options.history,
         record_outside: true,
-        meaning_dir: None,
+        meaning_dir: Some(meaning_dir),
     }
 }
 
@@ -442,6 +457,7 @@ mod tests {
             "/home/me/.spacelink/keys.json",
             "tok",
             Some("1a2b3c4d".to_string()),
+            "/home/me/.spacelink/meaning".into(),
         );
         assert_eq!(config.vault, PathBuf::from("/work/Notes"));
         assert_eq!(config.dist_dir, PathBuf::from("/work/web"));
@@ -451,10 +467,11 @@ mod tests {
         assert_eq!(config.watch_mode, WatchMode::platform_default());
         assert_eq!(config.device.as_deref(), Some("1a2b3c4d"));
         assert_eq!((config.history.days, config.history.megabytes, config.record_outside), (7, 50, true));
+        assert_eq!(config.meaning_dir, Some(PathBuf::from("/home/me/.spacelink/meaning")));
         // `--accounts ""` turns accounts off.
-        assert_eq!(server_config(&options(&[]), "", "", "tok", None).accounts_file, None);
+        assert_eq!(server_config(&options(&[]), "", "", "tok", None, PathBuf::new()).accounts_file, None);
         // Without --dist the binary picks a folder of its own, absolute.
-        assert!(server_config(&options(&[]), "", "", "tok", None).dist_dir.is_absolute());
+        assert!(server_config(&options(&[]), "", "", "tok", None, PathBuf::new()).dist_dir.is_absolute());
     }
 
     #[tokio::test]

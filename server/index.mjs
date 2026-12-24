@@ -22,7 +22,7 @@
  */
 import { EventEmitter } from 'node:events'
 import { createServer as createHttpServer } from 'node:http'
-import { createServer as createHttpsServer } from 'node:https'
+import { Server as SecureServer, createServer as createHttpsServer } from 'node:https'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, mkdirSync, readFileSync, renameSync, rmSync, statSync, watch as watchDirectory, writeFileSync } from 'node:fs'
 import { lstat, readdir, readFile, stat } from 'node:fs/promises'
@@ -55,6 +55,7 @@ import {
   HELP,
   loadOrCreateDevice,
   loadOrCreateToken,
+  MEANING_DIRECTORY,
   MIN_TOKEN_LENGTH,
   parseArgs,
   tightenMode,
@@ -62,6 +63,7 @@ import {
 } from './config.mjs'
 import { createHistory } from './history.mjs'
 import { createKeys, isKey, KEYS_OFF, KeysError, NobodyError, RuleError, wholeList } from './keys.mjs'
+import { createMeaning, getMeaning, removeMeaning } from './meaning.mjs'
 import {
   TEMP_PREFIX,
   VaultConflictError,
@@ -631,7 +633,7 @@ const ALLOW_HEADERS = [
 ].join(', ')
 
 /** The features `GET /api/vault` names: only what this version really does. */
-const FEATURES = ['history', 'proposals', 'access']
+const FEATURES = ['history', 'proposals', 'access', 'meaning']
 
 /** What an AI app may call itself, and what it may group its changes by. */
 const APP_ID = /^[a-z0-9-]{1,40}$/
@@ -857,8 +859,10 @@ function localAddresses() {
  *   the watch finds at `root`, each time it looks
  * @param {{ days?: number, megabytes?: number, device?: string, recordOutside?: boolean }} [kept]
  *   how its history is kept
+ * @param {() => void} [onChange] told once a change to a file is on disk,
+ *   whoever made it
  */
-function createVault(root, onLook = () => {}, kept = {}) {
+function createVault(root, onLook = () => {}, kept = {}, onChange = () => {}) {
   const store = new VaultStore(root)
   /** How many requests are being answered, and what waits for there to be none. */
   let serving = 0
@@ -1099,6 +1103,7 @@ function createVault(root, onLook = () => {}, kept = {}) {
     for (const write of recentWrites.get(path) ?? []) {
       if (write.seq === null && write.hash === hash) write.seq = lastLanded
     }
+    onChange()
   }
 
   /** @param {number} now */
@@ -1229,6 +1234,7 @@ function createVault(root, onLook = () => {}, kept = {}) {
       // The file is gone, and with it what was last written there: a file
       // that comes back with the same bytes is news, not an echo of that write.
       noteSeen(entry.relative, '', mark)
+      onChange()
       broadcast({ type: 'remove', path: entry.relative })
       writeDown(entry.relative, 0)
       return
@@ -1236,6 +1242,7 @@ function createVault(root, onLook = () => {}, kept = {}) {
     if (isOwnEcho(entry.relative, hash, mark)) return
     if (big) bigFiles.set(entry.relative, performance.now())
     noteSeen(entry.relative, hash, mark)
+    onChange()
     broadcast({ type: 'upsert', path: entry.relative, hash })
     writeDown(entry.relative, info?.size ?? 0)
   }
@@ -1645,6 +1652,8 @@ function createVault(root, onLook = () => {}, kept = {}) {
  *   versions are kept, and how much room they may take
  * @property {boolean} [recordOutside] whether changes made without a server are
  *   written down too
+ * @property {string | null} [meaningDir] where the language model for search by
+ *   meaning lives, or will; null leaves that off, and nobody can turn it on
  */
 
 /**
@@ -1661,8 +1670,9 @@ function createVault(root, onLook = () => {}, kept = {}) {
  */
 
 /** @param {ServerOptions} options */
-export function createSyncServer({ vault, token, distDir = DIST, accountsFile = null, keysFile = null, secondNames = process.platform === 'win32', device = null, history = {}, recordOutside = true }) {
+export function createSyncServer({ vault, token, distDir = DIST, accountsFile = null, keysFile = null, secondNames = process.platform === 'win32', device = null, history = {}, recordOutside = true, meaningDir = null }) {
   const kept = { ...history, device: device ?? randomBytes(4).toString('hex'), recordOutside }
+  const meaning = createMeaning({ dir: meaningDir, refuseChange: refuseWhileStopping })
 
   // The folder named on the command line. It is what the static token serves —
   // the macOS app, and every device paired before accounts existed — and it is
@@ -1773,7 +1783,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     const context = createVault(path, (folder) => {
       remember(context, folder)
       if (folder) void settle(context)
-    }, kept)
+    }, kept, () => meaning.changed(context))
     return context
   }
 
@@ -1931,6 +1941,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         foundOn.delete(left)
         unresolved.delete(left)
         left.abandon()
+        meaning.forget(left)
       } else if (!known) {
         unresolved.set(context, true)
         return
@@ -2192,6 +2203,18 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     const answering = () => ownFolder(context.store.root)
 
     /**
+     * Who asks, as of now, for an answer that took its time. Refused is whoever
+     * was signed out meanwhile, or has another folder by now.
+     * @returns {Promise<NonNullable<Awaited<ReturnType<typeof askAgain>>>>}
+     */
+    const asOfNow = async () => {
+      const now = await askAgain()
+      if (!now) throw Object.assign(new Error(NO_CREDENTIAL), { status: 401 })
+      if (now.context !== context) throw new VaultUnreachableError(FOLDER_CHANGED_MESSAGE)
+      return now
+    }
+
+    /**
      * Refuse a change whose body has arrived after its device was signed out,
      * or after the server was told to stop. A body can take minutes, and a
      * device whose password was changed meanwhile still replaced the note.
@@ -2205,9 +2228,8 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
      * @returns {Promise<Caller>} who asks for the change, as of now
      */
     const refuseIfTooLate = async () => {
-      const now = await askAgain()
-      if (!now) throw Object.assign(new Error(NO_CREDENTIAL), { status: 401 })
-      if (now.context !== context || now.remembered) throw new VaultUnreachableError(FOLDER_CHANGED_MESSAGE)
+      const now = await asOfNow()
+      if (now.remembered) throw new VaultUnreachableError(FOLDER_CHANGED_MESSAGE)
       await answering()
       refuseWhileStopping()
       return now
@@ -2608,6 +2630,14 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       return
     }
 
+    if (url.pathname === '/api/meaning' || url.pathname.startsWith('/api/meaning/')) {
+      await answering()
+      const answered = await meaning.handle(request, response, url, context, caller, asOfNow)
+      // Given up meanwhile for another context on the same folder (`settle`).
+      if (!foundOn.has(context)) meaning.forget(context)
+      if (answered) return
+    }
+
     if (url.pathname === '/api/events' && request.method === 'GET') {
       // Gone while its folder was being looked at: the `close` that takes a
       // stream off the list below has been, and does not come again.
@@ -2858,11 +2888,13 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
 
   /**
    * From now on every change to the vault is refused (`refuseWhileStopping`),
-   * and a connection is closed with its answer.
+   * nothing is searched by meaning, and a connection is closed with its answer.
+   * @returns {Promise<void>} once the language model is not being fetched any more
    */
   function beginStopping() {
     stopping = true
     for (const response of answering) if (!response.headersSent) response.setHeader('connection', 'close')
+    return meaning.close()
   }
 
   /**
@@ -2880,7 +2912,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    * @returns {Promise<void>}
    */
   async function stopServing(listener) {
-    beginStopping()
+    const fetched = beginStopping()
     // Beside the requests that still end, so that a drive that no longer
     // answers keeps nobody waiting twice.
     const written = closeHistory()
@@ -2893,7 +2925,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     // On their own these never would.
     void endStreams()
     await closed
-    await written
+    await Promise.all([written, fetched])
     // Again: the last request may have been the first one to open a vault.
     await closeHistory()
   }
@@ -2930,6 +2962,33 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   }
 
   return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams, beginStopping, stopServing, closeHistory }
+}
+
+/**
+ * Keep an eye on the connections of a TLS listener that have not said a word of
+ * TLS yet: a browser opens some ahead of time, and a phone whose network went
+ * leaves one. Node waits for them when it stops, and does not count them among
+ * those that `closeAllConnections` closes, so each stop took its whole two seconds.
+ * @param {import('node:http').Server | import('node:https').Server} listener
+ * @returns {() => void} hangs up on them
+ */
+export function watchHandshakes(listener) {
+  /** By where they come from: the greeted one is another object. @type {Map<string, import('node:net').Socket>} */
+  const silent = new Map()
+  const from = (/** @type {import('node:net').Socket} */ socket) => `${socket.remoteAddress} ${socket.remotePort}`
+  if (listener instanceof SecureServer) {
+    listener.on('connection', (socket) => {
+      const key = from(socket)
+      silent.set(key, socket)
+      socket.once('close', () => {
+        if (silent.get(key) === socket) silent.delete(key)
+      })
+    })
+    listener.on('secureConnection', (socket) => silent.delete(from(socket)))
+  }
+  return () => {
+    for (const socket of silent.values()) socket.destroy()
+  }
 }
 
 /**
@@ -3908,6 +3967,11 @@ async function main() {
   try {
     if (await runAccountCommand(options, accountsFile)) return
     if (await runKeysCommand(options, accountsFile, keysFile)) return
+    if (options.getMeaning || options.removeMeaning) {
+      const said = await (options.getMeaning ? getMeaning : removeMeaning)(MEANING_DIRECTORY)
+      process.stdout.write(`\n  ${said}\n\n`)
+      return
+    }
   } catch (error) {
     process.stderr.write(`\n  ${error instanceof KeysError ? error.reason : error.message}\n\n`)
     process.exit(1)
@@ -3952,6 +4016,7 @@ async function main() {
     keysFile: keysFile || null,
     device: accountsFile || keysFile ? await loadOrCreateDevice(dirname(resolve(accountsFile || keysFile))) : null,
     history: { days: options.historyDays, megabytes: options.historySize },
+    meaningDir: MEANING_DIRECTORY,
     ...(options.dist !== null ? { distDir: options.dist } : {}),
   })
   try {
@@ -3972,6 +4037,8 @@ async function main() {
           (request, response) => void server.handle(request, response),
         )
       : createHttpServer((request, response) => void server.handle(request, response))
+
+  const hangUpOnSilent = watchHandshakes(listener)
 
   /** Set by `shutdown`: the discovery file must not be written after it. */
   let stopping = false
@@ -4026,6 +4093,7 @@ async function main() {
     stopping = true
     if (options.printReady) removeRuntimeFile()
     void server.stopServing(listener).then(leave)
+    hangUpOnSilent()
     // A drive that does not answer, or a device that does not take its answer,
     // does not keep the process.
     setTimeout(leave, 2000).unref()

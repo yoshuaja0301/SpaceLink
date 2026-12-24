@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::accounts::{AccountsCache, SignInLimiter};
 use crate::feed::{Keeping, Vaults};
 use crate::keys::Keys;
+use crate::meaning::Meaning;
 
 /// Everything [`crate::start`] needs. The command line builds it from its flags
 /// (cli.md §2); the Tauri app builds it from its own settings.
@@ -112,6 +113,8 @@ pub struct ServerState {
     pub sign_in: SignInLimiter,
     /// One context per vault folder: store, echo filter, watcher, change streams.
     pub vaults: Vaults,
+    /// Search by meaning, over the notes of all of them.
+    pub meaning: Arc<Meaning>,
     /// The built web app (http.md §7).
     pub dist_dir: PathBuf,
     /// Cancelled once, when the server shuts down. Watchers, accept loops and
@@ -122,13 +125,15 @@ pub struct ServerState {
 impl ServerState {
     /// The state for `config`, before anything is bound or watched.
     pub fn new(config: &ServerConfig) -> Arc<Self> {
+        let meaning = Arc::new(Meaning::new(config.meaning_dir.clone()));
         Arc::new(ServerState {
             token: config.token.clone(),
             accounts_file: config.accounts_file.clone(),
             accounts: AccountsCache::new(config.accounts_file.clone()),
             keys: Keys::new(config.keys_file.clone()),
             sign_in: SignInLimiter::new(),
-            vaults: Vaults::keeping(config.vault.clone(), Keeping::from(config)),
+            vaults: Vaults::keeping(config.vault.clone(), Keeping::new(config, Arc::clone(&meaning))),
+            meaning,
             dist_dir: config.dist_dir.clone(),
             shutdown: CancellationToken::new(),
         })

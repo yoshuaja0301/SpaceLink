@@ -1,0 +1,315 @@
+[
+ {
+  "why": "a contradiction",
+  "line": "- [ ] 2026-12-23 (Claude): contradiction: Two servers: which one? [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": false,
+   "by": "Claude",
+   "verdict": "contradiction",
+   "why": "Two servers: which one?",
+   "links": [
+    "Memory/Website",
+    "Memory/Servers"
+   ]
+  }
+ },
+ {
+  "why": "out of date, without a space behind the colon",
+  "line": "- [ ] 2026-12-23 (Claude): outdated:Old. [[A]] ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": false,
+   "by": "Claude",
+   "verdict": "outdated",
+   "why": "Old.",
+   "links": [
+    "A"
+   ]
+  }
+ },
+ {
+  "why": "dismissed by the person",
+  "line": "- [x] 2026-12-23: past-date in [[Offers]] ^r-90ab3344cc1d2e5f",
+  "entry": {
+   "id": "r-90ab3344cc1d2e5f",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "past-date in",
+   "links": [
+    "Offers"
+   ]
+  }
+ },
+ {
+  "why": "judged fine by an app",
+  "line": "- [x] 2026-12-23 (Claude) [[Memory/A]] [[Memory/B]] ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": "Claude",
+   "verdict": null,
+   "why": "",
+   "links": [
+    "Memory/A",
+    "Memory/B"
+   ]
+  }
+ },
+ {
+  "why": "written by hand",
+  "line": "  * [X] mine ^p-3f9a1c2b7d4e5061  ",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "mine",
+   "links": []
+  }
+ },
+ {
+  "why": "no text, but both spaces",
+  "line": "+ [ ]  ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": false,
+   "by": null,
+   "verdict": null,
+   "why": "",
+   "links": []
+  }
+ },
+ {
+  "why": "no text and one space",
+  "line": "- [x] ^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "CRLF",
+  "line": "- [x] mine ^p-3f9a1c2b7d4e5061\r",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "mine",
+   "links": []
+  }
+ },
+ {
+  "why": "a line break of old Macs inside",
+  "line": "- [x] mine\rtoo ^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "a line separator inside",
+  "line": "- [x] mine\u2028too ^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "a byte order mark in front",
+  "line": "\ufeff- [x] mine ^p-3f9a1c2b7d4e5061\ufeff",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "mine",
+   "links": []
+  }
+ },
+ {
+  "why": "a next line sign is no gap",
+  "line": "- [x] mine ^p-3f9a1c2b7d4e5061\u0085",
+  "entry": null
+ },
+ {
+  "why": "capitals in the id",
+  "line": "- [x] mine ^r-90AB3344CC1D2E5F",
+  "entry": null
+ },
+ {
+  "why": "a digit too few",
+  "line": "- [x] mine ^r-90ab3344cc1d2e5",
+  "entry": null
+ },
+ {
+  "why": "a digit too many",
+  "line": "- [x] mine ^r-90ab3344cc1d2e5f0",
+  "entry": null
+ },
+ {
+  "why": "another letter",
+  "line": "- [x] mine ^q-90ab3344cc1d2e5f",
+  "entry": null
+ },
+ {
+  "why": "text behind the id",
+  "line": "- [x] mine ^p-3f9a1c2b7d4e5061 and more",
+  "entry": null
+ },
+ {
+  "why": "two ids: the last",
+  "line": "- [x] mine ^r-90ab3344cc1d2e5f ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "mine ^r-90ab3344cc1d2e5f",
+   "links": []
+  }
+ },
+ {
+  "why": "no list mark",
+  "line": "[x] mine ^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "a number is no list mark here",
+  "line": "1. [x] mine ^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "two spaces before the box",
+  "line": "-  [x] mine ^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "half done",
+  "line": "- [/] mine ^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "no space behind the box",
+  "line": "- [x]mine ^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "no space before the id",
+  "line": "- [x] mine^p-3f9a1c2b7d4e5061",
+  "entry": null
+ },
+ {
+  "why": "an empty name",
+  "line": "- [x] 2026-12-23 (): mine ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "(): mine",
+   "links": []
+  }
+ },
+ {
+  "why": "a name with brackets",
+  "line": "- [x] 2026-12-23 (A (B)): mine ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "(A (B)): mine",
+   "links": []
+  }
+ },
+ {
+  "why": "a name nobody closed",
+  "line": "- [x] 2026-12-23 (Claude: mine ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "(Claude: mine",
+   "links": []
+  }
+ },
+ {
+  "why": "no such day",
+  "line": "- [ ] 9999-99-99 (Claude): outdated: Old. ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": false,
+   "by": "Claude",
+   "verdict": "outdated",
+   "why": "Old.",
+   "links": []
+  }
+ },
+ {
+  "why": "a verdict of the person",
+  "line": "- [ ] contradiction: Both. [[A|x]] ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": false,
+   "by": null,
+   "verdict": "contradiction",
+   "why": "Both.",
+   "links": [
+    "A"
+   ]
+  }
+ },
+ {
+  "why": "a verdict in capitals is none",
+  "line": "- [ ] 2026-12-23 (Claude): Contradiction: Both. ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": false,
+   "by": "Claude",
+   "verdict": null,
+   "why": "Contradiction: Both.",
+   "links": []
+  }
+ },
+ {
+  "why": "a date without the colon",
+  "line": "- [x] 2026-12-23 fine ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "fine",
+   "links": []
+  }
+ },
+ {
+  "why": "other digits are no date",
+  "line": "- [x] \u0662\u0660\u0662\u0666-\u0661\u0662-\u0662\u0663 (Claude) x ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "\u0662\u0660\u0662\u0666-\u0661\u0662-\u0662\u0663 (Claude) x",
+   "links": []
+  }
+ },
+ {
+  "why": "letters of several bytes at the edges",
+  "line": "- [x] \u00e9\u65e5\u672c\u8a9e\ud83d\ude80 ^p-3f9a1c2b7d4e5061",
+  "entry": {
+   "id": "p-3f9a1c2b7d4e5061",
+   "ticked": true,
+   "by": null,
+   "verdict": null,
+   "why": "\u00e9\u65e5\u672c\u8a9e\ud83d\ude80",
+   "links": []
+  }
+ },
+ {
+  "why": "too short",
+  "line": "- [x] ^p-",
+  "entry": null
+ },
+ {
+  "why": "nothing",
+  "line": "",
+  "entry": null
+ }
+]

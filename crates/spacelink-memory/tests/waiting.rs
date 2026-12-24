@@ -45,6 +45,7 @@ impl Bench {
             lock: folder.path().join("config/assistant.lock"),
             keys: folder.path().join("config/keys.json"),
             history: HistoryOptions::default(),
+            meaning: None,
         };
         let settings = Settings { access: Access::new(Level::Full, "Memory", &[]), place };
         Bench { folder, settings: Arc::new(Mutex::new(settings)) }

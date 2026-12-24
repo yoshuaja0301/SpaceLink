@@ -1,0 +1,153 @@
+[
+ {
+  "why": "list marks and boxes",
+  "note": "- one\n* two\n+ three\n1. four\n12) five\n- [ ] six\n- [/] seven",
+  "said": [
+   "one",
+   "two",
+   "three",
+   "four",
+   "five",
+   "six",
+   "seven"
+  ]
+ },
+ {
+  "why": "ticked, and what is below it",
+  "note": "- [x] done\n  - below\n    more\n- [-] gone\n- open\n  - [X] ticked",
+  "said": [
+   "open"
+  ]
+ },
+ {
+  "why": "a line that goes on",
+  "note": "- one\n  two\nthree\n\n- four",
+  "said": [
+   "one two three",
+   "four"
+  ]
+ },
+ {
+  "why": "code",
+  "note": "```\n- no\n```\n- yes\n~~~\n- no\n```\n~~~\n- yes too",
+  "said": [
+   "yes",
+   "yes too"
+  ]
+ },
+ {
+  "why": "a code block is no paragraph",
+  "note": "    code: 1\n    - no\n\ntext: 2",
+  "said": [
+   "text: 2"
+  ]
+ },
+ {
+  "why": "quotes and tables",
+  "note": "> - no\n| a | b |\n- yes",
+  "said": [
+   "yes"
+  ]
+ },
+ {
+  "why": "comments",
+  "note": "<!-- - no\n- no -->\n%%\n- no\n%%\n- a %%no%% b\n- c <!-- no --> d\n- e <!-- open",
+  "said": [
+   "a b",
+   "c d",
+   "e <!-- open"
+  ]
+ },
+ {
+  "why": "struck through",
+  "note": "- ~~old~~ new\n- ~~all of it~~\n- ~~ not ~~\n- a ~~~~ x\n- a ~~b\n- ~~a~b~~",
+  "said": [
+   "new",
+   "~~ not ~~",
+   "a x",
+   "a ~~b",
+   "~~a~b~~"
+  ]
+ },
+ {
+  "why": "headings and rules",
+  "note": "# No\n\nNo\n==\n\n---\n\nPort: 8080\n\n* * *\n- a",
+  "said": [
+   "Port: 8080",
+   "a"
+  ]
+ },
+ {
+  "why": "one statement on each line",
+  "note": "Port: 8080\nHost = here\n\nA sentence that\ngoes on: here",
+  "said": [
+   "Port: 8080",
+   "Host = here"
+  ]
+ },
+ {
+  "why": "properties",
+  "note": "---\na: b\n---\n- yes",
+  "said": [
+   "yes"
+  ]
+ },
+ {
+  "why": "CRLF",
+  "note": "- one\r\n- two\r\n  more\r\n",
+  "said": [
+   "one",
+   "two more"
+  ]
+ },
+ {
+  "why": "gaps no id takes for a space",
+  "note": "- a\u2003b\u0085c",
+  "said": [
+   "a\u2003b\u0085c"
+  ]
+ },
+ {
+  "why": "below what was struck through",
+  "note": "- ~~old~~\n  - below\n- new\n  - ~~x~~\n    text",
+  "said": [
+   "new",
+   "text"
+  ]
+ },
+ {
+  "why": "a line far in below a paragraph goes on",
+  "note": "one\n    - two\n    # three",
+  "said": [
+   "one",
+   "two # three"
+  ]
+ },
+ {
+  "why": "items without text",
+  "note": "-\n  - a\n- [x]\n  - b\n1.\nc",
+  "said": [
+   "a",
+   "c"
+  ]
+ },
+ {
+  "why": "what looks like the line under a heading",
+  "note": "one\n- - -\ntwo\n-\nthree\n--\nfour\n=",
+  "said": [
+   "one",
+   "two",
+   "three -- four ="
+  ]
+ },
+ {
+  "why": "signs of a comment that are code",
+  "note": "- a `%%` b\n- between\n- c ``%% ` x`` d\n- e `%%`",
+  "said": [
+   "a `%%` b",
+   "between",
+   "c ``%% ` x`` d",
+   "e `%%`"
+  ]
+ }
+]

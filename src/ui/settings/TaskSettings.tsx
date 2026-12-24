@@ -1,8 +1,9 @@
-/** SpaceLink — the settings of the task board: whether and how it reminds. */
+/** SpaceLink — the settings of tasks and the review: whether and how it reminds, and the note of the week. */
 import type { JSX } from 'react'
 import { useId, useState } from 'react'
 
 import { useAppStore } from '../../state/store'
+import { READ_THERE } from '../readThere'
 import { notificationsAllowed } from '../useTaskReminders'
 import { Row } from './parts'
 
@@ -11,7 +12,8 @@ const possible = (): boolean =>
   typeof Notification === 'function' && window.isSecureContext && Notification.permission !== 'denied'
 
 export function TaskSettings(): JSX.Element {
-  const { taskReminders, taskNotifications } = useAppStore((state) => state.settings)
+  const { taskReminders, taskNotifications, weeklyReview } = useAppStore((state) => state.settings)
+  const isShared = useAppStore((state) => state.adapter?.kind === 'remote')
   const updateSettings = useAppStore((state) => state.updateSettings)
   const [can, setCan] = useState(possible)
   const ids = useId()
@@ -50,6 +52,22 @@ export function TaskSettings(): JSX.Element {
           checked={taskNotifications && can && notificationsAllowed()}
           disabled={!can || !taskReminders}
           onChange={(event) => void setNotifications(event.target.checked)}
+        />
+      </Row>
+      <Row
+        label="Write a review note every week"
+        description={
+          'On Monday, about the week before: what was done, what needs you, and what is worth a look. ' +
+          `It names those notes and quotes them, in a folder your AI apps may read.${isShared ? ` ${READ_THERE}` : ''}`
+        }
+        htmlFor={`${ids}-week`}
+      >
+        <input
+          id={`${ids}-week`}
+          type="checkbox"
+          className="switch"
+          checked={weeklyReview}
+          onChange={(event) => updateSettings({ weeklyReview: event.target.checked })}
         />
       </Row>
     </>

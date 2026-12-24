@@ -3,8 +3,8 @@
  * built it: `node build/mcp-smoke.mjs <program>…`. Checks what only the real
  * thing shows, above all on Windows, where a program without a console still
  * has to talk over pipes: that it starts, remembers into a real folder, and
- * recalls it again; that it takes a task and finishes it; that the history says
- * which app did it; that a folder its rules hide stays hidden while the app is
+ * recalls it again; that it takes a task and finishes it; that it judges notes
+ * that contradict each other; that the history says which app did it; that a folder its rules hide stays hidden while the app is
  * closed, and that a change it may only suggest waits; and that the `memory`
  * command tells the same.
  *
@@ -52,6 +52,12 @@ async function talk(program, requests) {
   if (code !== 0) throw new Error(`${program} ended with ${code}`)
   return answers
 }
+
+/** Two notes that contradict each other, as `[path, text]`. */
+const DISAGREE = [
+  ['Website.md', '- 2026-10-02 (Claude): The site runs on the old server.\n'],
+  ['Servers.md', '- 2026-12-20 (Codex): The website was moved to the new server.\n'],
+]
 
 /** Runs `memory …` straight, and as the shells of this system run it. */
 function memory(program, words) {
@@ -137,7 +143,29 @@ for (const given of process.argv.slice(2)) {
     for (const answer of memory(program, ['tasks', '--show', 'done'])) {
       if (!answer.includes('Sort the photos')) throw new Error(`tasks said ${JSON.stringify(answer)}`)
     }
-    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a hidden folder kept, a change waiting, by commands too.`)
+    // Last, so that the history above is not longer for it.
+    for (const [name, text] of DISAGREE) writeFileSync(join(notes, 'Memory', name), text)
+    const [, given] = await talk(program, [
+      ['initialize', hello],
+      ['notifications/initialized', undefined],
+      ['tools/call', { name: 'review', arguments: {} }],
+    ])
+    const pairs = [...given.result.content[0].text.matchAll(/^\[(p-[0-9a-f]{16})\]$/gm)].map(([, id]) => id)
+    if (pairs.length !== 1) throw new Error(JSON.stringify(given))
+    const [, filed] = await talk(program, [
+      ['initialize', hello],
+      ['notifications/initialized', undefined],
+      ['tools/call', { name: 'file_review', arguments: { findings: [{ id: pairs[0], verdict: 'outdated', why: 'It moved.' }] } }],
+    ])
+    if (filed.result.content[0].text !== 'Filed 1: 1 outdated.') throw new Error(JSON.stringify(filed))
+    if (!readFileSync(join(notes, 'Memory', 'Review.md'), 'utf8').includes(` ^${pairs[0]}\n`)) throw new Error('not filed')
+    for (const answer of memory(program, ['review'])) {
+      if (!answer.startsWith('There is nothing to judge')) throw new Error(`review said ${JSON.stringify(answer)}`)
+    }
+    const input = JSON.stringify([{ notes: ['Servers'], verdict: 'outdated', why: 'It moved again.' }])
+    const piped = execFileSync(program, ['memory', 'file-review', '-', '--as', 'Smoke'], { input, encoding: 'utf8', timeout: PATIENCE, windowsHide: true })
+    if (piped.trim() !== 'Filed 1: 1 outdated.') throw new Error(`file-review said ${JSON.stringify(piped)}`)
+    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a contradiction filed, a hidden folder kept, a change waiting, by commands too.`)
   } finally {
     rmSync(join(settings, '..'), { recursive: true, force: true })
     rmSync(notes, { recursive: true, force: true })

@@ -1,0 +1,160 @@
+Rumah/Kunci cadangan|Kunci cadangan rumah disimpan di laci dapur paling bawah, di dalam kaleng teh.
+Rumah/Kunci motor|Kunci motor Beat tergantung di belakang pintu kamar. Duplikatnya dibawa Rani.
+Rumah/Atap bocor|Genteng di atas kamar mandi retak, air menetes waktu hujan deras. Pak Darto janji datang Sabtu untuk memperbaiki.
+Rumah/Listrik|Token listrik terakhir dibeli 12 November, 200 ribu. Meteran nomor 5487. Sekring sering turun kalau AC dan setrika nyala bersamaan.
+Rumah/Tagihan air|PDAM bulan ini 143 ribu, lebih mahal dari biasanya. Mungkin ada pipa rembes di halaman.
+Home/Wifi|The wireless network at home is called Rumah5G. The access code is written on the back of the router.
+Home/Plumber|Mr. Hassan fixes leaking taps and blocked drains, comes the same day, about 150k per visit.
+Home/Electrician|Yudi rewired the kitchen sockets last year. Reliable, cheap, only works weekdays.
+Home/Paint colours|Living room: warm white, code NN 10-H. Bedroom: sage green, two coats.
+Home/Moving checklist|Cancel the lease, hand over the keys, redirect the post, clean the oven, photograph every room before leaving.
+Rumah/Tanaman|Monstera disiram seminggu sekali, jangan kena matahari langsung. Kaktus cukup dua minggu sekali.
+Rumah/Kucing|Mochi divaksin rabies bulan Maret. Makanannya merek khusus ginjal, jangan diganti.
+Home/Dog walking|Rex needs forty minutes outside every morning. He pulls on the leash when he sees other dogs.
+Rumah/Tukang kebun|Pak Slamet memotong rumput tiap dua minggu, upah 100 ribu, bawa alat sendiri.
+Home/Garbage collection|Bins are emptied on Tuesday and Friday before six. Glass goes in the blue container.
+Kesehatan/Alergi|Saya alergi kacang tanah dan udang. Kalau kambuh minum cetirizine, jangan tunggu sampai sesak.
+Kesehatan/Tekanan darah|Pagi 138/90, malam 130/85. Dokter minta kurangi garam dan jalan kaki 30 menit sehari.
+Kesehatan/Obat batuk ibu|Ibu minum sirup batuk tiga kali sehari sesudah makan, sampai Jumat.
+Kesehatan/Gigi|Tambal geraham kiri selesai. Kontrol lagi enam bulan, klinik drg. Lina.
+Kesehatan/Tidur|Sulit terlelap kalau minum kopi sesudah jam tiga sore. Layar dimatikan jam sepuluh membantu.
+Health/Physiotherapy|Lower back exercises: bridge, bird dog, cat-cow, ten each, twice a day. No heavy lifting until January.
+Health/Flu shot|Got the influenza jab on 3 October at the community clinic. Arm was sore for two days.
+Health/Eye test|New prescription: left -1.75, right -2.00. Old glasses still fine for reading.
+Health/Running plan|Three runs a week: easy five km, intervals on Wednesday, long one on Sunday. Goal: half marathon in May.
+Health/Headaches|Migraines come after skipped meals and red wine. Dark room and ibuprofen help.
+Kesehatan/BPJS|Iuran BPJS kelas 1 dibayar autodebet tanggal 5. Faskes tingkat pertama: Puskesmas Tebet.
+Health/Insurance claim|Hospital bill sent to the insurer on 14 June, reference HX-2291. They still ask for the original receipt.
+Keuangan/Anggaran bulanan|Belanja dapur 3 juta, transport 800 ribu, sekolah 1,5 juta, sisanya masuk tabungan.
+Keuangan/Dana darurat|Target enam bulan pengeluaran, sekarang baru terkumpul 40 persen. Disimpan di rekening terpisah.
+Keuangan/Cicilan mobil|Angsuran mobil 4,2 juta tiap tanggal 20, sisa 14 bulan lagi.
+Keuangan/Hutang Budi|Budi pinjam 2 juta bulan Agustus, janji kembalikan setelah gajian Desember.
+Keuangan/Pajak|SPT tahunan paling lambat 31 Maret. Bukti potong 1721-A1 minta ke bagian HRD.
+Finance/Investments|Sixty percent index funds, thirty percent government bonds, ten percent gold. Rebalance once a year.
+Finance/Mortgage|Fixed rate of 6.5% until 2028, then floating. Early repayment costs one percent of what is left.
+Finance/Credit card|The annual fee is waived if we ask by phone before renewal. Limit raised to 25 million.
+Finance/Subscriptions|Cancel the music service, keep video streaming until the series ends, cloud storage renews in March.
+Finance/Freelance rates|Charge by the day, not by the hour. Half in advance, the rest on delivery.
+Keuangan/Emas|Beli logam mulia 5 gram waktu harga turun, simpan di kotak deposit bank.
+Keuangan/Zakat|Zakat mal dihitung tiap Ramadan, 2,5 persen dari tabungan yang sudah setahun.
+Mobil/Servis|Ganti oli dan filter di 45.000 km. Kampas rem depan sudah tipis, ganti sebelum mudik.
+Mobil/STNK|Pajak kendaraan jatuh tempo 8 Juli. Bawa KTP asli dan BPKB ke Samsat.
+Car/Insurance|The policy covers theft and flood, not racing. Renew before 2 September, broker is Anita.
+Car/Tyre pressure|Front 33 psi, rear 35 psi when loaded. Check cold.
+Car/Accident|Someone hit our rear bumper in the parking garage. Took pictures and their number plate.
+Mobil/Rute mudik|Berangkat jam dua pagi lewat tol Cipali, istirahat di rest area km 166, hindari Nagreg siang hari.
+Resep/Rendang|Santan kental, daging sapi, lengkuas, serai, cabai, dimasak pelan empat jam sampai kering.
+Resep/Sambal matah|Bawang merah iris, serai, cabai rawit, daun jeruk, siram minyak kelapa panas.
+Resep/Bubur bayi|Beras, wortel, ayam cincang, kukus lalu haluskan. Tanpa garam sampai umur setahun.
+Resep/Nasi goreng|Pakai nasi kemarin, bumbu halus bawang dan terasi, kecap manis, telur orak-arik.
+Recipes/Pancakes|Two eggs, a cup of flour, a cup of milk, pinch of salt. Rest the batter half an hour.
+Recipes/Sourdough|Feed the starter the night before. Seventy percent water, long cold proof, bake very hot with steam.
+Recipes/Lentil soup|Red lentils, cumin, tomatoes, lemon at the end. Freezes well, no meat.
+Recipes/Birthday cake|Chocolate sponge, raspberry filling, for twenty people. Order the candles early.
+Recipes/Cold brew|Coarse coffee, one to eight, sixteen hours in the fridge, then filter.
+Resep/Es kopi susu|Espresso dua shot, susu segar, gula aren cair, es batu banyak.
+Travel/Japan itinerary|Tokyo four nights, Hakone one, Kyoto three, Osaka two. Rail pass is no longer worth the price.
+Travel/Packing list|Chargers, plug adapter, rain jacket, medicine, copies of the passport.
+Travel/Visa|The embassy wants bank statements of three months and a photo with white background.
+Travel/Flight home|Departure 23:40 from Haneda terminal 3, arrives 05:30. Seats 41A and 41B.
+Travel/Budget hotels|Cheap places near the station fill up fast in cherry blossom season, book half a year ahead.
+Liburan/Bali|Menginap di Sidemen, bukan Kuta. Sewa motor 80 ribu sehari, snorkeling di Amed.
+Liburan/Bromo|Berangkat jam tiga dini hari buat lihat matahari terbit. Suhu bisa nol derajat, bawa jaket tebal.
+Liburan/Paspor|Paspor Dito habis masa berlaku Februari. Perpanjang lewat M-Paspor, kantor imigrasi Jaksel.
+Liburan/Oleh-oleh|Bakpia untuk kantor, batik untuk ibu, kopi Gayo untuk Pak Hendra.
+Orang/Ana|Ana ulang tahun 17 Mei. Suka anggrek, tidak makan daging.
+Orang/Pak Hendra|Atasan baru sejak September. Lebih suka laporan singkat lewat pesan daripada rapat panjang.
+Orang/Bu Ratna|Wali kelas Rani. Bisa dihubungi lewat WhatsApp sesudah jam dua siang.
+People/Marcus|Met at the Berlin conference. Works on databases, has twins, plays the cello.
+People/Sofia|Our designer. On maternity leave until April, Tom covers for her.
+People/Uncle Joe|Retired teacher, hard of hearing, prefers a letter to a phone call.
+People/Landlord|Mrs. Wijaya, answers only by mail, wants the rent before the fifth.
+Orang/Teman kuliah|Fajar sekarang buka bengkel di Bandung, Lilis jadi dosen di Malang.
+Anak/Sekolah Rani|Rani masuk kelas tiga. Seragam batik hari Kamis, olahraga hari Selasa.
+Anak/Les renang|Dito latihan renang tiap Rabu sore di kolam GOR, bawa kacamata dan handuk.
+Anak/Imunisasi|Jadwal vaksin Rani: MR booster umur 5 sampai 7 tahun, lewat program sekolah.
+Anak/Uang saku|Dito 15 ribu sehari, Rani 10 ribu. Kalau sisa boleh masuk celengan.
+Kids/Screen time|One hour of tablet on school days, two at the weekend, none during meals.
+Kids/Bedtime stories|She loves the one about the bear who could not sleep. Next: the moon rabbit.
+Kids/Science fair|Volcano with baking soda, or growing crystals. Poster due on the ninth.
+Kids/Bullying|Talked with the headmaster about the boys who tease Dito on the bus. Follow up next week.
+Kerja/Rapat mingguan|Senin jam sembilan. Bahas target penjualan, hambatan gudang, dan jadwal cuti.
+Kerja/Cuti|Sisa cuti tahunan enam hari, harus dipakai sebelum akhir Desember, ajukan lewat portal HR dua minggu sebelumnya.
+Kerja/Gaji|Kenaikan gaji dibahas bulan Februari. Siapkan daftar pencapaian tahun ini.
+Kerja/Klien Surabaya|Mereka minta diskon 10 persen dan pengiriman sebelum Lebaran. Kontrak belum ditandatangani.
+Kerja/Gudang|Stok kardus ukuran besar menipis. Pemasok lama terlambat dua kali, cari pengganti.
+Kerja/Retur barang|Pelanggan boleh mengembalikan barang rusak dalam tujuh hari dengan video buka paket.
+Kerja/Lembur|Lembur dibayar 1,5 kali upah per jam, harus disetujui atasan lebih dulu.
+Kerja/Rekrutmen|Cari dua admin toko, pengalaman minimal setahun, wawancara mulai tanggal 10.
+Work/Quarterly goals|Grow revenue by twelve percent, cut support response time in half, hire two engineers.
+Work/Retrospective|What went badly: too many urgent tickets, unclear owner for the release. Try: a rotating duty person.
+Work/Customer refund policy|Money back within thirty days, no questions. After that only store credit.
+Work/Onboarding|First day: laptop, accounts, lunch with the team. First week: ship something small.
+Work/Remote days|Everybody is in the office on Tuesdays and Thursdays, other days from wherever.
+Work/Pricing decision|We chose three plans instead of usage based billing, because customers want to know the bill in advance.
+Work/Competitor notes|Their app is cheaper but has no offline mode, and exporting is locked behind the top tier.
+Work/Office rent|Lease ends in June. Moving to a smaller floor would save forty percent.
+Work/Performance review|Give examples, not adjectives. Ask what she wants to learn next year.
+Work/Presentation tips|One idea per slide, big type, stop five minutes early for questions.
+Kerja/Presentasi direksi|Slide maksimal sepuluh, mulai dari angka, latihan dua kali sebelum Kamis.
+Kerja/Vendor percetakan|CV Maju Jaya, brosur 500 lembar 750 ribu, jadi tiga hari.
+Work/Contract Acme|Liability is capped at the fees of twelve months. Either side may end it with sixty days notice.
+Work/Travel expenses|Keep every receipt, file within a month, taxis only after ten at night.
+Dev/Backup|Nightly dump of the database at 02:00 to the NAS, kept for thirty days, restore tested in March.
+Dev/Deploy|Merge to main, wait for the pipeline, then promote staging to production. Never on a Friday.
+Dev/Outage 14 March|The site was down for two hours because the certificate had expired. Now renewed automatically.
+Dev/Login bug|Users were thrown out after an hour: the session cookie had the wrong lifetime. Fixed in 2.4.1.
+Dev/Slow search|Queries took eight seconds. An index on the customer column brought it to forty milliseconds.
+Dev/Code style|Small functions, no abbreviations, comments say why and not what.
+Dev/Database choice|SQLite over Postgres: one file, nothing to run, enough for one machine.
+Dev/API keys|Secrets live in the vault, never in the repository. Rotate them every quarter.
+Dev/Error E4021|E4021 means the licence server cannot be reached. Restart the agent.
+Dev/Memory leak|The worker grows by 50 MB an hour because listeners are never removed.
+Dev/Testing|Unit tests for rules, a few end to end tests for the paths that earn money.
+Dev/Git|Undo the last commit but keep the changes: git reset --soft HEAD~1.
+Dev/Printer|To make the office printer work on Linux, choose the generic PCL driver and turn off duplex.
+Teknis/Server rumah|Mini PC di bawah tangga, menyala terus, alamat 192.168.1.20, sistem Debian.
+Teknis/Cadangan data|Foto keluarga disalin ke hard disk luar tiap awal bulan, satu lagi dititip di rumah kakak.
+Teknis/Laptop lambat|Kipas penuh debu dan RAM cuma 4 GB. Setelah dibersihkan dan ditambah jadi 12 GB lancar lagi.
+Teknis/Ganti HP|Pindahkan kontak, WhatsApp, dan aplikasi bank dulu sebelum ponsel lama direset.
+Teknis/Kata sandi|Semua kata sandi ada di pengelola sandi. Kode pemulihan dicetak dan disimpan di brankas.
+Teknis/CCTV|Kamera depan merekam tujuh hari ke belakang, lihat lewat aplikasi di ponsel.
+Belajar/Bahasa Jepang|Hafalkan sepuluh kanji sehari. JLPT N4 bulan Juli, daftar bulan Maret.
+Belajar/Gitar|Kunci F masih mati di senar satu. Latihan perpindahan C ke G pelan dengan metronom.
+Belajar/Menulis|Menulis 300 kata tiap pagi sebelum membuka pesan. Jangan menyunting sambil menulis.
+Learning/Statistics|A p-value is not the chance that the hypothesis is true. Look at effect size too.
+Learning/Chess|Develop knights before bishops, castle early, do not move the same piece twice in the opening.
+Learning/Photography|Golden hour, low angle, focus on the eyes. Raise the shutter speed for children.
+Learning/Spanish|Ser for what something is, estar for how or where it is now.
+Books/Deep Work|Newport: concentration is a skill. Block four hours, no messages, end the day with a ritual.
+Books/Sapiens|Shared myths let strangers cooperate. Farming made more people but not happier ones.
+Books/Habits|Tie a new habit to an old one, make it small, make it obvious.
+Buku/Laskar Pelangi|Sepuluh anak di sekolah miskin Belitung, guru yang tidak menyerah. Lintang tokoh yang paling sedih.
+Buku/Filosofi Teras|Bedakan yang bisa dikendalikan dan yang tidak. Emosi datang dari penilaian, bukan kejadian.
+Film/Watchlist|Perfect Days, Past Lives, The Wind Rises, and something funny for mother.
+Ideas/App for borrowed things|A small program that remembers who has my tools and books and reminds them politely.
+Ideas/Coffee cart|Sell iced coffee in front of the campus in the morning. Needs a permit and about 15 million to begin.
+Ide/Kos-kosan|Lantai dua diubah jadi empat kamar sewa untuk mahasiswa. Balik modal kira-kira lima tahun.
+Ide/Kebun atap|Tanam cabai, tomat, dan kangkung di atap pakai pot bekas cat.
+Ideas/Gift for parents|A weekend by the lake, or a book with photos of forty years of marriage.
+Hukum/Wasiat|Notaris Pak Bambang. Rumah untuk anak-anak dibagi rata, kebun untuk adik.
+Hukum/Sertifikat tanah|SHM atas nama ayah, luas 240 meter, aslinya di brankas bank. Balik nama belum diurus.
+Legal/Privacy law|Customers may ask for a copy of everything we keep about them, answer within three days.
+Legal/Trademark|Name registered in class 9 and 42, valid ten years, extension opens in 2031.
+Komunitas/Arisan|Arisan RT kumpul Minggu pertama, giliran Bu Yati bulan depan, setoran 100 ribu.
+Komunitas/Kerja bakti|Membersihkan selokan bersama warga hari Minggu jam tujuh, bawa cangkul dan sapu.
+Community/Choir|Rehearsal on Monday evenings in the church hall, concert on the third Sunday of Advent.
+Community/Volunteering|Reading to patients at the hospice every second Saturday. Bring the badge.
+Komunitas/Futsal|Main tiap Kamis malam jam delapan, patungan lapangan 25 ribu per orang.
+Acara/Pernikahan Sari|Akad 12 April jam sembilan, resepsi malam di gedung serbaguna, 300 undangan, katering Bu Tini.
+Acara/Pemakaman kakek|Dimakamkan di Karet, tahlilan tujuh malam di rumah paman.
+Events/Mother's birthday|Seventy this year. Surprise dinner at the Italian place, cousins fly in on Friday.
+Events/Housewarming|Saturday from four, about fifteen guests, everybody brings a dish.
+Journal/2026-03-02|Tired and short with everyone. The walk at dusk helped more than the television.
+Journal/2026-05-19|Finally said no to the extra project. Felt guilty, then light.
+Jurnal/2026-07-11|Hari ini bertengkar dengan adik soal warisan. Besok minta maaf duluan.
+Jurnal/2026-08-30|Bersyukur hasil tes ayah bagus, benjolannya jinak.
+Belanja/Mingguan|Beras 5 kilo, telur, sabun cuci, popok, minyak goreng, bawang putih.
+Shopping/Desk chair|Compared three: the mesh one is best for the spine, 2.4 million, ten years guarantee.
+Shopping/Winter clothes|Thermal shirt, wool socks, gloves. Borrow the big coat from Marcus.
+Belanja/Kulkas|Kulkas dua pintu inverter lebih hemat listrik, selisih harga kembali dalam tiga tahun.

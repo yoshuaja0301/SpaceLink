@@ -13,6 +13,7 @@ use crate::text::{self, Passage};
 const ONE_BY_ONE: usize = 40;
 
 /// One note, read and taken apart.
+#[cfg_attr(test, derive(Default))]
 pub struct Note {
     pub path: String,
     pub text: String,
@@ -74,6 +75,8 @@ pub struct Hit<'a> {
     /// Whether it holds every word asked, and whether the note's name does.
     pub all: bool,
     pub named: bool,
+    /// Whether it holds every number asked, such as that of an invoice, and there is one.
+    pub numbered: bool,
     /// The day it is from, as far as it says; else that of the note's last change.
     pub day: Option<NaiveDate>,
 }
@@ -359,6 +362,12 @@ impl Index {
         said.or(note.day).filter(|day| today.is_none_or(|today| *day <= today)).or_else(|| day_of(note.mtime))
     }
 
+    /// A passage that was not found by words, as one that was.
+    pub(crate) fn hit<'a>(&self, note: &'a Note, passage: usize, access: &Access, now: i64) -> Hit<'a> {
+        let day = self.day(note, passage, access, day_of(now));
+        Hit { note, passage, score: 0.0, all: false, named: false, numbered: false, day }
+    }
+
     /// The passages that answer `query`, best first (BM25, with the note's name,
     /// tags and headings counting for more, and the memory folder and recent
     /// passages for a little more). A word also finds longer words that start with
@@ -453,6 +462,7 @@ impl Index {
             rare[asked.len()] = 0.0;
         }
         let whole: f32 = rare.iter().sum();
+        let numbers: Vec<usize> = (0..asked.len()).filter(|nth| is_number(&asked[*nth])).collect();
         let mut hits: Vec<Hit<'_>> = found
             .into_iter()
             .map(|f| {
@@ -481,7 +491,9 @@ impl Index {
                 let each = |holds: &dyn Fn(usize) -> bool| (0..asked.len()).all(holds);
                 let all = each(&|nth| f.times[nth] > 0.0 || f.named[nth] > 0.0);
                 let named = each(&|nth| f.named[nth] > 0.0);
-                Hit { note: f.note, passage: f.passage, score, all, named, day }
+                let numbered =
+                    !numbers.is_empty() && numbers.iter().all(|nth| f.times[*nth] > 0.0 || f.named[*nth] > 0.0);
+                Hit { note: f.note, passage: f.passage, score, all, named, numbered, day }
             })
             .collect();
         hits.sort_by(|a, b| {
@@ -489,6 +501,12 @@ impl Index {
         });
         hits
     }
+}
+
+/// Whether a word is one that something is numbered with. A year is not, nor is a count.
+fn is_number(word: &str) -> bool {
+    let is_year = word.len() == 4 && (word.starts_with("19") || word.starts_with("20"));
+    word.len() > 2 && word.contains(|c: char| c.is_ascii_digit()) && !is_year
 }
 
 /// The day of the last line of `text` that is a memory: `- 2026-12-23: …`.
@@ -501,7 +519,7 @@ fn last_day(text: &str) -> Option<NaiveDate> {
 
 /// Words that say how something is asked, not what about, in English and
 /// Indonesian. Words with a meaning of their own (`will`, `may`, `not`) are not here.
-const COMMON: &[&str] = &[
+pub(crate) const COMMON: &[&str] = &[
     "a",
     "about",
     "am",

@@ -27,6 +27,7 @@ import type {
   VaultChange,
   VaultFile,
   VaultHistory,
+  VaultMeaning,
 } from '../../types'
 import { accessBy, mayWriteAnything } from './access'
 import { fingerprint } from './fingerprint'
@@ -1664,6 +1665,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (baseline || dropped) startCatchUp(opened)
       // The same for the history, which has no listing to compare with.
       for (const tell of [...historians.history, ...historians.proposal]) tell(null)
+      asking = null
+      for (const tell of [...askers]) tell(null)
     }
     // A named event as well, for the same reason. One comes for this device's
     // own changes too: their entries are as new to the list as any.
@@ -2315,6 +2318,21 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     }
   }
 
+  /* ---- search by meaning ---------------------------------------------- */
+
+  /** What asks the server; it comes with the first question, and anew once the stream is back, maybe from another version. */
+  let asking: Promise<VaultMeaning> | null = null
+  /** Who waits for the stream to be back. */
+  const askers = new Set<Told<null>>()
+  const meaning = (): Promise<VaultMeaning> =>
+    (asking ??= import('./remoteMeaning').then(
+      ({ remoteMeaning }) => remoteMeaning({ origin, headers: { ...headers(), 'x-spacelink-device': device }, saidNo }),
+      () => {
+        asking = null
+        throw new Error(`Could not reach ${origin}.`)
+      },
+    ))
+
   /** The notes of the vault, a batch at a time; see `readAll`. */
   async function* everyNote(): AsyncGenerator<ReadonlyMap<NotePath, string>> {
     const sent = ++clock
@@ -2382,6 +2400,18 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     // The name its stars and searches are kept under (`core/vaultLists.ts`).
     ...(probe.id !== undefined ? { id: probe.id } : {}),
     ...(historyAtFirst ? { history: historyOf(historyAtFirst) } : {}),
+    ...(features.includes('meaning')
+      ? {
+          meaning: {
+            state: async () => (await meaning()).state(),
+            turn: async (on) => (await meaning()).turn(on),
+            search: async (...asked) => (await meaning()).search(...asked),
+            related: async (...asked) => (await meaning()).related(...asked),
+            holds: (text, hash) => versions.get(fingerprint(text)) === hash,
+            watch: (tell) => watchFor(askers, tell),
+          } satisfies VaultMeaning,
+        }
+      : {}),
 
     async sameVault(other: VaultAdapter): Promise<boolean> {
       return probe.id !== undefined && vaultIds.get(other) === probe.id

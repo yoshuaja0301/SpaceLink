@@ -434,13 +434,29 @@ function isAside(path: NotePath): boolean {
   return / \(conflict \d{4}-\d\d-\d\d \d\d-\d\d-\d\d /.test(baseName(path)) || /^templates\//i.test(path)
 }
 
+const typeOf = (note: Note): string => textOf(note.parsed.frontmatter, 'type')?.toLowerCase() ?? ''
+
+/** A line that was filed or settled there (`guardian/reviewNote.ts`), or the heading of such lines when all were taken back. */
+const FILED = /^[ \t]*[-*+] \[[ xX]\] .*\^[rp]-[0-9a-f]{16}[ \t\r]*$|^## (?:Found by AIs|Dismissed|Judged fine by AIs)[ \t\r]*$/im
+
+/**
+ * Whether a note holds what is to be looked at again. Its name and its type are
+ * no proof of that, and it is `empty` then: people write reviews of books, too.
+ */
+function reviewIn(note: Note): 'filed' | 'empty' | null {
+  const isNamed = sameName(baseName(note.path), 'Review.md')
+  const isTyped = typeOf(note) === 'review'
+  if ((isNamed || isTyped) && FILED.test(note.content)) return 'filed'
+  return isNamed && isTyped ? 'empty' : null
+}
+
 /** Kept with the note, which is a new one whenever its text or path changes. */
 const known = new WeakMap<Note, { task: Task | null; boxes?: Checkbox[] }>()
 
 function look(note: Note): { task: Task | null; boxes?: Checkbox[] } {
   let seen = known.get(note)
   if (!seen) {
-    seen = { task: isAside(note.path) ? null : taskFrom(note.path, note.parsed) }
+    seen = { task: isAside(note.path) || reviewIn(note) ? null : taskFrom(note.path, note.parsed) }
     known.set(note, seen)
   }
   return seen
@@ -461,14 +477,15 @@ export function readTasks(notes: ReadonlyMap<NotePath, Note>): Task[] {
 
 /**
  * The open checkboxes of the notes that are no tasks: those with a due date
- * first, then by note. Copies of a conflict and templates are left out.
+ * first, then by note. Left out are copies of a conflict, templates, and the
+ * review note, whose boxes are ticked in the review.
  */
 export function checkboxes(notes: ReadonlyMap<NotePath, Note>): Checkbox[] {
   const found: Checkbox[] = []
   for (const note of notes.values()) {
     const seen = look(note)
     seen.boxes ??=
-      isAside(note.path) || ['task', 'review'].includes(textOf(note.parsed.frontmatter, 'type')?.toLowerCase() ?? '')
+      isAside(note.path) || typeOf(note) === 'task' || reviewIn(note)
         ? []
         : note.parsed.tasks
             .filter((box) => !box.checked && box.text !== '')
@@ -483,7 +500,7 @@ export function checkboxes(notes: ReadonlyMap<NotePath, Note>): Checkbox[] {
 /**
  * The folder the AI apps keep their notes in. A browser is not told, so it is
  * found by what is there: the review note, the conversations, a folder with the
- * usual name, and only then the most tasks: most AI apps may write nowhere else,
+ * usual name, and only then an empty review note and the most tasks: most AI apps may write nowhere else,
  * so a task put in the reader's own `Tasks` is one that none of them could take.
  * Of equals the shortest path.
  */
@@ -497,6 +514,7 @@ export function memoryFolder(notes: ReadonlyMap<NotePath, Note>): string {
     return at === -1 ? null : parts.slice(0, at).join('/')
   }
   const reviews = new Map<string, number>()
+  const empty = new Map<string, number>()
   const tasks = new Map<string, number>()
   const talks = new Map<string, number>()
   let usual: string | undefined
@@ -507,16 +525,14 @@ export function memoryFolder(notes: ReadonlyMap<NotePath, Note>): string {
     if (isAside(note.path)) continue
     const top = note.path.split('/', 1)[0]!
     if (top !== note.path && sameName(top, 'Memory')) usual ??= top
-    // Only under its own name: `type: review` is what somebody writes on notes about books, too.
-    if (sameName(baseName(note.path), 'Review.md') && textOf(note.parsed.frontmatter, 'type')?.toLowerCase() === 'review') {
-      count(reviews, dirName(note.path), 0)
-    }
+    const review = reviewIn(note)
+    if (review) count(review === 'filed' ? reviews : empty, dirName(note.path), 0)
     if (readTask(note)) count(tasks, holder(note.path, 'Tasks') || null)
     if (note.parsed.allTags.some((tag) => sameName(tag, 'conversation'))) {
       count(talks, holder(note.path, 'Conversations') || null, 0)
     }
   }
-  return best(reviews) ?? best(talks) ?? usual ?? best(tasks) ?? 'Memory'
+  return best(reviews) ?? best(talks) ?? usual ?? best(empty) ?? best(tasks) ?? 'Memory'
 }
 
 /* ------------------------------------------------------------------ *

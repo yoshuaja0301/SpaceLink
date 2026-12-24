@@ -87,6 +87,28 @@ describe('the workspaces', () => {
     expect(screen.getByText('None saved yet.')).toBeTruthy()
   })
 
+  it('says that there are some it cannot read, and keeps them', async () => {
+    const later = (name: string): string => JSON.stringify({
+      name,
+      layout: {
+        panes: [{ tabs: [{ kind: 'of a later version', path: null, mode: 'edit', pinned: false }], active: 0 }],
+        activePane: 0, widths: [], sidebar: { panel: 'files', width: 1 }, rightSidebar: { open: true, width: 1, tab: 'outline' },
+      },
+    })
+    saveVaultList('workspaces', NAMES, [later('Work')])
+    show('A.md')
+    start()
+    expect(screen.queryByText('None saved yet.')).toBeNull()
+    expect(screen.getByText('1 workspace cannot be read here. A newer version of SpaceLink may have saved it: reload the page to get that version.')).toBeTruthy()
+    await save('Home')
+    expect(saved()).toEqual(['Home'])
+    expect(loadVaultList('workspaces', NAMES)).toHaveLength(2)
+    cleanup()
+    saveVaultList('workspaces', NAMES, [later('Work'), later('Home')])
+    start()
+    expect(screen.getByText('2 workspaces cannot be read here. A newer version of SpaceLink may have saved them: reload the page to get that version.')).toBeTruthy()
+  })
+
   it('says when there is no room for another', async () => {
     show('A.md')
     start()

@@ -52,6 +52,19 @@ await step('a broken regex does not crash the panel', async () => {
   must(await page.locator('.search-panel').count() > 0, 'search panel disappeared')
 })
 
+await step('a filter button adds its filter, the rows stand in line, and the cross empties the field', async () => {
+  const input = page.locator('.search-panel .search-input')
+  await search('note'); await input.fill('')
+  await page.locator('.search-chip', { hasText: 'tag:' }).click()
+  await page.keyboard.type('pkm'); await page.waitForTimeout(700)
+  must((await input.inputValue()) === 'tag:pkm', 'the field says ' + (await input.inputValue()))
+  const row = page.locator('.search-result-row').first()
+  const [arrow, title] = [await row.locator('.search-result-collapse').boundingBox(), await row.locator('.search-result-title').boundingBox()]
+  must(arrow.x + arrow.width <= title.x + 1 && arrow.y < title.y + title.height && title.y < arrow.y + arrow.height, 'the arrow does not stand beside its note')
+  await page.locator('.search-clear[aria-label="Clear search"]').click()
+  must((await input.inputValue()) === '', 'the field was not emptied')
+})
+
 await step('clicking a result reveals the line in the editor', async () => {
   await search('Luhmann')
   await page.locator('.search-match').first().click()

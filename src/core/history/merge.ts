@@ -8,6 +8,7 @@
 import { diffOf, splitLines, type Hunk } from './diff'
 import { readBase } from '../bases/baseFile'
 import { mergeCanvas } from '../canvas/merge'
+import { mergeReview } from '../guardian/mergeReview'
 import { extensionOf } from '../vault/paths'
 
 export interface Conflict {
@@ -100,7 +101,8 @@ export function mergedText(merge: Merge, theirs: ReadonlySet<number> = new Set()
  * nothing to do with each other stand on lines that touch. Where the lines do
  * not do, it is put together card by card. What was done to one card twice is
  * one conflict about the whole canvas, since no program could open a mix. A
- * base may be chosen place by place, as long as it can be read either way.
+ * base may be chosen place by place, as long as it can be read either way. The
+ * review note is put together finding by finding.
  */
 export function mergeFile(path: string, base: string, ours: string, theirs: string): Merge {
   const merge = mergeLines(base, ours, theirs)
@@ -112,6 +114,10 @@ export function mergeFile(path: string, base: string, ours: string, theirs: stri
     if (joined !== null && joined !== ours) return whole(joined)
   }
   if (extension === 'base' && everyChoiceReads(merge)) return merge
+  if (extension === 'md' && merge.conflicts > 0) {
+    const joined = mergeReview(base, ours, theirs)
+    return joined === null ? merge : whole(joined)
+  }
   if (extension !== 'canvas' && extension !== 'base') return merge
   return { pieces: [{ conflict: { ours, theirs, base } }], conflicts: 1 }
 }

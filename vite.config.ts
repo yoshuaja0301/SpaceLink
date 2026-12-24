@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
@@ -7,6 +9,10 @@ import { precachePlugin } from './build/precache.mjs'
 export default defineConfig({
   plugins: [react(), precachePlugin()],
   base: './',
+  resolve: {
+    // markdown-it brings a table of all names like `&copy;`, which the browser knows as well (`entities.ts`).
+    alias: [{ find: /^entities$/, replacement: fileURLToPath(new URL('./src/core/markdown/entities.ts', import.meta.url)) }],
+  },
   build: {
     target: 'es2022',
     sourcemap: true,
@@ -29,6 +35,8 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
+    // Through Vite as well, or it would be tested with the table it is not shipped with.
+    server: { deps: { inline: ['markdown-it'] } },
     include: [
       'src/**/*.{test,spec}.{ts,tsx}',
       'server/**/*.test.mjs',

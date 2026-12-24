@@ -35,8 +35,10 @@ crates/spacelink-server/
     accounts.rs               accounts, sessions, scrypt, limiter, cache       owner: accounts
     history.rs  history/      who changed what, and the text before            newer than the port (history.md)
       files.rs  logs.rs  outside.rs  record.rs  sweep.rs  tests.rs
-    access.rs                 what an actor may do; nobody has rules yet
+    access.rs                 what an actor may do
     vault/patient.rs          asking the history without waiting for it for good
+    meaning.rs  meaning/      search by meaning                                newer than the port (meaning.md)
+      words.rs  pieces.rs  index.rs  vaults.rs  files.rs  fetch.rs  tests.rs
     feed.rs                   contexts, echo filter, watchers, listeners       owner: feed
     http/                     listener, routing, endpoints, static files      owner: http
       mod.rs  server.rs  router.rs  response.rs  body.rs  auth.rs  api.rs  events.rs  statics.rs
@@ -94,10 +96,10 @@ can be built in any branch's tests.
 
 | Item | What it is |
 |---|---|
-| `ServerConfig` | What `start` takes: `vault` (absolute, resolved), `token`, `accounts_file: Option<PathBuf>` (`None` is `--accounts ""`), `dist_dir`, `host`, `port`, `tls: Option<TlsFiles>`, `watch_mode`; for the history `device: Option<String>`, `history: HistoryOptions { days, megabytes }` and `record_outside` (false in the memory command's own server). `keys_file` and `meaning_dir` are there and not used yet. |
+| `ServerConfig` | What `start` takes: `vault` (absolute, resolved), `token`, `accounts_file: Option<PathBuf>` (`None` is `--accounts ""`), `dist_dir`, `host`, `port`, `tls: Option<TlsFiles>`, `watch_mode`; for the history `device: Option<String>`, `history: HistoryOptions { days, megabytes }` and `record_outside` (false in the memory command's own server). `keys_file`, which holds the keys of AIs and people (`None` turns keys off), and `meaning_dir`, where the language model lives (`None` turns search by meaning off). |
 | `TlsFiles` | `{cert, key}` PEM paths. |
 | `WatchMode` | `Folders` or `Recursive`. `WatchMode::platform_default()` gives Node's choice per platform. |
-| `ServerState` | What every request shares, behind an `Arc`: `token`, `accounts_file`, `accounts: AccountsCache`, `sign_in: SignInLimiter`, `vaults: Vaults`, `dist_dir`, `shutdown: CancellationToken`. Built by `ServerState::new(&config)`. |
+| `ServerState` | What every request shares, behind an `Arc`: `token`, `accounts_file`, `accounts: AccountsCache`, `sign_in: SignInLimiter`, `vaults: Vaults`, `meaning: Arc<Meaning>`, `dist_dir`, `shutdown: CancellationToken`. Built by `ServerState::new(&config)`. |
 | `VaultError` | `Path` (400), `NotFound` (404), `Unreachable` (503), `Conflict { message, current_hash }` (409), `Internal` (500, stderr only). Has `status()`, `message()`, `is_deliberate()`, `body_json()`. `From<io::Error>` gives `Internal`. |
 | `AccountsError` | `{ message }`. The CLI prints it; the server answers 500 and logs it. |
 | `StartError` | `{ message }`. Why `start` failed. The CLI prints it and exits 1. |
@@ -201,7 +203,8 @@ Calls only go downward:
   - Then it calls `vaults.end_streams()`. Every subscription ends, so every stream
     writes its last chunk.
   - Then it waits up to 2 s for the connections and the requests under way to finish, and in
-    the same 2 s for `vaults.close_histories()`, on a blocking thread.
+    the same 2 s for `vaults.close_histories()`, on a blocking thread, and for a download of the
+    language model to let go of its lock (`meaning.let_go()`).
   - The CLI exits 0.
   - The Tauri app calls the same `shutdown()` from `RunEvent::Exit`.
 
@@ -279,6 +282,8 @@ committed.
 | getrandom | 0.4.4 | common | every random byte (tokens, salts, ids, temp names, lock jitter); no `rand` |
 | base64 | 0.23.1 | common, accounts | base64url tokens, standard base64 salts and hashes |
 | flate2 | 1.1.11 | history | gzip for the kept texts; the default backend, which is Rust only |
+| icu_normalizer, icu_properties | 2.4.0 | common, meaning | NFC as `String.normalize` makes it, and the kinds of characters a word ends at |
+| ureq, rustls | 3.6.0, 0.23.49 (`ring`, the system's certificates) | meaning | fetching the language model, once |
 | url | 2.5.9 | http | WHATWG target parsing, `form_urlencoded` queries |
 | percent-encoding | 2.3.2 | http | `decodeURIComponent` for static paths |
 | notify | 9.0.1 | feed | folder watching on all three platforms (§7.2) |

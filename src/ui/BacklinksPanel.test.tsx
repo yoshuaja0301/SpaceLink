@@ -4,6 +4,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import type { AppState } from '../state/store'
 import type { Note, NotePath } from '../types'
 import { buildIndex, emptyIndex } from '../core/graph/index'
+import { createMemoryVault } from '../core/vault/memoryVault'
 import { DEFAULT_SETTINGS, makeNote, useAppStore } from '../state/store'
 import {
   BacklinksPanel,
@@ -670,5 +671,18 @@ describe('BacklinksPanel — rescan cost', () => {
     view.rerender(<BacklinksPanel path="Zettelkasten.md" visible />)
     expect(reads.scans).toBe(1)
     expect(groups(section(view.container, 'Unlinked mentions')).map(([title]) => title)).toEqual(UNLINKED)
+  })
+
+  it('shows nothing of the last vault, nor of a note that was hidden, not even until the next scan', async () => {
+    const open = (files: Record<string, string>): Promise<unknown> =>
+      act(() => useAppStore.getState().openVault(createMemoryVault(files, { name: 'Notes' })))
+    await open({ 'Garage.md': '# Garage\n', 'Bill.md': 'The Garage wants money.\n', 'Kept.md': 'The Garage is open.\n' })
+    const { container } = render(<BacklinksPanel path="Garage.md" />)
+    expect(container.textContent).toContain('wants money')
+    await act(() => useAppStore.getState().applyVaultChange({ type: 'remove', path: 'Bill.md' }))
+    expect(container.textContent).not.toContain('wants money')
+    expect(container.textContent).toContain('is open')
+    await open({ 'Garage.md': '# Garage\n', 'Kept.md': 'Nothing.\n' })
+    expect(container.textContent).not.toContain('is open')
   })
 })

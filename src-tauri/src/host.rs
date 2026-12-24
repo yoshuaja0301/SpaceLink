@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use spacelink_server::common::{ActorKind, Via};
-use spacelink_server::config::load_or_create_device;
+use spacelink_server::config::{ConfigPaths, load_or_create_device};
 use spacelink_server::history::Query;
 use spacelink_server::{
     HistoryOptions, RunningServer, ServerConfig, ServerState, StartError, WatchMode, http, proposals,
@@ -287,6 +287,7 @@ fn device() -> Option<String> {
 
 async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError> {
     let device = tokio::task::spawn_blocking(device).await.ok().flatten();
+    let meaning_dir = ConfigPaths::detect().meaning_dir;
     let config = |port| ServerConfig {
         vault: options.vault.clone(),
         token: options.token.clone(),
@@ -300,7 +301,9 @@ async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError
         device: device.clone(),
         history: options.history,
         record_outside: true,
-        meaning_dir: None,
+        // The one of the whole PC: a server started by hand and the AI apps
+        // use the same model.
+        meaning_dir: Some(meaning_dir.clone()),
     };
     let error = match spacelink_server::start(config(options.port)).await {
         Err(error) if options.port != 0 && may_fall_back(&error) => error,
@@ -389,6 +392,21 @@ mod tests {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut host = Host::start(options(folder.path(), port)).await.unwrap();
         assert_eq!(host.port(), port);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_owner_may_turn_search_by_meaning_on() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let folder = tempfile::tempdir().unwrap();
+        let mut host = Host::start(options(folder.path(), 0)).await.unwrap();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", host.port())).await.unwrap();
+        let head = format!("Host: x\r\nConnection: close\r\nAuthorization: Bearer {}", host.token());
+        stream.write_all(format!("GET /api/meaning HTTP/1.1\r\n{head}\r\n\r\n").as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        // Whether it is on hangs on this PC, where the model may be.
+        assert!(answer.starts_with("HTTP/1.1 200 ") && answer.contains("\"mayChange\":true"), "{answer}");
         host.shutdown().await;
     }
 

@@ -569,3 +569,33 @@ describe('SearchPanel — recent searches of each vault', () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain('["anna"]')
   })
 })
+
+describe('SearchPanel — what may no longer be read', () => {
+  it('shows nothing of the last vault, not even until the next search', async () => {
+    const open = (text: string, name: string): Promise<unknown> =>
+      act(() => useAppStore.getState().openVault(createMemoryVault({ 'Home.md': text }, { name })))
+    useAppStore.setState({ sidebarPanel: 'search', searchQuery: '' })
+    await open('# Home\n\nThe salary of Anna.\n', 'Anna')
+    useAppStore.setState({ searchQuery: 'salary' })
+    const { container } = render(<SearchPanel />)
+    expect(container.textContent).toContain('of Anna')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const going = open('# Home\n\nNothing here.\n', 'Ben')
+    await going
+    expect(useAppStore.getState().vaultName).toBe('Ben')
+    expect(container.textContent).not.toContain('of Anna')
+  })
+
+  it('drops a note at once when it goes', () => {
+    seed({ 'Kept.md': '# Kept\n\nzettel\n', 'Gone.md': '# Gone\n\nThe zettel nobody may read.\n' }, { searchQuery: 'zettel' })
+    const { container } = render(<SearchPanel />)
+    expect(container.textContent).toContain('nobody may read')
+    act(() => {
+      const notes = new Map(useAppStore.getState().notes)
+      notes.delete('Gone.md')
+      useAppStore.setState({ notes })
+    })
+    expect(container.textContent).not.toMatch(/nobody may read|Gone/)
+    expect(container.textContent).toContain('Kept')
+  })
+})

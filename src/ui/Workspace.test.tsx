@@ -7,6 +7,7 @@ import type { Note, NotePath, Pane, Tab } from '../types'
 import { buildIndex, emptyIndex } from '../core/graph/index'
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { makeNote, useAppStore } from '../state/store'
+import { packTab } from './packs'
 import { Ribbon } from './Ribbon'
 import { Sidebar } from './Sidebar'
 import { StatusBar } from './StatusBar'
@@ -991,11 +992,15 @@ describe('files that are not notes', () => {
     expect(await screen.findByRole('textbox', { name: 'Text of Plan' })).not.toBe(field)
   })
 
-  it.each([['review', 'Review']] as const)('has a name for %s, and says so when nothing here can show it', (kind, title) => {
+  it.each([['changes', 'Changes'], ['tasks', 'Tasks'], ['review', 'Review']] as const)('has a name and a view for %s', (kind, title) => {
     expect(tabTitle(tab('x', { kind }), new Map())).toBe(title)
-    setPanes([pane(PANE_A, [tab('t1', { kind })])])
+    expect(packTab(kind)?.view).toBeTruthy()
+  })
+
+  it('says what to do about a tab of a kind it does not know', () => {
+    setPanes([pane(PANE_A, [tab('t1', { kind: 'of a later version' as Tab['kind'] })])])
     render(<Workspace />)
-    expect(screen.getByText(`“${title}” cannot be shown here.`)).toBeTruthy()
+    expect(screen.getByText('This version of SpaceLink cannot show this tab. Reload the page, or close the tab.')).toBeTruthy()
   })
 
   it('names a file after itself, without the extension of a base or a canvas', () => {

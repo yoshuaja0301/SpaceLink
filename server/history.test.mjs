@@ -77,7 +77,7 @@ describe('what is remembered of a change', { timeout: 60_000 }, () => {
 
   it('says so in /api/vault, and who is asking', async () => {
     const about = await server.about()
-    expect(about).toMatchObject({ name: 'Notes', writable: true, features: ['history', 'proposals', 'access'], history: { working: true, days: 90 } })
+    expect(about).toMatchObject({ name: 'Notes', writable: true, features: ['history', 'proposals', 'access', 'meaning'], history: { working: true, days: 90 } })
     expect(about.history).not.toHaveProperty('problem')
     expect(about.you).toEqual({ kind: 'person', id: 'owner', name: 'Owner', via: 'token' })
     const asked = await (await server.call('/api/vault', { headers: AI })).json()

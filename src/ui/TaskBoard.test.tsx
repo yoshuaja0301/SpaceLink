@@ -9,6 +9,7 @@ import { useAppStore } from '../state/store'
 import { DialogHost } from './DialogHost'
 import { TaskBoard } from './TaskBoard'
 import { tasks as pack } from './packs/tasks'
+import { showTask } from './showTask'
 import { startTestServer } from './testing/syncServer'
 
 const PRISTINE = useAppStore.getState()
@@ -522,5 +523,18 @@ describe('with an AI app on a real server', () => {
       cleanup()
       await server.close()
     }
+  })
+
+  it('goes to the card somebody else asks for, whatever is filtered or folded away', async () => {
+    await open()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter' }), { target: { value: 'domain' } })
+    expect(screen.queryByRole('button', { name: 'Move the site' })).toBeNull()
+    act(() => showTask('Memory/Tasks/Move.md'))
+    await waitFor(() => expect(document.activeElement).toBe(title('Move the site')))
+    expect(screen.queryByRole('button', { name: 'Old thing' })).toBeNull()
+    act(() => showTask('Memory/Tasks/Old.md'))
+    await waitFor(() => expect(document.activeElement).toBe(title('Old thing')))
+    act(() => showTask('Gone.md'))
+    expect(document.activeElement).toBe(title('Old thing'))
   })
 })

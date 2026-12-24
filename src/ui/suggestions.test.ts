@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { diffLines, endedLike } from '../core/history/diff'
+import { NEW_REVIEW } from '../core/guardian/reviewNote'
 import { mergedText } from '../core/history/merge'
 import { useAppStore } from '../state/store'
 import type { Proposal, VaultHistory } from '../types'
@@ -190,6 +191,18 @@ describe('accepting', () => {
     expect(await onDisk('Other.md')).toBe('mine\n')
     expect(await accept(history, proposal, {}, { to: 'places', merge: asked.merge, theirs: new Set([0]) })).toMatchObject({ is: 'accepted' })
     expect(await onDisk('Other.md')).toBe('theirs\n')
+  })
+
+  it('keeps what two AI apps filed in the review, also when each would have made that note', async () => {
+    const filed = (nth: number, path: string): string => `- [ ] 2026-12-24 (App ${nth}): contradiction: Reason ${nth}. [[${path}]] [[Plan]] ^p-000000000000000${nth}`
+    const review = (...lines: string[]): string => `${NEW_REVIEW}\n## Found by AIs\n\n${lines.join('\n')}\n`
+    await server.ai.write('Work/Review.md', review(filed(1, 'List')))
+    await server.ai.write('Work/Review.md', review(filed(2, 'Links')))
+    const both = await waiting()
+    expect(both).toHaveLength(2)
+    const settled = await acceptAll(history, both, { stopped: () => false, onStep: () => {}, onSettled: () => {} })
+    expect(settled).toEqual({ done: 2, left: [], rest: 0 })
+    expect(await onDisk('Work/Review.md')).toBe(review(filed(1, 'List'), filed(2, 'Links')))
   })
 
   it('makes a note again that was deleted since, once the person has said so', async () => {

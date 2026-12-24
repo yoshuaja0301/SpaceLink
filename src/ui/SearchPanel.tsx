@@ -26,7 +26,10 @@ import { loadVaultList, saveVaultList } from '../core/vaultLists'
 import type { VaultNames } from '../core/vaultLists'
 import { searchNotes } from '../core/search/engine'
 import { highlight } from '../core/search/fuzzy'
+import { Guard } from './Guard'
 import { Icon } from './Icon'
+import { fetched } from './lazy'
+import type { MeaningHitsProps } from './MeaningHits'
 import { openAtLine } from './openAtLine'
 import { fromPacks } from './packs'
 
@@ -38,6 +41,8 @@ export const RESULT_LIMIT = 200
 export const MATCHES_PER_NOTE = 5
 
 const RECENT_MAX = 8
+
+const MeaningHits = fetched<MeaningHitsProps>(null, async () => ({ default: (await import('./meaningParts')).MeaningHits }))
 
 /* ------------------------------------------------------------------ *
  * Query helpers
@@ -122,9 +127,10 @@ export function loadRecentSearches(vault: VaultNames = []): string[] {
 /** One navigable line in the result list. */
 export interface ResultRow {
   key: string
-  kind: 'note' | 'match'
+  /** `meaning`: a note that does not have the words; see `MeaningHits`. They come last. */
+  kind: 'note' | 'match' | 'meaning'
   hit: SearchHit
-  /** Set for `kind === 'match'`. */
+  /** Set for `kind === 'match'`, and for `'meaning'` where the place is known. */
   match: SearchLineMatch | null
 }
 
@@ -182,11 +188,17 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
   const openPath = useAppStore((s) => s.openPath)
   const createNoteFromTitle = useAppStore((s) => s.createNoteFromTitle)
 
+  const vaultEpoch = useAppStore((s) => s.vaultEpoch)
+
   /** The query *and* note map the visible results were produced from. */
-  const [applied, setApplied] = useState<{ query: string; notes: Map<NotePath, Note> }>(() => ({
+  const [applied, setApplied] = useState<{ query: string; notes: Map<NotePath, Note>; vaultEpoch: number }>(() => ({
     query: searchQuery,
     notes,
+    vaultEpoch,
   }))
+  // What was found in the last vault goes with it, and not only once the timer
+  // below has run: the next one may be another person's.
+  if (applied.vaultEpoch !== vaultEpoch) setApplied({ query: searchQuery, notes, vaultEpoch })
   const [collapsed, setCollapsed] = useState<Set<NotePath>>(() => new Set())
   const [selected, setSelected] = useState(0)
   const listsOf = useAppStore((s) => s.listsOf)
@@ -214,20 +226,33 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
   // search rather than one per keystroke.
   useEffect(() => {
     if (!visible) return undefined
-    const timer = setTimeout(() => setApplied({ query: searchQuery, notes }), DEBOUNCE_MS)
+    const timer = setTimeout(() => setApplied({ query: searchQuery, notes, vaultEpoch }), DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [visible, searchQuery, notes])
+  }, [visible, searchQuery, notes, vaultEpoch])
 
   /* -- search -------------------------------------------------------- */
 
-  const { results, elapsed } = useMemo(() => {
-    if (!visible || !applied.query.trim()) return { results: [] as SearchHit[], elapsed: 0 }
+  const { found, elapsed } = useMemo(() => {
+    if (!visible || !applied.query.trim()) return { found: [] as SearchHit[], elapsed: 0 }
     const started = now()
     const hits = searchNotes(applied.query, applied.notes, { limit: RESULT_LIMIT })
-    return { results: hits, elapsed: now() - started }
+    return { found: hits, elapsed: now() - started }
   }, [visible, applied])
+  // A note that went, or was hidden from this person, goes at once. The same list as long as none did.
+  const results = useMemo(
+    () => (found.every(({ path }) => notes.has(path)) ? found : found.filter(({ path }) => notes.has(path))),
+    [found, notes],
+  )
 
-  const rows = useMemo(() => buildRows(results, collapsed), [results, collapsed])
+  const byWords = useMemo(() => buildRows(results, collapsed), [results, collapsed])
+  /** What comes after them, once the server has said it. */
+  const hasMeaning = useAppStore((s) => s.adapter?.meaning !== undefined)
+  const [close, setClose] = useState<readonly ResultRow[]>([])
+  const rows = useMemo(() => [...byWords, ...close], [byWords, close])
+  const takeClose = useCallback((next: readonly ResultRow[], select?: number): void => {
+    setClose(next)
+    if (select !== undefined) setSelected(select)
+  }, [])
   const totalMatches = useMemo(() => results.reduce((sum, hit) => sum + hit.total, 0), [results])
 
   /**
@@ -237,12 +262,12 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
    */
   const groups = useMemo(() => {
     const out: { hit: SearchHit; note: PlacedRow; matches: PlacedRow[] }[] = []
-    rows.forEach((row, index) => {
+    byWords.forEach((row, index) => {
       if (row.kind === 'note') out.push({ hit: row.hit, note: { row, index }, matches: [] })
       else out[out.length - 1]?.matches.push({ row, index })
     })
     return out
-  }, [rows])
+  }, [byWords])
 
   // A fresh result set invalidates the old selection outright.
   useEffect(() => {
@@ -368,9 +393,18 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
   const searching = applied.query.trim().length > 0
   const createName = noteNameFromQuery(applied.query)
 
-  const summary = searching
-    ? `${plural(results.length, 'note')}${results.length >= RESULT_LIMIT ? ` (first ${RESULT_LIMIT})` : ''} · ${plural(totalMatches, 'match', 'matches')} · ${elapsed.toFixed(1)} ms`
-    : ''
+  const closeBy = close.length > 0 ? `, ${close.length} close in meaning` : ''
+  const summary = !searching
+    ? ''
+    : closeBy && results.length === 0
+      ? `No notes with these words${closeBy}`
+      : `${plural(results.length, 'note')}${results.length >= RESULT_LIMIT ? ` (first ${RESULT_LIMIT})` : ''} · ${plural(totalMatches, 'match', 'matches')} · ${elapsed.toFixed(1)} ms${closeBy}`
+
+  const createButton = (
+    <button type="button" className="empty-state-action" onClick={() => void createNoteFromTitle(createName)}>
+      Create note named “{createName}”
+    </button>
+  )
 
   const renderMatch = ({ row, index }: PlacedRow): JSX.Element | null => {
     const match = row.match
@@ -534,16 +568,12 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
             ) : null}
           </div>
         ) : results.length === 0 ? (
-          <div className="empty-state search-no-results">
-            <p>No notes match that query.</p>
-            <button
-              type="button"
-              className="empty-state-action"
-              onClick={() => void createNoteFromTitle(createName)}
-            >
-              Create note named “{createName}”
-            </button>
-          </div>
+          closeBy ? null : (
+            <div className="empty-state search-no-results">
+              <p>No notes match that query.</p>
+              {createButton}
+            </div>
+          )
         ) : (
           groups.map((group) => (
             <div className="search-result" key={group.hit.path}>
@@ -552,6 +582,24 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
             </div>
           ))
         )}
+        {searching && visible && hasMeaning && (
+          <Guard quiet>
+            <MeaningHits
+              query={applied.query}
+              notes={applied.notes}
+              results={results}
+              offset={byWords.length}
+              selected={selected}
+              register={registerRow}
+              onRows={takeClose}
+              onOpen={(row, index, newTab) => {
+                setSelected(index)
+                openRow(row, newTab)
+              }}
+            />
+          </Guard>
+        )}
+        {results.length === 0 && closeBy ? <div className="empty-state search-no-results">{createButton}</div> : null}
       </div>
     </div>
   )

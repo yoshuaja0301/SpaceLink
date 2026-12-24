@@ -15,6 +15,9 @@ pub struct ConfigPaths {
     /// `<directory>/runtime.json`: written with `--print-ready`. It stays beside
     /// the default accounts file even when `--accounts` points elsewhere.
     pub runtime_file: PathBuf,
+    /// `<directory>/meaning`: the language model for search by meaning, one for
+    /// all of SpaceLink on this PC, wherever its accounts are.
+    pub meaning_dir: PathBuf,
 }
 
 impl ConfigPaths {
@@ -33,6 +36,7 @@ impl ConfigPaths {
             config_file: directory.join("server.json"),
             accounts_file: directory.join("accounts.json"),
             runtime_file: directory.join("runtime.json"),
+            meaning_dir: directory.join("meaning"),
             directory,
         }
     }
@@ -91,6 +95,7 @@ mod tests {
         assert_eq!(paths.config_file, home.path().join(".spacelink").join("server.json"));
         assert_eq!(paths.accounts_file, home.path().join(".spacelink").join("accounts.json"));
         assert_eq!(paths.runtime_file, home.path().join(".spacelink").join("runtime.json"));
+        assert_eq!(paths.meaning_dir, home.path().join(".spacelink").join("meaning"));
 
         // Only the old one exists: it is used, so nothing is stranded by the rename.
         std::fs::create_dir(home.path().join(".spacefore")).unwrap();

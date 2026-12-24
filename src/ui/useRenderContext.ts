@@ -69,7 +69,7 @@ interface AttachmentIndex {
   byName: Map<string, NotePath[]>
 }
 
-function buildAttachmentIndex(files: VaultFile[]): AttachmentIndex {
+export function buildAttachmentIndex(files: VaultFile[]): AttachmentIndex {
   const byPath = new Map<string, NotePath>()
   const byName = new Map<string, NotePath[]>()
   for (const file of files) {
@@ -88,7 +88,7 @@ function buildAttachmentIndex(files: VaultFile[]): AttachmentIndex {
  * relative to the linking note, then a plain file-name match anywhere in the
  * vault (nearest folder wins, ties broken on the shortest path).
  */
-function resolveAttachment(
+export function resolveAttachment(
   target: string,
   fromPath: NotePath,
   attachments: AttachmentIndex,

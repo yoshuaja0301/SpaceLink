@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { RemoteDeleteConflict } from '../core/vault/remoteVault'
 import type { VaultAdapter } from '../types'
-import { DEFAULT_SETTINGS, formatDate, textOfNewNote, useAppStore, whenMoved } from './store'
+import { DEFAULT_SETTINGS, formatDate, makeOnce, textOfNewNote, useAppStore, whenMoved } from './store'
 
 const PRISTINE = useAppStore.getState()
 const store = () => useAppStore.getState()
@@ -151,5 +151,40 @@ describe('deleteNote of a known text', () => {
     expect(await store().deleteNote('A.md', 'old')).toBe('failed')
     expect(store().notes.has('A.md')).toBe(true)
     expect(toasts()[0]).toContain('Could not delete A.md')
+  })
+})
+
+describe('a note that is made once', () => {
+  it('is made at its place, or not at all, and nothing is said', async () => {
+    const vault = await open({ 'A.md': 'mine' })
+    expect(await makeOnce('Week/B.md', 'new')).toBe('made')
+    expect(store().notes.get('Week/B.md')?.content).toBe('new')
+    expect(await makeOnce('Week/B.md', 'again')).toBe('there')
+    expect(await makeOnce('A.md', 'over it')).toBe('there')
+    expect(await vault.read('Week/B.md')).toBe('new')
+    expect(await vault.read('A.md')).toBe('mine')
+    expect([...store().notes.keys()].sort()).toEqual(['A.md', 'Week/B.md'])
+    expect(toasts()).toEqual([])
+  })
+
+  it('leaves what another device made meanwhile, and shows that', async () => {
+    const vault = await open({})
+    await vault.write('B.md', 'theirs')
+    expect(store().notes.has('B.md')).toBe(false)
+    expect(await makeOnce('B.md', 'mine')).toBe('there')
+    expect(store().notes.get('B.md')?.content).toBe('theirs')
+  })
+
+  it('is refused where nothing may be written, and fails without a word', async () => {
+    await open({}, { accessOf: () => 'read' })
+    expect(await makeOnce('B.md', 'x')).toBe('refused')
+    await open({}, {
+      write: async () => {
+        throw new Error('The disk is full.')
+      },
+    })
+    expect(await makeOnce('B.md', 'x')).toBe('failed')
+    expect(store().notes.has('B.md')).toBe(false)
+    expect(toasts()).toEqual([])
   })
 })

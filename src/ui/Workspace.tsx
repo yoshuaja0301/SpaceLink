@@ -25,7 +25,7 @@ import { packTab } from './packs'
 import { PageHeader } from './PageHeader'
 import { Preview } from './Preview'
 import { SearchPanel } from './SearchPanel'
-import { TabBar, tabTitle } from './TabBar'
+import { TabBar } from './TabBar'
 import { push as pushHistory, rename as renameHistory, reset as resetHistory } from './paneHistory'
 
 export const PANE_SIZES_KEY = 'spacelink.paneSizes'
@@ -240,11 +240,11 @@ function TabView({ tab, paneId }: { tab: Tab | null; paneId: string }): JSX.Elem
   // below that treats a missing path as an empty tab — the vault root is `''`,
   // which is a folder and not "nothing chosen".
   if (tab.kind === 'table') return <TableView folder={tab.path ?? ''} paneId={paneId} />
-  // Nothing here draws it: a tab of a part of the app that is not there.
+  // Every kind there is has a view. Should one ever lose its own, it does not pass for an empty tab.
   if (tab.kind !== 'note') {
     return (
       <div className="empty-state">
-        <p>“{tabTitle(tab, useAppStore.getState().notes)}” cannot be shown here.</p>
+        <p>This version of SpaceLink cannot show this tab. Reload the page, or close the tab.</p>
       </div>
     )
   }

@@ -275,7 +275,9 @@ write.`, and in a file it counts as `read`.
 - **Rules hide notes, not words.** `[[Salaries]]` written in a note they can read
   still shows that name, as a link to a note that does not exist. The same goes
   for a summary, a task or a conversation an AI saved: whoever may read `Memory`
-  may read what is quoted there from a hidden folder.
+  may read what is quoted there from a hidden folder. That holds for `Memory/Review.md`
+  and the notes about each week too, which [the review](TASKS.md#what-to-know-about-the-review)
+  writes, and for a task made of a finding: they name notes and quote them.
 - **A rule for one note is a rule for its name.** Renamed, it is under the rules of
   its new name. So is the second note that is made when two people change it at the
   same moment, `Salaries (conflict …).md`. What nobody may see is safest in a folder
@@ -294,6 +296,9 @@ write.`, and in a file it counts as `read`.
   has a `~` before a digit, or a `:`, such as `Budget~2.md`, and somebody who may not
   change everything cannot change one. Windows gives files second names of that kind,
   and one could lead to a note kept from them.
+- **[Search by meaning](SERVER.md#search-by-meaning-finding-a-note-that-uses-other-words)
+  keeps to the rules.** What somebody may not see is not found, not counted and not named to
+  them. Only you can turn it on or off, with the access token.
 - **An older server does not know these rules.** It turns keys away, but to it an
   account with rules may do everything. Do not run one on these accounts. One that
   knows rules but no suggestions yet treats `propose` as `read`.
@@ -419,7 +424,12 @@ PC tempat AI bekerja.
 
 - **Yang disembunyikan adalah catatannya, bukan kata-katanya.** Kalau catatan lain
   menyebut `[[Gaji]]`, nama itu tetap terbaca. Begitu juga ringkasan yang ditulis AI
-  di folder `Memory`: siapa pun yang boleh membaca `Memory` bisa membacanya.
+  di folder `Memory`: siapa pun yang boleh membaca `Memory` bisa membacanya. Hal yang sama
+  berlaku untuk `Memory/Review.md`, catatan mingguan, dan tugas yang dibuat dari sebuah
+  temuan: semuanya menyebut dan mengutip catatan lain.
+- **Pencarian berdasarkan makna mengikuti aturan ini.** Catatan yang tidak boleh dilihat
+  seseorang tidak ditemukan, tidak dihitung, dan tidak disebut. Hanya Anda, dengan *access
+  token*, yang bisa menyalakan atau mematikannya.
 - **Yang dibaca AI dikirim ke perusahaan pembuatnya.** *Only read* tidak membuat
   catatan tetap pribadi. Untuk itu, pilih *No access*.
 

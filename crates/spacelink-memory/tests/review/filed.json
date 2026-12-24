@@ -1,0 +1,213 @@
+[
+ {
+  "why": "a new note",
+  "before": "",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   },
+   {
+    "id": "p-77ab10cc90de1f02",
+    "verdict": "fine",
+    "why": "",
+    "places": "[[Memory/A]] [[Memory/B]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "---\ntype: review\n---\n# Review\n\nTicked lines are settled and will not be shown again. SpaceLink adds to this note; you may edit it.\n\n## Found by AIs\n\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\n\n## Judged fine by AIs\n\n- [x] 2026-12-23 (Claude) [[Memory/A]] [[Memory/B]] ^p-77ab10cc90de1f02\n",
+  "filed": [
+   "p-3f9a1c2b7d4e5061",
+   "p-77ab10cc90de1f02"
+  ]
+ },
+ {
+  "why": "a file with nothing but gaps",
+  "before": " \n\n",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "---\ntype: review\n---\n# Review\n\nTicked lines are settled and will not be shown again. SpaceLink adds to this note; you may edit it.\n\n## Found by AIs\n\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\n",
+  "filed": [
+   "p-3f9a1c2b7d4e5061"
+  ]
+ },
+ {
+  "why": "no name",
+  "before": "",
+  "filings": [
+   {
+    "id": "p-77ab10cc90de1f02",
+    "verdict": "fine",
+    "why": "",
+    "places": "[[Memory/A]] [[Memory/B]]"
+   }
+  ],
+  "by": "",
+  "after": "---\ntype: review\n---\n# Review\n\nTicked lines are settled and will not be shown again. SpaceLink adds to this note; you may edit it.\n\n## Judged fine by AIs\n\n- [x] 2026-12-23 (An AI app) [[Memory/A]] [[Memory/B]] ^p-77ab10cc90de1f02\n",
+  "filed": [
+   "p-77ab10cc90de1f02"
+  ]
+ },
+ {
+  "why": "below the others, and the rest as it is",
+  "before": "---\ntype: review\n---\n# Review\n\nTicked lines are settled and will not be shown again. SpaceLink adds to this note; you may edit it.\n\n## Found by AIs\n\n- [ ] old ^r-90ab3344cc1d2e5f\n\n\n## Dismissed\n\ntext",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "---\ntype: review\n---\n# Review\n\nTicked lines are settled and will not be shown again. SpaceLink adds to this note; you may edit it.\n\n## Found by AIs\n\n- [ ] old ^r-90ab3344cc1d2e5f\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\n\n\n## Dismissed\n\ntext",
+  "filed": [
+   "p-3f9a1c2b7d4e5061"
+  ]
+ },
+ {
+  "why": "CRLF",
+  "before": "# Review\r\n\r\n## Found by AIs\r\n",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "# Review\r\n\r\n## Found by AIs\r\n\r\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\r\n",
+  "filed": [
+   "p-3f9a1c2b7d4e5061"
+  ]
+ },
+ {
+  "why": "no line end",
+  "before": "## Found by AIs\n\n- x",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "## Found by AIs\n\n- x\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\n",
+  "filed": [
+   "p-3f9a1c2b7d4e5061"
+  ]
+ },
+ {
+  "why": "a heading in other letters",
+  "before": "## FOUND BY AIS  \n\n### Mine\ntext\n# Next\n",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "## FOUND BY AIS  \n\n### Mine\ntext\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\n# Next\n",
+  "filed": [
+   "p-3f9a1c2b7d4e5061"
+  ]
+ },
+ {
+  "why": "an empty section",
+  "before": "## Found by AIs\n## Judged fine by AIs\n",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   },
+   {
+    "id": "p-77ab10cc90de1f02",
+    "verdict": "fine",
+    "why": "",
+    "places": "[[Memory/A]] [[Memory/B]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "## Found by AIs\n\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\n## Judged fine by AIs\n\n- [x] 2026-12-23 (Claude) [[Memory/A]] [[Memory/B]] ^p-77ab10cc90de1f02\n",
+  "filed": [
+   "p-3f9a1c2b7d4e5061",
+   "p-77ab10cc90de1f02"
+  ]
+ },
+ {
+  "why": "filed already, ticked and not",
+  "before": "- [ ] a ^p-3f9a1c2b7d4e5061\n- [x] b ^p-77ab10cc90de1f02",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   },
+   {
+    "id": "p-77ab10cc90de1f02",
+    "verdict": "fine",
+    "why": "",
+    "places": "[[Memory/A]] [[Memory/B]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "- [ ] a ^p-3f9a1c2b7d4e5061\n- [x] b ^p-77ab10cc90de1f02",
+  "filed": []
+ },
+ {
+  "why": "twice in one call",
+  "before": "",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   },
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Again.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "---\ntype: review\n---\n# Review\n\nTicked lines are settled and will not be shown again. SpaceLink adds to this note; you may edit it.\n\n## Found by AIs\n\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\n",
+  "filed": [
+   "p-3f9a1c2b7d4e5061"
+  ]
+ },
+ {
+  "why": "lines that do not fit are kept",
+  "before": "broken [x] ^p-3f9a1c2b7d4e5061\n- [x] ^p-3f9a1c2b7d4e5061\n- [x] 2026-12-23: past-date in [[Offers]] ^r-90ab3344cc1d2e5f\n\n\n",
+  "filings": [
+   {
+    "id": "p-3f9a1c2b7d4e5061",
+    "verdict": "contradiction",
+    "why": "Two servers.",
+    "places": "[[Memory/Website]] [[Memory/Servers]]"
+   }
+  ],
+  "by": "Claude",
+  "after": "broken [x] ^p-3f9a1c2b7d4e5061\n- [x] ^p-3f9a1c2b7d4e5061\n- [x] 2026-12-23: past-date in [[Offers]] ^r-90ab3344cc1d2e5f\n\n## Found by AIs\n\n- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061\n",
+  "filed": [
+   "p-3f9a1c2b7d4e5061"
+  ]
+ }
+]

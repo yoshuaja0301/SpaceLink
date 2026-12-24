@@ -145,6 +145,32 @@ for (const [phone, engine] of PHONES) {
         must(wide <= 0, `${await tab.innerText()} is ${wide}px too wide`)
       }
     })
+
+    await step(`${phone}: the review of the notes fits, whatever a note says`, async () => {
+      // Long gone, and with nothing to break the line at.
+      const said = `Pay example.org/${'a-very-long-way'.repeat(8)} (due 2020-01-02)`
+      await page.keyboard.press('Control+n')
+      await page.locator('.cm-content').first().tap()
+      await page.keyboard.press('Control+End')
+      await page.keyboard.insertText(`\n- [ ] ${said}\n`)
+      await page.locator('.statusbar').getByText(/^Saved/).waitFor()
+      await page.locator('.ribbon').getByRole('button', { name: /^Review/ }).tap()
+      const review = page.locator('.review-panel')
+      const found = review.locator('.review-item').filter({ hasText: 'Pay example.org' })
+      await found.waitFor()
+      const wide = await page.evaluate(() => {
+        const of = (element) => element.scrollWidth - element.clientWidth
+        return Math.max(of(document.documentElement), of(document.querySelector('.review-panel')))
+      })
+      must(wide <= 0, `it is ${wide}px too wide`)
+      const low = await review.locator('button:visible').evaluateAll((buttons) =>
+        buttons.filter((one) => one.getBoundingClientRect().height < 43.5).map((one) => one.getAttribute('aria-label') ?? one.textContent),
+      )
+      must(low.length === 0, `too low to touch: ${JSON.stringify(low)}`)
+      await found.getByRole('button', { name: 'Dismiss' }).tap()
+      await found.waitFor({ state: 'detached' })
+      await review.getByText('Dismissed.', { exact: true }).waitFor()
+    })
   } finally {
     problems = [...problems, ...found.map((entry) => `[${phone}] ${entry}`)]
     await browser.close()

@@ -1,0 +1,23 @@
+[
+  {"a": "The site runs on the old server.", "b": "The website was moved to the new server.", "id": "p-3dbea6482e7c4496", "why": "plain"},
+  {"a": "The website was moved to the new server.", "b": "The site runs on the old server.", "id": "p-3dbea6482e7c4496", "why": "the other way round: the same id"},
+  {"a": "- 2026-10-02 (Claude): The site runs on the OLD server.", "b": "* [ ] The website was moved to the new server.", "id": "p-3dbea6482e7c4496", "why": "list marks, a checkbox, a date with a name, capitals: the same id"},
+  {"a": "  The site\u00a0runs\ton the  old server.\r\n", "b": "The website was\r\nmoved to the new server.", "id": "p-3dbea6482e7c4496", "why": "tabs, CRLF, a no-break space: the same id"},
+  {"a": "1. Port: 8080", "b": "12) Port: 9090", "id": "p-932783a38e73af17", "why": "numbered items"},
+  {"a": "- [x] Port: 8080", "b": "+ [X] 2026-11-20 (ChatGPT Codex): Port: 9090", "id": "p-932783a38e73af17", "why": "ticked: the same id as the one before"},
+  {"a": "- - Port: 8080", "b": "- [ ] [ ] Port: 9090", "id": "p-d8bec348c8cd688a", "why": "only one mark and one checkbox are taken off"},
+  {"a": "- [/] Port: 8080", "b": "-Port: 9090", "id": "p-e19fc3b8caf4d863", "why": "neither a checkbox nor a list mark"},
+  {"a": "2026-10-02: Port: 8080", "b": "2026-10-02 (): Port: 9090", "id": "p-2c2fab4381c20a08", "why": "a date without a name stays"},
+  {"a": "2026-10-02 (A (B): C): Port: 8080", "b": "2026-10-02 (Claude) Port: 9090", "id": "p-a2e1c6be7a1bbccf", "why": "the name ends at the first `): `"},
+  {"a": "Café à la carte", "b": "CAFÉ À LA CARTE", "id": "p-ecb839a88e9acf71", "why": "only A to Z are lowered"},
+  {"a": "Straße İstanbul", "b": "STRASSE istanbul", "id": "p-6efd4b350cd14c88", "why": "letters whose small form is longer"},
+  {"a": "Peluncuran \ud83d\ude80 bulan depan", "b": "Peluncuran \ud83d\ude80 bulan ini \ud83d\udc69\u200d\ud83d\udc69\u200d\ud83d\udc67", "id": "p-de28f868f6dba94e", "why": "emoji"},
+  {"a": "🚀 first", "b": "Ａ first", "id": "p-212a97dd105a0816", "why": "U+1F680 comes after U+FF21 in UTF-8 and before it in UTF-16"},
+  {"a": "\ue000 private", "b": "\ud835\udc9c letter", "id": "p-fa4d98d0560d6273", "why": "the same with U+E000"},
+  {"a": "合同到期日是十月一日", "b": "合同到期日是十一月一日", "id": "p-bce8d0d99972e7d7", "why": "Chinese"},
+  {"a": "الاجتماع يوم الاثنين", "b": "الاجتماع يوم الثلاثاء", "id": "p-7cc13225a8ff19e0", "why": "Arabic"},
+  {"a": "next\u0085line\u2003and\u2028more", "b": "next line and more", "id": "p-cc38eeb7705c080b", "why": "other gaps stay as they are"},
+  {"a": "", "b": "- ", "id": "p-08549707b5086fd0", "why": "nothing, and a list mark with nothing behind it"},
+  {"a": "1234567890. Port: 8080", "b": "123456789. Port: 9090", "id": "p-6856579a957f49d2", "why": "at most nine digits make a list mark"},
+  {"a": "Port: 8080", "b": "Port: 8080 ", "id": "p-f35a69aa0d790c2f", "why": "twice the same"}
+]

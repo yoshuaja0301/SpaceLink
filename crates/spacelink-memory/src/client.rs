@@ -135,6 +135,11 @@ impl About {
         self.features.iter().any(|feature| feature == "proposals")
     }
 
+    /// Whether notes can be found by what they say, if the user has turned that on.
+    pub(crate) fn knows_meaning(&self) -> bool {
+        self.features.iter().any(|feature| feature == "meaning")
+    }
+
     /// The rules the server holds this app to; `None` when it told of none. They
     /// say beforehand what it will refuse; it refuses all the same.
     pub(crate) fn rules(&self) -> Option<Rules> {
@@ -185,6 +190,27 @@ pub struct Suggestion {
     pub settled_at: i64,
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+/// A note that is close in meaning to what was asked, and the line of it that is
+/// closest, counted from 1, in the version with this hash.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MeaningHit {
+    pub path: String,
+    #[serde(default)]
+    pub line: usize,
+    pub score: f64,
+    #[serde(default)]
+    pub hash: String,
+}
+
+/// The closest notes, each once, the closest first.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Meanings {
+    pub hits: Vec<MeaningHit>,
+    /// `false` while some notes are not read yet.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +359,29 @@ impl Vault {
         let of = path.map(|path| format!("&path={}", utf8_percent_encode(path, NON_ALPHANUMERIC)));
         let target = format!("/api/proposals?state={which}{}", of.unwrap_or_default());
         Ok(self.json::<Suggestions>(&target)?.proposals)
+    }
+
+    /// The notes closest in meaning to `query`, at most 200, which is all a server
+    /// gives. Only an extra to the search by words: 3 seconds, and no more.
+    pub fn meaning(&self, query: &str) -> Result<Meanings, VaultError> {
+        // The server reads no more of it, and an address has its limits.
+        let query = query.char_indices().nth(1000).map_or(query, |(at, _)| &query[..at]);
+        let query = utf8_percent_encode(query, NON_ALPHANUMERIC);
+        let answer = self
+            .signed(self.agent.get(format!("{}/api/meaning/search?q={query}&limit=200", self.base)))
+            .config()
+            .timeout_global(Some(Duration::from_secs(3)))
+            .build()
+            .call()
+            .map_err(unreachable)?;
+        let mut answer = self.accept(answer)?;
+        let text = answer.body_mut().with_config().limit(4 << 20).read_to_string().map_err(unreachable)?;
+        serde_json::from_str(&text).map_err(unreachable)
+    }
+
+    /// The server's address.
+    pub fn address(&self) -> &str {
+        &self.base
     }
 
     /// Takes back a change this app suggested.

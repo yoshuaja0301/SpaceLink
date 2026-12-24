@@ -1,8 +1,9 @@
 //! `--list-accounts`, `--add-account`, `--set-password`, `--set-vault` and
 //! `--remove-account` (cli.md §5), and `--list-keys`, `--add-ai`,
-//! `--add-person`, `--set-access` and `--remove-key`, which run instead of the
-//! server. They use the accounts and the keys module for every file operation
-//! and never touch `accounts.json` or `keys.json` themselves.
+//! `--add-person`, `--set-access` and `--remove-key`, and `--get-meaning` and
+//! `--remove-meaning`, which run instead of the server. They use the accounts, the
+//! keys and the meaning module for every file operation and never touch
+//! `accounts.json` or `keys.json` themselves.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use crate::common::ActorKind;
 use crate::common::js::{self, js_string_or_empty};
 use crate::common::util::{now_ms, path_text};
 use crate::keys::{KEYS_OFF, KeyKind, Keys, nobody};
+use crate::meaning;
 
 /// The largest time a JavaScript `Date` holds: ±8.64e15 ms, 100 million days
 /// either side of 1970. Outside it, `new Date(x).toISOString()` throws.
@@ -143,6 +145,19 @@ pub async fn run_account_command(
     }
 
     Ok(None)
+}
+
+/// The two commands for the language model of the search by meaning, which answer
+/// as [`run_account_command`] does. `dir` is where it lives.
+pub async fn run_meaning_command(options: &Options, dir: &Path) -> Result<Option<String>, String> {
+    let command = match (options.get_meaning, options.remove_meaning) {
+        (true, _) => meaning::get_meaning,
+        (false, true) => meaning::remove_meaning,
+        (false, false) => return Ok(None),
+    };
+    let dir = dir.to_path_buf();
+    let said = blocking(move || command(dir)).await?;
+    Ok(Some(format!("\n  {said}\n\n")))
 }
 
 /// The commands for keys and rules, which answer as [`run_account_command`] does.

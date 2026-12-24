@@ -1,0 +1,6 @@
+{
+  "id": "tiny-8",
+  "licence": "MIT",
+  "from": "huggingface.co",
+  "files": [{"name":"model.safetensors","bytes":779,"sha256":"99247cfa81cf2f617907518f28e5b8d27d520c5a6ea480469d2dd8b98c6ccd14","url":"http://127.0.0.1:1/model.safetensors"},{"name":"tokenizer.json","bytes":2291,"sha256":"051b9bd15d09089fd49a1021160f97fe65bfce2bb79dca1f7b71b394040f855f","url":"http://127.0.0.1:1/tokenizer.json"}]
+}

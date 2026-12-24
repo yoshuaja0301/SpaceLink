@@ -28,6 +28,11 @@ struct World {
 
 impl World {
     async fn new() -> World {
+        World::with(None).await
+    }
+
+    /// `meaning_dir`: where in its home the language model lives.
+    async fn with(meaning_dir: Option<&str>) -> World {
         let home = tempfile::tempdir().unwrap();
         let vault = home.path().join("Notes");
         fs::create_dir(&vault).unwrap();
@@ -48,7 +53,7 @@ impl World {
             device: None,
             history: HistoryOptions::default(),
             record_outside: true,
-            meaning_dir: None,
+            meaning_dir: meaning_dir.map(|name| home.path().join(name)),
         })
         .await
         .unwrap();
@@ -431,7 +436,7 @@ async fn a_change_is_told_and_listed_with_who_made_it() {
     let mut stream = world.send("GET /api/events").await;
     until(&mut stream, "event: ping").await;
     let about = json(&world.ask("GET /api/vault").await);
-    assert_eq!(about["features"], serde_json::json!(["history", "proposals", "access"]));
+    assert_eq!(about["features"], serde_json::json!(["history", "proposals", "access", "meaning"]));
     let you = &about["you"];
     assert_eq!((&you["kind"], &you["name"], &you["via"]), (&"person".into(), &EMAIL.into(), &"account".into()));
     assert_eq!(about["history"], serde_json::json!({ "working": true, "days": 90 }));
@@ -645,4 +650,65 @@ async fn at_once(world: &World, head: &str, bodies: &[String]) -> Vec<String> {
         answers.push(rest(stream).await);
     }
     answers
+}
+
+/// The error in a refusal with this status.
+fn refusal(answer: &str, status: u16) -> String {
+    assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
+    json(answer)["error"].as_str().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_by_meaning_is_turned_on_by_the_owner_alone() {
+    let world = World::with(Some("models")).await;
+    let state = json(&world.ask("GET /api/meaning").await);
+    assert_eq!((&state["state"], &state["mayChange"]), (&"off".into(), &false.into()));
+    let only = "Only the owner of this server can turn search by meaning on or off.";
+    // Said before the body has come, which then never does.
+    for own in ["", "\nX-SpaceLink-Actor: helper"] {
+        let session = if own.is_empty() { world.session.as_str() } else { TOKEN };
+        let answer = rest(world.send_as(session, &format!("POST /api/meaning{own}\nContent-Length: 11")).await).await;
+        assert_eq!(refusal(&answer, 403), only);
+        assert!(answer.to_lowercase().contains("\r\nconnection: close\r\n"), "{answer}");
+    }
+
+    let as_owner = async |head: &str, body: &str| {
+        let head = format!("{head}\nConnection: close\nContent-Length: {}", body.len());
+        let mut stream = world.send_as(TOKEN, &head).await;
+        stream.write_all(body.as_bytes()).await.unwrap();
+        rest(stream).await
+    };
+    assert_eq!(json(&as_owner("GET /api/meaning", "").await)["mayChange"], true);
+    let off = as_owner("POST /api/meaning", r#"{"on":false}"#).await;
+    assert!(off.starts_with("HTTP/1.1 200 "), "{off}");
+    assert_eq!(json(&off)["state"], "off");
+    let wrong = refusal(&as_owner("POST /api/meaning", "").await, 400);
+    for body in ["[]", r#"{"on":"yes"}"#, &format!(r#"{{"on":true,"more":"{}"}}"#, "x".repeat(1_000))] {
+        assert_eq!(refusal(&as_owner("POST /api/meaning", body).await, 400), wrong);
+    }
+    let search = as_owner("GET /api/meaning/search?q=car", "").await;
+    assert_eq!(refusal(&search, 409), "Search by meaning is off on this server.");
+    let other = as_owner("GET /api/meaning/others", "").await;
+    assert_eq!(refusal(&other, 404), "No such endpoint: GET /api/meaning/others");
+    let other = as_owner("GET /api/meanings", "").await;
+    assert_eq!(refusal(&other, 404), "No such endpoint: GET /api/meanings");
+    assert!(!world.home.path().join("models").exists(), "something was fetched");
+
+    // Without a place for the model nobody can turn it on.
+    let without = World::new().await;
+    let mut stream = without.send_as(TOKEN, "POST /api/meaning\nConnection: close\nContent-Length: 11").await;
+    stream.write_all(br#"{"on":true}"#).await.unwrap();
+    assert_eq!(refusal(&rest(stream).await, 403), only);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_by_meaning_is_not_turned_on_while_the_server_stops() {
+    let world = World::with(Some("models")).await;
+    let body = r#"{"on":true}"#;
+    let mut turn = waiting_for_body_of(&world, TOKEN, "POST /api/meaning", body.len()).await;
+    world.server.begin_stopping();
+    turn.write_all(body.as_bytes()).await.unwrap();
+    let said = refusal(&rest(turn).await, 503);
+    assert_eq!(said, "The server is stopping. The change was not made; try again in a moment.");
+    assert!(!world.home.path().join("models").exists(), "something was fetched");
 }

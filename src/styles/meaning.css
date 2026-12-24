@@ -1,1 +1,60 @@
 /* SpaceLink — search by meaning. */
+
+/* The row the keys are on, in the whole list. Whoever touches the rows has no use for it. */
+@media (hover: hover) {
+  .search-panel .search-result-title.is-selected, .search-panel .search-match.is-selected, .meaning-hit.is-selected { background: var(--accent-soft); }
+}
+
+.meaning-hits { margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--divider); }
+.meaning-hits > h3 { margin: 0; padding: var(--space-1) var(--space-2); color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.search-results > .meaning-hits:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+
+.meaning-hit {
+  display: block;
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-normal);
+  font-size: var(--font-size-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.meaning-hit:not(.is-selected):hover { background: var(--bg-hover); }
+.meaning-hit-name { display: flex; align-items: baseline; gap: var(--space-2); font-weight: 600; }
+/* The title first: a long one leaves the path what room there is, and then breaks. */
+.meaning-hit-name > .search-result-name { flex: none; max-width: 100%; overflow-wrap: anywhere; }
+.meaning-hit-line {
+  display: -webkit-box;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.meaning-note { margin: 0; padding: var(--space-2); color: var(--text-faint); font-size: 12px; line-height: 1.5; }
+.meaning-hint { padding: 0 var(--space-4) var(--space-4); color: var(--text-faint); font-size: 12px; line-height: 1.6; text-align: center; }
+.meaning-hint p { margin: 0 0 var(--space-2); }
+.meaning-hint .empty-state-action { color: var(--accent-text); cursor: pointer; }
+.meaning-hint .empty-state-action:hover { text-decoration: underline; }
+
+.finding-links + .panel { border-top: 1px solid var(--divider); }
+
+.meaning-settings progress { display: block; width: 100%; height: 8px; margin-top: var(--space-2); accent-color: var(--accent); }
+.meaning-problem { margin: var(--space-2) 0 0; color: var(--text-error); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+
+/* With a pointer that can rest, the button comes when it does. */
+@media (hover: hover) {
+  .meaning-related > .finding-do { opacity: 0; }
+  .meaning-related:hover > .finding-do, .meaning-related > .finding-do:focus-visible { opacity: 1; }
+}
+
+@media (max-width: 800px) {
+  .meaning-settings { flex-direction: column; align-items: stretch; }
+  .meaning-hit { min-height: 40px; }
+  .meaning-related > .nav-item { min-height: 40px; }
+  .meaning-hint .empty-state-action, .meaning-settings .btn { min-height: 40px; }
+}

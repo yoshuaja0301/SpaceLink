@@ -315,6 +315,32 @@ describe('reading', () => {
     expect(memoryFolder(vault({ 'Books/Dune.md': review, 'Memory/Review.md': review }))).toBe('Memory')
     expect(memoryFolder(vault({ 'Books/Dune.md': review, 'AI/Conversations/C.md': talk }))).toBe('AI')
   })
+
+  it('takes a review for the list of findings only when something was filed in it', () => {
+    // Of a book that is called `Review`, or of a year: the folder is not where the AI apps write.
+    const stray = '---\ntype: review\n---\nA good read.\n- [ ] lend it to Ana'
+    const list = '---\ntype: review\n---\n# Review\n\n- [x] 2026-12-23: past-date in [[Offers]] ^r-90ab3344cc1d2e5f\n'
+    const talk = '---\ntags: [conversation]\n---\n'
+    expect(memoryFolder(vault({ 'A/Review.md': stray, 'Memory/About me.md': 'x' }))).toBe('Memory')
+    expect(memoryFolder(vault({ 'A/Review.md': stray, 'Brain/Conversations/C.md': talk }))).toBe('Brain')
+    expect(memoryFolder(vault({ 'A/Review.md': stray, 'Memory/Review.md': list }))).toBe('Memory')
+    expect(memoryFolder(vault({ 'A/Review.md': stray, 'Brain/Review.md': list, 'Memory/x.md': 'x' }))).toBe('Brain')
+    // Everything in it was shown again: the headings are left, and say what it is.
+    expect(memoryFolder(vault({ 'Brain/Review.md': '---\ntype: review\n---\n## Dismissed\n', 'Memory/x.md': 'x' }))).toBe('Brain')
+  })
+
+  it('takes the list of findings for no task, and its lines for no checkboxes', () => {
+    const line = '- [ ] 2026-12-23 (Claude): contradiction: Two servers. [[A]] ^p-3f9a1c2b7d4e5061'
+    const notes = vault({
+      // `type: review` was taken out, or made something else.
+      'Memory/Review.md': `# Review\n\n${line}\n- [ ] ask Ana`,
+      'Brain/Review.md': `---\ntype: task\n---\n# Review\n\n${line}`,
+      'Books/Dune.md': '---\ntype: review\n---\n- [ ] lend it to Ana',
+      'Tasks/Review.md': '---\ntype: task\n---\n# Review\n\nLook at the plan.',
+    })
+    expect(checkboxes(notes).map(({ text }) => text)).toEqual(['lend it to Ana'])
+    expect(readTasks(notes).map(({ path }) => path)).toEqual(['Tasks/Review.md'])
+  })
 })
 
 /* ------------------------------------------------------------------ *

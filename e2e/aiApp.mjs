@@ -87,7 +87,9 @@ export class App {
     await app.#ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo })
     app.#send({ method: 'notifications/initialized' })
     const { tools } = await app.#ask('tools/list', {})
-    app.knowsTasks = tools.some((tool) => tool.name === 'claim_task')
+    /** The names of what it can do: one built earlier can do less. */
+    app.tools = tools.map((tool) => tool.name)
+    app.knowsTasks = app.tools.includes('claim_task')
     return app
   }
 

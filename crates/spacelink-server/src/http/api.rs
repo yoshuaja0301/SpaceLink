@@ -2,9 +2,10 @@
 //! `GET /api/files`, `GET /api/bundle`, `GET|PUT|DELETE /api/file`,
 //! `POST /api/rename`, `GET /api/history`, `GET /api/history/text`,
 //! `POST /api/history/forget`, `GET /api/proposals`, `GET /api/proposals/text`,
-//! `POST /api/proposals/settle`, and the 404 fallback. Each route calls the store of the
-//! caller's context, broadcasts on that context before answering, and lets the
-//! `handleApi` catch layer (§2.3 item 1) turn a `VaultError` into its answer.
+//! `POST /api/proposals/settle`, `/api/meaning*`, and the 404 fallback. Each route
+//! calls the store of the caller's context, broadcasts on that context before
+//! answering, and lets the `handleApi` catch layer (§2.3 item 1) turn a
+//! `VaultError` into its answer.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +31,7 @@ use crate::common::util::{path_text, sha256_hex};
 use crate::common::{Actor, ActorKind, ChangeEvent, ServerState, VaultError};
 use crate::feed::VaultContext;
 use crate::history::{Accepted, Action, By, Page, Query, Side};
+use crate::meaning::Question;
 use crate::proposals::{self, KeptText, LONGEST_REASON, Listed, Outcome, Proposal};
 use crate::vault::{How, Suggestion, VaultEntry, VaultStore, not_in_vault};
 
@@ -38,7 +40,7 @@ use crate::vault::{How, Suggestion, VaultEntry, VaultStore, not_in_vault};
 const BUNDLE_QUEUE: usize = 16;
 
 /// The features `GET /api/vault` names: only what this version really does.
-const FEATURES: &str = "[\"history\",\"proposals\",\"access\"]";
+const FEATURES: &str = "[\"history\",\"proposals\",\"access\",\"meaning\"]";
 
 /// What a vault route needs from the request.
 pub(super) struct ApiRequest<'a> {
@@ -244,6 +246,16 @@ async fn refuse_if_too_late(request: &ApiRequest<'_>, context: &Arc<VaultContext
         }
         Ok(None) => Err(ApiError::Unauthorized(NO_CREDENTIAL)),
         Err(error) => Err(error),
+    }
+}
+
+/// `asOfNow()`: who asks, as of now, for an answer that took its time. Refused is
+/// whoever was signed out meanwhile, or has another folder than `context` by now.
+async fn as_of_now(request: &ApiRequest<'_>, context: &Arc<VaultContext>) -> Result<access::Caller, ApiError> {
+    match identify(request.state, request.credential).await? {
+        None => Err(ApiError::Unauthorized(NO_CREDENTIAL)),
+        Some(now) if !Arc::ptr_eq(now.context(), context) => Err(VaultError::Unreachable(FOLDER_CHANGED.into()).into()),
+        Some(now) => access::Caller::asking(request.state, &now, request.headers).await,
     }
 }
 
@@ -642,9 +654,82 @@ where
 
         ("/api/events", &Method::GET) => return Ok(ApiOutcome::Events(caller)),
 
-        _ => send_json(404, error_body(&format!("No such endpoint: {} {}", method.as_str(), pathname)), &[]),
+        _ => match meaning(&request, body, context, &caller, body_abandoned).await? {
+            Some(response) => response,
+            None => send_json(404, error_body(&format!("No such endpoint: {} {}", method.as_str(), pathname)), &[]),
+        },
     };
     Ok(ApiOutcome::Response(response))
+}
+
+/// The most of a body that `POST /api/meaning` takes.
+const LONGEST_SWITCH: usize = 1_000;
+
+/// `/api/meaning*`, or `None` for what is not one of its endpoints.
+async fn meaning<B>(
+    request: &ApiRequest<'_>,
+    body: B,
+    context: &Arc<VaultContext>,
+    caller: &access::Caller,
+    body_abandoned: &(dyn Fn() + Sync),
+) -> Result<Option<Response<ResponseBody>>, ApiError>
+where
+    B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
+    B::Error: Into<BoxError>,
+{
+    let (method, pathname) = (request.method, request.target.pathname.as_str());
+    if pathname != "/api/meaning" && !pathname.starts_with("/api/meaning/") {
+        return Ok(None);
+    }
+    wait_for_the_drive(request, context).await?;
+    let ask_for = async |caller: &access::Caller, body: &[u8]| {
+        let question = Question { method, pathname, query: &request.target.query, body };
+        request.state.meaning.handle(question, context, caller).await
+    };
+    let ask = async |body: &[u8]| ask_for(caller, body).await;
+    let answer = if pathname == "/api/meaning" && method == Method::POST {
+        // An empty body changes nothing, and says who may not change anything
+        // before theirs has come.
+        match ask(b"").await {
+            Some(refusal) if refusal.status == 403 => {
+                leave_unread(body, body_abandoned);
+                Some(refusal)
+            }
+            _ => {
+                let body = match read_body(body, LONGEST_SWITCH).await {
+                    Ok(body) => body,
+                    // Refused in the words for an empty one.
+                    Err(BodyError::TooLarge) => {
+                        body_abandoned();
+                        Bytes::new()
+                    }
+                    Err(BodyError::Failed(message)) => return Err(ApiError::Internal(message)),
+                };
+                let answer = ask(&body).await;
+                if answer.as_ref().is_some_and(|answer| answer.status == 503) {
+                    refuse_while_stopping(&request.state.shutdown)?;
+                }
+                answer
+            }
+        }
+    } else {
+        // With what the caller may see when the answer goes out. It can take two
+        // seconds and longer, and a note in a folder that was hidden from them
+        // meanwhile was still named, to a key that had been taken away as well.
+        let mut who = caller.clone();
+        loop {
+            let answer = ask_for(&who, b"").await;
+            if !answer.as_ref().is_some_and(|answer| answer.status == 200) {
+                break answer;
+            }
+            let now = as_of_now(request, context).await?;
+            if now.rules == who.rules {
+                break answer;
+            }
+            who = now;
+        }
+    };
+    Ok(answer.map(|answer| send_json(answer.status, answer.json, &[])))
 }
 
 /// A text that is kept, as a note is served, or the refusal of one that is not.

@@ -46,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 use crate::common::util::{random_hex, resolve_from_cwd};
 use crate::common::{Actor, ChangeEvent, HistoryOptions, ServerConfig, VaultError, WatchMode};
 use crate::history::{Action, Entry, History};
+use crate::meaning::Meaning;
 use crate::proposals::Proposal;
 use crate::vault::{Patient, ResolvedPath, VaultStore};
 
@@ -317,21 +318,24 @@ impl FeedItem {
     }
 }
 
-/// How the history of every folder is kept.
-#[derive(Debug, Clone)]
+/// How the history of every folder is kept, and who is told that a note there
+/// has changed.
+#[derive(Clone)]
 pub struct Keeping {
     options: HistoryOptions,
     /// One name for the whole process, whether or not this PC has one.
     device: String,
     record_outside: bool,
+    meaning: Arc<Meaning>,
 }
 
-impl From<&ServerConfig> for Keeping {
-    fn from(config: &ServerConfig) -> Self {
+impl Keeping {
+    pub fn new(config: &ServerConfig, meaning: Arc<Meaning>) -> Self {
         Keeping {
             options: config.history,
             device: config.device.clone().unwrap_or_else(|| random_hex(4)),
             record_outside: config.record_outside,
+            meaning,
         }
     }
 }
@@ -358,6 +362,8 @@ pub struct VaultContext {
     seen: Mutex<Seen>,
     /// Another context has taken its place ([`Self::abandon`]).
     abandoned: AtomicBool,
+    /// Told of every change to a note, to read it again.
+    meaning: Option<Arc<Meaning>>,
     /// What the watch said on stderr, kept for the tests to read.
     #[cfg(test)]
     said: Mutex<Vec<String>>,
@@ -410,7 +416,7 @@ impl VaultContext {
             let echo = Arc::clone(&echo);
             Arc::new(move |path: &str, hash: &str| echo.note_landed(path, hash))
         };
-        let history = keeping.map(|Keeping { options, device, record_outside }| {
+        let history = keeping.map(|Keeping { options, device, record_outside, .. }| {
             Patient::new(History::new(root.clone(), *options, Some(device.clone()), *record_outside), options.days)
         });
         let context = Arc::new(VaultContext {
@@ -424,6 +430,7 @@ impl VaultContext {
             seen: Mutex::new(Seen::default()),
             abandoned: AtomicBool::new(false),
             outside: Mutex::new(None),
+            meaning: keeping.map(|keeping| Arc::clone(&keeping.meaning)),
             #[cfg(test)]
             said: Mutex::new(Vec::new()),
         });
@@ -460,7 +467,12 @@ impl VaultContext {
     /// open stream, in subscription order. A stream whose queue is full or whose
     /// reader is gone is dropped from the list; its [`Subscription`] then ends
     /// after what is already queued. Never fails.
+    ///
+    /// The change is on disk by now, so the search by meaning is told here too.
     pub fn broadcast(&self, event: ChangeEvent) {
+        if let Some(meaning) = &self.meaning {
+            meaning.changed(self);
+        }
         self.tell(FeedItem::change(event));
     }
 
@@ -2485,7 +2497,12 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("Notes");
         write(root.join("Plan.md"), "one");
-        let keeping = Keeping { options: HistoryOptions::default(), device: "1a2b3c4d".into(), record_outside: true };
+        let keeping = Keeping {
+            options: HistoryOptions::default(),
+            device: "1a2b3c4d".into(),
+            record_outside: true,
+            meaning: Arc::new(Meaning::new(None)),
+        };
         (home, VaultContext::keeping(root, Some(&keeping)))
     }
 

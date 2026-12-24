@@ -1,16 +1,18 @@
 /**
- * One task between a person and two AI apps.
+ * One task between a person and two AI apps, and what the guardian finds.
  *
  * The person writes a task down, both apps want it, and one gets it. It asks
  * something, the person answers in the app, and it finishes. What must hold is
  * that a task is never held by two, and that nothing anybody typed is lost; so
  * what the notes hold is read from the disk with `fs`, and not only from the
- * page.
+ * page. After that the notes get something wrong with them. The person settles what
+ * the app found by itself, which a second device then knows, and an AI app files a
+ * contradiction, which no rule can see.
  *
  * The apps are two programs, each started and spoken to as an AI app does it
  * (`spacelink-desktop mcp`), with settings of its own as on two PCs. Set
  * `SPACELINK_MCP_CMD` to the program to use; without it, it is the one that was
- * built last in `target/`. Where there is none that knows tasks, as in the job
+ * built last in `target/`. Where there is none that knows tasks and reviews, as in the job
  * that has no Rust, the apps are played by requests with the same rules, and it
  * says so.
  *
@@ -86,6 +88,23 @@ class Played {
     }
   }
 
+  /** Files what it found in two notes, which is a line in the review note. */
+  async files(notes, why) {
+    const url = this.url('Memory/Review.md')
+    const now = new Date()
+    const two = (part) => String(part).padStart(2, '0')
+    const at = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
+    const id = `p-${[...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
+    const links = notes.map((note) => `[[${note}]]`).join(' ')
+    for (;;) {
+      const there = await fetch(url, { headers: this.headers })
+      const text = await there.text()
+      const body = `${text.trimEnd()}\n\n## Found by AIs\n\n- [ ] ${at} (${this.name}): contradiction: ${why} ${links} ^${id}\n`
+      const saved = await fetch(url, { method: 'PUT', headers: { ...this.headers, 'if-match': there.headers.get('etag') }, body })
+      if (saved.status !== 409) return { ok: saved.ok, said: `${saved.status}` }
+    }
+  }
+
   stop() {}
 }
 
@@ -100,11 +119,11 @@ async function startApps(origin) {
   if (command) {
     const apps = []
     for (const { client, name } of APPS) apps.push(Object.assign(await App.start(command, client, { address: origin, token: TOKEN }), { name }))
-    if (apps.every((app) => app.knowsTasks)) return apps
+    if (apps.every((app) => app.knowsTasks && app.tools.includes('file_review'))) return apps
     for (const app of apps) await app.stop()
-    must(!process.env.SPACELINK_MCP_CMD, `${command[0]} has no tools for tasks`)
+    must(!process.env.SPACELINK_MCP_CMD, `${command[0]} has no tools for tasks and reviews`)
   }
-  console.log('  (no built program that knows tasks: the AI apps are played by plain requests)')
+  console.log('  (no built program that knows tasks and reviews: the AI apps are played by plain requests)')
   return APPS.map(({ id, name }) => new Played(id, name, origin))
 }
 
@@ -131,17 +150,32 @@ async function walk(browser, { name, width, height, touch }) {
     const origin = `http://127.0.0.1:${ready.port}`
     apps = await startApps(origin)
 
-    context = await browser.newContext({ viewport: { width, height }, colorScheme: 'dark', hasTouch: touch, isMobile: touch })
-    const page = await context.newPage()
-    page.on('pageerror', (error) => problems.push(`[${name}] PAGEERROR: ${error.message}`))
-    page.on('console', (message) => {
-      if (message.type() === 'error') problems.push(`[${name}] CONSOLE: ${message.text()}`)
-    })
-    page.on('response', (response) => {
-      if (response.status() >= 400) problems.push(`[${name}] HTTP ${response.status()} ${response.url()}`)
-    })
-    await page.goto(origin, { waitUntil: 'networkidle' })
-    await page.waitForSelector('.statusbar', { timeout: 40_000 })
+    /** A page in a storage of its own, as on another device. */
+    const newDevice = async () => {
+      const made = await browser.newContext({ viewport: { width, height }, colorScheme: 'dark', hasTouch: touch, isMobile: touch })
+      const page = await made.newPage()
+      page.on('pageerror', (error) => problems.push(`[${name}] PAGEERROR: ${error.message}`))
+      page.on('console', (message) => {
+        if (message.type() === 'error') problems.push(`[${name}] CONSOLE: ${message.text()}`)
+      })
+      page.on('response', (response) => {
+        if (response.status() >= 400) problems.push(`[${name}] HTTP ${response.status()} ${response.url()}`)
+      })
+      await page.goto(origin, { waitUntil: 'networkidle' })
+      await page.waitForSelector('.statusbar', { timeout: 40_000 })
+      return page
+    }
+    const connect = async (page) => {
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('spacelink:open-vault-picker')))
+      await page.locator('.vault-picker-option[data-choice="remote"]').click()
+      await page.getByLabel('Server address').fill(origin)
+      await page.getByRole('radio', { name: 'Access token' }).click()
+      await page.getByLabel('Access token').fill(TOKEN)
+      await page.locator('.vault-connect').getByRole('button', { name: 'Connect' }).click()
+      await page.locator('.vault-picker').waitFor({ state: 'detached' })
+    }
+    const page = await newDevice()
+    context = page.context()
 
     const eventually = async (check, what) => {
       const deadline = Date.now() + 15_000
@@ -172,13 +206,7 @@ async function walk(browser, { name, width, height, touch }) {
     }
 
     await step(at('a device connects, and its board is empty'), async () => {
-      await page.evaluate(() => window.dispatchEvent(new CustomEvent('spacelink:open-vault-picker')))
-      await page.locator('.vault-picker-option[data-choice="remote"]').click()
-      await page.getByLabel('Server address').fill(origin)
-      await page.getByRole('radio', { name: 'Access token' }).click()
-      await page.getByLabel('Access token').fill(TOKEN)
-      await page.locator('.vault-connect').getByRole('button', { name: 'Connect' }).click()
-      await page.locator('.vault-picker').waitFor({ state: 'detached' })
+      await connect(page)
       await ribbon.click()
       await board
         .getByText('No tasks yet. Make one here, or ask an AI app that is connected to SpaceLink to make one.')
@@ -341,6 +369,134 @@ async function walk(browser, { name, width, height, touch }) {
       must(inside <= 0, `the board is ${inside}px wider than its place`)
       if (!touch) return
       const low = await board.locator('button:visible, [role="tab"]:visible').evaluateAll((buttons) =>
+        buttons.filter((one) => one.getBoundingClientRect().height < 43.5).map((one) => one.getAttribute('aria-label') ?? one.textContent),
+      )
+      must(low.length === 0, `too low to touch: ${JSON.stringify(low)}`)
+    })
+
+    /* ------------------------------------------------------------ the guardian */
+
+    const REVIEW = 'Memory/Review.md'
+    const SITE = 'Memory/Website.md'
+    const press = (button) => (touch ? button.tap() : button.click())
+    const reviewOf = (page) => {
+      const panel = page.locator('.review-panel')
+      return {
+        panel,
+        ribbon: page.locator('.ribbon').getByRole('button', { name: /^Review/ }),
+        item: (text) => panel.locator('.review-item').filter({ hasText: text }),
+        says: (text) => panel.locator('.review-said').getByText(text, { exact: true }).waitFor(),
+      }
+    }
+    const { panel, item, says, ribbon: shield } = reviewOf(page)
+    /** The line of the review note that says `text`, or undefined. */
+    const lineOf = (text, words) => text.split('\n').find((line) => line.includes(words))
+
+    await step(at('the review shows what can be told without an AI'), async () => {
+      await writeFile(join(folder, 'Memory', 'Servers.md'), '# Servers\n\n- 2026-12-20 (ChatGPT Codex): The website was moved to the new server.\n')
+      await writeFile(join(folder, 'Suppliers.md'), '# Suppliers\n\nOpen on Mondays.\n')
+      await writeFile(
+        join(folder, SITE),
+        '# Website\n\n- 2026-10-02 (Claude): The site runs on the old server.\n- The pictures are from the [[Supplier]].\n- [ ] Renew the domain (due 2020-03-04)\n',
+      )
+      await press(shield)
+      await item('[[Supplier]] leads nowhere. Did you mean "Suppliers"?').waitFor()
+      await item('Renew the domain').waitFor()
+      await panel.getByText('For contradictions, ask a connected AI app: “Check my notes for contradictions.”').waitFor()
+      // The board has what is waiting there; a checkbox that was ticked is no matter any more.
+      must((await item('Call the bank').count()) === 0, 'what was ticked is still looked at')
+      must((await onDisk(REVIEW).catch(() => null)) === null, 'looking alone made a note')
+    })
+
+    await step(at(`what is dismissed can be brought back, and is settled in a note${touch ? '' : ', by keyboard alone'}`), async () => {
+      const due = item('Renew the domain')
+      if (touch) await due.getByRole('button', { name: 'Dismiss' }).tap()
+      else {
+        await due.locator('.review-text').focus()
+        await page.keyboard.press('d')
+      }
+      await says('Dismissed.')
+      await due.waitFor({ state: 'detached' })
+      await holds(REVIEW, (text) => /^- \[x\] .*\[\[Memory\/Website\]\].* \^r-[0-9a-f]{16}$/m.test(text), 'the dismissal is not in it')
+      await press(panel.getByRole('button', { name: 'Undo' }))
+      await says('It is back in the list.')
+      await due.waitFor()
+      await holds(REVIEW, (text) => !text.includes('[x]'), 'it is still settled')
+      await press(due.getByRole('button', { name: 'Dismiss' }))
+      await due.waitFor({ state: 'detached' })
+      await holds(REVIEW, (text) => text.includes('- [x] '), 'the second dismissal is not in it')
+      must((await onDisk(SITE)).includes('- [ ] Renew the domain (due 2020-03-04)'), 'the checkbox itself was touched')
+    })
+
+    await step(at('another device is not shown it again'), async () => {
+      const second = await newDevice()
+      try {
+        await connect(second)
+        const there = reviewOf(second)
+        await press(there.ribbon)
+        await there.item('[[Supplier]] leads nowhere.').waitFor()
+        must((await there.item('Renew the domain').count()) === 0, 'it is asked about what was dismissed')
+      } finally {
+        await second.context().close()
+      }
+    })
+
+    await step(at('a link that leads nowhere is put right, and only that'), async () => {
+      const before = await onDisk(SITE)
+      await press(item('[[Supplier]] leads nowhere.').getByRole('button', { name: 'Link to "Suppliers"' }))
+      await says('"Website" is changed.')
+      await holds(SITE, (text) => text === before.replace('[[Supplier]]', '[[Suppliers]]'), 'more was changed, or less')
+      await panel.getByText(/^Nothing to look at\. Checked \d+ notes just now\.$/).waitFor()
+    })
+
+    const WHY = 'The website is said to run on two servers.'
+    let pair
+    await step(at('an AI app files a contradiction, and the person sees it without a reload'), async () => {
+      if (other instanceof Played) {
+        const filed = await other.files(['Website', 'Servers'], WHY)
+        must(filed.ok, `it could not file it: ${filed.said}`)
+      } else {
+        const looked = await other.does('review', {})
+        // Two lines that may disagree, with a name for the two of them.
+        pair = /\[(p-[0-9a-f]{16})\]\nA\. Memory\/Website\.md.*\nB\. Memory\/Servers\.md/.exec(looked.said)?.[1]
+        must(looked.ok && pair, `it was given ${looked.said}`)
+        const filed = await other.does('file_review', { findings: [{ id: pair, verdict: 'contradiction', why: WHY }] })
+        must(filed.ok, `it could not file it: ${filed.said}`)
+      }
+      const found = item(WHY)
+      await found.waitFor()
+      await found.getByText(`A contradiction, says ${other.name}`).waitFor()
+      must((await found.locator('.review-places button').count()) === 2, 'it does not name both notes')
+      must(/^- \[ \] /.test(lineOf(await onDisk(REVIEW), WHY)), 'it is not open in the note')
+    })
+
+    await step(at('a task is made of it, and it is settled for the AI apps too'), async () => {
+      await press(item(WHY).getByRole('button', { name: 'Make a task' }))
+      await item(WHY).waitFor({ state: 'detached' })
+      await holds(REVIEW, (text) => /^- \[x\] /.test(lineOf(text, WHY) ?? ''), 'it is not settled')
+      await panel.locator('.review-said').getByText(/is on the board\.$/).waitFor()
+      const made = (await readdir(join(folder, 'Memory', 'Tasks'))).filter((file) => file.startsWith('The website is said'))
+      must(made.length === 1, `the tasks are ${JSON.stringify(await readdir(join(folder, 'Memory', 'Tasks')))}`)
+      const text = await onDisk(`Memory/Tasks/${made[0]}`)
+      must(text.includes('From [[Memory/Website]]') && text.includes('From [[Memory/Servers]]'), `it does not say where from: ${JSON.stringify(text)}`)
+      await press(panel.getByRole('button', { name: 'Show on the board' }))
+      await card('To do', 'The website is said to run')
+      if (other instanceof Played) return
+      const again = await holder.does('review', {})
+      must(again.ok && !again.said.includes(pair), `the other app was given it again: ${again.said}`)
+    })
+
+    await step(at('the review fits the screen'), async () => {
+      await writeFile(join(folder, 'Memory', 'Long.md'), `# Long\n\nSee [[Home#${'a-very-long-way'.repeat(10)}]].\n`)
+      await press(shield)
+      const found = item('a-very-long-way')
+      await found.waitFor()
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      must(wide <= 0, `the page is ${wide}px wider than the screen`)
+      const inside = await panel.evaluate((element) => element.scrollWidth - element.clientWidth)
+      must(inside <= 0, `the review is ${inside}px wider than its place`)
+      if (!touch) return
+      const low = await panel.locator('button:visible, summary:visible').evaluateAll((buttons) =>
         buttons.filter((one) => one.getBoundingClientRect().height < 43.5).map((one) => one.getAttribute('aria-label') ?? one.textContent),
       )
       must(low.length === 0, `too low to touch: ${JSON.stringify(low)}`)

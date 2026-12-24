@@ -1,0 +1,119 @@
+# kind | query | relevant (;)   kinds: syn-id syn-en id>en en>id kw
+syn-id|di mana duplikat kunci pintu depan ditaruh|Rumah/Kunci cadangan
+syn-id|langit-langit rembes saat musim penghujan|Rumah/Atap bocor
+syn-id|makanan apa yang harus saya hindari|Kesehatan/Alergi
+syn-id|susah tidur malam|Kesehatan/Tidur
+syn-id|hipertensi|Kesehatan/Tekanan darah
+syn-id|dokter gigi|Kesehatan/Gigi
+syn-id|siapa yang punya utang ke saya|Keuangan/Hutang Budi
+syn-id|uang untuk keadaan tak terduga|Keuangan/Dana darurat
+syn-id|kredit kendaraan tinggal berapa lama|Keuangan/Cicilan mobil
+syn-id|lapor pajak penghasilan|Keuangan/Pajak
+syn-id|perawatan mobil sebelum pulang kampung|Mobil/Servis
+syn-id|jalan ke kampung halaman saat lebaran|Mobil/Rute mudik
+syn-id|menu MPASI|Resep/Bubur bayi
+syn-id|minuman kopi dingin manis|Resep/Es kopi susu
+syn-id|naik gunung lihat sunrise|Liburan/Bromo
+syn-id|dokumen perjalanan anak kedaluwarsa|Liburan/Paspor
+syn-id|buah tangan buat rekan kerja|Liburan/Oleh-oleh
+syn-id|bos saya maunya dikabari bagaimana|Orang/Pak Hendra
+syn-id|guru anak perempuan saya|Orang/Bu Ratna
+syn-id|jatah libur yang belum diambil|Kerja/Cuti
+syn-id|negosiasi upah|Kerja/Gaji
+syn-id|barang cacat dikembalikan pembeli|Kerja/Retur barang
+syn-id|supplier sering telat|Kerja/Gudang
+syn-id|lowongan pegawai|Kerja/Rekrutmen
+syn-id|komputer lemot|Teknis/Laptop lambat
+syn-id|password disimpan di mana|Teknis/Kata sandi
+syn-id|pindah ke smartphone baru|Teknis/Ganti HP
+syn-id|pembagian harta setelah meninggal|Hukum/Wasiat
+syn-id|gotong royong bersih lingkungan|Komunitas/Kerja bakti
+syn-id|hewan peliharaan disuntik|Rumah/Kucing
+syn-id|usaha sewa kamar mahasiswa|Ide/Kos-kosan
+syn-id|menyalin foto agar tidak hilang|Teknis/Cadangan data
+syn-en|how do I get online here|Home/Wifi
+syn-en|someone to repair a dripping faucet|Home/Plumber
+syn-en|vaccination against influenza|Health/Flu shot
+syn-en|back pain exercises|Health/Physiotherapy
+syn-en|new glasses strength|Health/Eye test
+syn-en|training for a race|Health/Running plan
+syn-en|interest on the house loan|Finance/Mortgage
+syn-en|how are my savings invested|Finance/Investments
+syn-en|what to charge clients for contracting|Finance/Freelance rates
+syn-en|vehicle collision in the car park|Car/Accident
+syn-en|air in the wheels|Car/Tyre pressure
+syn-en|vegetarian dinner idea|Recipes/Lentil soup
+syn-en|baking bread at home|Recipes/Sourdough
+syn-en|what to take on the trip|Travel/Packing list
+syn-en|why did the website go offline|Dev/Outage 14 March
+syn-en|people got logged off too early|Dev/Login bug
+syn-en|how do we release a new version|Dev/Deploy
+syn-en|where do passwords and tokens for services belong|Dev/API keys
+syn-en|why don't we bill per use|Work/Pricing decision
+syn-en|new employee's first week|Work/Onboarding
+syn-en|working from home rules|Work/Remote days
+syn-en|terminate the agreement early|Work/Contract Acme
+syn-en|limits on the tablet for the children|Kids/Screen time
+syn-en|focus without distraction|Books/Deep Work
+syn-en|colleague on parental leave|People/Sofia
+syn-en|present for mum and dad's anniversary|Ideas/Gift for parents
+syn-en|personal data requests from users|Legal/Privacy law
+syn-en|ergonomic seat for the office|Shopping/Desk chair
+id>en|kata sandi internet rumah|Home/Wifi
+id>en|tukang ledeng|Home/Plumber
+id>en|tukang listrik|Home/Electrician
+id>en|jadwal truk sampah|Home/Garbage collection
+id>en|sakit kepala sebelah|Health/Headaches
+id>en|suntik flu kapan|Health/Flu shot
+id>en|bunga KPR|Finance/Mortgage
+id>en|langganan yang harus dihentikan|Finance/Subscriptions
+id>en|asuransi mobil habis kapan|Car/Insurance
+id>en|mobil ditabrak di parkiran|Car/Accident
+id>en|jam berapa pesawat pulang|Travel/Flight home
+id>en|syarat visa|Travel/Visa
+id>en|uang pelanggan dikembalikan|Work/Customer refund policy;Kerja/Retur barang
+id>en|sewa kantor berakhir|Work/Office rent
+id>en|kenapa situs web mati|Dev/Outage 14 March
+id>en|pencarian data lambat sekali|Dev/Slow search
+id>en|cadangan basis data tiap malam|Dev/Backup
+id>en|anak diejek teman di bus|Kids/Bullying
+id>en|ulang tahun ibu ke tujuh puluh|Events/Mother's birthday
+id>en|membentuk kebiasaan baru|Books/Habits
+id>en|harga pesaing|Work/Competitor notes
+id>en|kue coklat untuk pesta|Recipes/Birthday cake
+en>id|spare house key|Rumah/Kunci cadangan
+en>id|roof is leaking|Rumah/Atap bocor
+en>id|what am I allergic to|Kesehatan/Alergi
+en>id|blood pressure readings|Kesehatan/Tekanan darah
+en>id|cough medicine for mother|Kesehatan/Obat batuk ibu
+en>id|emergency fund|Keuangan/Dana darurat
+en>id|car loan payments|Keuangan/Cicilan mobil
+en>id|tax return deadline|Keuangan/Pajak
+en>id|oil change and brake pads|Mobil/Servis
+en>id|baby food|Resep/Bubur bayi
+en>id|beef in coconut milk|Resep/Rendang
+en>id|renew the passport|Liburan/Paspor
+en>id|vacation days left|Kerja/Cuti
+en>id|overtime pay|Kerja/Lembur
+en>id|swimming lessons|Anak/Les renang
+en>id|pocket money for the kids|Anak/Uang saku
+en>id|wedding date and venue|Acara/Pernikahan Sari
+en>id|land title deed|Hukum/Sertifikat tanah
+en>id|who gets the house when I die|Hukum/Wasiat
+en>id|security camera footage|Teknis/CCTV
+en>id|learning the guitar|Belajar/Gitar
+en>id|watering the plants|Rumah/Tanaman
+en>id|vegetables on the roof|Ide/Kebun atap
+en>id|father's test results|Jurnal/2026-08-30
+kw|E4021|Dev/Error E4021
+kw|HX-2291|Health/Insurance claim
+kw|1721-A1|Keuangan/Pajak
+kw|192.168.1.20|Teknis/Server rumah
+kw|Marcus|People/Marcus;Shopping/Winter clothes
+kw|Pak Bambang notaris|Hukum/Wasiat
+kw|git reset|Dev/Git
+kw|JLPT N4|Belajar/Bahasa Jepang
+kw|CV Maju Jaya|Kerja/Vendor percetakan
+kw|Haneda terminal|Travel/Flight home
+kw|Lintang|Buku/Laskar Pelangi
+kw|NN 10-H|Home/Paint colours

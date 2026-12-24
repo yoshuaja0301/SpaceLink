@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { HELP, loadOrCreateDevice, parseArgs } from './config.mjs'
+import { ACCOUNTS_FILE, HELP, loadOrCreateDevice, MEANING_DIRECTORY, parseArgs } from './config.mjs'
 
 describe('the name of this PC', () => {
   /** @type {string} */
@@ -53,6 +53,18 @@ describe('how long history is kept', () => {
 
   it('takes no less than 10 MB', () => {
     expect(() => parseArgs(['--history-size', '9'])).toThrow('--history-size must be a number from 10 to 100000, not "9".')
+  })
+})
+
+describe('the language model', () => {
+  it('is fetched or deleted by a command, and by nothing else', () => {
+    expect(parseArgs(['--vault', 'Notes'])).toMatchObject({ getMeaning: false, removeMeaning: false })
+    expect(parseArgs(['--get-meaning'])).toMatchObject({ getMeaning: true, removeMeaning: false })
+    expect(parseArgs(['--remove-meaning'])).toMatchObject({ getMeaning: false, removeMeaning: true })
+  })
+
+  it('lives beside the accounts of this PC', () => {
+    expect(MEANING_DIRECTORY).toBe(join(dirname(ACCOUNTS_FILE), 'meaning'))
   })
 })
 

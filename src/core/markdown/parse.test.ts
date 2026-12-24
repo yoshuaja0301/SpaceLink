@@ -358,6 +358,30 @@ describe('extractMarkdownLinks', () => {
     expect(link!.start).toBe(15)
     expect(body.slice(link!.start - 7, link!.end - 7)).toBe(link!.raw)
   })
+
+  it.each([
+    ['[a](b(c)d(e(f)))', ['b(c)d(e(f))']],
+    ['[a](b\\)c) d)', ['b\\)c']],
+    ['[a](b\\ c)', ['b\\ c']],
+    ['[a]( b "t )" )', ['b']],
+    ['[a](b (t)) [c](<d> \'e\')', ['b', 'd']],
+    ['[a [b](c) d](e)', ['e']],
+    ['[a [b](c d](<e)', []],
+    ['[a [b](<c> d](e "f) [g](<h> "i")', ['h']],
+    ['[a](b [c](d)', ['d']],
+    ['[a](\t\tb\t)', ['b']],
+    ['[a](<b\nc>)', []],
+  ])('reads where the address of %j ends', (body, urls) => {
+    expect(extractMarkdownLinks(body, 0).map(({ url }) => url)).toEqual(urls)
+  })
+
+  it('looks once for what is behind a row of links that never end', () => {
+    for (const piece of ['[a](', '[a]("', '[a](<', '[a](((', '[a]( ']) {
+      const from = performance.now()
+      extractMarkdownLinks(`${piece.repeat(200_000 / piece.length)})`, 0)
+      expect(performance.now() - from).toBeLessThan(1_500)
+    }
+  }, 60_000)
 })
 
 /* ------------------------------------------------------------------ *

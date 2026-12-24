@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createMemoryVault } from '../../core/vault/memoryVault'
 import { useAppStore } from '../../state/store'
 import { SettingsModal } from '../SettingsModal'
 import { TaskSettings } from './TaskSettings'
@@ -68,6 +69,26 @@ describe('TaskSettings', () => {
     store().updateSettings({ taskNotifications: true })
     render(<TaskSettings />)
     expect(box(SYSTEM).checked).toBe(false)
+  })
+
+  it('writes no note of the week until it is turned on, and says what is in it', () => {
+    render(<TaskSettings />)
+    const name = 'Write a review note every week'
+    expect(box(name).checked).toBe(false)
+    expect(screen.getByText(/It names those notes and quotes them, in a folder your AI apps may read\./)).toBeTruthy()
+    fireEvent.click(box(name))
+    expect(store().settings.weeklyReview).toBe(true)
+  })
+
+  it('says who else may read the note of the week, where the vault is on a server', async () => {
+    const said = /Whoever may read that folder can read them there, also when they may not open the notes themselves\./
+    await store().openVault(createMemoryVault({}, { name: 'Here' }))
+    render(<TaskSettings />)
+    expect(screen.queryByText(said)).toBeNull()
+    cleanup()
+    await store().openVault(Object.assign(createMemoryVault({}, { name: 'There' }), { kind: 'remote' as const }))
+    render(<TaskSettings />)
+    expect(screen.getAllByText(said)).toHaveLength(1)
   })
 
   it('has its section in the settings', async () => {

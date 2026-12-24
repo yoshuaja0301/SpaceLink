@@ -101,7 +101,7 @@ pub fn heading(line: &str) -> Option<(usize, &str)> {
 }
 
 /// What follows a list marker at the start of `line`: `- `, `* `, `+ `, `1. `, `1) `.
-fn list_item(line: &str) -> Option<&str> {
+pub(crate) fn list_item(line: &str) -> Option<&str> {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     let after = match digits {
         0 => line.strip_prefix(['-', '*', '+'])?,

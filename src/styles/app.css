@@ -1095,8 +1095,9 @@ ul, ol { margin: 0; padding: 0; }
 
 .search-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .search-input {
-  flex: none;
+  flex: 1 1 auto;
   width: 100%;
+  min-width: 0;
   height: 30px;
   padding: 0 var(--space-3);
   border: 1px solid var(--border);
@@ -1151,6 +1152,73 @@ ul, ol { margin: 0; padding: 0; }
   cursor: pointer;
 }
 .search-match:hover { border-left-color: var(--accent); background: var(--bg-hover); color: var(--text-normal); }
+.search-result-row { display: flex; align-items: center; }
+.search-result-row > .search-result-title { flex: 1 1 auto; min-width: 0; }
+.search-result-name { flex: 0 1 auto; max-width: 100%; overflow-wrap: break-word; }
+.search-result-collapse, .search-clear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.search-result-collapse { width: 18px; }
+.search-result-collapse:hover, .search-clear:hover { background: var(--bg-hover); color: var(--text-normal); }
+
+.search-chips { display: flex; flex-wrap: wrap; flex: none; gap: var(--space-1); padding: 0 var(--space-3) var(--space-2); }
+.search-chip {
+  min-width: 24px;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.search-chip:hover { border-color: var(--accent); background: var(--bg-hover); color: var(--text-normal); }
+
+/* Open, it takes the place it needs, but never all of it from the results. */
+.search-help { flex: 0 1 auto; min-height: 24px; max-height: 60%; overflow: auto; padding: 0 var(--space-3) var(--space-2); color: var(--text-muted); font-size: 12px; }
+.search-help:not([open]) { flex: none; }
+.search-help > summary { width: fit-content; color: var(--text-faint); cursor: pointer; }
+.search-help > summary:hover { color: var(--text-normal); }
+.search-help-list { margin: var(--space-2) 0 0; }
+.search-help-entry { margin-bottom: var(--space-2); line-height: 1.5; }
+.search-help-entry dd { margin: 0; }
+.search-help-entry code { color: var(--text-normal); font-size: 11px; overflow-wrap: anywhere; }
+
+.search-recent { padding: 0 var(--space-1); }
+.search-recent-header { display: flex; justify-content: space-between; padding: var(--space-1) var(--space-2); color: var(--text-faint); font-size: 11px; }
+.search-recent-clear { color: var(--text-faint); cursor: pointer; }
+.search-recent-clear:hover { color: var(--text-normal); }
+.search-recent-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--font-size-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.search-recent-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-recent-item:hover { background: var(--bg-hover); color: var(--text-normal); }
+.search-no-results > p { margin: 0; }
+.search-no-results > .empty-state-action { color: var(--accent-text); cursor: pointer; }
+.search-no-results > .empty-state-action:hover { text-decoration: underline; }
+@media (max-width: 800px) {
+  .search-chip { min-width: 32px; min-height: 36px; }
+  .search-clear, .search-result-collapse { width: 36px; height: 40px; }
+  .search-help > summary, .search-recent-item, .search-recent-clear { min-height: 40px; }
+  .search-help > summary { padding: 10px 0; }
+}
 .search-match mark, .search-result-title mark, .palette-item mark { padding: 0; background: var(--highlight); color: var(--text-normal); font-weight: 700; }
 
 /* ======================================================================= *

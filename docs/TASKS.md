@@ -8,6 +8,9 @@ and leaves it alone.
 A task is an ordinary note. There is nothing else to back up or to sync, and a
 PC without SpaceLink can still read all of it.
 
+The second half of keeping notes in order is [the review](#the-review): what in them
+has been left open, is out of date or leads nowhere.
+
 The first part of this page is for whoever uses it, [also in Bahasa
 Indonesia](#panduan-singkat-bahasa-indonesia). [How a task is
 written](#how-a-task-is-written) is for those who edit the notes by hand or
@@ -104,6 +107,95 @@ system. **Nothing is shown while SpaceLink is closed.**
 
 ---
 
+## The review
+
+SpaceLink goes through your notes by itself and lists what is worth a second look: a
+date that has passed, a link to a heading that is gone, the same text twice. Open it
+with **Review** in the ribbon, or *Open review* in the command palette. A dot on the
+button says that there is something you have not seen on this device yet.
+
+**It never changes a note by itself**, and no button here deletes or merges one. It
+runs on your device, a moment after the notes are opened and again when nothing
+has changed for half a minute. Nothing is sent anywhere.
+
+| Group | What is in it |
+|---|---|
+| **Found by your AIs** | What an AI app judged to be a contradiction or out of date, [when you asked it](#contradictions-ask-an-ai-app) |
+| **Two values for the same thing** | In the memory folder, `Port: 8080` in one place and `Port: 9090` in another, about the same thing |
+| **Still open** | What the last saved conversation about something left to do, 3 to 180 days ago, and no later note speaks of |
+| **Dates that have passed** | "Pay before 1 December 2026", "berlaku sampai 1 Desember 2026", or a property such as `deadline`, up to a year ago; and open checkboxes whose [due date](#due-dates-and-reminders) is over |
+| **Broken links** | A link to a heading that is not in the note, a picture or file that is not there, and a name with a slip in it: `[[Supplier]]` when there is `Suppliers` |
+| **Duplicates and conflict copies** | Two notes with the same text, and the copies that [two devices at one note](SERVER.md#when-two-devices-edit-the-same-note) left behind |
+| **Stuck tasks** | A task whose AI app went silent a day ago, one that waits for you for over a week, one that waits for a cancelled or missing task or for itself |
+
+**It would rather say nothing than too much.** A link to a note that is not there is no
+fault here: that is a note you mean to write. A date alone is no promise either. What
+stands in code, in quotations, in struck-through text, in templates and in a folder
+such as `Archive`, `Arsip` or `Old` is left out.
+
+**What you can do with each**: click a line to open the note there. *Tick it*, *Link to
+"Suppliers"*, *Make a task*, *Open both* or *Show on the board* stand where they fit.
+**Dismiss** takes it off the list, on all your devices and for your AI apps; *Undo*
+brings it back. When the line itself is changed later, it is a new one and may be
+listed again.
+
+By keyboard: the arrows go from one to the next, Enter opens the place, and `D`
+dismisses.
+
+### Contradictions: ask an AI app
+
+Whether two sentences can both be true is for somebody who can read. SpaceLink does
+not do that, and it does not start an AI app. Say to a [connected
+one](DESKTOP.md#ai-memory): **"Check my notes for contradictions."** It is given pairs
+of lines from the memory folder that seem to be about the same thing, judges each, and
+files what it found. That is on your screen a moment later, under *Found by your
+AIs*, with its name and its reason. It changes nothing in the notes themselves.
+
+What it judged to be fine is remembered too, so the next AI app does not start from
+the beginning.
+
+### A note about each week
+
+*Settings → Tasks and review → Write a review note every week* is off until you turn it
+on, for each device by itself. The first of these that has SpaceLink open on or after Monday
+writes a note about the week that ended, `Memory/Review/2026-W52.md`: what was done, what
+needs you, what is overdue and what is worth a look, at most 20 lines of each. A week with
+nothing to say gets no note, and a device that has seen the note does not write it again
+when you delete it.
+
+*Write this week's review note* in the command palette writes the one of the current week
+now, or opens it when it is there. It stays as it was written: neither the command nor
+Monday writes over a note.
+
+### What to know about the review
+
+- **What you dismiss is a line in `Memory/Review.md`**, and so are the findings of your AI
+  apps. The note is yours to read and edit. Delete it, and everything that was dismissed
+  is listed again; the [history](SERVER.md#history-what-was-changed-by-whom-and-how-to-undo-it)
+  can bring it back.
+- **`Review.md` and the notes of the weeks name other notes and quote them.** So does a
+  task made of a finding. Whoever may read the memory folder reads that as well,
+  also when a [rule](RULES.md) hides the note it came from. An AI app is never
+  given a line of a note that it may not read, but SpaceLink cannot tell for everybody
+  else who will open the memory folder. If somebody is let into it from whom you hide
+  notes, leave the weekly note off, and mind what you dismiss.
+- **The id at the end of a line can give a short secret away.** It is computed from the words
+  of both lines. Somebody who may read `Review.md` and one of the two can try out what the
+  other says: a PIN of four digits takes less than a second. Keep passwords and codes
+  out of the memory folder.
+- **You need to be allowed to change `Review.md`** to dismiss anything. An AI app that has to
+  [ask first](RULES.md#ask-me-first) in the memory folder files its findings as one
+  suggestion. They are in the review once you accept it, and it cannot file more before that.
+- **If two AI apps that have to ask first both wait**, accept one after the other: the review
+  keeps the findings of both, and what you dismissed in between stays dismissed.
+- **What you dismissed is not filed again in other words.** When the finding of an AI app about
+  certain notes is dismissed, no app can file another about just these notes by their
+  names, until one of them has changed on a later day than that of the finding. It is told why.
+  A pair of other lines from them can still be filed.
+- At most 50 of a kind are shown, and how many more there are.
+
+---
+
 ## Panduan singkat (Bahasa Indonesia)
 
 Anda dan aplikasi AI di PC bisa berbagi satu daftar tugas. Anda menulis apa yang
@@ -169,6 +261,37 @@ baris itu.
 - Pengingat hanya muncul selama SpaceLink terbuka. Pengaturannya di *Settings →
   Tasks and review*.
 
+### Memeriksa catatan: Review
+
+SpaceLink memeriksa catatan Anda sendiri dan mendaftar apa yang perlu dilihat lagi.
+Buka lewat tombol **Review** di deretan ikon kiri, atau *Open review* di daftar
+perintah. Titik di tombol itu berarti ada yang baru.
+
+Yang dicari: tanggal yang sudah lewat ("bayar sebelum 1 Desember 2026"), kotak centang yang
+melewati tenggat, hal yang masih terbuka di percakapan terakhir, tautan yang rusak, dua
+catatan dengan isi yang sama, salinan akibat konflik, dua nilai berbeda untuk hal yang
+sama di folder `Memory`, dan tugas yang macet. Tautan ke catatan yang belum ada **bukan**
+kesalahan, karena mungkin catatan itu memang belum Anda tulis.
+
+- **SpaceLink tidak mengubah catatan sendiri**, dan tidak ada tombol yang menghapus atau
+  menggabungkan catatan. Pemeriksaan berjalan di perangkat Anda; tidak ada yang dikirim.
+- Klik sebuah baris untuk membuka catatannya. **Dismiss** (atau tombol `D`) menghilangkannya
+  dari daftar di semua perangkat, **Undo** mengembalikannya, dan **Make a task**
+  menjadikannya tugas.
+- **Pertentangan antarcatatan** hanya bisa dinilai oleh AI. Katakan pada aplikasi AI yang
+  tersambung: "Periksa catatan saya, apakah ada yang bertentangan." Hasilnya muncul di
+  *Found by your AIs*, beserta nama AI dan alasannya. AI itu tidak mengubah catatannya.
+- **Catatan mingguan:** nyalakan *Settings → Tasks and review → Write a review note every
+  week*. Mulai Senin, SpaceLink menulis ringkasan minggu yang baru lewat di
+  `Memory/Review/`.
+- Yang sudah diputuskan disimpan di `Memory/Review.md`. Catatan ini, catatan mingguan, dan
+  tugas yang dibuat dari sebuah temuan **mengutip catatan lain**. Siapa pun yang boleh
+  membuka folder `Memory` bisa membacanya, juga jika catatan aslinya Anda sembunyikan darinya.
+  Kode di akhir baris dihitung dari isi kedua baris, sehingga rahasia yang pendek seperti
+  PIN bisa ditebak darinya. Jangan simpan kata sandi atau PIN di folder `Memory`.
+- **Jika dua AI yang harus minta persetujuan sama-sama menunggu**, terima satu per satu.
+  Temuan keduanya tersimpan, dan yang sudah Anda tandai selesai tetap selesai.
+
 ---
 
 ## What an AI app does
@@ -193,6 +316,19 @@ anything is sent, and `create_task` answers that the task is not made before you
 
 It cannot get round this with the tools for notes: `edit_note` and `write_note`
 change the text of a task, and refuse to change its properties.
+
+For [the review](#the-review) it has two more:
+
+| Tool | What it does |
+|---|---|
+| `review` | Gives pairs of lines from the memory folder that may contradict each other, or one of which may be out of date |
+| `file_review` | Files what it concluded about them: `contradiction`, `outdated` or `fine`, with a reason. Also about notes it came across otherwise, by their names |
+
+A pair is two lines with several uncommon words in common; two with different numbers, or
+one with a word such as "no longer" or "sekarang", come first. Which of them disagree is
+for the AI app to say. A pair that was filed or dismissed is not given again, and one
+that touches a note the app may not read never is. `edit_note`, `write_note` and
+`remember` refuse to change `Review.md`.
 
 ### Where the promise ends
 
@@ -352,3 +488,54 @@ not matter when its own is wrong.
 - **An AI app connected through an older SpaceLink** has none of the tools for
   tasks. It can change task notes like any others, claims included. Whoever held the
   task is told so at its next report.
+
+---
+
+## How the review is written down
+
+`Memory/Review.md` is made when something is dismissed or filed for the first time:
+
+```markdown
+---
+type: review
+---
+# Review
+
+Ticked lines are settled and will not be shown again. SpaceLink adds to this note; you may edit it.
+
+## Found by AIs
+
+- [ ] 2026-12-23 (Claude): contradiction: The website is said to run on two servers. [[Memory/Website]] [[Memory/Servers]] ^p-3f9a1c2b7d4e5061
+
+## Dismissed
+
+- [x] 2026-12-24: overdue-box in [[Memory/Website]] ^r-7aec2a7131e3df03
+
+## Judged fine by AIs
+
+- [x] 2026-12-23 (Claude) [[Memory/Website]] [[Memory/Hosting]] ^p-77ab10cc90de1f02
+```
+
+**A line counts when it is a list item with a checkbox and ends in ` ^` and an id.** Ticked
+is settled, wherever it stands. Not ticked and with a verdict (`contradiction:` or
+`outdated:`) is shown in the review. Headings, the order and other text are yours to
+change, and a line can be ticked in any editor.
+
+- **An id** is `p-` for a pair of lines or `r-` for any other finding, and 16 hexadecimal digits.
+  It is made of what the lines say and not of where they stand, without their date and the
+  name in front: a line that is moved stays settled, and one that is changed is new.
+- *Judged fine by AIs* keeps its newest 1,000 lines. What a person dismissed stays.
+- Only one such note is used: `Review.md` in the memory folder, or else the first with
+  `type: review` that holds such lines. The notes of the weeks have `type: review-week` and `week: 2026-W52`.
+- An AI app files at most 30 findings at a time, each with a reason of up to 300 characters
+  and up to 4 notes.
+
+The memory folder is the one that holds the review note, else the one with your saved
+conversations, else `Memory`, and where there is none of these the one with your tasks.
+
+### Older versions and the review
+
+- **An older app** shows `Review.md` as the note it is. Ticking a line there dismisses it here.
+- **An older server** is no hindrance: nothing about the review is in the server.
+- **An AI app connected through an older SpaceLink** does not have the two tools, and may write
+  in `Review.md` like in any other note.

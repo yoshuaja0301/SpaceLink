@@ -319,7 +319,7 @@ impl Task {
 }
 
 /// A copy a conflict left behind is no second task, and neither is a template.
-fn is_aside(path: &str) -> bool {
+pub(crate) fn is_aside(path: &str) -> bool {
     let folder = path.split_once('/').map_or("", |(first, _)| first);
     let of_a_conflict = |at: usize| {
         let when = &path[at + " (conflict ".len()..];

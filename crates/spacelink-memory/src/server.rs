@@ -66,8 +66,8 @@ enum Kind {
 /// The first 90 characters of what is said of a tool have to say when to use
 /// it: OpenClaw shows its models no more before they ask for it.
 fn tools() -> Vec<Tool> {
-    let max_tokens = || number("About how many tokens the answer may have at most.");
-    let path = || text("The note's path in the vault, such as `Work/Plan.md`, or its name alone.");
+    let max_tokens = || number("About how many tokens the answer may have.");
+    let path = || text("The note's path, such as `Work/Plan.md`, or its name alone.");
     let project = || text("Only this project.");
     vec![
         tool(
@@ -81,10 +81,10 @@ fn tools() -> Vec<Tool> {
         tool(
             "recall",
             "Recall",
-            "Search the user's notes and past work, before answering about them or going on with a project. Returns the passages that answer best, within a size limit, with the notes linked to them. Words may be in any order. `yesterday`, `today` and `last session` give the work of that time.",
+            "Search the user's notes and past work, before answering about them or going on with a project. Returns the passages that answer best, within a size limit, with the notes linked to them. `yesterday`, `today` and `last session` give the work of that time. Finds other words for the same thing too, when the user has turned search by meaning on.",
             json!({
-                "query": text("The key words of what to look for, such as `children names`, not a whole question; in the language of the notes."),
-                "folder": text("Only look in this folder."),
+                "query": text("Key words, such as `children names`, not a whole question; in the language of the notes."),
+                "folder": text("Only in this folder."),
                 "max_tokens": max_tokens(),
             }),
             &["query"],
@@ -93,7 +93,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "remember",
             "Remember",
-            "Keep a lasting fact, preference or decision for later conversations, also of other AI apps. Adds one dated line to a topic in the memory folder. Nothing that is there is changed.",
+            "Keep a lasting fact, preference or decision for later conversations, also of other AI apps. Adds one dated line to a topic in the memory folder. Nothing that is there is changed. Put it under a heading, or in a note, that names the subject: it is found much better.",
             json!({
                 "text": text("One statement that can be understood on its own. No passwords or keys."),
                 "topic": text("The topic's name, such as `About me` (who the user is, what they prefer) or a project's. Use one that memory_overview lists when it fits. `General` when left out."),
@@ -142,7 +142,7 @@ fn tools() -> Vec<Tool> {
             "Write a note",
             "Creates a note. To replace a whole note instead, pass the version read_note gave: it is refused when the note has changed since.",
             json!({
-                "path": text("The note's path in the vault, such as `Memory/Trip.md`."),
+                "path": text("The note's path, such as `Memory/Trip.md`."),
                 "content": text("The whole note, in Markdown."),
                 "version": text("The version you read, only when replacing a note."),
             }),
@@ -152,7 +152,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "list_notes",
             "List the notes",
-            "Lists the notes, the one changed last first.",
+            "The notes, the one changed last first.",
             json!({
                 "folder": text("Only this folder."),
                 "limit": number("How many, 50 when left out, 200 at most."),
@@ -224,6 +224,43 @@ fn tools() -> Vec<Tool> {
             &["task"],
             Kind::Changes,
         ),
+        tool(
+            "review",
+            "Check the notes",
+            "Check the notes, when the user asks, for statements that contradict each other or are out of date.",
+            json!({
+                "limit": number("How many pairs, 10 when left out, 30 at most."),
+                "max_tokens": max_tokens(),
+            }),
+            &[],
+            Kind::Reads,
+        ),
+        tool(
+            "file_review",
+            "File what you found",
+            "File what you concluded about pairs from review, or a contradiction you came across in the notes.",
+            json!({
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": text("The pair's id from review."),
+                            "notes": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Instead of `id`: 1 to 4 notes, for something found otherwise.",
+                            },
+                            "verdict": { "type": "string", "enum": ["contradiction", "outdated", "fine"] },
+                            "why": text("One sentence. Not needed for `fine`."),
+                        },
+                        "required": ["verdict"],
+                    },
+                },
+            }),
+            &["findings"],
+            Kind::Changes,
+        ),
     ]
 }
 
@@ -256,6 +293,8 @@ fn tidy(arguments: &mut JsonObject) -> Result<(), String> {
                 None if value.is_boolean() || value.is_null() => {}
                 _ => return Err("`replace_all` must be true or false.".into()),
             },
+            // A list, one finding, or text that holds either: `file_review` tells them apart.
+            "findings" => {}
             _ if value.is_number() || value.is_boolean() => *value = json!(value.to_string()),
             _ if value.is_string() || value.is_null() => {}
             _ => return Err(format!("`{name}` must be text.")),
@@ -294,11 +333,13 @@ struct Arguments {
     status: Option<String>,
     claim: Option<String>,
     hours: Option<usize>,
+    #[serde(default)]
+    findings: Value,
 }
 
 /// A name that can only mean one argument, for a tool that takes that one and
 /// not this: what models write instead.
-const MEANT: [(&str, &str); 23] = [
+const MEANT: [(&str, &str); 25] = [
     ("folder", "path"),
     ("topic", "title"),
     ("title", "name"),
@@ -323,6 +364,8 @@ const MEANT: [(&str, &str); 23] = [
     ("needs", "blocked_by"),
     ("part_of", "parent"),
     ("part_of", "parent_task"),
+    ("findings", "finding"),
+    ("findings", "pairs"),
 ];
 
 /// The status that is meant by the words other lists of tasks use. What it does
@@ -433,6 +476,8 @@ fn answer(memory: &Memory, name: &str, mut arguments: JsonObject) -> Answer {
             some(&a.owner).as_deref(),
             some(&a.claim).as_deref(),
         ),
+        "review" => memory.review(a.limit, a.max_tokens),
+        "file_review" => memory.file_review(&a.findings),
         _ => Err(format!("There is no tool \"{name}\".")),
     }
 }
@@ -501,7 +546,7 @@ impl ServerHandler for Server {
 }
 
 /// Name, what the menu says, and what is sent.
-const PROMPTS: [(&str, &str, &str); 3] = [
+const PROMPTS: [(&str, &str, &str); 4] = [
     (
         "load_memory",
         "Start with what SpaceLink remembers",
@@ -516,6 +561,11 @@ const PROMPTS: [(&str, &str, &str); 3] = [
         "next_task",
         "Do the next task",
         "Call claim_task from SpaceLink without a task. Do what it says, report progress with update_task, and finish it with status done and what the result is. If you need me to decide something, use status waiting with your question. If no task is free, tell me what is being done and what waits for me.",
+    ),
+    (
+        "review_memory",
+        "Check my notes for contradictions",
+        "Call review from SpaceLink. For each pair decide whether both can be true now, reading the notes with read_note where the lines are not enough. File each verdict with file_review: contradiction, outdated or fine. Do not change the notes themselves. Go on until review has none left, or 30 pairs, and tell me what you found.",
     ),
 ];
 
@@ -620,6 +670,10 @@ mod tests {
             let required = tool.input_schema["required"].as_array().unwrap();
             let why = answer.unwrap_err();
             match required.first() {
+                // What it has to look like says more than that it is missing.
+                Some(first) if first == "findings" => {
+                    assert_eq!(why, r#"`findings` must be a list such as [{"id": "p-…", "verdict": "fine"}]."#)
+                }
                 Some(first) => assert_eq!(why, format!("`{}` is missing.", first.as_str().unwrap())),
                 None => assert_eq!(why, "off"),
             }
@@ -663,6 +717,33 @@ mod tests {
                 "off (Ignored: `reason`. read_note takes only `max_tokens`, `offset`, `path`.)"
             );
         }
+    }
+
+    /// Models send the list, one finding alone, and either of them as text.
+    #[test]
+    fn findings_reach_the_tool_as_they_came() {
+        let memory = Memory::new(Box::new(|| Err("off".into())));
+        let said = |arguments: Value| {
+            let Value::Object(given) = arguments else { unreachable!() };
+            call(&memory, "file_review", given).unwrap().unwrap_err()
+        };
+        let one = json!({ "id": "p-0123456789abcdef", "verdict": "fine" });
+        for findings in [json!([one]), one.clone(), json!(one.to_string()), json!(json!([one, one]).to_string())] {
+            assert_eq!(said(json!({ "findings": findings })), "off", "{findings}");
+            assert_eq!(said(json!({ "pairs": findings })), "off", "{findings}");
+        }
+        let wrong = r#"`findings` must be a list such as [{"id": "p-…", "verdict": "fine"}]."#;
+        for findings in [json!(null), json!(7), json!(true), json!("fine"), json!(["fine"]), json!([]), json!("[]")] {
+            assert_eq!(said(json!({ "findings": findings })), wrong, "{findings}");
+        }
+        // One finding without its name around it: told what was not taken.
+        assert_eq!(said(one), format!("{wrong} (Ignored: `id`, `verdict`. file_review takes only `findings`.)"));
+        let limit = |limit: Value| {
+            let Value::Object(given) = json!({ "limit": limit }) else { unreachable!() };
+            call(&memory, "review", given).unwrap().unwrap_err()
+        };
+        assert_eq!((limit(json!("5")).as_str(), limit(json!(null)).as_str()), ("off", "off"));
+        assert_eq!(limit(json!("all")), "`limit` must be a whole number, 0 or more.");
     }
 
     #[test]
@@ -739,6 +820,8 @@ mod tests {
             ("create_task", "for another AI app or for the user"),
             ("claim_task", "before you start on it"),
             ("update_task", "a question to the user"),
+            ("review", "when the user asks"),
+            ("file_review", "pairs from review, or a contradiction"),
         ] {
             let tool = tools().into_iter().find(|tool| tool.name == name).unwrap();
             let about = tool.description.unwrap();
@@ -753,7 +836,9 @@ mod tests {
         let size = |tool: &Tool| serde_json::to_string(tool).unwrap().len();
         let all: usize = tools().iter().map(size).sum();
         let tasks: usize = tools().iter().filter(|tool| tool.name.contains("task")).map(size).sum();
-        assert!(all < 9000 && tasks < 3150, "{all}, of it {tasks} for the tasks");
+        let review: usize = tools().iter().filter(|tool| tool.name.contains("review")).map(size).sum();
+        println!("{all}, of it {tasks} for the tasks and {review} for the review");
+        assert!(all < 10_400 && tasks < 3150 && review < 1400, "{all}, {tasks}, {review}");
     }
 
     #[tokio::test]

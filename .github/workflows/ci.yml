@@ -114,11 +114,13 @@ jobs:
       - run: cargo +1.92 check -p spacelink-server -p spacelink-memory --all-targets --locked
       - run: cargo +1.94 check -p spacelink-desktop --all-targets --locked
       # The Rust server has to pass the same HTTP suite as the Node server it
-      # replaces, run against the built program from outside.
-      - run: cargo build --release -p spacelink-server --locked
+      # replaces, run against the built program from outside. The example is the
+      # search by meaning alone, held against Node's text by text.
+      - run: cargo build --release -p spacelink-server --bins --example meaning_host --locked
       - run: npm run test:server-black-box
         env:
           SPACELINK_SERVER_CMD: ${{ github.workspace }}/target/release/spacelink-server
+          SPACELINK_MEANING_HOST: ${{ github.workspace }}/target/release/examples/meaning_host
 
   macos:
     name: The macOS app compiles

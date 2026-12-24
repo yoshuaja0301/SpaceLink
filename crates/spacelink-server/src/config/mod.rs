@@ -100,6 +100,11 @@ History — every change is kept, with who made it and the text before
   --history-days <n>      How long old versions are kept, 1 to 3650 (default 90).
   --history-size <MB>     How much space they may take, 10 to 100000 (default 1000).
 
+Search by meaning — find notes by what they say, also across languages
+  --get-meaning           Fetch the language model (76 MB, once, from
+                          huggingface.co) and stop. No note is ever sent.
+  --remove-meaning        Delete it again.
+
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.
 "#;
@@ -137,6 +142,8 @@ pub struct Options {
     pub dist: Option<PathBuf>,
     /// How long old versions are kept, and how much room they may take.
     pub history: HistoryOptions,
+    pub get_meaning: bool,
+    pub remove_meaning: bool,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub print_ready: bool,
@@ -189,6 +196,8 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Refu
     let mut keys: Option<String> = None;
     let mut dist: Option<String> = None;
     let mut history = HistoryOptions::default();
+    let mut get_meaning = false;
+    let mut remove_meaning = false;
     let mut tls_cert: Option<String> = None;
     let mut tls_key: Option<String> = None;
     let mut print_ready = false;
@@ -231,6 +240,8 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Refu
             "--dist" => dist = Some(value()?),
             "--history-days" => history.days = whole_number(argument, &value()?, 1..=3650)?,
             "--history-size" => history.megabytes = whole_number(argument, &value()?, 10..=100_000)?,
+            "--get-meaning" => get_meaning = true,
+            "--remove-meaning" => remove_meaning = true,
             "--tls-cert" => tls_cert = Some(value()?),
             "--tls-key" => tls_key = Some(value()?),
             "--print-ready" => print_ready = true,
@@ -315,6 +326,8 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Refu
         keys,
         dist,
         history,
+        get_meaning,
+        remove_meaning,
         tls_cert: tls_cert.map(PathBuf::from),
         tls_key: tls_key.map(PathBuf::from),
         print_ready,
@@ -562,6 +575,8 @@ mod tests {
                 keys: None,
                 dist: None,
                 history: HistoryOptions { days: 90, megabytes: 1000 },
+                get_meaning: false,
+                remove_meaning: false,
                 tls_cert: None,
                 tls_key: None,
                 print_ready: false,
@@ -600,6 +615,8 @@ mod tests {
             "30",
             "--history-size",
             "00500",
+            "--get-meaning",
+            "--remove-meaning",
             "--tls-cert",
             "c.pem",
             "--tls-key",
@@ -644,6 +661,8 @@ mod tests {
                 keys: Some("k.json".into()),
                 dist: Some(PathBuf::from("/web")),
                 history: HistoryOptions { days: 30, megabytes: 500 },
+                get_meaning: true,
+                remove_meaning: true,
                 tls_cert: Some(PathBuf::from("c.pem")),
                 tls_key: Some(PathBuf::from("k.pem")),
                 print_ready: true,

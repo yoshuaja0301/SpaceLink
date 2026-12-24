@@ -37,6 +37,8 @@ const CONFIG_DIRECTORY = configDirectory()
 const CONFIG_FILE = join(CONFIG_DIRECTORY, 'server.json')
 /** Accounts and their sessions. Beside the token, and just as private. */
 const ACCOUNTS_FILE = join(CONFIG_DIRECTORY, 'accounts.json')
+/** Where the language model for search by meaning lives, once somebody turned that on. */
+const MEANING_DIRECTORY = join(CONFIG_DIRECTORY, 'meaning')
 
 export function generateToken() {
   return randomBytes(32).toString('base64url')
@@ -252,6 +254,9 @@ export function parseArgs(argv) {
     /** How long old versions are kept, and how much room they may take. */
     historyDays: 90,
     historySize: 1000,
+    /** Get the language model for search by meaning, or delete it, and stop. */
+    getMeaning: false,
+    removeMeaning: false,
     /** @type {string | null} */
     tlsCert: null,
     /** @type {string | null} */
@@ -340,6 +345,12 @@ export function parseArgs(argv) {
         break
       case '--history-size':
         options.historySize = wholeNumber(10, 100_000)
+        break
+      case '--get-meaning':
+        options.getMeaning = true
+        break
+      case '--remove-meaning':
+        options.removeMeaning = true
         break
       case '--tls-cert':
         options.tlsCert = value()
@@ -460,8 +471,13 @@ History — every change is kept, with who made it and the text before
   --history-days <n>      How long old versions are kept, 1 to 3650 (default 90).
   --history-size <MB>     How much space they may take, 10 to 100000 (default 1000).
 
+Search by meaning — find notes by what they say, also across languages
+  --get-meaning           Fetch the language model (76 MB, once, from
+                          huggingface.co) and stop. No note is ever sent.
+  --remove-meaning        Delete it again.
+
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.
 `.trimStart()
 
-export { ACCOUNTS_FILE, CONFIG_FILE, dirname }
+export { ACCOUNTS_FILE, CONFIG_FILE, MEANING_DIRECTORY, dirname }

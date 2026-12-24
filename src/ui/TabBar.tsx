@@ -67,9 +67,6 @@ export function tabTitle(tab: Tab, notes: Map<NotePath, Note>): string {
   if (tab.kind === 'graph') return 'Graph'
   if (tab.kind === 'search') return 'Search'
   if (tab.kind === 'table') return tab.path === '' ? 'All notes' : (tab.path?.split('/').pop() ?? 'Table')
-  if (tab.kind === 'changes') return 'Changes'
-  if (tab.kind === 'tasks') return 'Tasks'
-  if (tab.kind === 'review') return 'Review'
   if (!tab.path) return 'New tab'
   return notes.get(tab.path)?.parsed.title || plainName(tab.path)
 }
