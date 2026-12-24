@@ -74,8 +74,8 @@ async function walk(browser, size) {
       const seen = []
       for (const id of ['#there', '#gone']) {
         const opened = await click(id)
-        // The PDF is shown in a frame, and frames can be counted from outside.
-        if (id === '#there') await opened.locator('iframe').waitFor({ state: 'attached' })
+        // The PDF is shown in a frame, and frames can be counted from outside. A browser without a viewer has none and says so.
+        if (id === '#there') await opened.locator('iframe').or(opened.getByText('This browser cannot show PDFs here.')).first().waitFor({ state: 'attached' })
         else await on(opened).toast('There is no "None.pdf" in this vault.').waitFor()
         seen.push(await outside.evaluate(() => JSON.stringify([window.held.closed, window.held.length])))
         await opened.close()

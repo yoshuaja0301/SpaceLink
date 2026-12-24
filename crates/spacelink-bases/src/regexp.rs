@@ -1075,9 +1075,9 @@ impl<E> Search<'_, E> {
                         step += 1;
                     }
                     Step::Forget(from, to) => {
-                        for slot in *from..*to {
-                            if self.saved[slot].is_some() {
-                                back.push(Back::Slot(slot, self.saved[slot].take()));
+                        for (slot, saved) in (*from..*to).zip(&mut self.saved[*from..*to]) {
+                            if saved.is_some() {
+                                back.push(Back::Slot(slot, saved.take()));
                             }
                         }
                         step += 1;
