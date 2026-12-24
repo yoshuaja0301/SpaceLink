@@ -158,6 +158,12 @@ function endingOf(text: string): string | null {
   return endings.size > 1 ? null : ([...endings][0] ?? '')
 }
 
+/** Whether a program can still open the file at `path` when it says `text`. */
+export function opensAs(path: string, text: string): boolean {
+  const extension = extensionOf(path)
+  return extension === 'canvas' ? readsAsJson(text) : extension !== 'base' || readBase(text).ok
+}
+
 function readsAsJson(text: string): boolean {
   // An empty canvas is one a program has just made.
   if (text.trim() === '') return true

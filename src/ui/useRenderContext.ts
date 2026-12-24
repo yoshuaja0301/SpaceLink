@@ -26,6 +26,7 @@ import { onMathReady } from '../core/markdown/render'
 import { resolveLinkTarget } from '../core/graph/index'
 import { extensionOf, mimeTypeOf } from '../core/vault/paths'
 import { useAppStore } from '../state/store'
+import { keyOf, nameOfKey } from './fileKeys'
 
 /* ------------------------------------------------------------------ *
  * Path helpers
@@ -370,6 +371,8 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
 
   // What this note's latest render asked for, published after every render so
   // eviction can leave it alone, and withdrawn when the note goes.
+  /** The files its links lead to, by a key that stays when they get another name. */
+  const led = useRef(new Map<string, string>())
   const pinId = useMemo(() => Symbol('render-context'), [])
   const used = useRef<Set<string>>(new Set())
   useEffect(() => {
@@ -401,9 +404,14 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
         // without an extension is a note's: a click on it makes one.
         for (const path of [target, target.split('#', 1)[0]!]) {
           const file = extensionOf(path) === '' ? null : resolveAttachment(path, fromPath, attachmentIndex)
-          if (file) return file
+          if (!file) continue
+          led.current.set(target, keyOf(file))
+          return file
         }
-        return null
+        // Renamed on another device, which tells the note a moment later. What
+        // somebody types in it here goes on until then.
+        const now = nameOfKey(led.current.get(target) ?? '')
+        return versions.has(now) && document.activeElement?.closest('.live-embed-body') ? now : null
       },
       resolveAsset: (target, fromPath) => {
         const raw = target.trim()

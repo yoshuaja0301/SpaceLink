@@ -10,7 +10,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, open, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 /** Prefix for the scratch file an atomic write moves into place. */
@@ -202,6 +202,21 @@ async function readWithStats(absolute) {
   }
 }
 
+/** The most `readFile` reads. What nobody could be shown has no hash either. */
+const MAX_READ_BYTES = 2 ** 31 - 1
+
+/**
+ * The hash of the bytes of a file, which are not held: it may be a film.
+ * @param {string} absolute
+ */
+async function hashOnDisk(absolute) {
+  const { size } = await stat(absolute)
+  if (size > MAX_READ_BYTES) throw Object.assign(new Error(`${absolute} is too large`), { code: 'ERR_FS_FILE_TOO_LARGE' })
+  const hash = createHash('sha256')
+  for await (const part of createReadStream(absolute)) hash.update(part)
+  return hash.digest('hex')
+}
+
 /**
  * What a file holds, as the history takes it: read, unless it is too big for
  * its text to be kept.
@@ -220,6 +235,12 @@ async function readToKeep(absolute) {
 /** @typedef {import('./history.mjs').Entry} Entry */
 /** @typedef {import('./history.mjs').Change} Change */
 /** @typedef {import('./history.mjs').History} History */
+/** @typedef {import('./proposals.mjs').Proposal} Proposal */
+/**
+ * What became of a suggestion here: the one a change was kept as and not made,
+ * or the one it accepted.
+ * @typedef {{ suggested?: { proposal: Proposal, isNew: boolean }, accepted?: Proposal }} Suggestions
+ */
 /**
  * What `History.prepare` gives, or null when there is none. `late` is still to
  * come: it was not waited for.
@@ -300,6 +321,13 @@ class HistoryLateError extends Error {
   }
 }
 
+/** What is said of a suggestion that is not there, or that may not be seen. */
+export const NO_SUGGESTION = 'There is no such suggestion.'
+
+/** @param {string | undefined} result what became of it already */
+export const settledAlready = (result) =>
+  Object.assign(new Error(`That suggestion was already ${result}.`), { name: 'SettledError', status: 409 })
+
 /** @param {string | Buffer} content */
 export function hashOf(content) {
   return createHash('sha256').update(content).digest('hex')
@@ -361,6 +389,20 @@ export function tooBigToRead(rel, info) {
  * @type {Map<string, Promise<void>>}
  */
 const locks = new Map()
+
+/**
+ * What is at a place, and whether the disk says that nothing is. One that
+ * cannot be seen just now is not gone.
+ * @param {string} absolute
+ */
+async function lookFor(absolute) {
+  let isGone = false
+  const info = await stat(absolute).catch((error) => {
+    isGone = error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
+    return null
+  })
+  return { info, isGone }
+}
 
 /**
  * A vault-relative path, normalised to POSIX and proven to stay inside the root.
@@ -483,12 +525,7 @@ export class VaultStore {
     try {
       return await this.askHistory(person ? TYPING_WAITS_MS : OTHERS_WAIT_MS, async (history) => history.prepare(change, by))
     } catch (error) {
-      const late = error instanceof HistoryLateError ? error.late : null
-      if (late) {
-        this.overdue += 1
-        const answered = () => void (this.overdue -= 1)
-        void late.then(answered, answered)
-      }
+      const late = this.countLate(error)
       if (!person) {
         await this.takeBack(late && { late })
         throw typeof error?.status === 'number' ? error : new HistoryError(error)
@@ -499,6 +536,138 @@ export class VaultStore {
       }
       return late && { entry: null, late }
     }
+  }
+
+  /**
+   * Count an answer nobody waits for any more until it comes.
+   * @param {any} error
+   * @returns {Promise<any> | null} that answer
+   */
+  countLate(error) {
+    const late = error instanceof HistoryLateError ? error.late : null
+    if (late) {
+      this.overdue += 1
+      const answered = () => void (this.overdue -= 1)
+      void late.then(answered, answered)
+    }
+    return late
+  }
+
+  /**
+   * Ask about the suggestions something that writes, with the file held.
+   * @template T
+   * @param {(proposals: import('./proposals.mjs').Proposals) => Promise<T>} question
+   * @param {string} refusal what is said when no answer comes
+   * @param {(answer: T, proposals: import('./proposals.mjs').Proposals) => Promise<unknown> | undefined} takeBack
+   *   makes good what an answer that came too late has done: whoever asked was
+   *   told that it was not
+   * @returns {Promise<T>}
+   */
+  async askProposals(question, refusal, takeBack) {
+    try {
+      return await this.askHistory(OTHERS_WAIT_MS, async ({ proposals }) => question(proposals))
+    } catch (error) {
+      if (typeof error?.status === 'number') throw error
+      const proposals = this.history?.proposals
+      if (proposals) void this.countLate(error)?.then((answer) => takeBack(answer, proposals)).catch(() => {})
+      throw Object.assign(new Error(refusal), { status: 503 })
+    }
+  }
+
+  /**
+   * Keep a change for a person to decide on. Everything that would refuse the
+   * change itself was asked before.
+   * @param {Change} change
+   * @param {By} by
+   */
+  suggest(change, by) {
+    return this.askProposals(
+      (proposals) => proposals.keep(change, by),
+      'The suggestion could not be kept, and nothing was changed.',
+      ({ proposal, isNew }, proposals) => (isNew ? proposals.settle(proposal.id, { result: 'withdrawn', by: by.actor }) : undefined),
+    )
+  }
+
+  /**
+   * Refuse to accept a suggestion that was settled already. That is asked before
+   * what the file holds: after a first accept that has always changed.
+   * @param {By} [by]
+   * @param {boolean} [again] whether one that was accepted may be accepted again,
+   *   since the file is as it would be then: an answer was lost
+   */
+  async refuseSettled(by, again = false) {
+    if (!by?.accepts) return
+    const { proposal: id } = by.accepts
+    const proposal = await this.readHistory((history) => history.proposals.find(id))
+    if (!proposal) throw new VaultNotFoundError(NO_SUGGESTION)
+    if (proposal.state === 'settled' && !(again && proposal.result === 'accepted')) throw settledAlready(proposal.result)
+    return proposal
+  }
+
+  /**
+   * Settle the suggestion a change accepts, just before that is made: of two
+   * who accept it at once, one makes it.
+   * @param {By} by
+   * @param {Prepared} [prepared] left out when there is nothing to change
+   * @returns {Promise<Proposal | undefined>} it, when this settled it
+   */
+  async accept({ accepts }, prepared) {
+    if (!accepts) return
+    const entry = prepared?.entry?.id
+    const answer = await this.askProposals(
+      (proposals) => proposals.settle(accepts.proposal, { result: 'accepted', by: accepts.by, entry }),
+      'The suggestion could not be settled, and nothing was changed. (ETIMEDOUT)',
+      (late, proposals) => (late && !late.already && prepared !== undefined ? proposals.reopen(accepts.proposal, entry) : undefined),
+    )
+    if (answer && !answer.already) return answer.proposal
+    // Nothing had to be changed: then whoever settled it is no reason to refuse.
+    if (prepared === undefined) return
+    throw answer ? settledAlready(answer.proposal.result) : new VaultNotFoundError(NO_SUGGESTION)
+  }
+
+  /**
+   * Turn a suggestion down, or take it back.
+   * @param {string} id
+   * @param {import('./proposals.mjs').Decision} decision
+   * @returns {Promise<Proposal>}
+   */
+  async settle(id, decision) {
+    const answer = await this.askProposals(
+      (proposals) => proposals.settle(id, decision),
+      'The suggestion could not be settled, and nothing was changed. (ETIMEDOUT)',
+      // Nothing was lost by it: the next to ask is told that it is settled.
+      () => undefined,
+    )
+    if (!answer) throw new VaultNotFoundError(NO_SUGGESTION)
+    if (answer.already) throw settledAlready(answer.proposal.result)
+    return answer.proposal
+  }
+
+  /**
+   * Write a change down, and settle the suggestion it accepts.
+   * @param {Change} change
+   * @param {By} [by]
+   */
+  async prepareAccepted(change, by) {
+    const prepared = await this.prepare(change, by)
+    try {
+      return { prepared, accepted: by?.accepts ? await this.accept(by, prepared) : undefined }
+    } catch (error) {
+      await this.takeBack(prepared)
+      throw error
+    }
+  }
+
+  /**
+   * The change it was accepted for was not made: it waits again.
+   * @param {Proposal | undefined} accepted
+   */
+  async reopen(accepted) {
+    if (!accepted) return
+    const { id, entry } = accepted
+    await this.askHistory(TYPING_WAITS_MS, ({ proposals }) => proposals.reopen(id, entry)).catch((error) => {
+      process.stderr.write(`SpaceLink: a suggestion that was not made is still called accepted (${error?.message ?? error}).\n`)
+    })
   }
 
   /**
@@ -914,7 +1083,7 @@ export class VaultStore {
    * @param {Buffer} body
    * @param {string} [expectedHash]
    * @param {By} [by] who asked for it, for the history
-   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean, entry?: Entry | null }>}
+   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean, entry?: Entry | null } & Suggestions>}
    *   `entry` is the one of the history that this change was given
    */
   async write(path, body, expectedHash, by) {
@@ -929,7 +1098,7 @@ export class VaultStore {
    * @param {Buffer} body
    * @param {string} [expectedHash]
    * @param {By} [by]
-   * @returns {Promise<{ path: string, hash: string, mtime: number, changed: boolean, entry?: Entry | null }>}
+   * @returns {ReturnType<VaultStore['write']>}
    */
   async writeNow(absolute, rel, body, expectedHash, by) {
     const target = await stat(absolute).catch(() => null)
@@ -958,8 +1127,10 @@ export class VaultStore {
     // existed. Accepting it loses nothing, whatever If-Match says, `*` included.
     if (existing && current === incoming) {
       this.rememberHash(absolute, existing.info, current)
-      return { path: rel, hash: current, mtime: Math.round(existing.info.mtimeMs), changed: false }
+      const accepted = by?.accepts ? await this.accept(by) : undefined
+      return { path: rel, hash: current, mtime: Math.round(existing.info.mtimeMs), changed: false, accepted }
     }
+    await this.refuseSettled(by)
 
     if (expectedHash === '*') {
       if (existing || unreadable) throw new VaultConflictError('That file already exists.', current)
@@ -976,6 +1147,10 @@ export class VaultStore {
     if (existing) change.before = versionOf(current, existing.body, existing.body.length)
     else if (unreadable) change.before = { unreadable }
 
+    if (by?.suggests) {
+      await this.refuseFileInTheWay(absolute, rel)
+      return { path: rel, hash: current, mtime: 0, changed: false, suggested: await this.suggest(change, by) }
+    }
     await this.makeFolderFor(absolute, rel)
     // Write beside the target and move it into place, so a failure part-way
     // through leaves the previous version whole rather than a truncated file.
@@ -984,6 +1159,8 @@ export class VaultStore {
     const temporary = join(dirname(absolute), `${TEMP_PREFIX}${randomUUID()}`)
     /** @type {Prepared} */
     let prepared = null
+    /** @type {Proposal | undefined} */
+    let accepted
     try {
       // Open to nobody the old file is closed to: a note its owner alone could
       // read must not become everyone's with the next save.
@@ -997,10 +1174,12 @@ export class VaultStore {
       // Only now that the text has its place on the disk. On a full one the
       // history took the last of it, and the note was not saved for that.
       prepared = await this.prepare(change, by)
+      if (by?.accepts) accepted = await this.accept(by, prepared)
       this.beforeChange?.(rel, incoming)
       await rename(temporary, absolute).finally(() => this.afterChange?.(rel, incoming))
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => {})
+      await this.reopen(accepted)
       await this.takeBack(prepared)
       await this.checkRootAfter(error)
       // Another device turning this path into a folder, or one of its folders
@@ -1009,7 +1188,7 @@ export class VaultStore {
     }
     const info = await stat(absolute)
     this.rememberHash(absolute, info, incoming)
-    return { path: rel, hash: incoming, mtime: Math.round(info.mtimeMs), changed: true, entry: prepared?.entry }
+    return { path: rel, hash: incoming, mtime: Math.round(info.mtimeMs), changed: true, entry: prepared?.entry, accepted }
   }
 
   /**
@@ -1048,6 +1227,24 @@ export class VaultStore {
   }
 
   /**
+   * What `makeFolderFor` would refuse, asked without making anything: a change
+   * that is only suggested leaves no folder behind.
+   * @param {string} absolute
+   * @param {string} rel
+   */
+  async refuseFileInTheWay(absolute, rel) {
+    for (let above = dirname(absolute); above !== this.root; above = dirname(above)) {
+      // A link that leads somewhere was refused before; one that leads nowhere is in the way.
+      const info = await lstat(above).catch((error) => {
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+        throw pathRefusal(error, rel) ?? error
+      })
+      if (info?.isDirectory()) return
+      if (info) throw new VaultPathError(`"${rel}" cannot be created: a file sits where one of its folders would be.`)
+    }
+  }
+
+  /**
    * Delete a file.
    *
    * `expectedHash` is the hash the client believed it was deleting, as for
@@ -1060,12 +1257,16 @@ export class VaultStore {
    * @param {string} path
    * @param {string} [expectedHash]
    * @param {By} [by] who asked for it, for the history
-   * @returns {Promise<{ path: string, entry?: Entry | null }>} the file's vault-relative path
+   * @returns {Promise<{ path: string, changed: boolean, entry?: Entry | null } & Suggestions>}
+   *   the file's vault-relative path
    */
   async remove(path, expectedHash, by) {
     const { absolute, relative: rel, real } = await this.resolveOnDisk(path)
     return this.serialized([real], async () => {
-      const info = await stat(absolute).catch(() => null)
+      const { info, isGone } = await lookFor(absolute)
+      await this.refuseSettled(by, isGone)
+      // Gone already is what was suggested.
+      if (isGone && by?.accepts) return { path: rel, changed: false, accepted: await this.accept(by) }
       if (!info) throw new VaultNotFoundError(`"${rel}" is not in the vault.`)
       if (!info.isFile()) throw new VaultPathError(`"${rel}" is a folder, not a file.`)
       const conditional = expectedHash !== undefined && expectedHash !== '*'
@@ -1086,18 +1287,22 @@ export class VaultStore {
         if (!('hash' in before)) throw new VaultConflictError('The file changed since you last read it.', '')
         if (before.hash !== expectedHash) throw new VaultConflictError('The file changed since you last read it.', before.hash)
       }
-      const prepared = await this.prepare({ action: 'remove', path: rel, before }, by)
+      /** @type {Change} */
+      const change = { action: 'remove', path: rel, before }
+      if (by?.suggests) return { path: rel, changed: false, suggested: await this.suggest(change, by) }
+      const { prepared, accepted } = await this.prepareAccepted(change, by)
       this.beforeChange?.(rel, '')
       try {
         await rm(absolute, { force: true })
       } catch (error) {
+        await this.reopen(accepted)
         await this.takeBack(prepared)
         throw error
       } finally {
         this.afterChange?.(rel, '')
       }
       this.hashes.delete(absolute)
-      return { path: rel, entry: prepared?.entry }
+      return { path: rel, changed: true, entry: prepared?.entry, accepted }
     })
   }
 
@@ -1105,25 +1310,52 @@ export class VaultStore {
    * @param {string} from
    * @param {string} to
    * @param {By} [by] who asked for it, for the history
-   * @returns {Promise<{ hash: string, from: string, to: string, entry?: Entry | null }>}
+   * @param {string} [expectedHash] the version the device saw, as for `remove`
+   * @returns {Promise<{ hash: string, from: string, to: string, changed: boolean, entry?: Entry | null } & Suggestions>}
    *   the moved file's hash, and both paths as a listing names them
    */
-  async rename(from, to, by) {
+  async rename(from, to, by, expectedHash) {
     const source = await this.resolveOnDisk(from)
     const target = await this.resolveOnDisk(to)
     return this.serialized([source.real, target.real], async () => {
-      const info = await stat(source.absolute).catch(() => null)
+      const { info, isGone } = await lookFor(source.absolute)
+      const there = isGone && by?.accepts ? await stat(target.absolute).catch(() => null) : null
+      const settled = await this.refuseSettled(by, there !== null)
+      if (settled?.state === 'settled') return { hash: '', from: source.relative, to: target.relative, changed: false }
       if (!info) throw new VaultNotFoundError(`"${source.relative}" is not in the vault.`)
       if (!info.isFile()) throw new VaultPathError(`"${source.relative}" is a folder, not a file.`)
       const clash = await stat(target.absolute).catch(() => null)
       if (clash) throw new VaultConflictError(`"${target.relative}" already exists.`, '')
+      const conditional = expectedHash !== undefined && expectedHash !== '*'
+      // Told by its bytes, whatever their number: a listing knows an attachment
+      // by its size and time alone. Without either there is nothing to read for.
+      /** @type {Change['before']} */
+      const before =
+        conditional || by?.suggests
+          ? await hashOnDisk(source.absolute).then(
+              (seen) => versionOf(seen, null, info.size),
+              (error) => ({ unreadable: error?.code ?? 'unknown' }),
+            )
+          : undefined
+      if (conditional) {
+        // As for a deletion: one that nobody can read is not the one that was seen.
+        const current = before && 'hash' in before ? before.hash : ''
+        if (!current || current !== expectedHash) throw new VaultConflictError('The file changed since you last read it.', current)
+      }
+      if (by?.suggests) {
+        await this.refuseFileInTheWay(target.absolute, target.relative)
+        // What it holds may be changed while this waits, by an AI that may write
+        // there and not where it is to go.
+        const suggested = await this.suggest({ action: 'rename', path: target.relative, from: source.relative, before }, by)
+        return { hash: '', from: source.relative, to: target.relative, changed: false, suggested }
+      }
       await this.makeFolderFor(target.absolute, target.relative)
       // Known before the move, so the watcher can be told what the new name
       // will hold before it can see it.
       const hash = tooBigToRead(source.relative, info)
         ? attachmentHash(info) // a rename keeps the mtime
         : ((await this.hashFor(source.absolute, info)) ?? '')
-      const prepared = await this.prepare(
+      const { prepared, accepted } = await this.prepareAccepted(
         {
           action: 'rename',
           path: target.relative,
@@ -1137,6 +1369,7 @@ export class VaultStore {
       try {
         await rename(source.absolute, target.absolute)
       } catch (error) {
+        await this.reopen(accepted)
         await this.takeBack(prepared)
         await this.checkRootAfter(error)
         throw pathRefusal(error, target.relative) ?? error
@@ -1148,7 +1381,7 @@ export class VaultStore {
       const moved = this.hashes.get(source.absolute)
       this.hashes.delete(source.absolute)
       if (moved) this.hashes.set(target.absolute, moved)
-      return { hash, from: source.relative, to: target.relative, entry: prepared?.entry }
+      return { hash, from: source.relative, to: target.relative, changed: true, entry: prepared?.entry, accepted }
     })
   }
 

@@ -8,7 +8,7 @@
  * never with more. `crates/spacelink-server/src/access.rs` is the same in Rust,
  * and `testing/fixtures/access-cases.json` is what both are held to.
  */
-/** `propose` is not to be had yet: it is read as `read`. @typedef {'none' | 'read' | 'propose' | 'write'} Access */
+/** `propose` is for an AI: a person decides on what it suggests. @typedef {'none' | 'read' | 'propose' | 'write'} Access */
 
 /**
  * One line of a list of rules: what may be done in `folder`, in everything
@@ -37,7 +37,7 @@
  */
 
 /** @type {Access[]} From the least to the most. */
-const LEVELS = ['none', 'read', 'propose', 'write']
+export const LEVELS = ['none', 'read', 'propose', 'write']
 
 /** @param {Access} a @param {Access} b */
 const lower = (a, b) => (LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b)
@@ -97,11 +97,12 @@ function keyOf(path) {
 
 /**
  * @param {unknown} word
+ * @param {ActorKind} kind
  * @returns {Access}
  */
-function levelOf(word) {
-  // Nobody can suggest a change yet. Whoever may do no more than that may read.
-  if (word === 'propose') return 'read'
+function levelOf(word, kind) {
+  // A person decides on suggestions and makes none. One who was given no more may read.
+  if (word === 'propose' && kind === 'person') return 'read'
   // A word from a newer version may mean less than any known here.
   return LEVELS.find((one) => one === word) ?? 'none'
 }
@@ -143,7 +144,7 @@ function parse(rules, kind) {
   const list = new Map()
   for (const rule of Array.isArray(rules) ? rules : [null]) {
     const key = keyOf(rule?.folder)
-    const level = key === null ? 'none' : levelOf(rule.access)
+    const level = key === null ? 'none' : levelOf(rule.access, kind)
     const before = list.get(key ?? '')
     list.set(key ?? '', before ? lower(before, level) : level)
   }

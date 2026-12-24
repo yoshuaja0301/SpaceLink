@@ -4,13 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { useAppStore } from '../state/store'
 import type { VaultAdapter } from '../types'
+import type { BaseEmbedProps } from './bases/BaseView'
 import { Preview } from './Preview'
 
-// The real one is somebody else's, and needs a whole vault: what it is given is what counts here.
+// The real one is somebody else's, and needs a whole vault: mostly, what it is given is what counts here.
+const { BaseEmbed: RealBase } = await vi.importActual<typeof import('./bases/BaseView')>('./bases/BaseView')
+let realBases = false
 vi.mock('./bases/BaseView', () => ({
-  BaseEmbed: (props: object) => {
+  BaseEmbed: (props: BaseEmbedProps) => {
+    if (realBases) return <RealBase {...props} />
     if (JSON.stringify(props).includes('broken')) throw new Error('cannot be drawn')
-    return <a className="internal-link" data-href="Home.md">{JSON.stringify(props)}</a>
+    return (
+      <a className="internal-link" data-href="Home.md" tabIndex={0}>
+        {JSON.stringify(props)}
+      </a>
+    )
   },
 }))
 
@@ -131,6 +139,56 @@ describe('media in a note', () => {
       { path: 'files/X.base', viewName: 'To read', self: 'Home.md' },
       { text: 'filters: "a[0]>1"\n', self: 'Home.md' },
     ])
+  })
+
+  it.each(['X.base', 'X.base|Books'])('goes on with a base somebody types in when it gets another name: %s', async (written) => {
+    const { write } = await show(`one\n\n![[${written}]]\n\ntwo`)
+    const field = all('.live-embed-body a')[0]!
+    const gone = vi.fn()
+    field.addEventListener('blur', gone)
+    act(() => field.focus())
+    let now = 'X.base'
+    for (const next of ['Y.base', 'Z.base']) {
+      // As another device does it: the file first, the note that shows it a moment later.
+      await vault.rename(`files/${now}`, `files/${next}`)
+      await act(() => useAppStore.getState().applyVaultChange({ type: 'rename', from: `files/${now}`, to: `files/${next}` }))
+      await settle()
+      expect(document.activeElement).toBe(field)
+      await write(`one\n\n![[${written.replace('X.base', next)}]]\n\ntwo, and more`)
+      expect(document.activeElement).toBe(field)
+      expect(JSON.parse(field.textContent!)).toEqual({ path: `files/${next}`, self: 'Home.md' })
+      expect(all('.file-embed-name').map((one) => one.textContent)).toEqual([written.includes('|') ? 'Books' : next])
+      now = next
+    }
+    expect(gone).not.toHaveBeenCalled()
+    // Whoever only looks at it is told that the note leads nowhere.
+    act(() => field.blur())
+    await write('one\n\n![[X.base]]')
+    expect(all('.live-embed-body')).toEqual([])
+  })
+
+  it('goes on with what is typed in a cell of it, too', async () => {
+    realBases = true
+    try {
+      await vault.write('files/X.base', 'views:\n  - type: table\n    order: [file.name, status]\n')
+      await vault.write('Pay.md', '---\nstatus: open\n---\n')
+      await act(async () => void (await useAppStore.getState().openVault(vault)))
+      const { write } = await show('![[X.base]]')
+      fireEvent.doubleClick(await screen.findByText('open', {}, { timeout: 5000 }))
+      const field = all('.base-field')[0] as HTMLInputElement
+      act(() => field.focus())
+      await vault.rename('files/X.base', 'files/Y.base')
+      await act(() => useAppStore.getState().applyVaultChange({ type: 'rename', from: 'files/X.base', to: 'files/Y.base' }))
+      await settle()
+      expect(document.activeElement).toBe(field)
+      await write('![[Y.base]]')
+      expect(document.activeElement).toBe(field)
+      fireEvent.change(field, { target: { value: 'done' } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+      await vi.waitFor(async () => expect(await vault.read('Pay.md')).toContain('status: done'))
+    } finally {
+      realBases = false
+    }
   })
 
   it('leaves the links in an embed to the embed', async () => {

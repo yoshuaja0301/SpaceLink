@@ -110,7 +110,7 @@
 .changes-bar .select { flex: 1 1 130px; min-width: 0; max-width: 220px; }
 .changes-only { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-3) 0 0; }
 .changes-older { display: flex; margin: var(--space-2) auto; }
-.changes-list > .changes-note { padding: var(--space-3) 0; text-align: center; }
+.changes-body > .changes-note { padding: var(--space-3) 0; text-align: center; }
 
 .change-group { padding-top: var(--space-3); }
 .change-group + .change-group { margin-top: var(--space-3); border-top: 1px solid var(--divider); }
@@ -131,6 +131,48 @@
 }
 .history-off strong { color: var(--text-error); }
 
+/* ---- what waits ---------------------------------------------------------- */
+
+.changes-parts { display: flex; gap: var(--space-1); margin: 0 calc(-1 * var(--space-3)); padding: var(--space-2) var(--space-3) 0; border-bottom: 1px solid var(--divider); }
+.changes-part {
+  height: 34px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-size-ui);
+  cursor: pointer;
+}
+.changes-part:hover { color: var(--text-normal); }
+.changes-part[aria-selected='true'] { border-bottom-color: var(--accent); color: var(--text-normal); font-weight: 600; }
+.changes-part:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.changes-body > .change-group:first-child { padding-top: var(--space-4); }
+.change-running { display: flex; flex: 1 1 160px; align-items: center; gap: var(--space-2); }
+.change-running progress { flex: 1 1 auto; min-width: 60px; height: 8px; accent-color: var(--accent); }
+.history-off p { margin: 0; }
+.diff-part {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border-top: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-normal);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+}
+.diff-part:first-child { border-top: 0; }
+.diff-part input { margin: 0; accent-color: var(--accent); }
+/* A part that is not used is seen to be out of it, and not only by its box. */
+.diff-part:has(input:not(:checked)) { color: var(--text-muted); }
+.change-own { width: 100%; min-height: min(420px, 60vh); margin-top: var(--space-4); font-family: var(--font-mono); font-size: 13px; }
+.change-own.is-left { min-height: 120px; margin-top: var(--space-2); }
+.change-picture { margin: var(--space-4) 0 0; }
+.change-picture img { display: block; max-width: 100%; max-height: 70vh; border: 1px solid var(--border); border-radius: var(--radius-md); }
+
 /* ---- one change --------------------------------------------------------- */
 
 .change-detail { max-width: 860px; font-size: var(--font-size-ui); line-height: 1.5; }
@@ -142,6 +184,7 @@
 .change-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0 0; }
 .change-detail > .changes-note { margin-top: var(--space-3); }
 .change-asked { outline: none; }
+.change-holds { margin: var(--space-4) 0 0; font-size: var(--font-size-ui); }
 .change-question {
   margin-top: var(--space-4);
   padding: var(--space-4);
@@ -252,8 +295,10 @@
 
 /* A finger is wider than a pointer. */
 @media (max-width: 800px) {
-  .changes-view .btn, .changes-view .select, .changes-filter, .diff-skipped,
+  .changes-view .btn, .changes-view .select, .changes-filter, .changes-part, .diff-part, .diff-skipped,
   .history-panel .btn, .undo-choose .select, .undo-scopes .input, .undo-files .btn, .note-info-history { height: auto; min-height: 44px; }
+  /* Smaller, and a phone zooms in on the field. */
+  .change-own { font-size: 16px; }
   /* All five beside each other, on a phone as well. */
   .changes-filter { padding: 0 var(--space-2); }
   .changes-bar .select { max-width: none; }

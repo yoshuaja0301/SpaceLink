@@ -46,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 use crate::common::util::{random_hex, resolve_from_cwd};
 use crate::common::{Actor, ChangeEvent, HistoryOptions, ServerConfig, VaultError, WatchMode};
 use crate::history::{Action, Entry, History};
+use crate::proposals::Proposal;
 use crate::vault::{Patient, ResolvedPath, VaultStore};
 
 mod tree;
@@ -274,6 +275,8 @@ pub enum News {
         path: String,
         from: Option<String>,
     },
+    /// An AI suggested a change, or one it suggested was settled.
+    Suggestion(Box<Proposal>),
 }
 
 impl FeedItem {
@@ -296,6 +299,20 @@ impl FeedItem {
         FeedItem {
             json: serde_json::to_string(&said).expect("an entry always serialises"),
             news: News::Entry { path: path.clone(), from: from.clone() },
+        }
+    }
+
+    fn suggestion(proposal: &Proposal, state: &str) -> FeedItem {
+        #[derive(serde::Serialize)]
+        struct Said<'a> {
+            id: &'a str,
+            path: &'a str,
+            state: &'a str,
+        }
+        let said = Said { id: &proposal.id, path: &proposal.path, state };
+        FeedItem {
+            json: serde_json::to_string(&said).expect("a suggestion always serialises"),
+            news: News::Suggestion(Box::new(proposal.clone())),
         }
     }
 }
@@ -417,6 +434,12 @@ impl VaultContext {
                     context.tell_entry(Some(entry));
                 }
             }));
+            let listening = Arc::downgrade(&context);
+            history.on_settled(Box::new(move |proposal| {
+                if let Some(context) = listening.upgrade() {
+                    context.tell_suggestion(proposal, true);
+                }
+            }));
         }
         context
     }
@@ -447,6 +470,12 @@ impl VaultContext {
         if let Some(entry) = entry {
             self.tell(FeedItem::entry(entry));
         }
+    }
+
+    /// Tells of a change that waits for the user now, or that was decided on. A
+    /// named event too.
+    pub fn tell_suggestion(&self, proposal: &Proposal, settled: bool) {
+        self.tell(FeedItem::suggestion(proposal, if settled { "settled" } else { "waiting" }));
     }
 
     fn tell(&self, item: FeedItem) {

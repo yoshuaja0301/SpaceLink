@@ -89,7 +89,9 @@ system. **Nothing is shown while SpaceLink is closed.**
 - **An AI app needs to be allowed to write in the memory folder**, which it is
   unless you changed that, in the settings of the AI memory or in its
   [rules](RULES.md). Tasks are in `Memory/Tasks`. One that may only read them sees
-  the tasks and cannot take any; it is told so, and nothing changes.
+  the tasks and cannot take any; it is told so, and nothing changes. The same goes for one
+  that has to [ask first](RULES.md#ask-me-first) there: a promise that waits for you would keep
+  no other AI app away. It can suggest a new task, which is on the board once you accept it.
 - **An AI app holds a task for four hours**, or for as long as it asked, up to
   three days. Every report starts the time anew. When the time is over, another
   one may take the task, so one that crashed does not keep it for good.
@@ -160,8 +162,9 @@ baris itu.
   lain menyambung ke PC itu.
 - Semua AI dan orang yang boleh melihat folder `Memory` bisa membaca semua tugas.
   Jangan tulis kata sandi di sana.
-- AI yang hanya boleh membaca folder `Memory` tidak bisa mengambil tugas. Ia akan
-  mengatakannya, dan tidak ada yang berubah. Atur di
+- AI yang hanya boleh membaca folder `Memory`, atau yang harus minta persetujuan dulu
+  di sana (*Ask me first*), tidak bisa mengambil tugas. Ia akan mengatakannya, dan
+  tidak ada yang berubah. Atur di
   [aturannya](RULES.md#mengatur-aplikasi-ai-di-pc-ini).
 - Pengingat hanya muncul selama SpaceLink terbuka. Pengaturannya di *Settings →
   Tasks and review*.
@@ -184,6 +187,9 @@ An AI app cannot take a task that somebody else holds, that is for somebody else
 that waits for another task or for your answer, or that is finished. It is told
 why. It cannot finish one whose parts are open, and it can cancel only what it
 made itself. To the log of a task it does not hold it may add a remark.
+
+Where it may only suggest changes, `claim_task` and `update_task` are refused before
+anything is sent, and `create_task` answers that the task is not made before you approve it.
 
 It cannot get round this with the tools for notes: `edit_note` and `write_note`
 change the text of a task, and refuse to change its properties.

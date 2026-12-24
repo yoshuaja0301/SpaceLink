@@ -1,7 +1,8 @@
 //! The authenticated vault API (http.md §6.5-§6.11, §6.13): `GET /api/vault`,
 //! `GET /api/files`, `GET /api/bundle`, `GET|PUT|DELETE /api/file`,
 //! `POST /api/rename`, `GET /api/history`, `GET /api/history/text`,
-//! `POST /api/history/forget`, and the 404 fallback. Each route calls the store of the
+//! `POST /api/history/forget`, `GET /api/proposals`, `GET /api/proposals/text`,
+//! `POST /api/proposals/settle`, and the 404 fallback. Each route calls the store of the
 //! caller's context, broadcasts on that context before answering, and lets the
 //! `handleApi` catch layer (§2.3 item 1) turn a `VaultError` into its answer.
 
@@ -24,19 +25,20 @@ use super::response::{ApiError, ChannelBody, content_type_for, error_body, extna
 use super::router::Target;
 use super::{BoxError, MAX_BODY_BYTES, REVOCATION_CHECK_MS, ResponseBody, headers};
 use crate::access::{self, Access, Rule, Rules};
-use crate::common::js::js_string_or_empty;
-use crate::common::util::path_text;
+use crate::common::js::{js_string_or_empty, js_trim};
+use crate::common::util::{path_text, sha256_hex};
 use crate::common::{Actor, ActorKind, ChangeEvent, ServerState, VaultError};
 use crate::feed::VaultContext;
-use crate::history::{By, Page, Query, Side};
-use crate::vault::{VaultEntry, VaultStore, not_in_vault};
+use crate::history::{Accepted, Action, By, Page, Query, Side};
+use crate::proposals::{self, KeptText, LONGEST_REASON, Listed, Outcome, Proposal};
+use crate::vault::{How, Suggestion, VaultEntry, VaultStore, not_in_vault};
 
 /// How many bundle lines may wait for a slow client. The task reading notes
 /// waits once this many are queued, which is the bundle's back-pressure.
 const BUNDLE_QUEUE: usize = 16;
 
 /// The features `GET /api/vault` names: only what this version really does.
-const FEATURES: &str = "[\"history\",\"access\"]";
+const FEATURES: &str = "[\"history\",\"proposals\",\"access\"]";
 
 /// What a vault route needs from the request.
 pub(super) struct ApiRequest<'a> {
@@ -84,8 +86,20 @@ fn refuse_while_stopping(stopping: &CancellationToken) -> Result<(), ApiError> {
 /// the mark would tell the owner that what an AI did in a folder they may only
 /// read is gone. It is left out without a word, like one for a change that is
 /// not there, and when nobody can tell. The change itself is made.
-async fn marked(now: &access::Caller, headers: &HeaderMap, store: &VaultStore) -> Result<By, VaultError> {
+///
+/// With a suggestion it accepts, `change` has to be that one, and it is that AI's
+/// change. `X-SpaceLink-Undo` and `-Restore` beside it say nothing: the AI took
+/// nothing back.
+async fn marked(
+    now: &access::Caller,
+    headers: &HeaderMap,
+    store: &VaultStore,
+    change: Asked<'_>,
+) -> Result<By, VaultError> {
     let mut by = now.by(headers)?;
+    if let Some(id) = now.accepts(headers)? {
+        return accepting(now, id, store, change).await;
+    }
     if by.undoes.is_empty() || now.rules.is_none() {
         return Ok(by);
     }
@@ -94,6 +108,115 @@ async fn marked(now: &access::Caller, headers: &HeaderMap, store: &VaultStore) -
         store.ask_history(move |history| history.may_take_back(&ids, &|path| who.may(path, Access::Write))).await;
     by.undoes = theirs.ok().flatten().unwrap_or_default();
     Ok(by)
+}
+
+/// A change somebody asks for, as far as a suggestion can say the same.
+enum Asked<'a> {
+    Write(&'a str, &'a Bytes),
+    Remove(&'a str),
+    Rename(&'a str, &'a str),
+}
+
+impl Asked<'_> {
+    /// Whether it is about the same note. Its text may be another: whoever
+    /// accepts a suggestion may take a part of it, and change it first.
+    fn fits(&self, proposal: &Proposal) -> bool {
+        match (self, proposal.action) {
+            // The note may have come or gone since.
+            (Asked::Write(path, _), Action::Create | Action::Edit) => proposal.path == *path,
+            (Asked::Remove(path), Action::Remove) => proposal.path == *path,
+            (Asked::Rename(from, to), Action::Rename) => proposal.path == *to && proposal.from.as_deref() == Some(from),
+            _ => false,
+        }
+    }
+
+    fn is_edited(&self, proposal: &Proposal) -> bool {
+        matches!(self, Asked::Write(_, body) if Some(sha256_hex(body)) != proposal.after)
+    }
+}
+
+/// Who makes a change that a person accepts: the AI that suggested it.
+async fn accepting(now: &access::Caller, id: String, store: &VaultStore, change: Asked<'_>) -> Result<By, VaultError> {
+    let proposal = suggestion(now, store, id).await?.proposal;
+    if !change.fits(&proposal) {
+        return Err(VaultError::Path("That suggestion is about another note.".into()));
+    }
+    let edited = change.is_edited(&proposal);
+    let accepts = Some(Accepted { proposal: proposal.id, by: now.actor.clone(), edited });
+    let (actor, session) = (proposal.actor, proposal.session);
+    Ok(By { actor, client: None, session, undoes: Vec::new(), restores: None, accepts })
+}
+
+/// One they may see. Another is one that is not there, in the same words.
+async fn suggestion(now: &access::Caller, store: &VaultStore, id: String) -> Result<Listed, VaultError> {
+    let found = store.ask_history(move |history| history.suggestion(&id)).await?.flatten();
+    found.filter(|one| now.may_see(&one.proposal)).ok_or_else(proposals::no_such)
+}
+
+/// The answer to an AI whose change waits for the user now, if that is so.
+fn waits(
+    suggestion: &Suggestion,
+    named: &str,
+    context: &VaultContext,
+) -> Result<Option<Response<ResponseBody>>, ApiError> {
+    #[derive(Serialize)]
+    struct Said<'a> {
+        id: &'a str,
+        action: Action,
+        path: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<&'a str>,
+    }
+    let Suggestion::Kept { proposal, is_new } = suggestion else { return Ok(None) };
+    if *is_new {
+        context.tell_suggestion(proposal, false);
+    }
+    let Proposal { id, action, path, from, .. } = &**proposal;
+    let said = json(&Said { id, action: *action, path, from: from.as_deref() })?;
+    let error = quote(&format!("\"{named}\" was not changed. The change is waiting for the user's approval."));
+    Ok(Some(send_json(423, format!("{{\"error\":{error},\"proposal\":{said}}}"), &[])))
+}
+
+/// Tells those who listen of the suggestion that was settled with a change, after
+/// they heard of the change itself.
+fn tell_accepted(suggestion: &Suggestion, context: &VaultContext) {
+    if let Suggestion::Accepted(proposal) = suggestion {
+        context.tell_suggestion(proposal, true);
+    }
+}
+
+/// What `GET /api/proposals` is asked for, read as strictly as [`history_query`].
+fn proposals_query(target: &Target, store: &VaultStore) -> Result<proposals::Query, VaultError> {
+    let bad = |sentence: &str| VaultError::Path(sentence.to_string());
+    let limit = limit_of(target)?;
+    let waiting = match target.get("state") {
+        None => None,
+        Some("waiting") => Some(true),
+        Some("settled") => Some(false),
+        Some(_) => return Err(bad("state must be waiting or settled.")),
+    };
+    let before = target.get("before").map(str::to_string);
+    if before.as_deref().is_some_and(|before| !is_entry_id(before)) {
+        return Err(bad("before does not name a suggestion."));
+    }
+    let path = target.get("path").map(|path| store.resolve_path(path)).transpose()?.map(|path| path.relative);
+    Ok(proposals::Query { waiting, path, before, limit })
+}
+
+/// Why a suggestion was turned down, as its AI will read it. `None` when nobody
+/// said.
+fn reason_of(sent: Option<&Value>) -> Result<Option<String>, VaultError> {
+    let bad = || VaultError::Path(format!("reason must be a text of at most {LONGEST_REASON} characters."));
+    let text = match sent {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => js_trim(text),
+        Some(_) => return Err(bad()),
+    };
+    if text.chars().count() > LONGEST_REASON {
+        return Err(bad());
+    }
+    let kept: String = text.chars().filter(|c| matches!(c, '\n' | '\r' | '\t') || !c.is_control()).collect();
+    Ok(Some(kept).filter(|text| !text.is_empty()))
 }
 
 /// `refuseIfTooLate()`: refuses a change whose body has arrived after its device
@@ -172,21 +295,27 @@ where
         .ok_or_else(|| VaultError::Path(format!("The request body must be a JSON object with {holding}.")).into())
 }
 
+/// `Some(None)` for a parameter that is no number.
+fn number(target: &Target, name: &str) -> Option<Option<i64>> {
+    let typed = target.get(name)?;
+    let digits = (1..=15).contains(&typed.len()) && typed.bytes().all(|b| b.is_ascii_digit());
+    Some(typed.parse::<i64>().ok().filter(|_| digits))
+}
+
+fn limit_of(target: &Target) -> Result<usize, VaultError> {
+    match number(target, "limit") {
+        None => Ok(100),
+        Some(Some(limit @ 1..=500)) => Ok(limit as usize),
+        Some(_) => Err(VaultError::Path("limit must be a number from 1 to 500.".into())),
+    }
+}
+
 /// What `GET /api/history` is asked for. A parameter that cannot be read is
 /// refused: left out, the answer would be about something else.
 fn history_query(target: &Target, store: &VaultStore) -> Result<Query, VaultError> {
     let bad = |sentence: &str| VaultError::Path(sentence.to_string());
-    let number = |name: &str| {
-        let typed = target.get(name)?;
-        let digits = (1..=15).contains(&typed.len()) && typed.bytes().all(|b| b.is_ascii_digit());
-        Some(typed.parse::<i64>().ok().filter(|_| digits))
-    };
-    let limit = match number("limit") {
-        None => 100,
-        Some(Some(limit @ 1..=500)) => limit as usize,
-        Some(_) => return Err(bad("limit must be a number from 1 to 500.")),
-    };
-    let time = |name: &str| match number(name) {
+    let limit = limit_of(target)?;
+    let time = |name: &str| match number(target, name) {
         Some(None) => Err(bad(&format!("{name} must be a time in milliseconds."))),
         given => Ok(given.flatten()),
     };
@@ -308,7 +437,7 @@ where
             // Before the body is taken in, and again once it is: the rules may be
             // others by then.
             let relative = match store.resolve_path(&path) {
-                Ok(resolved) => caller.must_be_allowed_to_change(&resolved.relative).map(|()| resolved.relative),
+                Ok(resolved) => caller.how_to_change(&resolved.relative).map(|_| resolved.relative),
                 Err(error) => Err(error),
             };
             let relative = match relative {
@@ -327,9 +456,12 @@ where
                 Err(BodyError::Failed(message)) => return Err(ApiError::Internal(message)),
             };
             let now = refuse_if_too_late(&request, context).await?;
-            now.must_be_allowed_to_change(&relative)?;
-            let by = marked(&now, request.headers, store).await?;
-            let written = store.write(&path, body, if_match_of(request.headers).as_deref(), &by).await?;
+            let how = now.how_to_change(&relative)?;
+            let by = marked(&now, request.headers, store, Asked::Write(&relative, &body)).await?;
+            let written = store.write_as(&path, body, if_match_of(request.headers).as_deref(), &by, how).await?;
+            if let Some(answer) = waits(&written.suggestion, &relative, context)? {
+                return Ok(ApiOutcome::Response(answer));
+            }
             // A save that changed nothing is not news to the other devices.
             if written.changed {
                 context.broadcast(ChangeEvent::Upsert {
@@ -339,13 +471,15 @@ where
                 });
             }
             context.tell_entry(written.entry.as_ref());
+            tell_accepted(&written.suggestion, context);
             send_json(
                 200,
                 format!(
-                    "{{\"path\":{},\"hash\":{},\"mtime\":{}}}",
+                    "{{\"path\":{},\"hash\":{},\"mtime\":{},\"changed\":{}}}",
                     quote(&written.path),
                     quote(&written.hash),
-                    written.mtime
+                    written.mtime,
+                    written.changed
                 ),
                 &[("etag", format!("\"{}\"", written.hash))],
             )
@@ -353,13 +487,19 @@ where
 
         ("/api/file", &Method::DELETE) => {
             let relative = store.resolve_path(&path)?.relative;
-            caller.must_be_allowed_to_change(&relative)?;
+            caller.how_to_change(&relative)?;
             let now = refuse_if_too_late(&request, context).await?;
-            now.must_be_allowed_to_change(&relative)?;
-            let by = marked(&now, request.headers, store).await?;
-            let removed = store.remove(&path, if_match_of(request.headers).as_deref(), &by).await?;
-            context.broadcast(ChangeEvent::Remove { path: removed.path.clone(), origin: Some(client) });
+            let how = now.how_to_change(&relative)?;
+            let by = marked(&now, request.headers, store, Asked::Remove(&relative)).await?;
+            let removed = store.remove_as(&path, if_match_of(request.headers).as_deref(), &by, how).await?;
+            if let Some(answer) = waits(&removed.suggestion, &relative, context)? {
+                return Ok(ApiOutcome::Response(answer));
+            }
+            if removed.changed {
+                context.broadcast(ChangeEvent::Remove { path: removed.path.clone(), origin: Some(client) });
+            }
             context.tell_entry(removed.entry.as_ref());
+            tell_accepted(&removed.suggestion, context);
             send_json(200, format!("{{\"path\":{},\"removed\":true}}", quote(&removed.path)), &[])
         }
 
@@ -369,16 +509,25 @@ where
             let to = js_string_or_empty(body.get("to"));
             let now = refuse_if_too_late(&request, context).await?;
             let both = [store.resolve_path(&from)?.relative, store.resolve_path(&to)?.relative];
-            both.iter().try_for_each(|path| now.must_be_allowed_to_change(path))?;
-            let by = marked(&now, request.headers, store).await?;
-            let renamed = store.rename(&from, &to, &by).await?;
-            context.broadcast(ChangeEvent::Rename {
-                from: renamed.from.clone(),
-                to: renamed.to.clone(),
-                hash: renamed.hash.clone(),
-                origin: client,
-            });
+            let hows = [now.how_to_change(&both[0])?, now.how_to_change(&both[1])?];
+            // The first of them that they do not change themselves.
+            let suggested = hows.iter().position(|how| *how == How::Suggest);
+            let how = suggested.map_or(How::Make, |at| hows[at]);
+            let by = marked(&now, request.headers, store, Asked::Rename(&both[0], &both[1])).await?;
+            let renamed = store.rename_as(&from, &to, if_match_of(request.headers).as_deref(), &by, how).await?;
+            if let Some(answer) = waits(&renamed.suggestion, &both[suggested.unwrap_or(0)], context)? {
+                return Ok(ApiOutcome::Response(answer));
+            }
+            if renamed.changed {
+                context.broadcast(ChangeEvent::Rename {
+                    from: renamed.from.clone(),
+                    to: renamed.to.clone(),
+                    hash: renamed.hash.clone(),
+                    origin: client,
+                });
+            }
             context.tell_entry(renamed.entry.as_ref());
+            tell_accepted(&renamed.suggestion, context);
             send_json(
                 200,
                 format!("{{\"from\":{},\"to\":{},\"renamed\":true}}", quote(&renamed.from), quote(&renamed.to)),
@@ -412,24 +561,68 @@ where
             let Some(found) = found.await?.flatten() else {
                 return Err(VaultError::NotFound("There is no such change.".into()).into());
             };
-            let Some(body) = found.body else {
-                let message = "That version is no longer kept.".to_string();
-                return Err(VaultError::Refused { status: 410, message }.into());
-            };
             let hash = match side {
                 Side::Before => found.entry.before,
                 Side::After => found.entry.after,
             };
-            respond(
-                200,
-                &[
-                    ("content-type", content_type_for(&extname(&found.entry.path).to_lowercase()).to_string()),
-                    ("content-length", body.len().to_string()),
-                    ("etag", format!("\"{}\"", hash.unwrap_or_default())),
-                    ("cache-control", "no-store".to_string()),
-                ],
-                super::response::full(body),
-            )
+            kept_text(&found.entry.path, hash, found.body)?
+        }
+
+        ("/api/proposals", &Method::GET) => {
+            let query = proposals_query(request.target, store)?;
+            wait_for_the_drive(&request, context).await?;
+            let list = store.ask_history(move |history| history.suggestions(&query, &|one| caller.may_see(one)));
+            let page: proposals::Page = list.await?.unwrap_or_default();
+            send_json(200, json(&page)?, &[])
+        }
+
+        ("/api/proposals/text", &Method::GET) => {
+            let side = match request.target.get("side") {
+                Some("base") => proposals::Side::Base,
+                Some("after") => proposals::Side::After,
+                _ => return Err(VaultError::Path("side must be base or after.".into()).into()),
+            };
+            let id = request.target.get("id").unwrap_or("").to_string();
+            wait_for_the_drive(&request, context).await?;
+            let found = store.ask_history(move |history| history.suggested_text(&id, side, &|one| caller.may_see(one)));
+            let KeptText { proposal, body } = found.await?.flatten().ok_or_else(proposals::no_such)?;
+            let hash = match side {
+                proposals::Side::Base => proposal.base,
+                proposals::Side::After => proposal.after,
+            };
+            kept_text(&proposal.path, hash, body)?
+        }
+
+        ("/api/proposals/settle", &Method::POST) => {
+            let body = read_object(body, "an id and a result", body_abandoned).await?;
+            let caller = refuse_if_too_late(&request, context).await?;
+            let Some(id) = body.get("id").and_then(Value::as_str) else {
+                let message = "The request body must be a JSON object with an id and a result.".to_string();
+                return Err(VaultError::Path(message).into());
+            };
+            let result = match body.get("result").and_then(Value::as_str) {
+                Some("rejected") => Outcome::Rejected,
+                Some("withdrawn") => Outcome::Withdrawn,
+                _ => return Err(VaultError::Path("result must be rejected or withdrawn.".into()).into()),
+            };
+            let reason = reason_of(body.get("reason"))?;
+            let is_person = caller.actor.kind == ActorKind::Person;
+            if !is_person && result == Outcome::Rejected {
+                return Err(proposals::refused(403, "Only a person can decide on a suggestion.").into());
+            }
+            let Listed { proposal, .. } = suggestion(&caller, store, id.to_string()).await?;
+            if is_person {
+                if result == Outcome::Withdrawn {
+                    let message = "Only the AI that made a suggestion can take it back.";
+                    return Err(proposals::refused(403, message).into());
+                }
+                let names = proposal.from.iter().chain([&proposal.path]);
+                names.into_iter().try_for_each(|path| caller.must_be_allowed_to_change(path))?;
+            }
+            let settled = store.settle(&proposal.id, result, caller.actor, reason).await?;
+            context.tell_suggestion(&settled, true);
+            let said = format!("{{\"id\":{},\"state\":\"settled\",\"result\":{}}}", quote(&settled.id), json(&result)?);
+            send_json(200, said, &[])
         }
 
         ("/api/history/forget", &Method::POST) => {
@@ -452,6 +645,21 @@ where
         _ => send_json(404, error_body(&format!("No such endpoint: {} {}", method.as_str(), pathname)), &[]),
     };
     Ok(ApiOutcome::Response(response))
+}
+
+/// A text that is kept, as a note is served, or the refusal of one that is not.
+fn kept_text(path: &str, hash: Option<String>, body: Option<Bytes>) -> Result<Response<ResponseBody>, VaultError> {
+    let body = body.ok_or_else(|| proposals::refused(410, "That version is no longer kept."))?;
+    Ok(respond(
+        200,
+        &[
+            ("content-type", content_type_for(&extname(path).to_lowercase()).to_string()),
+            ("content-length", body.len().to_string()),
+            ("etag", format!("\"{}\"", hash.unwrap_or_default())),
+            ("cache-control", "no-store".to_string()),
+        ],
+        super::response::full(body),
+    ))
 }
 
 /// Every file they may see. Nothing is asked for somebody who may see them all.
@@ -652,6 +860,46 @@ mod tests {
         assert!(ask("path=../x").is_err());
         // The one that comes first is the one that is told.
         assert_eq!(ask("path=../x&kind=&since=x").unwrap_err(), "since must be a time in milliseconds.");
+    }
+
+    #[test]
+    fn what_is_asked_of_the_suggestions_is_read_whole_or_refused() {
+        let ask = |query: &str| {
+            let target = parse_target(&format!("/api/proposals?{query}"));
+            proposals_query(&target, &VaultStore::new("/v".into(), None)).map_err(|error| error.message().to_string())
+        };
+        assert_eq!(ask(""), Ok(proposals::Query::default()));
+        assert_eq!(
+            ask("path=./A//b.md&state=settled&before=0mk3xa001-00000002&limit=500"),
+            Ok(proposals::Query {
+                waiting: Some(false),
+                path: Some("A/b.md".into()),
+                before: Some("0mk3xa001-00000002".into()),
+                limit: 500,
+            })
+        );
+        assert_eq!(ask("state=waiting").unwrap().waiting, Some(true));
+        // The one that comes first is the one that is told.
+        let number = "limit must be a number from 1 to 500.";
+        assert_eq!(ask("path=../x&before=x&state=&limit=0").unwrap_err(), number);
+        assert_eq!(ask("path=../x&before=x&state=").unwrap_err(), "state must be waiting or settled.");
+        assert_eq!(ask("path=../x&before=x").unwrap_err(), "before does not name a suggestion.");
+        assert!(ask("path=../x").is_err());
+    }
+
+    #[test]
+    fn a_reason_is_a_short_text_or_none() {
+        let reason = |sent: Value| reason_of(Some(&sent)).map_err(|error| error.message().to_string());
+        assert_eq!(reason_of(None), Ok(None));
+        for none in [Value::Null, "".into(), " \u{feff}\n".into(), "\u{0}".into()] {
+            assert_eq!(reason(none), Ok(None));
+        }
+        assert_eq!(reason(" No,\r\n\tnot\u{1b}[2J this\u{85}. ".into()), Ok(Some("No,\r\n\tnot[2J this.".into())));
+        let long = "\u{1f4dd}".repeat(500);
+        assert_eq!(reason(format!(" {long} ").into()), Ok(Some(long.clone())));
+        for bad in [format!("{long}x").into(), 5.into(), Value::Bool(false), serde_json::json!(["No."])] {
+            assert_eq!(reason(bad).unwrap_err(), "reason must be a text of at most 500 characters.");
+        }
     }
 
     #[test]

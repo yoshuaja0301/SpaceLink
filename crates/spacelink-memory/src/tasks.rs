@@ -54,6 +54,8 @@ pub struct NewTask<'a> {
 const FOLDER: &str = "Tasks";
 /// Longest title and longest text, in characters, and most tasks one may need.
 const TITLE: usize = 200;
+/// The longest name of an app or a person.
+const NAME: usize = 64;
 const TEXT: usize = 8000;
 const NEEDS: usize = 20;
 /// How far `needs` and `part_of` are followed; anything longer counts as a cycle.
@@ -225,6 +227,7 @@ impl Task {
             return None;
         }
         let text = |key: &str| text_of(&front, key);
+        let name = |key: &str| text(key).map(|name| text_start(&name, NAME).trim_end().to_string());
         let status = text("status").and_then(|word| Status::of(&word)).unwrap_or(Status::Todo);
         let claim = text("claim").filter(|_| status == Status::Doing).map(|id| {
             // An end nobody can read is long over, or the task would never be free again.
@@ -238,7 +241,7 @@ impl Task {
                 continue;
             }
             if let Some((1, text)) = text::heading(line).filter(|(_, text)| title.is_none() && !text.is_empty()) {
-                title = Some(text.to_string());
+                title = Some(one_line(text));
             }
             if let Some((is_done, _)) = checkbox(line) {
                 steps = (steps.0 + usize::from(is_done), steps.1 + 1);
@@ -260,7 +263,7 @@ impl Task {
             path: path.to_string(),
             title: title.unwrap_or_else(|| file_title(path).to_string()),
             status,
-            owner: text("owner").filter(|owner| !is_anyone(owner)),
+            owner: name("owner").filter(|owner| !is_anyone(owner)),
             project: text("project").map(|project| target(&project)).filter(|project| !project.is_empty()),
             priority: text("priority")
                 .and_then(|word| PRIORITIES.iter().position(|name| name.eq_ignore_ascii_case(&word)))
@@ -269,10 +272,10 @@ impl Task {
             needs: targets(front.get("needs")),
             part_of: targets(front.get("part_of")).into_iter().next(),
             created: text("created").and_then(|day| Due::read(&day)).map(|day| day.date),
-            by: text("by"),
+            by: name("by"),
             // A board of another kind changes the status and leaves the claim behind:
             // that counts for nothing.
-            claimed_by: text("claimed_by").filter(|_| matches!(status, Status::Doing | Status::Done)),
+            claimed_by: name("claimed_by").filter(|_| matches!(status, Status::Doing | Status::Done)),
             claim,
             steps,
             question: question.filter(|_| status == Status::Waiting),
@@ -300,9 +303,14 @@ impl Task {
         self.claim.as_ref().is_some_and(|(id, _)| ids.contains(id))
     }
 
-    /// As it is shown: a heading somebody wrote may be a whole page.
-    fn name(&self) -> &str {
+    /// As it is shown in a list: a heading somebody wrote may be a whole page.
+    fn start(&self) -> &str {
         text_start(&self.title, TITLE)
+    }
+
+    /// As it is named in a sentence, where it stands between quotes.
+    fn name(&self) -> String {
+        quotable(&self.title, TITLE)
     }
 
     fn holder(&self) -> &str {
@@ -342,10 +350,11 @@ pub(crate) fn touches_a_claim(before: &str, after: &str) -> bool {
     (has_type(&before) || has_type(&after)) && PROPERTIES.iter().any(|key| before.get(key) != after.get(key))
 }
 
-/// The text of a property; none when it is empty, a list or a map.
+/// The text of a property, on one line: the next one would read as SpaceLink's own.
+/// None when it is empty, a list or a map.
 fn text_of(front: &Map, key: &str) -> Option<String> {
     let text = match front.get(key)? {
-        Value::Text(text) => text.trim().to_string(),
+        Value::Text(text) => unbroken(text).trim().to_string(),
         Value::Bool(truth) => truth.to_string(),
         Value::Number(number) => number.to_string(),
         _ => return None,
@@ -358,7 +367,7 @@ fn text_of(front: &Map, key: &str) -> Option<String> {
 fn targets(value: Option<&Value>) -> Vec<String> {
     fn plain(value: &Value) -> Option<String> {
         match value {
-            Value::Text(text) => Some(text.clone()),
+            Value::Text(text) => Some(unbroken(text)),
             Value::Bool(truth) => Some(truth.to_string()),
             Value::Number(number) => Some(number.to_string()),
             Value::Null => Some(String::new()),
@@ -453,9 +462,25 @@ fn is_meant_for(owner: &str, name: &str, id: &str) -> bool {
 }
 
 /// One line, without what no property and no line of the log can hold.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let words = text.split(|c: char| c.is_whitespace() || c.is_control());
     words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Without line breaks, and else as it is: a name may have two spaces.
+fn unbroken(text: &str) -> String {
+    text.replace(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'), " ")
+}
+
+/// The start of what somebody wrote, to stand between quotes. With one of its own it
+/// would seem to end there, and the rest to be said by SpaceLink.
+pub(crate) fn quotable(text: &str, chars: usize) -> String {
+    text_start(&one_line(text), chars).replace('"', "'")
+}
+
+/// Whether two titles are one, in other letters or as a sentence named one.
+fn is_same_title(a: &str, b: &str) -> bool {
+    is_same(&a.replace('"', "'"), &b.replace('"', "'"))
 }
 
 fn is_same(a: &str, b: &str) -> bool {
@@ -947,8 +972,8 @@ impl View<'_> {
         // One too long for a heading was cut there.
         let title = text_start(name, TITLE).trim_end();
         let exact = [
-            among(&|task| task.status.is_open() && is_same(&task.title, title)),
-            among(&|task| is_same(&task.title, title)),
+            among(&|task| task.status.is_open() && is_same_title(&task.title, title)),
+            among(&|task| is_same_title(&task.title, title)),
         ];
         for found in exact {
             match found[..] {
@@ -967,8 +992,9 @@ impl View<'_> {
         if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(format!("There is no task \"{name}\". Give the title or the path, not its number in a list."));
         }
-        let part = title.to_lowercase();
-        let holding = among(&|task| task.status.is_open() && task.title.to_lowercase().contains(&part));
+        let part = title.to_lowercase().replace('"', "'");
+        let holding =
+            among(&|task| task.status.is_open() && task.title.to_lowercase().replace('"', "'").contains(&part));
         match holding[..] {
             _ if part.is_empty() => {}
             [] => {}
@@ -994,16 +1020,21 @@ impl View<'_> {
 
     /// Whether a task may be changed, by the settings and by the rules for this app.
     /// If not, `so` says what that means for what was asked.
-    fn writable(&self, path: &str, so: &str) -> Result<(), String> {
+    fn writable(&self, path: &str, so: &So) -> Result<(), String> {
         if self.access.can_write(path) {
             return Ok(());
+        }
+        // A claim that waits is worth nothing, and one agreed to a day later would
+        // take the task from somebody.
+        if self.only_suggests(path) {
+            return Err(self.has_to_count(path, so.only_suggested));
         }
         Err(if self.access.only_in_memory(path) {
             format!(
                 "{path} is outside the memory folder, and you may write only there. Ask the user to move the task or to give you more access."
             )
         } else {
-            refused(&not_allowed(path), so)
+            refused(&not_allowed(path), so.not_allowed)
         })
     }
 
@@ -1111,7 +1142,7 @@ impl View<'_> {
         match &task.owner {
             None if free => first.push("for anyone".into()),
             Some(owner) if free && !self.fits(owner) && !is_person(owner) => {
-                first.push(format!("for {}", text_start(owner, TITLE)));
+                first.push(format!("for {owner}"));
             }
             _ => {}
         }
@@ -1133,13 +1164,17 @@ impl View<'_> {
             }
         }
         if task.status.is_open() && !self.access.can_write(&task.path) {
-            notes.push("you are not allowed to change it".into());
+            let only_suggests = self.only_suggests(&task.path);
+            notes.push(
+                if only_suggests { "you may only suggest changes to it" } else { "you are not allowed to change it" }
+                    .into(),
+            );
         }
         if task.has_ended(now) {
             notes.push(format!("the claim of {} ended", task.holder()));
         }
         if let Some(answer) = &task.answer {
-            notes.push(format!("answered: \"{}\"", text_start(&one_line(answer), 300)));
+            notes.push(format!("answered: \"{}\"", quotable(answer, 300)));
         }
         let notes = if notes.is_empty() { String::new() } else { format!(" [{}]", notes.join("; ")) };
         let about = match task.status {
@@ -1152,7 +1187,7 @@ impl View<'_> {
             },
             Status::Waiting => match &task.question {
                 Some(Question { by, date, text }) => {
-                    format!(": asked by {by} on {date}: \"{}\"", text_start(&one_line(text), 300))
+                    format!(": asked by {by} on {date}: \"{}\"", quotable(text, 300))
                 }
                 None => String::new(),
             },
@@ -1162,9 +1197,9 @@ impl View<'_> {
                 format!(": {who}{when}")
             }
             _ if task.owner.as_deref().is_some_and(is_person) => ": for the user to do".into(),
-            _ => return format!("{}{notes}\n   {}", task.name(), task.path),
+            _ => return format!("{}{notes}\n   {}", task.start(), task.path),
         };
-        format!("{}{about}{notes}", task.name())
+        format!("{}{about}{notes}", task.start())
     }
 
     /// The unticked checkboxes in the notes that are no tasks.
@@ -1298,9 +1333,9 @@ impl View<'_> {
                         return Err(twice(&task));
                     }
                 }
-                Err(VaultError::Waiting(_)) => {
-                    return Err(format!(
-                        "Not made yet: the user has to approve the task \"{heading}\" first. They see it in SpaceLink, under Changes."
+                Err(VaultError::Waiting { .. }) => {
+                    return Ok(format!(
+                        "Not made yet: the user has to approve the task \"{heading}\" first. Do not make it again. They see it in SpaceLink, under Changes."
                     ));
                 }
                 Err(error) => return Err(failed(&path, &error)),
@@ -1376,20 +1411,24 @@ impl View<'_> {
         let project = project.map(target).filter(|project| !project.is_empty());
         let in_project =
             |task: &Task| project.as_ref().is_none_or(|p| task.project.as_ref().is_some_and(|has| is_same(has, p)));
-        let free = list.in_order(now, |i, task| {
+        let for_me = |i: usize, task: &Task| {
             in_project(task)
                 && task.is_free(now)
                 && task.owner.as_deref().is_none_or(|owner| self.fits(owner))
                 && list.parts[i].is_empty()
                 && !list.is_blocked(i)
-                && self.access.can_write(&task.path)
-        });
+        };
+        let free = list.in_order(now, |i, task| for_me(i, task) && self.access.can_write(&task.path));
         for i in free.into_iter().take(LOSSES) {
             match self.take(&list.all[i], hours as i64) {
                 Err(No::Taken(_)) => {}
                 Err(No::Failed(why)) => return Err(why),
                 Ok(answer) => return Ok(answer),
             }
+        }
+        // One that would be theirs if a claim counted: that is what to tell the user.
+        if let Some(i) = list.in_order(now, |i, task| for_me(i, task) && self.only_suggests(&task.path)).first() {
+            return Err(self.has_to_count(&list.all[*i].path, NOT_TAKEN.only_suggested));
         }
         // Who took those that were lost is in the notes, not in what was read before.
         let count = |wanted: &dyn Fn(&Task) -> bool| list.all.iter().filter(|t| in_project(t) && wanted(t)).count();
@@ -1455,7 +1494,7 @@ impl View<'_> {
                 }
                 return Err(No::Taken(why));
             }
-            self.writable(path, NOT_TAKEN).map_err(No::Failed)?;
+            self.writable(path, &NOT_TAKEN).map_err(No::Failed)?;
             let until = now + Duration::hours(hours);
             let ended =
                 task.claim.as_ref().filter(|(_, end)| *end > DateTime::UNIX_EPOCH).zip(task.claimed_by.as_ref());
@@ -1468,14 +1507,15 @@ impl View<'_> {
                 }
             };
             let (text, _) = moved(&there.text, &step, self.me(), None, &self.stamp())
-                .map_err(|_| No::Failed(unreadable(task.name())))?;
+                .map_err(|_| No::Failed(unreadable(&task.name())))?;
             let until = mine.as_ref().map_or(until, |(_, end)| until.max(*end));
             let held = Held { id: id.clone(), hours, until };
             match self.save(path, &text, Over::Version(&there.hash)) {
                 Ok(_) => return Ok(self.taken(&task, &text, held)),
                 Err(VaultError::Conflict) => {}
-                Err(VaultError::Waiting(_)) => {
-                    return Err(No::Failed("Your claim was not made. Do not start.".into()));
+                // The rules may be other ones since the call began.
+                Err(VaultError::Waiting { id, .. }) => {
+                    return Err(No::Failed(self.not_waiting(&id, "Your claim was not made. Do not start.".into())));
                 }
                 Err(VaultError::Unsure(_)) => {
                     // The id in the note will say whether it was done, now or at the
@@ -1483,8 +1523,9 @@ impl View<'_> {
                     unsure = true;
                     self.claims.borrow_mut().insert(path.clone(), held);
                 }
-                // The rules may be other ones since the call began.
-                Err(VaultError::NotAllowed(why)) => return Err(No::Failed(refused(&why, NOT_TAKEN))),
+                Err(VaultError::NotAllowed(why)) => {
+                    return Err(No::Failed(refused(&why, NOT_TAKEN.not_allowed)));
+                }
                 Err(error) => return Err(No::Failed(failed(path, &error))),
             }
         }
@@ -1513,8 +1554,7 @@ impl View<'_> {
         let list = self.list(Some(task.clone()));
         let i = list.at(&task.path).unwrap_or_default();
         if !list.lost[i].is_empty() {
-            let lost: Vec<String> =
-                list.lost[i].iter().map(|link| format!("\"{}\"", text_start(link, TITLE))).collect();
+            let lost: Vec<String> = list.lost[i].iter().map(|link| format!("\"{}\"", quotable(link, TITLE))).collect();
             let _ = writeln!(out, "It names as needed what is no task, or was not found: {}.", lost.join(", "));
         }
         if !list.parts[i].is_empty() {
@@ -1544,7 +1584,6 @@ impl View<'_> {
                 return Some(format!("\"{name}\" is for the user to do."));
             }
             if !self.fits(owner) {
-                let owner = text_start(owner, TITLE);
                 return Some(format!(
                     "\"{name}\" is meant for {owner}. Leave it, or ask the user to change its owner."
                 ));
@@ -1652,7 +1691,7 @@ impl View<'_> {
             };
             let Some(task) = Task::read(path, &there.text) else {
                 return Err(if is_ours(path) {
-                    unreadable(list.all[i].name())
+                    unreadable(&list.all[i].name())
                 } else {
                     format!("{path} is not a task any more. Nothing was saved.")
                 });
@@ -1663,12 +1702,12 @@ impl View<'_> {
                 return Ok(answer.clone());
             }
             // Before what to do instead: that would be refused as well.
-            self.writable(path, NOT_REPORTED)?;
+            self.writable(path, &NOT_REPORTED)?;
             let now = self.now();
             let is_mine = task.is_claimed_by(&self.ours(claim));
             let step = self.step(&task, is_mine, wanted, said, owner.as_deref(), claim, now)?;
             let (text, line) =
-                moved(&there.text, &step, self.me(), said, &self.stamp()).map_err(|_| unreadable(task.name()))?;
+                moved(&there.text, &step, self.me(), said, &self.stamp()).map_err(|_| unreadable(&task.name()))?;
             let answer = self.reported(&task, &step, owner.as_deref());
             match self.save(path, &text, Over::Version(&there.hash)) {
                 Ok(_) => {
@@ -1676,11 +1715,8 @@ impl View<'_> {
                     return Ok(answer);
                 }
                 Err(VaultError::Conflict) => {}
-                Err(VaultError::Waiting(_)) => {
-                    return Err(format!(
-                        "Your report on \"{}\" is not saved yet: the user has to approve it first. They see it in SpaceLink, under Changes.",
-                        task.name()
-                    ));
+                Err(VaultError::Waiting { id, .. }) => {
+                    return Err(self.not_waiting(&id, self.has_to_count(path, NOT_REPORTED.only_suggested)));
                 }
                 Err(VaultError::Unsure(_)) => {
                     // A renewed claim alone leaves no line, and can be made twice.
@@ -1689,7 +1725,7 @@ impl View<'_> {
                         sent = Some((line.clone(), answer, count(&there.text, &line)));
                     }
                 }
-                Err(VaultError::NotAllowed(why)) => return Err(refused(&why, NOT_REPORTED)),
+                Err(VaultError::NotAllowed(why)) => return Err(refused(&why, NOT_REPORTED.not_allowed)),
                 Err(error) => return Err(failed(path, &error)),
             }
         }
@@ -1783,6 +1819,15 @@ impl View<'_> {
         Err(format!("\"{}\" has parts that are not done: {}.", task.name(), list.quoted(parts, |_| String::new())))
     }
 
+    /// Takes back a claim or a report that became a suggestion after all. `why` is
+    /// what is told, with what is left to do when that did not work.
+    fn not_waiting(&self, id: &str, why: String) -> String {
+        if self.take_back(id) {
+            return why;
+        }
+        format!("{why} A suggestion of it is still in SpaceLink, under Changes: ask the user to turn it down.")
+    }
+
     /// How long the claim of a task was asked for. Another run does not know.
     fn hours_of(&self, task: &Task) -> i64 {
         let claims = self.claims.borrow();
@@ -1837,8 +1882,21 @@ impl View<'_> {
     }
 }
 
-const NOT_TAKEN: &str = "so you cannot take this task. Do not start on it, and tell the user.";
-const NOT_REPORTED: &str = "so your report was not saved. Tell the user what you wanted to report.";
+/// What follows from a task that may not be changed at all, and from one whose
+/// changes a person has to agree to first.
+struct So {
+    not_allowed: &'static str,
+    only_suggested: &'static str,
+}
+
+const NOT_TAKEN: So = So {
+    not_allowed: "so you cannot take this task. Do not start on it, and tell the user.",
+    only_suggested: "so you cannot take a task: a claim has to count at once",
+};
+const NOT_REPORTED: So = So {
+    not_allowed: "so your report was not saved. Tell the user what you wanted to report.",
+    only_suggested: "so your report cannot be saved",
+};
 
 /// Why something is not allowed, with what follows from it.
 fn refused(why: &str, so: &str) -> String {
@@ -1868,8 +1926,8 @@ fn finished(task: &Task) -> String {
 fn waits_for_an_answer(task: &Task) -> String {
     match &task.question {
         Some(question) => {
-            let asked = one_line(&question.text);
-            format!("\"{}\" waits for the user's answer to: \"{}\"", task.name(), text_start(&asked, 300))
+            let asked = quotable(&question.text, 300);
+            format!("\"{}\" waits for the user's answer to: \"{asked}\"", task.name())
         }
         None => format!("\"{}\" waits for the user.", task.name()),
     }

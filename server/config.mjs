@@ -13,6 +13,7 @@ import { chmod, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
+import { LEVELS } from './access.mjs'
 import { notARule, RuleError } from './keys.mjs'
 
 /**
@@ -171,7 +172,7 @@ function ruleFrom(typed) {
   const at = typed.lastIndexOf('=')
   const access = typed.slice(at + 1).trim()
   const names = typed.slice(0, Math.max(at, 0)).trim().split(/[\\/]+/).filter((name) => name !== '')
-  const known = access === 'none' || access === 'read' || access === 'write'
+  const known = LEVELS.some((level) => level === access)
   // `..`, or a name with nothing in it that Windows sees, is no folder.
   if (!known || names.some((name) => /^[. ]*$/.test(name))) throw notARule(typed)
   return { folder: names.join('/'), access }
@@ -441,12 +442,13 @@ Accounts — sign in from any device instead of pasting a token
 
 Keys and rules — let an AI or a person in with only what they need
   --add-ai <name>         Make a key for an AI. It opens --vault. The key is shown once.
-                          Without --access it may read everything and change Memory.
+                          Without --access it may read everything, change Memory, and
+                          suggest changes to the rest.
   --add-person <name>     Make a key for a person, who uses it as an access token.
   --access <folder>=<what>
-                          What a key, an account or an app may do in a folder: none, read
-                          or write. Without <folder>= it counts for everything not named.
-                          May be given more than once.
+                          What a key, an account or an app may do in a folder: none, read,
+                          propose (AIs only) or write. Without <folder>= it counts for
+                          everything not named. May be given more than once.
   --set-access <who>      Replace the rules of a key, an account (by email) or an app
                           with the ones given by --access.
   --remove-key <name>     Take a key away. Whoever used it is cut off within seconds.

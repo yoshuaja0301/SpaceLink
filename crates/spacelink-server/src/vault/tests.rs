@@ -7,7 +7,7 @@
 use super::*;
 use crate::common::util::EMPTY_SHA256;
 use crate::common::{Actor, HistoryOptions, Via};
-use crate::history::{Listed, Query, Side};
+use crate::history::{Accepted, Listed, Query, Side};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -496,13 +496,13 @@ async fn a_save_under_way_does_not_make_a_vault_folder_that_has_gone() {
         let away = dir.path().join("Away");
         fs::rename(store.root(), &away).unwrap();
         assert_eq!(
-            message(store.disk.write_now(&entry, Bytes::from("x"), None, someone())),
+            message(store.disk.write_now(&entry, Bytes::from("x"), None, someone(), How::Make)),
             (503, ROOT_MISSING.into()),
             "{name}"
         );
         assert!(!store.root().exists(), "an empty vault was made for {name}");
         fs::rename(&away, store.root()).unwrap();
-        store.disk.write_now(&entry, Bytes::from("x"), None, someone()).unwrap();
+        store.disk.write_now(&entry, Bytes::from("x"), None, someone(), How::Make).unwrap();
         assert_eq!(on_disk(&store, name), "x");
     }
 }
@@ -817,6 +817,7 @@ async fn a_write_replaces_the_file_and_says_what_it_holds() {
             mtime: Mtime::of(&info).millis(),
             changed: true,
             entry: None,
+            suggestion: Suggestion::None,
         }
     );
     assert!(temp_files(store.root()).is_empty(), "no temporary file is left behind");
@@ -1182,7 +1183,10 @@ async fn a_remove_deletes_the_file_and_tells_the_echo_filter_first() {
     let (_dir, plain) = vault();
     let (store, calls) = recorded(plain.root().to_path_buf());
     let removed = store.remove("Ideas/../Ideas/Seed.md", None, someone()).await.unwrap();
-    assert_eq!(removed, RemoveOutcome { path: "Ideas/Seed.md".into(), entry: None });
+    assert_eq!(
+        removed,
+        RemoveOutcome { path: "Ideas/Seed.md".into(), changed: true, entry: None, suggestion: Suggestion::None }
+    );
     assert!(!store.root().join("Ideas/Seed.md").exists());
     assert!(store.root().join("Ideas").is_dir(), "no empty-folder cleanup");
     assert_eq!(*calls.lock().unwrap(), [("Ideas/Seed.md".to_string(), String::new())]);
@@ -1266,7 +1270,9 @@ async fn a_rename_moves_the_file_and_names_both_paths_canonically() {
             hash: hash("# Seed\n"),
             from: "Ideas/Seed.md".into(),
             to: "Ideas/Sprout.md".into(),
-            entry: None
+            changed: true,
+            entry: None,
+            suggestion: Suggestion::None
         }
     );
     assert_eq!(on_disk(&store, "Ideas/Sprout.md"), "# Seed\n");
@@ -1741,4 +1747,195 @@ async fn what_is_forgotten_is_no_longer_listed() {
     assert_eq!(listed(&store, Some("Plan.md")), []);
     assert_eq!(listed(&store, None).len(), 1);
     assert_eq!(on_disk(&store, "Plan.md"), "one");
+}
+
+fn accepting(proposal: &Proposal, edited: bool) -> By {
+    let accepts = Some(Accepted { proposal: proposal.id.clone(), by: someone().actor.clone(), edited });
+    By { accepts, ..by(ActorKind::Ai) }
+}
+
+/// The path of each suggestion, and what became of it, oldest first.
+fn suggested(store: &VaultStore) -> Vec<(String, Option<Outcome>)> {
+    let page = store.history().unwrap().history().suggestions(&proposals::Query::default(), &|_| true).unwrap();
+    let all = page.proposals.into_iter().rev();
+    all.map(|one| (one.proposal.path, one.settled.map(|settled| settled.result))).collect()
+}
+
+fn kept_as(suggestion: Suggestion) -> Proposal {
+    let Suggestion::Kept { proposal, .. } = suggestion else { panic!("{suggestion:?}") };
+    *proposal
+}
+
+/// Whatever would refuse the change refuses the suggestion of it, in the same
+/// words, and none of it touches the notes.
+#[tokio::test]
+async fn a_change_that_is_only_suggested_is_refused_as_the_change_would_be() {
+    let (_dir, store) = kept(None);
+    let ai = by(ActorKind::Ai);
+    let home = on_disk(&store, "Home.md");
+    let before = store.list().await.unwrap();
+    let write = async |path: &str, text: &str, expected: Option<&str>| {
+        store.write_as(path, Bytes::from(text.to_string()), expected, &ai, How::Suggest).await
+    };
+    let same = write("Home.md", &home, Some("*")).await.unwrap();
+    assert_eq!((same.changed, same.suggestion), (false, Suggestion::None));
+    assert_eq!(message(write("Home.md", "x", Some("*")).await), (409, ALREADY_EXISTS.to_string()));
+    assert_eq!(current_hash(write("Home.md", "x", Some("0")).await), hash(&home));
+    assert_eq!(
+        message(write("Home.md/x.md", "x", None).await),
+        message(Err::<(), _>(cannot_be_created("Home.md/x.md")))
+    );
+    assert_eq!(message(write("Home.md/a/b/x.md", "x", None).await).0, 400);
+    assert_eq!(message(write("Ideas", "x", None).await), message(Err::<(), _>(is_a_folder("Ideas"))));
+    let remove = async |path: &str, expected: Option<&str>| store.remove_as(path, expected, &ai, How::Suggest).await;
+    assert_eq!(message(remove("None.md", None).await), message(Err::<(), _>(not_in_vault("None.md"))));
+    assert_eq!(current_hash(remove("Home.md", Some("0")).await), hash(&home));
+    let rename = async |from: &str, to: &str| store.rename_as(from, to, None, &ai, How::Suggest).await;
+    assert_eq!(message(rename("None.md", "x.md").await).0, 404);
+    assert_eq!(message(rename("Home.md", "Ideas/Seed.md").await).0, 409);
+    assert_eq!(message(rename("Home.md", "Ideas/Seed.md/Home.md").await).0, 400);
+    let stale = store.rename_as("Home.md", "House.md", Some("0"), &ai, How::Suggest).await;
+    assert_eq!(current_hash(stale), hash(&home));
+    assert_eq!(suggested(&store), []);
+
+    kept_as(write("New/Deep/Note.md", "x", Some("*")).await.unwrap().suggestion);
+    kept_as(remove("Home.md", Some(&hash(&home))).await.unwrap().suggestion);
+    let moved = kept_as(rename("Home.md", "New/Home.md").await.unwrap().suggestion);
+    assert_eq!((moved.base, moved.after), (Some(hash(&home)), None));
+    assert_eq!(suggested(&store).len(), 3);
+    assert_eq!(store.list().await.unwrap(), before);
+    assert!(!store.root().join("New").exists());
+    assert_eq!(listed(&store, None), []);
+}
+
+#[tokio::test]
+async fn an_accepted_suggestion_is_settled_with_the_change_and_never_twice() {
+    let (_dir, store) = kept(None);
+    let ai = by(ActorKind::Ai);
+    let suggest = async |path: &str, text: &str| {
+        kept_as(store.write_as(path, Bytes::from(text.to_string()), None, &ai, How::Suggest).await.unwrap().suggestion)
+    };
+    let plan = suggest("Plan.md", "suggested").await;
+    // It waits on while the note is not what the person saw.
+    store.write("Plan.md", "typed".into(), None, someone()).await.unwrap();
+    let accept = accepting(&plan, true);
+    let stale = store.write("Plan.md", "merged".into(), Some("*"), &accept).await;
+    assert_eq!(current_hash(stale), hash("typed"));
+    assert_eq!(suggested(&store), [("Plan.md".to_string(), None)]);
+    let done = store.write("Plan.md", "merged".into(), Some(&hash("typed")), &accept).await.unwrap();
+    let entry = done.entry.unwrap();
+    assert_eq!((entry.proposal, entry.edited, entry.action), (Some(plan.id.clone()), true, Action::Edit));
+    assert_eq!(done.suggestion, Suggestion::Accepted(Box::new(plan)));
+    // Once more, since the answer was lost, and then with another text.
+    let again = store.write("Plan.md", "merged".into(), Some(&hash("typed")), &accept).await.unwrap();
+    assert_eq!((again.changed, again.entry, again.suggestion), (false, None, Suggestion::None));
+    let other = message(store.write("Plan.md", "other".into(), Some("0"), &accept).await);
+    assert_eq!(other, (409, "That suggestion was already accepted.".to_string()));
+
+    // A note that says so already settles it too.
+    let home = suggest("Home.md", "better").await;
+    store.write("Home.md", "better".into(), None, someone()).await.unwrap();
+    let as_it_is = store.write("Home.md", "better".into(), Some("0"), &accepting(&home, false)).await.unwrap();
+    assert_eq!((as_it_is.changed, as_it_is.suggestion), (false, Suggestion::Accepted(Box::new(home))));
+
+    let gone = store.remove_as("Plan.md", None, &ai, How::Suggest).await.unwrap();
+    let accept = accepting(&kept_as(gone.suggestion), false);
+    assert!(store.remove("Plan.md", None, &accept).await.unwrap().changed);
+    assert!(!store.remove("Plan.md", None, &accept).await.unwrap().changed);
+    store.write("Plan.md", "made anew".into(), None, someone()).await.unwrap();
+    assert_eq!(message(store.remove("Plan.md", None, &accept).await).0, 409);
+    assert_eq!(on_disk(&store, "Plan.md"), "made anew");
+    // Somebody else deleted it first, which is all that was asked for.
+    store.write("Old.md", "x".into(), None, someone()).await.unwrap();
+    let gone = store.remove_as("Old.md", None, &ai, How::Suggest).await.unwrap();
+    store.remove("Old.md", None, someone()).await.unwrap();
+    let (old, accept) = (store.root().join("Old.md"), accepting(&kept_as(gone.suggestion), false));
+    // A disk that cannot look has not said that it is gone.
+    store.disk.unreadable.lock().unwrap().insert(old.clone());
+    assert_eq!(message(store.remove("Old.md", None, &accept).await).0, 404);
+    assert_eq!(suggested(&store).last().unwrap(), &("Old.md".to_string(), None));
+    store.disk.unreadable.lock().unwrap().remove(&old);
+    let gone = store.remove("Old.md", None, &accept).await.unwrap();
+    assert!(!gone.changed && gone.entry.is_none() && matches!(gone.suggestion, Suggestion::Accepted(_)));
+
+    let moved = store.rename_as("Plan.md", "Later/Plan.md", None, &ai, How::Suggest).await.unwrap();
+    let accept = accepting(&kept_as(moved.suggestion), false);
+    // Another text than the person saw is not moved to where the AI may not write.
+    store.write("Plan.md", "swapped".into(), None, &ai).await.unwrap();
+    let rename =
+        async |expected: &str| store.rename_as("Plan.md", "Later/Plan.md", Some(expected), &accept, How::Make).await;
+    assert_eq!(current_hash(rename(&hash("made anew")).await), hash("swapped"));
+    let plan = store.root().join("Plan.md");
+    store.disk.unreadable.lock().unwrap().insert(plan.clone());
+    assert_eq!(current_hash(rename("").await), "");
+    store.disk.unreadable.lock().unwrap().remove(&plan);
+    assert_eq!(suggested(&store).last().unwrap(), &("Later/Plan.md".to_string(), None));
+    assert!(rename(&hash("swapped")).await.unwrap().changed);
+    assert!(!rename(&hash("swapped")).await.unwrap().changed);
+    assert!(suggested(&store).iter().all(|(_, end)| *end == Some(Outcome::Accepted)));
+    assert_eq!(suggested(&store).len(), 5);
+}
+
+#[tokio::test]
+async fn an_accepted_suggestion_the_disk_refuses_waits_again() {
+    let folder: Arc<Mutex<Option<PathBuf>>> = Arc::default();
+    let hook: BeforeChange = {
+        let folder = Arc::clone(&folder);
+        Arc::new(move |_: &str, _: &str| {
+            if let Some(folder) = folder.lock().unwrap().take() {
+                fs::remove_dir_all(folder).unwrap();
+            }
+        })
+    };
+    let (_dir, store) = kept(Some(hook));
+    let ai = by(ActorKind::Ai);
+    let note = store.write_as("Gone/Note.md", "x".into(), None, &ai, How::Suggest).await.unwrap();
+    let moved = store.rename_as("Home.md", "Gone/Home.md", None, &ai, How::Suggest).await.unwrap();
+    let [note, moved] = [note.suggestion, moved.suggestion].map(|one| accepting(&kept_as(one), false));
+    for turn in 0..2 {
+        if turn == 0 {
+            *folder.lock().unwrap() = Some(store.root().join("Gone"));
+        }
+        assert_eq!(store.write("Gone/Note.md", "x".into(), Some("*"), &note).await.is_ok(), turn == 1);
+        if turn == 0 {
+            *folder.lock().unwrap() = Some(store.root().join("Gone"));
+        }
+        assert_eq!(store.rename("Home.md", "Gone/Home.md", &moved).await.is_ok(), turn == 1);
+        assert_eq!(suggested(&store).iter().filter(|(_, end)| end.is_none()).count(), if turn == 0 { 2 } else { 0 });
+        assert_eq!(listed(&store, None).len(), 2 * turn);
+    }
+}
+
+/// Whoever suggested it was told that it was not kept.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_suggestion_that_is_kept_too_late_does_not_wait() {
+    let (_dir, store) = kept(None);
+    let ai = by(ActorKind::Ai);
+    store.write("Plan.md", "one".into(), None, someone()).await.unwrap();
+    let lock = store.root().join(".spacelink/history/watch.1a2b3c4d.lock");
+    let held = fs::read(&lock).unwrap();
+    fs::remove_file(&lock).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&lock).status().unwrap().success());
+    // Something waits for that pipe with the lock of the history.
+    let slow = store.history().unwrap().clone();
+    std::thread::spawn(move || slow.history().catch_up());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    fs::write(store.root().join("Plan.md"), "two").unwrap();
+    store.changed_outside("Plan.md").await.unwrap();
+    let refused = message(store.write_as("New.md", "x".into(), None, &ai, How::Suggest).await);
+    assert_eq!(refused, (503, "The suggestion could not be kept, and nothing was changed.".to_string()));
+
+    let mut pipe = fs::OpenOptions::new().read(true).write(true).open(&lock).unwrap();
+    fs::remove_file(&lock).unwrap();
+    fs::write(&lock, &held).unwrap();
+    pipe.write_all(&held).unwrap();
+    drop(pipe);
+    let since = std::time::Instant::now();
+    while store.write_as("New.md", "y".into(), None, &ai, How::Suggest).await.is_err() {
+        assert!(since.elapsed() < Duration::from_secs(20), "it is never asked again");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let waiting: Vec<_> = suggested(&store).into_iter().filter(|(_, end)| end.is_none()).collect();
+    assert_eq!(waiting.len(), 1, "{:?}", suggested(&store));
 }

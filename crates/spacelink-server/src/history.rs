@@ -12,11 +12,12 @@
 //! - `record`: what a change is written down as, and the saves joined into one;
 //! - `outside`: what changed without a server, while one ran and before;
 //! - `logs`: reading the logs, and what is listed of them;
+//! - `suggested`: what AIs suggested and a person has to decide on;
 //! - `files`: the folder, the texts and the ids;
 //! - `sweep`: keeping it small, and erasing.
 //!
 //! Two locks, `state` before `logs` where both are taken, and never one of them
-//! while [`History::on_entry`]'s listener is called.
+//! while [`History::on_entry`]'s listener is called. `suggesting` comes before both.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,11 +27,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::Access;
 use crate::common::{Actor, ActorKind, HistoryOptions, VaultError};
+use crate::proposals::{self, Decided, Outcome, Proposal, Settled};
 
 mod files;
 mod logs;
 mod outside;
 mod record;
+mod suggested;
 mod sweep;
 
 use record::{Recorder, TakeBack};
@@ -70,7 +73,8 @@ pub enum Before {
 }
 
 /// One change to one file, as the store is about to make it, with the file's
-/// lock held. A rename has only `after`, whose text is not kept again.
+/// lock held. A rename has only `after`, whose text is not kept again, and one that
+/// is only suggested only `before`: which text it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub action: Action,
@@ -232,6 +236,8 @@ pub struct Token {
     /// one, or could not be remembered.
     pub entry: Option<Entry>,
     take_back: Option<TakeBack>,
+    /// The suggestion that was settled with it.
+    pub accepted: Option<Box<Proposal>>,
 }
 
 /// What `GET /api/vault` says of the history. `problem` is a sentence.
@@ -292,14 +298,89 @@ impl History {
 
     /// Keeps the texts and the entry, before the change is made, with the file's
     /// lock held. An error is the refusal of the change, never one of a person's.
+    ///
+    /// With it the suggestion that `by` accepts is settled. It names the entry,
+    /// so that is written first.
     pub fn prepare(&self, change: Change, by: &By) -> Result<Token, VaultError> {
         Recorder::start(&self.recorder);
-        self.recorder.prepare(change, by)
+        let mut token = self.recorder.prepare(change, by)?;
+        if let Some(accepted) = &by.accepts {
+            match self.accept(accepted, token.entry.as_ref()) {
+                Ok(Some(Decided { proposal, already: false, .. })) => token.accepted = Some(Box::new(proposal)),
+                late => {
+                    self.recorder.failed(token);
+                    let decided = late?.ok_or_else(proposals::no_such)?;
+                    return Err(decided.settled.result.already());
+                }
+            }
+        }
+        Ok(token)
     }
 
     /// The change that was prepared did not happen.
     pub fn failed(&self, token: Token) {
+        // First, or a crash now would leave it accepted with nothing changed.
+        if let Some(accepted) = &token.accepted {
+            self.recorder.reopen(&accepted.id, token.entry.as_ref());
+        }
         self.recorder.failed(token);
+    }
+
+    /// Settles a suggestion as accepted, as this entry or with no change at all.
+    /// `None` when there is no such suggestion.
+    pub fn accept(&self, accepted: &Accepted, entry: Option<&Entry>) -> Result<Option<Decided>, VaultError> {
+        let settled = self.ended(Outcome::Accepted, accepted.by.clone(), None);
+        self.settle(&accepted.proposal, Settled { entry: entry.map(|entry| entry.id.clone()), ..settled })
+    }
+
+    /// What settles a suggestion now.
+    pub fn ended(&self, result: Outcome, by: Actor, reason: Option<String>) -> Settled {
+        Settled { result, time: self.recorder.now(), by, reason, entry: None }
+    }
+
+    /// Keeps a change for a person to decide on, instead of [`Self::prepare`].
+    /// Gives the suggestion, and whether it is new: the same one made again is
+    /// the one that waits. An error is the refusal of it.
+    pub fn suggest(&self, change: &Change, by: &By) -> Result<(Proposal, bool), VaultError> {
+        Recorder::start(&self.recorder);
+        self.recorder.suggest(change, by)
+    }
+
+    /// The suggestions `can` lets the caller see.
+    pub fn suggestions(
+        &self,
+        query: &proposals::Query,
+        can: &dyn Fn(&Proposal) -> bool,
+    ) -> Result<proposals::Page, VaultError> {
+        self.recorder.suggestions(query, can)
+    }
+
+    /// `None` when there is no such suggestion.
+    pub fn suggestion(&self, id: &str) -> Result<Option<proposals::Listed>, VaultError> {
+        self.recorder.suggestion(id)
+    }
+
+    /// `None` when there is no such suggestion, or none `can` lets the caller see.
+    pub fn suggested_text(
+        &self,
+        id: &str,
+        side: proposals::Side,
+        can: &dyn Fn(&Proposal) -> bool,
+    ) -> Result<Option<proposals::KeptText>, VaultError> {
+        self.recorder.suggested_text(id, side, can)
+    }
+
+    /// `None` when there is no such suggestion. Whoever asks has made sure that
+    /// it is theirs to settle.
+    pub fn settle(&self, id: &str, settled: Settled) -> Result<Option<Decided>, VaultError> {
+        self.recorder.settle_suggestion(id, settled)
+    }
+
+    /// `tell` is given each suggestion that nobody's request settled, because the
+    /// history of its note was erased. Set once,
+    /// before the first use.
+    pub fn on_settled(&self, tell: Box<dyn Fn(&Proposal) + Send + Sync>) {
+        let _ = self.recorder.tell_settled.set(tell);
     }
 
     /// A change seen in the folder that no request made: what is at `path` now,

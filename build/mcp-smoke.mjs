@@ -5,7 +5,8 @@
  * has to talk over pipes: that it starts, remembers into a real folder, and
  * recalls it again; that it takes a task and finishes it; that the history says
  * which app did it; that a folder its rules hide stays hidden while the app is
- * closed; and that the `memory` command tells the same.
+ * closed, and that a change it may only suggest waits; and that the `memory`
+ * command tells the same.
  *
  * It writes SpaceLink's settings file for the test, so it is for CI and stops
  * when there is one already.
@@ -81,11 +82,11 @@ for (const given of process.argv.slice(2)) {
   const program = resolve(given)
   const notes = mkdtempSync(join(tmpdir(), 'spacelink-smoke-'))
   mkdirSync(join(settings, '..'), { recursive: true })
-  const assistant = { enabled: true, access: 'read', folder: 'Memory' }
+  const assistant = { enabled: true, access: 'full', folder: 'Memory' }
   const token = 'a-token-that-is-long-enough-0123456789'
   // Port 9 (discard) has no SpaceLink on it: the app is closed.
   writeFileSync(settings, JSON.stringify({ version: 1, vault: notes, port: 9, token, role: 'host', assistant }))
-  const rules = [['', 'read'], ['Memory', 'write'], ['Private', 'none']].map(([folder, access]) => ({ folder, access }))
+  const rules = [['', 'propose'], ['Memory', 'write'], ['Private', 'none']].map(([folder, access]) => ({ folder, access }))
   const keys = { version: 1, keys: [{ id: '*', kind: 'app', name: 'Any other AI app', access: rules }] }
   writeFileSync(join(settings, '..', 'keys.json'), JSON.stringify(keys))
   mkdirSync(join(notes, 'Private'))
@@ -103,6 +104,17 @@ for (const given of process.argv.slice(2)) {
       ['tools/call', { name: 'claim_task', arguments: {} }],
       ['tools/call', { name: 'update_task', arguments: { ...task, text: 'Sorted.', status: 'done' } }],
     ])
+    const answers = await talk(program, [
+      ['initialize', hello],
+      ['notifications/initialized', undefined],
+      ['tools/call', { name: 'write_note', arguments: { path: 'Shop.md', content: 'Paint' } }],
+      ['tools/call', { name: 'memory_overview', arguments: {} }],
+    ])
+    const [suggested, overview] = answers.slice(1).map(({ result }) => result.isError === false && result.content[0].text)
+    if (!`${suggested}`.startsWith('Not saved yet: ')) throw new Error(JSON.stringify(answers))
+    if (!`${overview}`.includes('not in the notes yet: Shop.md.')) throw new Error(JSON.stringify(answers))
+    const kept = readdirSync(join(notes, '.spacelink', 'proposals')).filter((name) => name.endsWith('.json'))
+    if (kept.length !== 1 || existsSync(join(notes, 'Shop.md'))) throw new Error(`waiting: ${JSON.stringify(kept)}`)
     const names = tools.result.tools.map((tool) => tool.name)
     if (opened.result.serverInfo.name !== 'spacelink' || !names.includes('recall')) throw new Error(JSON.stringify(tools))
     if (!found.result.content[0].text.includes('Likes green tea.')) throw new Error(JSON.stringify([saved, found]))
@@ -125,7 +137,7 @@ for (const given of process.argv.slice(2)) {
     for (const answer of memory(program, ['tasks', '--show', 'done'])) {
       if (!answer.includes('Sort the photos')) throw new Error(`tasks said ${JSON.stringify(answer)}`)
     }
-    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a hidden folder kept, by commands too.`)
+    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a hidden folder kept, a change waiting, by commands too.`)
   } finally {
     rmSync(join(settings, '..'), { recursive: true, force: true })
     rmSync(notes, { recursive: true, force: true })

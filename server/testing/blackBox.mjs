@@ -21,6 +21,7 @@ const FILES = [
   'server/history.test.mjs',
   'server/access.test.mjs',
   'server/accessRandom.test.mjs',
+  'server/proposals.test.mjs',
   'src/core/vault/remoteVault.test.ts',
 ]
 

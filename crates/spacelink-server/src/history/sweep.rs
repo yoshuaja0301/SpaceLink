@@ -99,10 +99,10 @@ impl Recorder {
         self.state().room.full
     }
 
-    /// The texts of the files as every PC last saw them, and of what is being
-    /// written now. They stay whatever their age. Those another PC knows of the
-    /// files in `without` do not count.
-    fn in_use(&self, without: &[String]) -> HashSet<String> {
+    /// The texts of the files as every PC last saw them, of what is being written
+    /// now, and of what is suggested. They stay whatever their age. Those another
+    /// PC knows of the files in `without` do not count.
+    fn in_use(&self, without: &[String]) -> io::Result<HashSet<String>> {
         let mut texts = HashSet::new();
         let mut state = self.state();
         self.load(&mut state);
@@ -117,7 +117,10 @@ impl Recorder {
         texts.extend(state.in_hand.keys().cloned());
         texts.extend(state.waiting.keys().cloned());
         texts.extend(state.runs.values().flat_map(|run| texts_of(&run.entry)).cloned());
-        texts
+        drop(state);
+        // Last: one whose texts were in hand has its file by now.
+        texts.extend(self.texts_suggested()?.waiting);
+        Ok(texts)
     }
 
     /// `known.<device>.json` of every PC.
@@ -132,10 +135,11 @@ impl Recorder {
             .collect()
     }
 
-    /// The texts the entries name that still count, each with when it was last named.
+    /// The texts the entries that still count name, and the settled suggestions,
+    /// each with when it was last named.
     fn named(&self) -> io::Result<HashMap<String, i64>> {
         let runs = self.growing();
-        let mut named: HashMap<String, i64> = HashMap::new();
+        let mut named = self.texts_suggested()?.settled;
         let mut logs = unpoisoned(&self.logs);
         logs.refresh(&self.folder, EVERY_MONTH)?;
         logs.walk(&runs, self.now() - self.kept_for(), &|_| true, |entry, _| {
@@ -158,7 +162,7 @@ impl Recorder {
             let state = self.state();
             (state.room.added, state.holds.is_some())
         };
-        let in_use = self.in_use(&[]);
+        let in_use = self.in_use(&[])?;
         let mut texts: Vec<(i64, u64, PathBuf)> = self
             .named()?
             .into_iter()
@@ -226,6 +230,8 @@ impl Recorder {
         }
         let now = self.now();
         let oldest = now - self.kept_for();
+        // Before the logs, which say what was erased.
+        self.sweep_shelf(now)?;
         for log in log_files(&self.folder)? {
             let Some((_, over)) = span_of(&log.month) else { continue };
             if log.device != self.folder.device {
@@ -311,7 +317,7 @@ impl Recorder {
 
     /// Takes away the texts nothing names, unless they came a moment ago.
     fn drop_unnamed(&self, now: i64) -> io::Result<()> {
-        let mut in_use = self.in_use(&[]);
+        let mut in_use = self.in_use(&[])?;
         in_use.extend(self.named()?.into_keys());
         for folder in fs::read_dir(self.folder.history.join("texts")).into_iter().flatten().flatten() {
             self.keep_house();
@@ -345,7 +351,7 @@ impl Recorder {
             logs.refresh(&self.folder, EVERY_MONTH)?;
             logs.names_since(hash, now)
         };
-        if !named && !self.state().in_hand.contains_key(hash) {
+        if !named && !self.state().in_hand.contains_key(hash) && !self.is_suggested(hash)? {
             self.folder.drop_text(file, now - UNNAMED_KEPT_MS);
         }
         Ok(())
@@ -369,6 +375,7 @@ impl Recorder {
     pub fn erase(&self, path: &str, by: &By, can: &dyn Fn(&str, Access) -> bool) -> io::Result<Erased> {
         self.folder.ready()?;
         let now = self.now();
+        let _nobody_suggests = unpoisoned(&self.suggesting);
         let mut state = self.state();
         self.load(&mut state);
         self.end_run(&mut state, path, now);
@@ -403,6 +410,9 @@ impl Recorder {
             });
         }
         let names = names.names;
+        if let Some(newest) = self.newest_suggested(&names)? {
+            state.ids.follow(&newest);
+        }
         let mut entry = Entry::plain(state.ids.next(now), Action::Forget, path, by.actor.clone());
         entry.names = names.clone();
         self.write(&mut state, &entry, true)?;
@@ -413,7 +423,7 @@ impl Recorder {
 
         // Every line counts here, also one another took the place of: the texts
         // of the earlier minutes of joined saves are there too.
-        let mut texts: HashSet<String> = HashSet::new();
+        let mut texts = self.erase_suggested(&names, &entry)?;
         for log in log_files(&self.folder)? {
             for line in fs::read(&log.file)?.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
                 let Some(one) = entry_of(line).filter(|one| one.id < entry.id) else { continue };
@@ -422,7 +432,7 @@ impl Recorder {
                 }
             }
         }
-        let mut in_use = self.in_use(&names);
+        let mut in_use = self.in_use(&names)?;
         in_use.extend(self.named()?.into_keys());
         texts.retain(|hash| !in_use.contains(hash));
         Ok(Erased { id: entry.id, names, texts, count })
@@ -435,6 +445,9 @@ impl Recorder {
                 self.folder.drop_text_unless(&file, || {
                     // In hand first: whoever let go of it since has written its entry.
                     if self.state().in_hand.contains_key(hash) {
+                        return Ok(true);
+                    }
+                    if self.is_suggested(hash)? {
                         return Ok(true);
                     }
                     let mut logs = unpoisoned(&self.logs);

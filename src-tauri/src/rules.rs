@@ -3,8 +3,8 @@
 //! themselves are the sync server's (`spacelink_server::{access, keys}`), which
 //! reads them from the file that is written here.
 //!
-//! The window knows three levels. A word of the file that this version does not
-//! know counts for less there than it says, and is shown as what it counts for.
+//! A word of the file that does not count as it is written (one from a newer
+//! version, or a person who is to ask first) is shown as what it counts for.
 
 use std::path::Path;
 
@@ -27,6 +27,8 @@ const NAME_CHARS: usize = 64;
 pub enum Level {
     None,
     Read,
+    /// What it wants to change waits until a person accepts it. For AIs.
+    Propose,
     Write,
 }
 
@@ -34,8 +36,8 @@ impl From<Access> for Level {
     fn from(access: Access) -> Level {
         match access {
             Access::None => Level::None,
-            // A suggestion has to be waited for, which this version cannot.
-            Access::Read | Access::Propose => Level::Read,
+            Access::Read => Level::Read,
+            Access::Propose => Level::Propose,
             Access::Write => Level::Write,
         }
     }
@@ -46,6 +48,7 @@ impl From<Level> for Access {
         match level {
             Level::None => Access::None,
             Level::Read => Access::Read,
+            Level::Propose => Access::Propose,
             Level::Write => Access::Write,
         }
     }
@@ -357,14 +360,40 @@ mod tests {
             { "id": "b", "kind": "ai", "name": "B", "hash": "1", "vault": vault,
               "access": [{ "folder": "Work", "access": "write" }, { "folder": "WORK/", "access": "read" }] },
             { "id": "c", "kind": "person", "name": "C", "hash": "2", "vault": other },
+            { "id": "d", "kind": "person", "name": "D", "hash": "3", "vault": vault,
+              "access": [{ "folder": "", "access": "write" }, { "folder": "Work", "access": "propose" }] },
         ] });
         fs::write(&file, list.to_string()).unwrap();
         let seen = view(&file, &vault).await;
-        assert_eq!(seen.keys[0].may, may_do(Level::Read, &[("Work", Level::None)]));
+        assert_eq!(seen.keys[0].may, may_do(Level::Propose, &[("Work", Level::None)]));
         assert_eq!(seen.keys[1].may, may_do(Level::None, &[("Work", Level::Read)]));
         assert_eq!(seen.keys[2].may, may_do(Level::Write, &[]));
+        assert_eq!(seen.keys[3].may, may_do(Level::Write, &[("Work", Level::Read)]), "a person never asks first");
         assert_eq!(seen.keys[2].elsewhere, Some(other.display().to_string()));
         assert_eq!((&seen.keys[0].elsewhere, written(&file)["later"].clone()), (&None, serde_json::json!(true)));
+    }
+
+    #[tokio::test]
+    async fn an_ai_may_be_made_to_ask_first_and_a_person_not() {
+        let (_home, vault, file) = home();
+        // What the window starts from for an AI.
+        let wanted = may_do(Level::Propose, &[("Memory", Level::Write)]);
+        add_key(&file, &vault, true, "Claude on the server", wanted.clone()).await.unwrap();
+        set_app(&file, &vault, "claude-code", "Claude Code", Some(wanted.clone())).await.unwrap();
+        let list =
+            serde_json::json!([{ "folder": "", "access": "propose" }, { "folder": "Memory", "access": "write" }]);
+        assert_eq!((&written(&file)["keys"][0]["access"], &written(&file)["keys"][1]["access"]), (&list, &list));
+        let seen = view(&file, &vault).await;
+        assert_eq!((&seen.keys[0].may, &seen.apps[0].may), (&wanted, &wanted));
+        assert_eq!(serde_json::to_value(Level::Propose).unwrap(), "propose", "the word the page has for it");
+
+        add_key(&file, &vault, false, "Rina", may_do(Level::Read, &[])).await.unwrap();
+        let no = "Only an AI can suggest changes. Give Rina read or write.";
+        let rina = view(&file, &vault).await.keys[1].id.clone();
+        assert_eq!(set_key(&file, &vault, &rina, wanted.clone()).await.unwrap_err(), no);
+        remove_key(&file, &rina).await.unwrap();
+        assert_eq!(add_key(&file, &vault, false, "Rina", wanted).await.unwrap_err(), no);
+        assert_eq!(view(&file, &vault).await.keys.len(), 1);
     }
 
     #[tokio::test]

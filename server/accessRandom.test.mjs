@@ -23,7 +23,7 @@ import { hashOf, sleep, vaultWith } from './testing/historyUnderTest.mjs'
 /** @typedef {import('./testing/historyUnderTest.mjs').Vault} Vault */
 /** @typedef {import('./testing/historyUnderTest.mjs').Opened} Opened */
 /** @typedef {{ method: string, url: string, headers?: Record<string, string | string[]>, body?: string }} Asked */
-/** What is done in a round, one after the other. @typedef {{ hidden?: boolean, by?: 'owner', ask: (ids: string[], seen: string) => Asked }} Step */
+/** What is done in a round, one after the other. @typedef {{ hidden?: boolean, by?: 'owner' | 'asking', ask: (ids: string[], seen: string, suggested: string[]) => Asked }} Step */
 
 const ROUNDS = Number(process.env.SPACELINK_ROUNDS ?? 16)
 const FIRST = Number(process.env.SPACELINK_SEED ?? 1)
@@ -31,7 +31,7 @@ const STEPS = 60
 
 const FOLDERS = ['Private', 'Work', 'Straße', 'Cafe\u0301', 'Work/Private', 'Private/Shared', 'Work/Deep/Er', 'Archiv~1', 'Σίσυφος', 'private']
 const NAMES = ['Plan.md', 'Diary.md', 'Private.md', 'Work.md', 'photo.png', 'Board.canvas', 'Straße.md', 'Café.md', 'Shared.md', 'a b.md', 'x.MD']
-const WORDS = ['none', 'none', 'none', 'read', 'read', 'write', 'write', 'propose', 'hide']
+const WORDS = ['none', 'none', 'none', 'read', 'read', 'write', 'write', 'propose', 'propose', 'propose', 'hide']
 
 /** The same numbers for the same seed (mulberry32). @param {number} seed */
 function chance(seed) {
@@ -92,7 +92,7 @@ function rulesFrom(draw, files) {
     access: draw.one(WORDS),
   }))
   for (const rule of list) if (draw.is(0.3)) rule.folder = draw.one([rule.folder.toUpperCase(), `${rule.folder}/`, rule.folder.normalize('NFC'), `${rule.folder}.`])
-  if (draw.is(0.7)) list.push({ folder: '', access: draw.one(['read', 'write', 'write', 'none']) })
+  if (draw.is(0.7)) list.push({ folder: '', access: draw.one(['read', 'write', 'write', 'propose', 'propose', 'none']) })
   return list
 }
 
@@ -142,19 +142,42 @@ function drawn(seed) {
     })
   }
   for (let count = 0; count < 8; count += 1) ownerDoes(count)
+  /** The id of something suggested before, chosen as `anId` does. */
+  const aSuggestion = () => {
+    const at = draw.below(6)
+    return (/** @type {string[]} */ ids) => ids[at] ?? '0mk3x9r00-11ffab09'
+  }
+  // Another AI would like to change something, where it may be seen and where it may not.
+  const anotherAsks = (/** @type {number} */ count) => {
+    const path = hidden.length > 0 && draw.is(0.6) ? draw.one(hidden) : draw.one(paths)
+    // To a name that is free in both twins, and that nobody else thinks of.
+    const other = draw.is(0.3) ? `${draw.one(FOLDERS)}/Asked ${count}.md` : null
+    const headers = { 'x-spacelink-actor': 'asking' }
+    steps.push({
+      by: 'asking',
+      hidden: isHidden(path) || (other !== null && isHidden(other)),
+      ask: () => (other
+        ? { method: 'POST', url: '/api/rename', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ from: path, to: other }) }
+        : { method: 'PUT', url: file(path), headers, body: `${path} suggested, ${count}\n` }),
+    })
+  }
+  for (let count = 0; count < 4; count += 1) anotherAsks(count)
 
   for (let count = 0; count < STEPS; count += 1) {
     if (draw.is(0.12)) ownerDoes(100 + count)
-    const path = spelled(draw, aPath())
+    if (draw.is(0.08)) anotherAsks(100 + count)
+    const named = aPath()
+    const path = spelled(draw, named)
     const other = spelled(draw, aPath())
     const id = anId()
     const body = draw.one([`written in step ${count}\n`, files.get(path) ?? '', 'x'])
     /** @type {Record<string, string | string[]>} */
     const headers = {}
-    if (draw.is(0.3)) headers['if-match'] = draw.one(['*', '""', 'nothing', `"${hashOf(files.get(draw.one(paths)) ?? '')}"`])
+    if (draw.is(0.3)) headers['if-match'] = draw.one(['*', '""', 'nothing', ...[named, draw.one(paths)].map((one) => `"${hashOf(files.get(one) ?? '')}"`)])
     if (draw.is(0.2)) headers['x-spacelink-client'] = draw.one(['window', 'other'])
     if (asApp) headers['x-spacelink-actor'] = `app-${seed}`
-    const mark = draw.is(0.15) ? draw.one(['x-spacelink-undo', 'x-spacelink-restore']) : null
+    const mark = draw.is(0.15) ? draw.one(['x-spacelink-undo', 'x-spacelink-restore', 'x-spacelink-proposal', 'x-spacelink-proposal']) : null
+    const suggestion = aSuggestion()
     const isBad = draw.is(0.3)
     const url = draw.one([
       () => file(path),
@@ -182,6 +205,7 @@ function drawn(seed) {
         () => ({ method: 'POST', url: '/api/rename', headers: json, body: JSON.stringify({ from: path, to: other }) }),
         () => ({ method: 'POST', url: '/api/rename', headers: json, body: JSON.stringify({ from: path, to: other }) }),
         () => ({ method: 'POST', url: '/api/history/forget', headers: json, body: JSON.stringify({ path }) }),
+        () => ({ method: 'GET', url: `/api/proposals?limit=${draw.one([1, 2, 500])}${draw.one(['', '&state=waiting', '&state=settled'])}${draw.is(0.5) ? `&path=${encodeURIComponent(path)}` : ''}`, headers }),
         () => ({ method: 'GET', url: draw.one(['/api/files', '/api/bundle', '/api/vault', '/api/auth/me', '/api/files?path=Private']), headers }),
         () => ({ method: 'GET', url: `/api/history?limit=${draw.one([1, 2, 500])}${draw.is(0.5) ? `&path=${encodeURIComponent(path)}` : ''}`, headers }),
       ]).call(null),
@@ -189,14 +213,34 @@ function drawn(seed) {
     const { ask } = steps[steps.length - 1]
     // Drawn as an object, and not a question of which vault it is.
     const asked = /** @type {any} */ (ask)
-    steps[steps.length - 1].ask = (ids) => (mark ? { ...asked, headers: { ...asked.headers, [mark]: isBad ? 'no id' : id(ids) } } : asked)
+    steps[steps.length - 1].ask = (ids, _seen, suggested) => (mark ? { ...asked, headers: { ...asked.headers, [mark]: isBad ? 'no id' : mark === 'x-spacelink-proposal' ? suggestion(suggested) : id(ids) } } : asked)
     if (draw.is(0.1)) {
       const side = draw.one(['before', 'after'])
       steps.push({ ask: (ids) => ({ method: 'GET', url: `/api/history/text?side=${side}&id=${id(ids)}`, headers }) })
       steps.push({ ask: (_ids, seen) => ({ method: 'GET', url: `/api/history?before=${seen}`, headers }) })
     }
+    if (draw.is(0.15)) {
+      const side = draw.one(['base', 'after'])
+      steps.push({ ask: (_ids, _seen, suggested) => ({ method: 'GET', url: `/api/proposals/text?side=${side}&id=${suggestion(suggested)}`, headers }) })
+      const [result, reason] = [draw.one(['rejected', 'rejected', 'withdrawn', 'accepted']), draw.one([undefined, 'No.'])]
+      steps.push({ ask: (_ids, _seen, suggested) => ({ method: 'POST', url: '/api/proposals/settle', headers: json, body: JSON.stringify({ id: suggestion(suggested), result, reason }) }) })
+    }
+    // What it says about a note is about that note: agreed to as it stands, or not quite.
+    if (draw.is(0.1)) {
+      const at = steps.findIndex((step) => step.by === 'asking' && draw.is(0.5))
+      const step = steps[at]
+      const nth = steps.slice(0, at).filter(({ by }) => by === 'asking').length
+      if (step) {
+        steps.push({
+          ask: (ids, seen, suggested) => {
+            const { 'x-spacelink-actor': _actor, ...same } = step.ask(ids, seen, suggested).headers ?? {}
+            return { ...step.ask(ids, seen, suggested), headers: { ...same, ...headers, 'x-spacelink-proposal': suggested[nth] } }
+          },
+        })
+      }
+    }
   }
-  steps.push(...['/api/files', '/api/bundle', '/api/history?limit=500'].map((url) => ({ ask: () => ({ method: 'GET', url, headers: asApp ? { 'x-spacelink-actor': `app-${seed}` } : {} }) })))
+  steps.push(...['/api/files', '/api/bundle', '/api/history?limit=500', '/api/proposals?limit=500'].map((url) => ({ ask: () => ({ method: 'GET', url, headers: asApp ? { 'x-spacelink-actor': `app-${seed}` } : {} }) })))
   return { files, isHidden, kind, own, app, asApp, steps }
 }
 
@@ -229,7 +273,7 @@ function timeless(said) {
     .split('\n')
     .map((line) =>
       line
-        .replace(/"(time|until|mtime)":\d+/g, '"$1":0')
+        .replace(/"(time|until|mtime|settledAt)":\d+/g, '"$1":0')
         .replace(/"[0-9a-z]{9}-[0-9a-f]{8}"/g, '"<id>"')
         .replace(/("writable":\w+,"id":)"[^"]*"/, '$1"<vault>"')
         .replace(/"hash":"\w+"(,"isMarkdown":false)/g, '"hash":"<hash>"$1'),
@@ -254,7 +298,10 @@ describe.each(all.filter((_, index) => index % AT_ONCE === 0))('whatever the rul
 
   beforeAll(async () => {
     home = await vaultWith({})
-    const entries = [{ id: 'free', kind: 'app', name: 'free', access: [{ folder: '', access: 'write' }] }]
+    const entries = [
+      { id: 'free', kind: 'app', name: 'free', access: [{ folder: '', access: 'write' }] },
+      { id: 'asking', kind: 'app', name: 'asking', access: [{ folder: '', access: 'propose' }] },
+    ]
     for (const seed of rounds) {
       const { files, isHidden, kind, own, app } = drawn(seed)
       if (app) entries.push({ id: `app-${seed}`, kind: 'app', name: `app-${seed}`, access: app })
@@ -294,24 +341,32 @@ describe.each(all.filter((_, index) => index % AT_ONCE === 0))('whatever the rul
     const said = []
     /** The entry each of the owner's changes was given. @type {string[]} */
     const ids = []
+    /** The id of each suggestion of the other AI. @type {string[]} */
+    const suggested = []
     /** The last of them that is not hidden: an id has the time in it, so a page before it is one before that. */
     let seen = '0mk3x9r00-11ffab09'
     for (const { by, hidden, ask } of steps) {
       if (hidden && twin === 'without') {
-        ids.push('0mk3x9r00-11ffab09')
+        ;(by === 'asking' ? suggested : ids).push('0mk3x9r00-11ffab09')
         continue
       }
-      const asked = ask(ids, seen)
+      const asked = ask(ids, seen, suggested)
       const answer = await send(server, by ? owner : token, asked)
+      if (by === 'asking') {
+        // Somebody may have taken the note away by now, in both alike.
+        suggested.push(JSON.parse(answer.body).proposal?.id ?? '0mk3x9r00-11ffab09')
+        continue
+      }
       if (by) {
         if (answer.status !== 200) throw new Error(`the owner was told ${answer.status}: ${answer.body}`)
         ids.push(JSON.parse((await send(server, owner, { method: 'GET', url: '/api/history?limit=1' })).body).entries[0].id)
         if (!hidden) seen = ids[ids.length - 1]
         continue
       }
-      const { 'x-spacelink-undo': _undo, 'x-spacelink-restore': _restore, ...headers } = asked.headers ?? {}
+      const { 'x-spacelink-undo': _undo, 'x-spacelink-restore': _restore, 'x-spacelink-proposal': _proposal, ...headers } = asked.headers ?? {}
       const url = asked.url.replace(/(id|before)=[0-9a-z]{9}-[0-9a-f]{8}/, '$1=<id>')
-      said.push({ asked: `${asked.method} ${url} ${JSON.stringify(headers)} ${asked.body ?? ''}`, answer: { ...answer, body: timeless(answer.body) } })
+      const body = (asked.body ?? '').replace(/"[0-9a-z]{9}-[0-9a-f]{8}"/, '"<id>"')
+      said.push({ asked: `${asked.method} ${url} ${JSON.stringify(headers)} ${body}`, answer: { ...answer, body: timeless(answer.body) } })
     }
     // What the last change has to say, and what the watch may have seen of it.
     await sleep(120)

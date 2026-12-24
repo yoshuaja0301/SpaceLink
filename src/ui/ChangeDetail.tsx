@@ -18,12 +18,12 @@ import { DiffView } from './DiffView'
 import { Icon } from './Icon'
 import { whyNot } from './changeList'
 import { endOf } from '../core/history/changes'
-import { lostBefore, madeIt, mayBeText, nameOf, stretchOf, whatOf } from './changeWords'
+import { isYou, lostBefore, madeIt, mayBeText, nameOf, stretchOf, whatOf } from './changeWords'
 import { putVersionBack, restoredName, sayPutBack, sayUndone, sinceThen, undoChange } from './undo'
 import type { Answer, Outcome } from './undo'
 
 /** A bigger text is not compared on the screen: nobody reads a difference of that size. */
-const MOST_SHOWN = 4 * 1024 * 1024
+export const MOST_SHOWN = 4 * 1024 * 1024
 
 const store = () => useAppStore.getState()
 const kindOf = (path: string): string => (isMarkdown(path) ? 'note' : 'file')
@@ -69,16 +69,39 @@ function useTexts(history: VaultHistory, entry: ChangeEntry): Texts | null {
 
 /* ---- the questions ------------------------------------------------------ */
 
-function Places({ merge, onAnswer, onCancel }: { merge: Merge; onAnswer(theirs: Set<number>): void; onCancel(): void }): JSX.Element {
+/** What is said at the places where two texts say different things. */
+export interface PlacesWords {
+  about: string
+  /** The other text: the old one, or the one that was suggested. */
+  other: string
+  yes: string
+}
+
+export function Places({
+  merge,
+  words,
+  whyNot: refusal,
+  onAnswer,
+  onCancel,
+}: {
+  merge: Merge
+  words: PlacesWords
+  /** Why nothing would come of these choices. */
+  whyNot?(theirs: ReadonlySet<number>): string | undefined
+  onAnswer(theirs: Set<number>): void
+  onCancel(): void
+}): JSX.Element {
   const places = merge.pieces.flatMap((piece) => ('conflict' in piece ? [piece.conflict] : []))
-  const [theirs, setTheirs] = useState<ReadonlySet<number>>(new Set())
-  const choose = (place: number, old: boolean): void =>
-    setTheirs((now) => {
-      const next = new Set(now)
-      if (old) next.add(place)
-      else next.delete(place)
-      return next
-    })
+  // Of this question alone: where the note changed meanwhile it is asked anew, and place 1 is another text.
+  const [chosen, setChosen] = useState<{ of: Merge; theirs: ReadonlySet<number> }>({ of: merge, theirs: new Set() })
+  const theirs = chosen.of === merge ? chosen.theirs : new Set<number>()
+  const choose = (place: number, old: boolean): void => {
+    const next = new Set(theirs)
+    if (old) next.add(place)
+    else next.delete(place)
+    setChosen({ of: merge, theirs: next })
+  }
+  const why = refusal?.(theirs)
   const choice = (place: number, old: boolean, label: string, text: string): JSX.Element => (
     <label className={`change-choice${theirs.has(place) === old ? ' is-chosen' : ''}`}>
       <span className="change-choice-label">
@@ -92,19 +115,20 @@ function Places({ merge, onAnswer, onCancel }: { merge: Merge; onAnswer(theirs: 
   return (
     <section className="change-question" aria-label="What each place is to say">
       <p>
-        {places.length === 1 ? 'The same lines were changed again after this.' : `The same lines were changed again after this, in ${places.length} places.`}{' '}
-        Nothing is written before you choose.
+        {words.about}
+        {places.length === 1 ? '.' : `, in ${places.length} places.`} Nothing is written before you choose.
       </p>
       {places.map((place, index) => (
         <fieldset key={index}>
           <legend>{places.length === 1 ? 'What it is to say' : `Place ${index + 1} of ${places.length}`}</legend>
           {choice(index, false, 'Keep what is there now', place.ours)}
-          {choice(index, true, 'Put the old text back', place.theirs)}
+          {choice(index, true, words.other, place.theirs)}
         </fieldset>
       ))}
+      {why !== undefined && <p className="changes-note">{why}</p>}
       <div className="change-buttons">
-        <button type="button" className="btn btn-primary" onClick={() => onAnswer(new Set(theirs))}>
-          Undo with these choices
+        <button type="button" className="btn btn-primary" disabled={why !== undefined} onClick={() => onAnswer(new Set(theirs))}>
+          {words.yes}
         </button>
         <button type="button" className="btn" onClick={onCancel}>
           Cancel
@@ -130,7 +154,14 @@ function Question({ entry, asked, onAnswer, onCancel }: { entry: ChangeEntry; as
   )
   switch (asked.is) {
     case 'places':
-      return <Places merge={asked.merge} onAnswer={(theirs) => onAnswer({ to: 'places', merge: asked.merge, theirs })} onCancel={onCancel} />
+      return (
+        <Places
+          merge={asked.merge}
+          words={{ about: 'The same lines were changed again after this', other: 'Put the old text back', yes: 'Undo with these choices' }}
+          onAnswer={(theirs) => onAnswer({ to: 'places', merge: asked.merge, theirs })}
+          onCancel={onCancel}
+        />
+      )
     case 'later':
       return (
         <section className="change-question" aria-label="Before this is undone">
@@ -172,6 +203,22 @@ function Question({ entry, asked, onAnswer, onCancel }: { entry: ChangeEntry; as
     default:
       return null
   }
+}
+
+/** The old name and the new one of a file, as the lines of a text are shown. */
+export function Names({ from, to, label }: { from?: string; to: string; label: string }): JSX.Element {
+  return (
+    <div className="diff" role="group" aria-label={label}>
+      <div className="diff-line is-removed">
+        <span className="diff-sign" aria-hidden="true">−</span>
+        <span className="diff-text"><span className="changes-spoken">Old name: </span>{from}</span>
+      </div>
+      <div className="diff-line is-added">
+        <span className="diff-sign" aria-hidden="true">+</span>
+        <span className="diff-text"><span className="changes-spoken">New name: </span>{to}</span>
+      </div>
+    </div>
+  )
 }
 
 /* ---- the change --------------------------------------------------------- */
@@ -271,6 +318,12 @@ export function ChangeDetail({ history, entry, undoNow, onBack }: ChangeDetailPr
             </>
           )}
         </p>
+        {entry.approvedBy && (
+          <p className="change-about">
+            Suggested, and accepted by {isYou(entry.approvedBy) ? 'you' : entry.approvedBy.name}
+            {entry.edited && ', not word for word'}
+          </p>
+        )}
         {entry.late && <p className="changes-note">Found when SpaceLink started. It may have been made earlier.</p>}
       </header>
 
@@ -320,16 +373,7 @@ export function ChangeDetail({ history, entry, undoNow, onBack }: ChangeDetailPr
       )}
 
       {entry.action === 'rename' ? (
-        <div className="diff" role="group" aria-label="What was changed">
-          <div className="diff-line is-removed">
-            <span className="diff-sign" aria-hidden="true">−</span>
-            <span className="diff-text"><span className="changes-spoken">Old name: </span>{entry.from}</span>
-          </div>
-          <div className="diff-line is-added">
-            <span className="diff-sign" aria-hidden="true">+</span>
-            <span className="diff-text"><span className="changes-spoken">New name: </span>{entry.path}</span>
-          </div>
-        </div>
+        <Names from={entry.from} to={entry.path} label="What was changed" />
       ) : texts === null ? (
         <p className="changes-note" role="status">
           Loading what was changed…

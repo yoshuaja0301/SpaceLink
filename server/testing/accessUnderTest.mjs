@@ -104,6 +104,12 @@ export function as(server, token, says = {}) {
     history: async (/** @type {Record<string, string | number>} */ query = {}) =>
       (await json(`/api/history?${new URLSearchParams(Object.entries({ limit: 500, ...query }).map(([key, value]) => [key, String(value)]))}`)).entries,
     text: (/** @type {string} */ id, /** @type {'before' | 'after'} */ side) => call(`/api/history/text?id=${encodeURIComponent(id)}&side=${side}`),
+    /** @returns {Promise<{ proposals: any[], next: string | null, waiting: number }>} */
+    suggestions: (/** @type {Record<string, string | number>} */ query = {}) =>
+      json(`/api/proposals?${new URLSearchParams(Object.entries({ limit: 500, ...query }).map(([key, value]) => [key, String(value)]))}`),
+    suggestion: (/** @type {string} */ id, /** @type {'base' | 'after'} */ side) => call(`/api/proposals/text?id=${encodeURIComponent(id)}&side=${side}`),
+    settle: (/** @type {string} */ id, /** @type {string} */ result, /** @type {string | undefined} */ reason = undefined, headers = {}) =>
+      call('/api/proposals/settle', { method: 'POST', body: JSON.stringify({ id, result, reason }), headers: { 'content-type': 'application/json', ...headers } }),
     stream: () => rawStream(server, { token, headers: says }),
   }
 }

@@ -334,11 +334,13 @@ it('makes a key, shows it once, and keeps what was typed when it is refused', as
   button(form, 'Make the key').click()
   await settle()
   expect(app.sent.at(-1)).toEqual([
-    'add_key', { ai: true, name: 'Hermes', may: may('read', ['Memory', 'write'], ['Private', 'none']) },
+    'add_key', { ai: true, name: 'Hermes', may: may('propose', ['Memory', 'write'], ['Private', 'none']) },
   ])
   expect($('key-form').children.length).toBe(0)
   expect($('made-token').textContent).toBe('slk_secret')
   expect($('people').textContent).toContain('This key is shown only now.')
+  // The switch on the other PC would let it suggest nothing.
+  expect($('made-how').textContent).toContain('choose "Read and change all notes": this key still holds it to what you chose here.')
   window.dispatchEvent(new Event('focus'))
   await settle()
   expect(visible($('made')) && $('made-token').textContent).toBe('slk_secret')
@@ -346,7 +348,7 @@ it('makes a key, shows it once, and keeps what was typed when it is refused', as
   $('made-done').click()
   expect(document.documentElement.innerHTML).not.toContain('slk_secret')
   expect(visible($('add-person'))).toBe(true)
-  expect($('keys').textContent).toContain('Memory: Change notes, I can undo · Private: No access · Everything else: Only read')
+  expect($('keys').textContent).toContain('Memory: Change notes, I can undo · Private: No access · Everything else: Ask me first')
 })
 
 it('changes what a key may do only when Save is pressed', async () => {
@@ -417,6 +419,120 @@ it('gives an app a choice of its own without letting go of what the first row hi
   await pick(named('What any other AI app may do'), 'write')
   expect(named('What any other AI app may do').value).toBe('read')
   expect($('apps-error').textContent).toBe('Not saved. The disk is full.')
+})
+
+it('lets an AI ask first, and never offers that for a person', async () => {
+  await open({}, 'host', (state) => {
+    sharing(state)
+    state.rules.keys.push({ id: 'hermes', ai: true, name: 'Hermes', may: may('propose', ['Memory', 'write']), elsewhere: null })
+  })
+  const words = (select) => [...select.options].map((one) => one.textContent)
+  const forAi = ['Change notes, I can undo', 'Ask me first', 'Only read', 'No access']
+  const forPerson = forAi.filter((one) => one !== 'Ask me first')
+  expect(words(named('What any other AI app may do'))).toEqual(forAi)
+  expect(words(named('What Two may do'))).toEqual(['Same as any other AI app', ...forAi])
+  const explained = 'waits in SpaceLink, under Changes, until you accept it'
+  expect($('app-rules').textContent).toContain(explained)
+
+  const offered = (opener, form, expected) => {
+    opener.click()
+    button(form(), 'Add a folder').click()
+    const all = [...form().querySelectorAll('select')]
+    expect(all.length).toBeGreaterThan(1)
+    for (const select of all) expect(words(select)).toEqual(expected)
+    expect(form().textContent.includes(explained)).toBe(expected === forAi)
+    button(form(), 'Cancel').click()
+  }
+  offered($('add-ai'), () => $('key-form'), forAi)
+  offered($('add-person'), () => $('key-form'), forPerson)
+  offered(named('Change what Hermes may do'), () => $('keys').querySelector('form'), forAi)
+  offered(named('Change what Rina may do'), () => $('keys').querySelector('form'), forPerson)
+  offered(named('Folders: what Two may do in each'), () => $('apps').querySelector('form'), forAi)
+  expect(app.sent).toEqual([])
+})
+
+it('says beside the choices which AI apps do not ask yet, and what to do', async () => {
+  await open({ access: 'full' })
+  const text = $('apps-old').textContent.replace(/\s+/g, ' ')
+  expect(visible($('apps-old'))).toBe(true)
+  expect(text).toContain('while SpaceLink is closed')
+  expect(text).toContain('without asking')
+  expect(text).toContain('Quit that AI app and open it again')
+  // Read before the choice is made.
+  expect($('apps-old').compareDocumentPosition($('apps')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+it('leaves an app that asks first its memory, and takes that away with the choice', async () => {
+  await open({ access: 'full', folder: 'AI/Memory' }, 'host', ({ rules }) => {
+    rules.apps = [{ id: '*', name: 'Any other AI app', may: may('write', ['Private', 'none']) }]
+  })
+  const sent = () => app.sent.at(-1)[1].may
+  const two = named('What Two may do')
+  await pick(two, 'propose')
+  expect(sent()).toEqual(may('propose', ['Private', 'none'], ['AI/Memory', 'write']))
+  expect(two.closest('li').textContent).toContain('AI/Memory: Change notes, I can undo')
+  // Who chooses "No access" after it does not leave a folder open unawares.
+  await pick(two, 'none')
+  expect(sent()).toEqual(may('none', ['Private', 'none']))
+  // A rule that somebody made for that folder stays as it is, and after it too.
+  for (const rule of [['ai/memory/', 'write'], ['AI', 'read'], ['AI/Memory', 'none']]) {
+    await open({ access: 'full', folder: 'AI/Memory' }, 'host', ({ rules }) => {
+      rules.apps = [{ id: 'two', name: 'Two', may: may('read', rule) }]
+    })
+    await pick(named('What Two may do'), 'propose')
+    expect(sent()).toEqual(may('propose', rule))
+    await pick(named('What Two may do'), 'read')
+    expect(sent()).toEqual(may('read', rule))
+  }
+})
+
+it('starts from the first row that asks first, and keeps no more than what is chosen', async () => {
+  await open({ access: 'full' }, 'host', ({ rules }) => {
+    rules.apps = [{ id: '*', name: 'Any other AI app', may: may('propose', ['Memory', 'write'], ['Private', 'none']) }]
+  })
+  const two = named('What Two may do')
+  await pick(two, 'propose')
+  expect(app.sent.at(-1)[1].may).toEqual(may('propose', ['Memory', 'write'], ['Private', 'none']))
+  await pick(two, 'none')
+  expect(app.sent.at(-1)[1].may).toEqual(may('none', ['Private', 'none']))
+})
+
+it('says when "Ask me first" cannot do what it promises', async () => {
+  const asks = (folders, assistant) =>
+    open(assistant, 'host', ({ rules }) => {
+      rules.apps = [{ id: 'two', name: 'Two', may: may('propose', ...folders) }]
+    })
+  // The switch above lets no AI app change anything but the memory folder.
+  await asks([['Memory', 'write']], { access: 'read' })
+  expect(visible($('apps-ask'))).toBe(true)
+  expect($('apps-ask').textContent).toContain('Then choose "Read and change all notes" above.')
+  // With that switch, an app without a choice of its own could change everything.
+  expect($('apps-ask').textContent).toContain('first choose "Ask me first" for "Any other AI app" too')
+  await pick(named('What any other AI app may do'), 'propose')
+  expect($('apps-ask').textContent).not.toContain('Any other AI app')
+  await asks([['Memory', 'write']], { access: 'full' })
+  expect(visible($('apps-ask'))).toBe(false)
+  expect(named('What Two may do').closest('li').textContent).not.toContain('memory folder')
+  // The memory was moved to another folder since.
+  await asks([['Memory', 'write']], { access: 'full', folder: 'AI memory' })
+  expect(named('What Two may do').closest('li').textContent).toContain('memory folder "AI memory"')
+  // Nobody asks: nothing to say.
+  await open({ access: 'read' })
+  expect(visible($('apps-ask'))).toBe(false)
+})
+
+it('does not call the memory folder misspelled before anything is in it', async () => {
+  await open({ access: 'full' }, 'host', (state) => {
+    sharing(state)
+    const all = may('propose', ['Memory', 'write'], ['Privat', 'none'])
+    for (const one of all.folders) one.missing = true
+    state.rules.apps = [{ id: 'two', name: 'Two', may: all }]
+    state.rules.keys.push({ id: 'hermes', ai: true, name: 'Hermes', may: all, elsewhere: null })
+  })
+  for (const list of ['apps', 'keys']) {
+    expect($(list).textContent).toContain('There is no "Privat" in your notes now')
+    expect($(list).textContent).not.toContain('"Memory"')
+  }
 })
 
 it('says when a rule is about no folder, and when a choice above allows less', async () => {

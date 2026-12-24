@@ -205,7 +205,7 @@ const canCount = (entry: ChangeEntry): boolean =>
   lostBefore(entry) === undefined &&
   (entry.action === 'remove' || (entry.after !== undefined && entry.noAfter === undefined))
 
-async function countsOf(history: VaultHistory, entry: ChangeEntry): Promise<Counts | null> {
+async function countsOf(history: Pick<VaultHistory, 'text'>, entry: ChangeEntry): Promise<Counts | null> {
   const side = async (which: 'before' | 'after', none: boolean): Promise<string | null> =>
     none ? '' : textIn(new Uint8Array(await (await history.text(entry.id, which)).arrayBuffer()))
   const [before, after] = await Promise.all([side('before', entry.action === 'create'), side('after', entry.action === 'remove')])
@@ -213,7 +213,7 @@ async function countsOf(history: VaultHistory, entry: ChangeEntry): Promise<Coun
 }
 
 /** `+12 −3` of an entry, once its row is `visible`. Null for as long as it is not known. */
-export function useCounts(history: VaultHistory, entry: ChangeEntry, visible: boolean): Counts | null {
+export function useCounts(history: Pick<VaultHistory, 'text'>, entry: ChangeEntry, visible: boolean): Counts | null {
   const key = `${entry.id} ${entry.after ?? ''}`
   const [, redraw] = useState(0)
   const known = counted.has(key)

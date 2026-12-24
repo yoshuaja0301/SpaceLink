@@ -8,14 +8,19 @@
 // form says so, and what was typed stays there until then.
 'use strict'
 
-const LEVELS = { write: 'Change notes, I can undo', read: 'Only read', none: 'No access' }
+const LEVELS = { write: 'Change notes, I can undo', propose: 'Ask me first', read: 'Only read', none: 'No access' }
+/** Only an AI can ask first: what a person types is saved as they type it. */
+const ASK_FIRST =
+  'With "Ask me first", the AI reads your notes, but what it wants to change waits in SpaceLink, under Changes, until you accept it.'
 /** The rules of every AI app that has none of its own. */
 const ANY_APP = '*'
 const SAME = 'same'
 
-// The AI apps that changed a note lately, and those chosen here to give a rule.
+// The AI apps that changed a note lately or suggested to, and those chosen here to give a rule.
 let seenApps = []
 let addedApps = []
+// The apps that had a rule for the memory folder before they were to ask first.
+const hadMemory = new Set()
 // The timer of the history's fields, and whether they hold what is not saved.
 let limitsTimer = null
 let limitsPending = false
@@ -27,10 +32,12 @@ function make(tag, properties, ...inside) {
   return element
 }
 
-/** A `<select>` of the levels, named for a screen reader. */
-function levels(name, value, others = {}) {
+/** A `<select>` of the levels for an AI or a person, named for a screen reader. */
+function levels(name, value, ai, others = {}) {
   const select = make('select', {})
-  for (const [level, words] of Object.entries({ ...others, ...LEVELS })) select.append(new Option(words, level))
+  for (const [level, words] of Object.entries({ ...others, ...LEVELS })) {
+    if (ai || level !== 'propose') select.append(new Option(words, level))
+  }
   if (name) select.setAttribute('aria-label', name)
   select.value = value
   return select
@@ -43,9 +50,20 @@ function sentence(may) {
   return [...may.folders.map((one) => `${one.folder}: ${LEVELS[one.access]}`), `Everything else: ${all}`].join(' · ')
 }
 
-/** What to say of folders that are not there, or nothing. */
+/** The names on the way to a folder, much as the server compares them. */
+const namesOf = (folder) => folder.split(/[\\/]/).map((name) => name.toLowerCase().replace(/[. ]+$/, '')).filter(Boolean)
+const isMemory = (folder) => namesOf(folder).join('/') === namesOf(state.assistant.folder).join('/')
+
+/** Whether a rule in `may` is about the memory folder, or one that it is in. */
+function saysOfMemory(may) {
+  const memory = namesOf(state.assistant.folder)
+  return may.folders.some((one) => namesOf(one.folder).every((name, nth) => name === memory[nth]))
+}
+
+/** What to say of folders that are not there, or nothing. The memory folder is
+ *  made with the first thing that is saved in it. */
 function missingFolders(may, where) {
-  const names = may.folders.filter((one) => one.missing).map((one) => `"${one.folder}"`)
+  const names = may.folders.filter((one) => one.missing && !isMemory(one.folder)).map((one) => `"${one.folder}"`)
   if (names.length === 0) return ''
   return `There is no ${names.join(', ')} in ${where} now, so that rule does nothing. Write the folder as the notes show it.`
 }
@@ -118,16 +136,16 @@ function askFirst(at, question, yes, no, then, otherwise) {
 
 /**
  * The form for what somebody may do. `named`: the words beside the field for a
- * name, when there is one. `save` is called with what was chosen, and with a
+ * name, when there is one. `ai`: whether it is for an AI. `save` is called with what was chosen, and with a
  * function that says why it was refused.
  */
-function rulesForm({ title, who, may, named, button, save, cancel }) {
+function rulesForm({ title, who, ai, may, named, button, save, cancel }) {
   const form = make('form', { className: 'rules', noValidate: true, autocomplete: 'off' })
   form.setAttribute('aria-label', title)
   const error = make('p', { className: 'banner error', hidden: true })
   error.setAttribute('role', 'alert')
   const name = named && make('input', { type: 'text', maxLength: 64, placeholder: named.placeholder, spellcheck: false })
-  const everywhere = levels('', may.everywhere)
+  const everywhere = levels('', may.everywhere, ai)
   const everywhereText = make('span', {})
   const folders = make('div', { className: 'folders' })
   const foldersText = make('p', { textContent: 'In these folders' })
@@ -140,7 +158,7 @@ function rulesForm({ title, who, may, named, button, save, cancel }) {
     const field = make('input', { type: 'text', value: folder, placeholder: 'Folder, such as Private', spellcheck: false })
     field.setAttribute('aria-label', 'Folder')
     field.setAttribute('list', 'vault-folders')
-    const level = levels('', access)
+    const level = levels('', access, ai)
     const away = make('button', { type: 'button', textContent: 'Remove' })
     const names = () => {
       const called = field.value.trim() || 'this folder'
@@ -170,6 +188,7 @@ function rulesForm({ title, who, may, named, button, save, cancel }) {
     foldersText,
     folders,
     make('div', { className: 'row' }, more),
+    ...(ai ? [make('p', { className: 'muted small', textContent: ASK_FIRST })] : []),
     make('p', { className: 'muted small', textContent: `Nothing of this counts before you press "${button}".` }),
     make('div', { className: 'row' }, go, back),
   )
@@ -227,12 +246,32 @@ function setApp(app, may, refuse, done) {
   )
 }
 
+/**
+ * The folders of `app` when `chosen` is to count for the rest. One that asks
+ * first still writes in the memory folder, or it could take no task and remember
+ * nothing until somebody looks. That rule comes and goes with the choice: left
+ * behind, it would keep a folder open to an app that was given "No access".
+ */
+function foldersFor(app, chosen) {
+  const { everywhere, folders } = app.may
+  if (chosen === 'propose' && everywhere !== 'propose') {
+    if (saysOfMemory(app.may)) {
+      hadMemory.add(app.id)
+      return folders
+    }
+    hadMemory.delete(app.id)
+    return [...folders, { folder: state.assistant.folder, access: 'write' }]
+  }
+  if (chosen === 'propose' || everywhere !== 'propose' || hadMemory.has(app.id)) return folders
+  return folders.filter((one) => one.access !== 'write' || !isMemory(one.folder))
+}
+
 function appRow(id) {
   let app
   const refuse = (why) => say('apps-error', why && `Not saved. ${why}`)
   const name = make('strong', {})
   const text = make('span', { className: 'muted' })
-  const choice = levels('', 'write', id === ANY_APP ? {} : { [SAME]: 'Same as any other AI app' })
+  const choice = levels('', 'write', true, id === ANY_APP ? {} : { [SAME]: 'Same as any other AI app' })
   const folders = make('button', { type: 'button', textContent: 'Folders…' })
   const missing = make('p', { className: 'banner warning', hidden: true })
   const line = make('div', { className: 'who-line' }, make('div', { className: 'who-name' }, name, text), make('div', { className: 'who-do' }, choice, folders))
@@ -241,7 +280,7 @@ function appRow(id) {
   // One that gets a choice of its own keeps the folders it had so far: those of
   // the first row do not count for it any more, and one of them may be hidden.
   choice.addEventListener('change', () => {
-    const may = choice.value === SAME ? null : { everywhere: choice.value, folders: app.may.folders }
+    const may = choice.value === SAME ? null : { everywhere: choice.value, folders: foldersFor(app, choice.value) }
     setApp(app, may, (why) => {
       refuse(why)
       if (why) row.show(app)
@@ -256,6 +295,7 @@ function appRow(id) {
     const form = rulesForm({
       title: id === ANY_APP ? 'What any other AI app may do' : `What ${app.name} may do`,
       who: id === ANY_APP ? 'any other AI app' : app.name,
+      ai: true,
       may: app.may,
       button: 'Save',
       save: ({ may }, refused) => setApp(app, may, refused, close),
@@ -273,7 +313,12 @@ function appRow(id) {
     text.textContent = app.own ? about : ''
     choice.setAttribute('aria-label', id === ANY_APP ? 'What any other AI app may do' : `What ${app.name} may do`)
     folders.setAttribute('aria-label', `Folders: what ${id === ANY_APP ? 'any other AI app' : app.name} may do in each`)
-    const why = app.own ? missingFolders(app.may, 'your notes') : ''
+    const asksInMemory = app.may.everywhere === 'propose' && !saysOfMemory(app.may)
+    const why = [
+      app.own && missingFolders(app.may, 'your notes'),
+      app.own && asksInMemory &&
+        `It has to ask before it writes in the memory folder "${state.assistant.folder}" too, so it cannot remember anything or take a task by itself. Under "Folders…", let it change that folder.`,
+    ].filter(Boolean).join(' ')
     missing.textContent = why
     missing.hidden = !why
   }
@@ -289,6 +334,22 @@ function showApps() {
   picker.replaceChildren(...left.map((app) => new Option(app.name, app.id)))
   if (left.some((app) => app.id === chosen)) picker.value = chosen
   show('apps-add', left.length > 0)
+  say('apps-ask', nothingToAsk(shown))
+}
+
+/** What to say when an app is to ask first, but may not even do that. */
+function nothingToAsk(shown) {
+  const { access, folder } = state.assistant
+  const asks = ({ may, own }) => own && [may.everywhere, ...may.folders.map((one) => one.access)].includes('propose')
+  if (access === 'full' || !shown.some(asks)) return ''
+  const others = shown.find((one) => one.id === ANY_APP).may.everywhere
+  return (
+    `For now, "Ask me first" counts only in the folder "${folder}": as chosen above under "What AI apps may do", AI apps change nothing else. ` +
+    'If they should suggest changes to your other notes, ' +
+    (others === 'write'
+      ? 'first choose "Ask me first" for "Any other AI app" too, so that no such app changes them without asking. Then choose "Read and change all notes" above.'
+      : 'choose "Read and change all notes" above.')
+  )
 }
 
 /** Gives an app a row, to choose in it. */
@@ -337,6 +398,7 @@ function keyRow(id) {
     const form = rulesForm({
       title: `What ${key.name} may do`,
       who: key.name,
+      ai: key.ai,
       may: key.may,
       button: 'Save',
       save: ({ may }, refused) =>
@@ -403,12 +465,13 @@ function addKey(ai) {
   const form = rulesForm({
     title: ai ? 'A key for an AI' : 'A key for a person',
     who: ai ? 'this AI' : 'this person',
+    ai,
     named: ai
       ? { label: 'Name, to tell whose key it is', placeholder: 'Claude on the server' }
       : { label: 'Name', placeholder: 'Rina' },
     // An AI has to write in the memory, or it can take no task and remember nothing.
     may: ai
-      ? { everywhere: 'read', folders: [{ folder: state.assistant.folder, access: 'write' }] }
+      ? { everywhere: 'propose', folders: [{ folder: state.assistant.folder, access: 'write' }] }
       : { everywhere: 'write', folders: [] },
     button: 'Make the key',
     save: ({ name, may }, refused) =>
@@ -418,7 +481,7 @@ function addKey(ai) {
         ({ made, state: next }) => {
           render(next)
           close()
-          showMade(made)
+          showMade(made, may)
         },
         refused,
       ),
@@ -431,11 +494,15 @@ function addKey(ai) {
 
 /** The key, for the only time. It stays until the reader is done with it: no
  *  other can be made meanwhile. */
-function showMade(made) {
+function showMade(made, may) {
   $('made-heading').textContent = `The key for ${made.name}`
   $('made-token').textContent = made.token
   $('made-how').textContent = made.ai
-    ? 'On the PC of the AI, use it as the access token, with one of the addresses above. In SpaceLink there: choose "This PC uses another PC\'s notes", then enter both under "AI memory".'
+    ? 'On the PC of the AI, use it as the access token, with one of the addresses above. In SpaceLink there: choose "This PC uses another PC\'s notes", then enter both under "AI memory".' +
+      // The switch there lets an AI change only the memory, until somebody turns it.
+      (may.everywhere === 'propose' || may.everywhere === 'write'
+        ? ' Under "What AI apps may do" there, choose "Read and change all notes": this key still holds it to what you chose here.'
+        : '')
     : 'On the other PC, open SpaceLink, click the vault name in the bottom-left corner, choose "Connect to a server", and paste one of the addresses above and this key as the access token.'
   show('made', true)
   show('keys-add', false)
@@ -527,6 +594,7 @@ function renderRules(role) {
 }
 
 function startRules() {
+  $('ask-first').textContent = ASK_FIRST
   $('add-app').addEventListener('click', () => addApp($('other-app').value)?.querySelector('select').focus())
   // Whoever copies how an app is connected can say at once how far it may go.
   $('copy-text').addEventListener('click', () => addApp($('assistant-app').value))

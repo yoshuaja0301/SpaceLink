@@ -21,6 +21,7 @@ mod server;
 mod tasks;
 mod text;
 pub mod turn;
+mod waiting;
 
 pub use memory::{Memory, Place, Settings, Source};
 pub use server::serve;

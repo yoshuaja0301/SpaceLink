@@ -1598,7 +1598,7 @@ syncBuiltinESMExports()
       expect(await (await fetch(`${at}/api/vault`, { headers })).json()).toEqual({
         name: 'Notes',
         writable: true,
-        features: ['history', 'access'],
+        features: ['history', 'proposals', 'access'],
         you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' },
         access: [{ folder: '', access: 'write' }],
         history: { working: true, days: 90 },
@@ -2579,6 +2579,13 @@ describe.skipIf(process.platform !== 'linux')('a note that the server is not all
         headers: { authorization: `Bearer ${TOKEN}`, 'if-match': '""' },
       })
       expect(removed.status).toBe(409)
+      const renamed = await fetch(`${ready.url}api/rename`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'if-match': '""' },
+        body: JSON.stringify({ from: 'Locked.md', to: 'Moved.md' }),
+      })
+      expect(renamed.status).toBe(409)
+      expect(await renamed.json()).toEqual({ error: 'The file changed since you last read it.', currentHash: '' })
       await chmod(locked, 0o600)
       expect(await readFile(locked, 'utf8')).toBe('precious notes')
     } finally {
@@ -5192,6 +5199,38 @@ describe('conditional writes and deletes', () => {
     expect(existsSync(join(vault, 'Plan.md'))).toBe(false)
   })
 
+  it('renames only the version that was seen, when it is told which', async () => {
+    const rename = (/** @type {string} */ from, /** @type {string} */ to, /** @type {string} */ condition) =>
+      call('/api/rename', { method: 'POST', headers: { 'if-match': condition }, body: JSON.stringify({ from, to }) })
+    await call('/api/file?path=Plan.md', { method: 'PUT', body: 'v1' })
+    // The same words as for a save and a deletion.
+    for (const condition of [`"${hashOf('v0')}"`, '""', '"x"', hashOf('v0')]) {
+      const stale = await rename('Plan.md', 'Moved.md', condition)
+      expect(stale.status, condition).toBe(409)
+      expect(await stale.json()).toEqual({ error: 'The file changed since you last read it.', currentHash: hashOf('v1') })
+    }
+    expect([existsSync(join(vault, 'Moved.md')), await onDisk('Plan.md')]).toEqual([false, 'v1'])
+    // What was wrong without a version is told as it was.
+    expect(await (await rename('Plan.md', 'Home.md', '"x"')).json()).toEqual({ error: '"Home.md" already exists.', currentHash: '' })
+    expect((await rename('Never.md', 'Moved.md', '"x"')).status).toBe(404)
+    expect((await rename('Plan.md', 'Moved.md', `"${hashOf('v1')}"`)).status).toBe(200)
+    expect((await rename('Moved.md', 'Again.md', '*')).status, 'whatever is there').toBe(200)
+    expect(await onDisk('Again.md')).toBe('v1')
+    await rm(join(vault, 'Again.md'), { force: true })
+  })
+
+  it('tells a big attachment by its bytes when it is renamed, as it was served', async () => {
+    const film = Buffer.alloc(33 * 1024 * 1024, 7)
+    await writeFile(join(vault, 'Film.mp4'), film)
+    const rename = (/** @type {string} */ condition) =>
+      call('/api/rename', { method: 'POST', headers: { 'if-match': condition }, body: JSON.stringify({ from: 'Film.mp4', to: 'Old film.mp4' }) })
+    const stale = await rename(`"${hashOf('another film')}"`)
+    expect(stale.status).toBe(409)
+    expect((await stale.json()).currentHash).toBe(hashOf(film))
+    expect((await rename(`"${hashOf(film)}"`)).status).toBe(200)
+    await rm(join(vault, 'Old film.mp4'), { force: true })
+  })
+
   it('accepts a retried save whose first answer was lost', async () => {
     const first = await (await call('/api/file?path=Retry.md', { method: 'PUT', body: 'r0' })).json()
     const save = () => call('/api/file?path=Retry.md', { method: 'PUT', headers: { 'if-match': `"${first.hash}"` }, body: 'r1' })
@@ -7455,6 +7494,8 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
     await serve({ link, own })
     expect(await listed('link')).toBeGreaterThanOrEqual(0)
     expect(await listed('own')).toBeGreaterThanOrEqual(0)
+    // Or the first look of the history is slowed down as well, and holds the disk for several times that long.
+    await known(own)
     await slowDown(6_000)
     await symlink(elsewhere, join(home, 'pointed'))
     await rename(join(home, 'pointed'), link)

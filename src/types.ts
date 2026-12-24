@@ -308,7 +308,8 @@ export type Base = string | null | { hash: string }
 export type FileChange =
   | { kind: 'write'; path: NotePath; data: string | Blob; base: Base }
   | { kind: 'remove'; path: NotePath; base: Exclude<Base, null> }
-  | { kind: 'rename'; from: NotePath; to: NotePath }
+  /** Without `base` it is renamed whatever it holds. */
+  | { kind: 'rename'; from: NotePath; to: NotePath; base?: { hash: string } }
 
 /** What a change was made for, so that the history can say so. Only sent to a server that keeps one. */
 export interface ChangeMarks {
@@ -395,7 +396,7 @@ export interface Proposal {
   action: ChangeAction
   path: NotePath
   from?: NotePath
-  /** Hashes of the text it was made on and of the text suggested. */
+  /** Hashes of the text it was made on, also of the file to rename, and of the text suggested. */
   base?: string
   after?: string
   actor: Actor
@@ -456,6 +457,8 @@ export interface VaultHistory {
   proposalText?(id: string, side: 'base' | 'after'): Promise<Blob>
   /** Accepting is the change itself, with `ChangeMarks.proposal`. */
   settle?(id: string, result: 'rejected' | 'withdrawn', reason?: string): Promise<void>
+  /** Hear of each one made or settled, and `null` when some may have been missed, as `watch`. */
+  watchProposals?(listener: (news: Pick<Proposal, 'id' | 'path' | 'from' | 'state'> | null) => void): () => void
 }
 
 /* ------------------------------------------------------------------ *

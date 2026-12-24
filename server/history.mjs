@@ -9,6 +9,8 @@
  *   known.<device>.json       the hash of every note when this PC last looked
  *   watch.<device>.lock       which process of this PC records outside changes
  *
+ * and keeps the texts of what an AI only suggested as well (`proposals.mjs`).
+ *
  * Every PC writes only its own files and reads those of all, so a vault in a
  * synced folder gets no conflict copies of them. The files are a contract with
  * the Rust server (`crates/spacelink-server/src/history.rs`), since a vault may
@@ -27,6 +29,7 @@ import { promisify } from 'node:util'
 import { gunzip, gzip, gzipSync } from 'node:zlib'
 
 import { sameActor } from './access.mjs'
+import { createProposals } from './proposals.mjs'
 import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore.mjs'
 
 /** @typedef {import('./access.mjs').Actor} Actor */
@@ -42,7 +45,8 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
  * One change to one file, as the store is about to make it, with the file's
  * lock held. `before` is left out for a file that was not there, and for one
  * that could not be read it is the system's code for why (`EACCES`). `after` is
- * left out when the file goes.
+ * left out when the file goes. A rename has only `after`, and one that is only
+ * suggested only `before`: which text it was.
  * @typedef {object} Change
  * @property {'create' | 'edit' | 'remove' | 'rename'} action
  * @property {string} path
@@ -59,6 +63,8 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
  * @property {string} [session] what an AI groups its changes by
  * @property {string[]} [undoes] the entries it takes back
  * @property {string} [restores]
+ * @property {boolean} [suggests]
+ *   an AI that may only suggest it: it is kept for a person to decide on, and not made
  * @property {{ proposal: string, by: Actor, edited: boolean }} [accepts]
  *   the suggestion it accepts, the person who does, and whether they changed it
  *   first. `actor` is then the AI that suggested it.
@@ -148,6 +154,8 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
  * @property {(path: string, by: By, can?: Can) => Promise<number>} forget
  *   Erase what is known of a file, with its lock held, under every name of it
  *   the caller may change; how many entries that were, of those they may see.
+ * @property {import('./proposals.mjs').Proposals} proposals
+ *   what waits for a person to decide. Its texts are kept with these
  * @property {() => { working: boolean, days: number, problem?: string }} working as `/api/vault` says it
  * @property {() => Promise<void>} sweep what is done once a day; here for the tests
  */
@@ -253,14 +261,14 @@ const oneOf = (...words) => (/** @type {any} */ value) => words.includes(value)
 /** @typedef {[key: string, fits: (value: unknown) => boolean, needed?: boolean]} Key */
 
 /** @type {Key[]} */
-const ACTOR_KEYS = [
+export const ACTOR_KEYS = [
   ['kind', oneOf('person', 'ai', 'outside'), true],
   ['id', isString, true],
   ['name', isString, true],
   ['via', oneOf('token', 'account', 'key', 'app')],
   ['device', isString],
 ]
-const isActor = (/** @type {unknown} */ value) => shaped(value, ACTOR_KEYS) !== null
+export const isActor = (/** @type {unknown} */ value) => shaped(value, ACTOR_KEYS) !== null
 
 /** @type {Key[]} The keys of a line, in the order they are written in. */
 const LINE_KEYS = [
@@ -296,7 +304,7 @@ const LINE_KEYS = [
  * @param {Key[]} keys
  * @returns {any}
  */
-function shaped(value, keys) {
+export function shaped(value, keys) {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const from = /** @type {Record<string, any>} */ (value)
   /** @type {Record<string, unknown>} */
@@ -334,7 +342,7 @@ function lineOf(value) {
  * @param {Version | { unreadable: string } | undefined} version
  * @returns {{ hash?: string, none?: 'unknown' | 'too-big', body: Buffer | null, size?: number }}
  */
-function sideOf(version) {
+export function sideOf(version) {
   if (!version) return { body: null }
   if ('unreadable' in version) return { none: 'unknown', body: null }
   const hash = version.hash || undefined
@@ -795,10 +803,12 @@ function followed(path, mayFollow = () => true) {
  * @param {(entry: Entry) => void} [options.onEntry]
  *   told of every entry that did not come from the change of a `prepare`, except
  *   those `catchUp` finds
+ * @param {(proposal: import('./proposals.mjs').Proposal) => void} [options.onSettled]
+ *   told of every suggestion that was turned down because its note's history was erased
  * @returns {History}
  */
 export function createHistory(root, options = {}) {
-  const { days = 90, megabytes = 1000, recordOutside = true, answering = async () => {}, onEntry } = options
+  const { days = 90, megabytes = 1000, recordOutside = true, answering = async () => {}, onEntry, onSettled } = options
   const store = options.store ?? new VaultStore(root)
   const device = /^[0-9a-f]{8}$/.test(options.device ?? '') ? /** @type {string} */ (options.device) : randomBytes(4).toString('hex')
   const folder = join(store.root, '.spacelink', 'history')
@@ -967,6 +977,53 @@ export function createHistory(root, options = {}) {
     const id = nextId(Date.now(), after)
     return /** @type {Line} */ (lineOf({ v: 1, id, time: lastMs, ...said }))
   }
+
+  // --- What waits for a person to decide ---
+
+  /** The lines of a month that erase something. @type {WeakMap<Line[], Line[]>} */
+  const erasings = new WeakMap()
+
+  /**
+   * The names that were erased since a time, each by the last line that did.
+   * Asked with every list of the suggestions, so a month is gone through once.
+   * @param {number} since
+   */
+  async function erasedSince(since) {
+    /** @type {Map<string, import('./proposals.mjs').Erasing>} */
+    const erased = new Map()
+    if (!(await readable())) return erased
+    for (const month of await logs.all()) {
+      if (endOf(month) <= since) break
+      const lines = await logs.linesOf(month)
+      let those = erasings.get(lines)
+      if (!those) erasings.set(lines, (those = lines.filter(({ action }) => action === 'forget')))
+      for (const { id, time, actor, path, names = [] } of those) {
+        for (const name of [path, ...names]) if ((erased.get(name)?.id ?? '') < id) erased.set(name, { id, time, actor })
+      }
+    }
+    return erased
+  }
+
+  const proposals = createProposals(store.root, {
+    ready: sound,
+    stamp: () => ({ id: nextId(Date.now()), time: lastMs }),
+    texts: { has: texts.has, keep: (hash, body) => keepText(hash, body, true), read: texts.read, hold: texts.hold },
+    erased: erasedSince,
+    isPath(path) {
+      try {
+        return store.resolvePath(path).relative === path
+      } catch {
+        return false
+      }
+    },
+    onSettled(proposal) {
+      try {
+        onSettled?.(proposal)
+      } catch (error) {
+        process.stderr.write(`SpaceLink: could not announce a change (${/** @type {any} */ (error)?.message ?? error}).\n`)
+      }
+    },
+  })
 
   // --- What is known of the vault ---
 
@@ -1888,7 +1945,7 @@ export function createHistory(root, options = {}) {
     }
   }
 
-  /** What every PC knows the notes to hold now, and what is in hand here. */
+  /** What every PC knows the notes to hold now, what waits to be decided on, and what is in hand here. */
   async function presentTexts(/** @type {Set<string>} */ without = new Set()) {
     /** @type {Set<string>} */
     const present = new Set(files.values())
@@ -1899,13 +1956,13 @@ export function createHistory(root, options = {}) {
     }
     for (const run of runs.values()) for (const hash of [run.entry.before, run.entry.after]) if (hash) present.add(hash)
     for (const hash of texts.inHand.keys()) present.add(hash)
+    for (const hash of (await proposals.texts()).waiting) present.add(hash)
     return present
   }
 
-  /** The texts entries name, and when the last of these was made. */
+  /** The texts that entries and settled suggestions name, and when the last of these was made. */
   async function namedTexts() {
-    /** @type {Map<string, number>} */
-    const named = new Map()
+    const named = (await proposals.texts()).settled
     for await (const month of newestFirst(logs, Date.now() - days * DAY)) {
       let seen = 0
       for (const { entry } of month) {
@@ -1922,6 +1979,7 @@ export function createHistory(root, options = {}) {
     if (counting) return counting
     const mine = (async () => {
       const [written, now] = [texts.written(), Date.now()]
+      const { isWhole } = await proposals.texts()
       const present = await presentTexts()
       const named = [...(await namedTexts())].filter(([hash]) => !present.has(hash)).sort((a, b) => a[1] - b[1])
       let [all, fresh] = [0, 0]
@@ -1934,7 +1992,8 @@ export function createHistory(root, options = {}) {
         else old.push([hash, size])
       }
       for (const [hash, size] of old) {
-        if (all <= limit || !(await stillHolding())) break
+        // A suggestion that nobody can read now may name it.
+        if (all <= limit || !isWhole || !(await stillHolding())) break
         if (await texts.drop(hash, now - ALWAYS_KEPT_MS)) all -= size
       }
       ;[young, counted, writtenThen, countedAt] = [fresh, all, written, performance.now()]
@@ -1996,6 +2055,7 @@ export function createHistory(root, options = {}) {
       if (info && now - info.mtimeMs > most) await unlink(file).catch(() => {})
     }
 
+    await proposals.sweep(now)
     await counting
     await takeStock()
     await dropUnnamed(now)
@@ -2049,6 +2109,7 @@ export function createHistory(root, options = {}) {
       for (const hash of [before, after]) if (hash) since.add(hash)
     })
     try {
+      if (!(await proposals.texts()).isWhole) return
       const wanted = await presentTexts()
       for (const hash of (await namedTexts()).keys()) wanted.add(hash)
       since.clear()
@@ -2247,14 +2308,15 @@ export function createHistory(root, options = {}) {
         }
       }
       const names = [...about.names.keys()]
+      const suggested = await proposals.newestAbout(new Set(names))
+      if (suggested !== undefined && suggested > (newest ?? '')) newest = suggested
       const line = newLine({ action: 'forget', path, names, actor: by.actor }, newest)
       await append(line)
 
       // Every line counts here, also one another took the place of: the texts
       // of a run's earlier minutes are there too.
       const erased = new Set(names)
-      /** @type {Set<string>} */
-      const texted = new Set()
+      const texted = await proposals.erase(erased, line)
       const isErased = (/** @type {Line} */ one) =>
         one.id < line.id && (erased.has(one.path) || (one.from !== undefined && erased.has(one.from)))
       for (const name of await logs.names()) {
@@ -2282,7 +2344,7 @@ export function createHistory(root, options = {}) {
         for (const hash of (await namedTexts()).keys()) wanted.add(hash)
         const named = async (/** @type {string} */ hash) => {
           await logs.readSince(line.time)
-          return since.has(hash)
+          return since.has(hash) || (await proposals.texts()).waiting.has(hash)
         }
         for (const hash of texted) if (!wanted.has(hash)) await texts.drop(hash, undefined, () => named(hash))
       } finally {
@@ -2328,7 +2390,7 @@ export function createHistory(root, options = {}) {
   }
 
   return {
-    prepare, failed, outside, catchUp, flush, close, list, text, mayTakeBack, forget, sweep,
+    prepare, failed, outside, catchUp, flush, close, list, text, mayTakeBack, forget, sweep, proposals,
     working() {
       if (trouble !== null) {
         if (!closed && performance.now() - probedAt > SECOND) void probe()

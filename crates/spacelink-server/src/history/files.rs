@@ -54,12 +54,7 @@ impl Folder {
         own_folder(&self.history)?;
         own_folder(&self.history.join("texts"))?;
         // It holds the text of every note, and git would keep that for good.
-        let ignore = self.history.join(".gitignore");
-        if fs::symlink_metadata(&ignore).is_err()
-            && let Ok(mut file) = private(OpenOptions::new().write(true).create_new(true)).open(&ignore)
-        {
-            let _ = file.write_all(b"*\n");
-        }
+        ignored_by_git(&self.history);
         self.had.store(true, Ordering::Relaxed);
         Ok(())
     }
@@ -184,12 +179,11 @@ impl Folder {
 
     /// A file of the vault by its path in a log, `None` for one that is not in it.
     pub fn vault_file(&self, path: &str) -> Option<PathBuf> {
+        if !is_vault_path(path) {
+            return None;
+        }
         let mut file = self.root.clone();
-        for (index, name) in path.split('/').enumerate() {
-            let plain = Path::new(name).components().eq([std::path::Component::Normal(name.as_ref())]);
-            if !plain || is_hidden(name) || is_skipped(name, index == 0) {
-                return None;
-            }
+        for name in path.split('/') {
             file.push(name);
             if fs::symlink_metadata(&file).is_ok_and(|info| info.file_type().is_symlink()) {
                 return None;
@@ -210,6 +204,14 @@ impl Folder {
     }
 }
 
+/// Whether a file of the vault can have this path, as a listing has it.
+pub(super) fn is_vault_path(path: &str) -> bool {
+    path.split('/').enumerate().all(|(index, name)| {
+        let plain = Path::new(name).components().eq([std::path::Component::Normal(name.as_ref())]);
+        plain && !is_hidden(name) && !is_skipped(name, index == 0)
+    })
+}
+
 /// The name of a file that is not finished, or on its way out. The sweep of either
 /// server takes away what a process that was killed left of them.
 pub(super) fn temporary(folder: &Path) -> PathBuf {
@@ -217,7 +219,7 @@ pub(super) fn temporary(folder: &Path) -> PathBuf {
 }
 
 /// A folder only its owner may open. One that is a link, or no folder, is refused.
-fn own_folder(folder: &Path) -> io::Result<()> {
+pub(super) fn own_folder(folder: &Path) -> io::Result<()> {
     let missing = match fs::symlink_metadata(folder) {
         Ok(info) if info.is_dir() => return Ok(()),
         Ok(_) => return Err(io::ErrorKind::NotADirectory.into()),
@@ -243,6 +245,15 @@ fn own_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
+pub(super) fn ignored_by_git(folder: &Path) {
+    let ignore = folder.join(".gitignore");
+    if fs::symlink_metadata(&ignore).is_err()
+        && let Ok(mut file) = private(OpenOptions::new().write(true).create_new(true)).open(&ignore)
+    {
+        let _ = file.write_all(b"*\n");
+    }
+}
+
 /// Opens a file for nobody but its owner, where it is made.
 pub(super) fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
@@ -250,7 +261,7 @@ pub(super) fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
-fn write_new(file: &Path, content: &[u8], sync: bool) -> io::Result<()> {
+pub(super) fn write_new(file: &Path, content: &[u8], sync: bool) -> io::Result<()> {
     let mut file = private(OpenOptions::new().write(true).create_new(true)).open(file)?;
     file.write_all(content)?;
     if sync { file.sync_all() } else { Ok(()) }

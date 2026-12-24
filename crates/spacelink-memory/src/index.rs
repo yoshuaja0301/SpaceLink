@@ -100,6 +100,9 @@ impl Index {
     /// see. A note that cannot be read is left out, not a failure.
     pub fn refresh(&mut self, vault: &Vault, access: &Access) -> Result<(), VaultError> {
         let mut listed: Vec<Entry> = vault.list()?.into_iter().filter(|e| access.can_read(&e.path)).collect();
+        // The rest of a name of two lines would read as a line of SpaceLink's own in
+        // every list. No program for notes makes one.
+        listed.retain(|e| !e.path.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')));
         self.folders.clear();
         for entry in &listed {
             for (at, _) in entry.path.match_indices('/') {
@@ -142,7 +145,7 @@ impl Index {
                         | VaultError::NotAllowed(_)
                         | VaultError::Refused(_)
                         | VaultError::NotDone(_)
-                        | VaultError::Waiting(_),
+                        | VaultError::Waiting { .. },
                     ) => {}
                     Err(error) => return Err(error),
                 }

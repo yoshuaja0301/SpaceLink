@@ -431,7 +431,7 @@ async fn a_change_is_told_and_listed_with_who_made_it() {
     let mut stream = world.send("GET /api/events").await;
     until(&mut stream, "event: ping").await;
     let about = json(&world.ask("GET /api/vault").await);
-    assert_eq!(about["features"], serde_json::json!(["history", "access"]));
+    assert_eq!(about["features"], serde_json::json!(["history", "proposals", "access"]));
     let you = &about["you"];
     assert_eq!((&you["kind"], &you["name"], &you["via"]), (&"person".into(), &EMAIL.into(), &"account".into()));
     assert_eq!(about["history"], serde_json::json!({ "working": true, "days": 90 }));
@@ -562,4 +562,87 @@ async fn an_app_is_held_to_its_own_rules_and_to_those_of_who_uses_it() {
         "The keys and rules of this server could not be read. Whoever looks after it can see why with --list-keys.";
     assert_eq!(json(&unread)["error"], told);
     assert_eq!(paths("GET /api/files").await, ["Home.md", "Work/A.md"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ai_suggests_and_a_person_decides() {
+    let world = World::new().await;
+    let keys = Keys::new(Some(world.home.path().join("keys.json")));
+    let rules = [Rule { folder: String::new(), access: Access::Propose }];
+    keys.set_app("codex", "ChatGPT Codex", &rules).await.unwrap();
+    let as_app = "X-SpaceLink-Actor: codex\nX-SpaceLink-Session: s1";
+    let mut stream = world.send("GET /api/events").await;
+    until(&mut stream, "event: ping").await;
+
+    let put = format!("PUT /api/file?path=Home.md\n{as_app}");
+    let answer = send_with(&world, &put, "better").await;
+    assert!(answer.starts_with("HTTP/1.1 423 "), "{answer}");
+    let said = json(&answer);
+    let id = said["proposal"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        said,
+        serde_json::json!({
+            "error": "\"Home.md\" was not changed. The change is waiting for the user's approval.",
+            "proposal": { "id": id, "action": "edit", "path": "Home.md" }
+        })
+    );
+    assert_eq!(json(&send_with(&world, &put, "better").await)["proposal"]["id"], id.as_str());
+    let home = world.vault().join("Home.md");
+    assert_eq!(fs::read_to_string(&home).unwrap(), "# Home\n");
+    let heard = until(&mut stream, "\"state\":\"waiting\"}\n\n").await;
+    assert!(
+        heard.contains(&format!("data: {{\"id\":\"{id}\",\"path\":\"Home.md\",\"state\":\"waiting\"}}\n\n")),
+        "{heard}"
+    );
+
+    let page = json(&world.ask("GET /api/proposals?state=waiting").await);
+    assert_eq!((&page["waiting"], &page["next"]), (&1.into(), &serde_json::Value::Null));
+    assert_eq!((&page["proposals"][0]["id"], &page["proposals"][0]["session"]), (&id.as_str().into(), &"s1".into()));
+    let theirs = json(&world.ask("GET /api/proposals\nX-SpaceLink-Actor: other").await);
+    assert_eq!(theirs, serde_json::json!({ "proposals": [], "next": null, "waiting": 0 }));
+
+    // Ten who accept it at once: one change.
+    let accept = format!("PUT /api/file?path=Home.md\nX-SpaceLink-Proposal: {id}");
+    let texts: Vec<String> = (0..10).map(|number| format!("better {number}")).collect();
+    let answers = at_once(&world, &accept, &texts).await;
+    assert_eq!(answers.iter().filter(|answer| answer.starts_with("HTTP/1.1 200 ")).count(), 1, "{answers:?}");
+    let late = answers.iter().filter(|answer| answer.contains("That suggestion was already accepted.")).count();
+    assert_eq!(late, 9, "{answers:?}");
+    assert!(until(&mut stream, "\"state\":\"settled\"").await.contains(&id));
+    let entries = json(&world.ask("GET /api/history").await)["entries"].clone();
+    assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
+    let entry = &entries[0];
+    assert_eq!((&entry["proposal"], &entry["edited"]), (&id.as_str().into(), &true.into()));
+    assert_eq!((&entry["actor"]["id"], &entry["approvedBy"]["name"]), (&"codex".into(), &EMAIL.into()));
+
+    // One that is turned down, and what a list says of both.
+    let removed = json(&world.ask(&format!("DELETE /api/file?path=Home.md\n{as_app}")).await)["proposal"]["id"].clone();
+    let settle = |result: &str| serde_json::json!({ "id": removed, "result": result, "reason": " No. " }).to_string();
+    let refused = send_with(&world, &format!("POST /api/proposals/settle\n{as_app}"), &settle("rejected")).await;
+    assert_eq!(json(&refused)["error"], "Only a person can decide on a suggestion.");
+    let refused = send_with(&world, "POST /api/proposals/settle", &settle("withdrawn")).await;
+    assert_eq!(json(&refused)["error"], "Only the AI that made a suggestion can take it back.");
+    let done = send_with(&world, "POST /api/proposals/settle", &settle("rejected")).await;
+    assert_eq!(json(&done), serde_json::json!({ "id": removed, "state": "settled", "result": "rejected" }));
+    let told = json(&world.ask(&format!("GET /api/proposals?state=settled&limit=1\n{as_app}")).await);
+    assert_eq!((&told["proposals"][0]["reason"], &told["next"]), (&"No.".into(), &removed));
+    assert!(home.exists());
+    let text = world.ask(&format!("GET /api/proposals/text?id={id}&side=base\n{as_app}")).await;
+    assert!(text.ends_with("\r\n\r\n# Home\n"), "{text}");
+}
+
+/// The same request with each of these bodies, all at once.
+async fn at_once(world: &World, head: &str, bodies: &[String]) -> Vec<String> {
+    let mut streams = Vec::new();
+    for body in bodies {
+        streams.push(waiting_for_body(world, head, body.len()).await);
+    }
+    for (stream, body) in streams.iter_mut().zip(bodies) {
+        stream.write_all(body.as_bytes()).await.unwrap();
+    }
+    let mut answers = Vec::new();
+    for stream in streams {
+        answers.push(rest(stream).await);
+    }
+    answers
 }

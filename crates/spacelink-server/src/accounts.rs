@@ -1175,9 +1175,7 @@ pub async fn set_vault(file: &Path, email: &str, vault: &Path) -> Result<Record,
 /// Every record with it is given the rules: of a file merged from two backups
 /// only the first can be signed in to, and that must not hang on which it is.
 pub async fn set_access(file: &Path, email: &str, access: &[Rule]) -> Result<Option<Record>, AccountsError> {
-    let access = serde_json::to_value(with_the_rest(access, ActorKind::Person)?)
-        .map_err(|error| AccountsError::new(error.to_string()))?;
-    let (named, email) = (file.to_path_buf(), email.to_owned());
+    let (named, email, access) = (file.to_path_buf(), email.to_owned(), access.to_vec());
     update_accounts(file, move |store| {
         let reads_so =
             |account: &Record| fold_email(&plain_text(&js_string_or_empty(account.get("email")))) == fold_email(&email);
@@ -1185,6 +1183,9 @@ pub async fn set_access(file: &Path, email: &str, access: &[Rule]) -> Result<Opt
             return Ok(Change::Unchanged(None));
         }
         let index = account_meant(&named, &store.accounts, &email)?;
+        let name = plain_text(&js_string_or_empty(store.accounts[index].get("email")));
+        let access = serde_json::to_value(with_the_rest(&access, ActorKind::Person, &name)?)
+            .map_err(|error| AccountsError::new(error.to_string()))?;
         store.accounts[index].insert("access".into(), access.clone());
         for account in store.accounts.iter_mut().filter(|account| same_email(account.get("email"), &email)) {
             account.insert("access".into(), access.clone());

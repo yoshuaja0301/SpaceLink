@@ -42,8 +42,9 @@ use crate::accounts::errno_name;
 use crate::common::js::{js_trim, math_round};
 use crate::common::rules::{TEMP_PREFIX, is_hidden, is_skipped};
 use crate::common::util::{path_text, sha256_hex, uuid_v4};
-use crate::common::{ActorKind, VaultError};
+use crate::common::{Actor, ActorKind, VaultError};
 use crate::history::{Action, Before, By, Change, Entry, History, MAX_KEPT_BYTES, Token, Version, Working};
+use crate::proposals::{self, Decided, Outcome, Proposal};
 
 mod patient;
 
@@ -102,14 +103,32 @@ pub struct WriteOutcome {
     /// The line this added to the history, to tell those who listen. `None` when
     /// it joined an earlier one, or could not be written down.
     pub entry: Option<Entry>,
+    pub suggestion: Suggestion,
+}
+
+/// What became of a suggestion with a change.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Suggestion {
+    /// It was a change like any other.
+    #[default]
+    None,
+    /// The change was not made. It is this one now, to be decided on by a
+    /// person. `is_new` is false for one that waited already.
+    Kept { proposal: Box<Proposal>, is_new: bool },
+    /// This one was accepted, and is settled with the change.
+    Accepted(Box<Proposal>),
 }
 
 /// What `remove` did (vault.md §8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveOutcome {
     pub path: String,
+    /// False for one that was only suggested, and for a suggestion accepted once
+    /// more, since the answer of the first time was lost.
+    pub changed: bool,
     /// As for [`WriteOutcome::entry`].
     pub entry: Option<Entry>,
+    pub suggestion: Suggestion,
 }
 
 /// What `rename` did (vault.md §9.2). `hash` is the moved file's hash (or `""`);
@@ -119,8 +138,11 @@ pub struct RenameOutcome {
     pub hash: String,
     pub from: String,
     pub to: String,
+    /// As for [`RemoveOutcome::changed`].
+    pub changed: bool,
     /// As for [`WriteOutcome::entry`].
     pub entry: Option<Entry>,
+    pub suggestion: Suggestion,
 }
 
 /// One note of the bundle, read fresh (vault.md §4.2). `mtime` and `hash`
@@ -588,6 +610,16 @@ fn read_to_keep(absolute: &Path) -> io::Result<Version> {
     version_with_stats(absolute, true).map(|(version, _)| version)
 }
 
+/// Whether a change is made, or only suggested to the person who decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum How {
+    Make,
+    Suggest,
+}
+
+/// An answer of the history that nobody waited for.
+type LateAnswer<T> = mpsc::Receiver<Result<T, VaultError>>;
+
 /// A change the history was told of before it is made.
 enum Prepared {
     Kept(Box<Token>),
@@ -596,10 +628,11 @@ enum Prepared {
 }
 
 impl Prepared {
-    fn entry(self) -> Option<Entry> {
-        match self {
-            Prepared::Kept(token) => token.entry,
-            Prepared::Late(_) => None,
+    /// The entry, and the suggestion that was settled with it.
+    fn told(prepared: Option<Prepared>) -> (Option<Entry>, Suggestion) {
+        match prepared {
+            Some(Prepared::Kept(token)) => (token.entry, token.accepted.map(Suggestion::Accepted).unwrap_or_default()),
+            _ => (None, Suggestion::None),
         }
     }
 }
@@ -705,6 +738,88 @@ impl Disk {
                 Err(refusal)
             }
         }
+    }
+
+    /// Asks about the suggestions something that writes, with the file's lock
+    /// held. `late` is what is said when no answer comes.
+    fn ask_suggestions<T: Send + 'static>(
+        &self,
+        late: impl Fn(&str) -> VaultError,
+        ask: impl FnOnce(&History) -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<T, (VaultError, Option<LateAnswer<T>>)> {
+        let Some(history) = &self.history else { return Err((late("unknown"), None)) };
+        match history.ask(patient::OTHERS_WAIT, ask) {
+            Ok(answer) => answer.map_err(|refusal| (refusal, None)),
+            Err(unanswered) => {
+                let refusal = late(unanswered.code());
+                let answer = if let Unanswered::Late(answer) = unanswered { Some(answer) } else { None };
+                Err((refusal, answer))
+            }
+        }
+    }
+
+    /// Keeps a change for a person to decide on. Everything that would refuse the
+    /// change itself was asked before.
+    fn suggest(&self, change: Change, by: &By) -> Result<Suggestion, VaultError> {
+        let (asked, actor) = (by.clone(), by.actor.clone());
+        match self.ask_suggestions(|_| proposals::not_kept(), move |history| history.suggest(&change, &asked)) {
+            Ok((proposal, is_new)) => Ok(Suggestion::Kept { proposal: Box::new(proposal), is_new }),
+            Err((refusal, late)) => {
+                // Whoever suggested it was told that it is not there.
+                if let (Some(late), Some(history)) = (late, &self.history) {
+                    let _ = history.ask_all_the_same(Duration::ZERO, move |history| {
+                        if let Ok(Ok((proposal, true))) = late.recv() {
+                            let _ = history.settle(&proposal.id, history.ended(Outcome::Withdrawn, actor, None));
+                        }
+                    });
+                }
+                Err(refusal)
+            }
+        }
+    }
+
+    /// Refuses to accept a suggestion that was settled already. That is asked
+    /// before what the file holds: after a first accept that has always changed.
+    ///
+    /// `again` is whether the file is as it would be after that. Then one that was
+    /// accepted may be so again, since the answer was lost, and this is true.
+    fn refuse_settled(&self, by: &By, again: bool) -> Result<bool, VaultError> {
+        let Some(accepted) = &by.accepts else { return Ok(false) };
+        let id = accepted.proposal.clone();
+        let late = |_: &str| VaultError::Unreachable(ROOT_MISSING.to_string());
+        let found =
+            self.ask_suggestions(late, move |history| history.suggestion(&id)).map_err(|(refusal, _)| refusal)?;
+        match found.ok_or_else(proposals::no_such)?.settled {
+            None => Ok(false),
+            Some(settled) if again && settled.result == Outcome::Accepted => Ok(true),
+            Some(settled) => Err(settled.result.already()),
+        }
+    }
+
+    /// Settles a suggestion for which there is nothing to change. Then whoever
+    /// settled it before is no reason to refuse.
+    fn accept_as_it_is(&self, by: &By) -> Result<Suggestion, VaultError> {
+        let Some(accepted) = by.accepts.clone() else { return Ok(Suggestion::None) };
+        let settled = self.ask_suggestions(proposals::not_settled, move |history| history.accept(&accepted, None));
+        match settled {
+            Ok(Some(Decided { proposal, already: false, .. })) => Ok(Suggestion::Accepted(Box::new(proposal))),
+            Ok(_) => Ok(Suggestion::None),
+            Err((refusal, _)) => Err(refusal),
+        }
+    }
+
+    /// What [`Self::make_folder_for`] would refuse, asked without making anything:
+    /// a change that is only suggested leaves no folder behind.
+    fn refuse_file_in_the_way(&self, absolute: &Path, rel: &str) -> Result<(), VaultError> {
+        for folder in absolute.ancestors().skip(1).take_while(|folder| *folder != self.root) {
+            match fs::symlink_metadata(folder) {
+                Ok(info) if info.is_dir() => return Ok(()),
+                Ok(_) => return Err(cannot_be_created(rel)),
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+                Err(error) => return Err(refuse("look at the folder", folder, error, rel)),
+            }
+        }
+        Ok(())
     }
 
     /// The change that was prepared did not happen.
@@ -930,6 +1045,17 @@ impl Disk {
         }
     }
 
+    /// Whether the disk says that nothing is there. That it cannot look is not
+    /// that: nothing is called done because of it.
+    fn is_gone(&self, absolute: &Path) -> bool {
+        #[cfg(test)]
+        if unpoisoned(&self.unreadable).contains(absolute) {
+            return false;
+        }
+        let gone = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+        fs::metadata(absolute).is_err_and(|error| gone.contains(&error.kind()))
+    }
+
     /// `list` (VS:402-478), blocking.
     fn list(&self, sees: &dyn Fn(&str, bool) -> bool) -> Result<Vec<VaultEntry>, VaultError> {
         #[cfg(test)]
@@ -1059,6 +1185,7 @@ impl Disk {
         body: Bytes,
         expected: Option<&str>,
         by: &By,
+        how: How,
     ) -> Result<WriteOutcome, VaultError> {
         let (absolute, rel) = (&entry.absolute, entry.relative.as_str());
         let target = self.stat_or_absent(absolute)?;
@@ -1096,8 +1223,10 @@ impl Disk {
                 mtime: Mtime::of(info).millis(),
                 changed: false,
                 entry: None,
+                suggestion: self.accept_as_it_is(by)?,
             });
         }
+        self.refuse_settled(by, false)?;
 
         match expected {
             Some("*") if existing.is_some() || unreadable.is_some() => return Err(conflict(ALREADY_EXISTS, &current)),
@@ -1107,6 +1236,22 @@ impl Disk {
             Some(_) if unreadable.is_some() => return Err(conflict(CHANGED, &current)),
             Some(expected) if current != expected => return Err(conflict(CHANGED, &current)),
             Some(_) => {}
+        }
+
+        let (action, before) = match (existing, unreadable) {
+            (Some((found, _)), _) => (Action::Edit, Before::Version(found)),
+            (None, Some(code)) => (Action::Edit, Before::Unreadable(code)),
+            (None, None) => (Action::Create, Before::Nothing),
+        };
+        let size = body.len() as u64;
+        let kept = (size <= MAX_KEPT_BYTES).then(|| body.clone());
+        let after = Some(Version { hash: incoming.clone(), body: kept, size });
+        let change = Change { action, path: rel.to_string(), from: None, before, after };
+        if how == How::Suggest {
+            self.refuse_file_in_the_way(absolute, rel)?;
+            let suggestion = self.suggest(change, by)?;
+            let path = rel.to_string();
+            return Ok(WriteOutcome { path, hash: current, mtime: 0, changed: false, entry: None, suggestion });
         }
 
         self.make_folder_for(absolute, rel)?;
@@ -1123,17 +1268,7 @@ impl Disk {
             Err(_) => Ok(None),
             // Only now, so that on a disk with little room left the note has its
             // place before the history takes any.
-            Ok(()) => {
-                let (action, before) = match (existing, unreadable) {
-                    (Some((found, _)), _) => (Action::Edit, Before::Version(found)),
-                    (None, Some(code)) => (Action::Edit, Before::Unreadable(code)),
-                    (None, None) => (Action::Create, Before::Nothing),
-                };
-                let size = body.len() as u64;
-                let body = (size <= MAX_KEPT_BYTES).then_some(body);
-                let after = Some(Version { hash: incoming.clone(), body, size });
-                self.prepare(Change { action, path: rel.to_string(), from: None, before, after }, by)
-            }
+            Ok(()) => self.prepare(change, by),
         };
         let token = kept.inspect_err(|_| drop(fs::remove_file(&temporary)))?;
         let replaced = written.and_then(|()| {
@@ -1154,19 +1289,37 @@ impl Disk {
 
         let info = fs::metadata(absolute).map_err(|error| internal("look at the saved file", absolute, error))?;
         self.remember(absolute, &info, &incoming);
+        let (entry, suggestion) = Prepared::told(token);
         Ok(WriteOutcome {
             path: rel.to_string(),
             hash: incoming,
             mtime: Mtime::of(&info).millis(),
             changed: true,
-            entry: token.and_then(Prepared::entry),
+            entry,
+            suggestion,
         })
     }
 
     /// `remove` once it holds the file (VS:664-678), blocking.
-    fn remove_now(&self, entry: &ResolvedPath, expected: Option<&str>, by: &By) -> Result<RemoveOutcome, VaultError> {
+    fn remove_now(
+        &self,
+        entry: &ResolvedPath,
+        expected: Option<&str>,
+        by: &By,
+        how: How,
+    ) -> Result<RemoveOutcome, VaultError> {
         let (absolute, rel) = (&entry.absolute, entry.relative.as_str());
-        let Some(info) = self.stat_or_absent(absolute)? else { return Err(not_in_vault(rel)) };
+        let info = self.stat_or_absent(absolute)?;
+        let unchanged =
+            |suggestion| Ok(RemoveOutcome { path: rel.to_string(), changed: false, entry: None, suggestion });
+        let is_gone = by.accepts.is_some() && info.is_none() && self.is_gone(absolute);
+        if self.refuse_settled(by, is_gone)? {
+            return unchanged(Suggestion::None);
+        }
+        let Some(info) = info else {
+            // Gone already is what was suggested.
+            return if is_gone { unchanged(self.accept_as_it_is(by)?) } else { Err(not_in_vault(rel)) };
+        };
         if !info.is_file() {
             return Err(is_a_folder(rel));
         }
@@ -1191,6 +1344,9 @@ impl Disk {
             None => Before::Version(Version { hash: String::new(), body: None, size: info.len() }),
         };
         let change = Change { action: Action::Remove, path: rel.to_string(), from: None, before, after: None };
+        if how == How::Suggest {
+            return unchanged(self.suggest(change, by)?);
+        }
         let token = self.prepare(change, by)?;
         self.note(rel, "");
         let removed = fs::remove_file(absolute);
@@ -1204,14 +1360,29 @@ impl Disk {
             }
         }
         self.forget(absolute);
-        Ok(RemoveOutcome { path: rel.to_string(), entry: token.and_then(Prepared::entry) })
+        let (entry, suggestion) = Prepared::told(token);
+        Ok(RemoveOutcome { path: rel.to_string(), changed: true, entry, suggestion })
     }
 
     /// `rename` once it holds both files (VS:690-712), blocking.
-    fn rename_now(&self, source: &ResolvedPath, target: &ResolvedPath, by: &By) -> Result<RenameOutcome, VaultError> {
-        let Some(info) = self.stat_or_absent(&source.absolute)? else {
-            return Err(not_in_vault(&source.relative));
-        };
+    fn rename_now(
+        &self,
+        source: &ResolvedPath,
+        target: &ResolvedPath,
+        expected: Option<&str>,
+        by: &By,
+        how: How,
+    ) -> Result<RenameOutcome, VaultError> {
+        let info = self.stat_or_absent(&source.absolute)?;
+        let (from, to) = (source.relative.clone(), target.relative.clone());
+        let unchanged =
+            |suggestion| Ok(RenameOutcome { hash: String::new(), from, to, changed: false, entry: None, suggestion });
+        let was_made =
+            by.accepts.is_some() && self.is_gone(&source.absolute) && self.stat_or_absent(&target.absolute)?.is_some();
+        if self.refuse_settled(by, was_made)? {
+            return unchanged(Suggestion::None);
+        }
+        let Some(info) = info else { return Err(not_in_vault(&source.relative)) };
         if !info.is_file() {
             return Err(is_a_folder(&source.relative));
         }
@@ -1228,6 +1399,31 @@ impl Disk {
                 return Err(conflict(&format!("\"{}\" already exists.", target.relative), ""));
             }
         }
+        let expected = expected.filter(|expected| *expected != "*");
+        // Told by its bytes, whatever their number: a listing knows an attachment
+        // by its size and time alone. Without either there is nothing to read for.
+        let found = (expected.is_some() || how == How::Suggest).then(|| self.read_version(&source.absolute, false));
+        if let Some(expected) = expected {
+            // As for a deletion: one that nobody can read is not the one that was
+            // seen.
+            let Some(Ok((current, _))) = &found else { return Err(conflict(CHANGED, "")) };
+            if current.hash != expected {
+                return Err(conflict(CHANGED, &current.hash));
+            }
+        }
+        let (path, from) = (target.relative.clone(), Some(source.relative.clone()));
+        if how == How::Suggest {
+            self.refuse_file_in_the_way(&target.absolute, &target.relative)?;
+            // What it holds may be changed while this waits, by an AI that may
+            // write there and not where it is to go.
+            let before = match found {
+                Some(Ok((found, _))) => Before::Version(found),
+                Some(Err(error)) => Before::Unreadable(errno_name(&error)),
+                None => Before::Nothing,
+            };
+            let change = Change { action: Action::Rename, path, from, before, after: None };
+            return unchanged(self.suggest(change, by)?);
+        }
         self.make_folder_for(&target.absolute, &target.relative)?;
         // Known before the move, so the watcher can be told what the new name will
         // hold before it can see it.
@@ -1239,7 +1435,6 @@ impl Disk {
         // Its text is not kept again, and one too big to keep goes without its hash.
         let known = if info.len() <= MAX_KEPT_BYTES { hash.clone() } else { String::new() };
         let after = Some(Version { hash: known, body: None, size: info.len() });
-        let (path, from) = (target.relative.clone(), Some(source.relative.clone()));
         let token = self.prepare(Change { action: Action::Rename, path, from, before: Before::Nothing, after }, by)?;
         self.note(&source.relative, "");
         self.note(&target.relative, &hash);
@@ -1261,12 +1456,9 @@ impl Disk {
                 hashes.insert(target.absolute.clone(), moved);
             }
         }
-        Ok(RenameOutcome {
-            hash,
-            from: source.relative.clone(),
-            to: target.relative.clone(),
-            entry: token.and_then(Prepared::entry),
-        })
+        let (entry, suggestion) = Prepared::told(token);
+        let (from, to) = (source.relative.clone(), target.relative.clone());
+        Ok(RenameOutcome { hash, from, to, changed: true, entry, suggestion })
     }
 }
 
@@ -1486,6 +1678,18 @@ impl VaultStore {
         expected: Option<&str>,
         by: &By,
     ) -> Result<WriteOutcome, VaultError> {
+        self.write_as(input, body, expected, by, How::Make).await
+    }
+
+    /// [`Self::write`], or only the suggestion to.
+    pub(crate) async fn write_as(
+        &self,
+        input: &str,
+        body: Bytes,
+        expected: Option<&str>,
+        by: &By,
+        how: How,
+    ) -> Result<WriteOutcome, VaultError> {
         let (entry, real) = self.resolve_to_change(input).await?;
         let locks = lock_files(&[&real]).await;
         let disk = Arc::clone(&self.disk);
@@ -1494,7 +1698,7 @@ impl VaultStore {
         // even if the request that asked for it goes away first.
         blocking(move || {
             let _locks = locks;
-            disk.write_now(&entry, body, expected.as_deref(), &by)
+            disk.write_now(&entry, body, expected.as_deref(), &by, how)
         })
         .await
     }
@@ -1502,13 +1706,24 @@ impl VaultStore {
     /// `remove`: `DELETE /api/file` (vault.md §8), with the same `expected` as
     /// [`Self::write`].
     pub async fn remove(&self, input: &str, expected: Option<&str>, by: &By) -> Result<RemoveOutcome, VaultError> {
+        self.remove_as(input, expected, by, How::Make).await
+    }
+
+    /// [`Self::remove`], or only the suggestion to.
+    pub(crate) async fn remove_as(
+        &self,
+        input: &str,
+        expected: Option<&str>,
+        by: &By,
+        how: How,
+    ) -> Result<RemoveOutcome, VaultError> {
         let (entry, real) = self.resolve_to_change(input).await?;
         let locks = lock_files(&[&real]).await;
         let disk = Arc::clone(&self.disk);
         let (expected, by) = (expected.map(str::to_string), by.clone());
         blocking(move || {
             let _locks = locks;
-            disk.remove_now(&entry, expected.as_deref(), &by)
+            disk.remove_now(&entry, expected.as_deref(), &by, how)
         })
         .await
     }
@@ -1516,14 +1731,27 @@ impl VaultStore {
     /// `rename`: `POST /api/rename` (vault.md §9). `from` and `to` are already
     /// coerced to strings by the route.
     pub async fn rename(&self, from: &str, to: &str, by: &By) -> Result<RenameOutcome, VaultError> {
+        self.rename_as(from, to, None, by, How::Make).await
+    }
+
+    /// [`Self::rename`] of the version `expected` names, or only the suggestion to.
+    pub(crate) async fn rename_as(
+        &self,
+        from: &str,
+        to: &str,
+        expected: Option<&str>,
+        by: &By,
+        how: How,
+    ) -> Result<RenameOutcome, VaultError> {
         // In that order, so a bad source is reported first.
         let (source, source_real) = self.resolve_to_change(from).await?;
         let (target, target_real) = self.resolve_to_change(to).await?;
         let locks = lock_files(&[&source_real, &target_real]).await;
-        let (disk, by) = (Arc::clone(&self.disk), by.clone());
+        let disk = Arc::clone(&self.disk);
+        let (expected, by) = (expected.map(str::to_string), by.clone());
         blocking(move || {
             let _locks = locks;
-            disk.rename_now(&source, &target, &by)
+            disk.rename_now(&source, &target, expected.as_deref(), &by, how)
         })
         .await
     }
@@ -1543,6 +1771,27 @@ impl VaultStore {
         blocking(move || match history.ask(patient::OTHERS_WAIT, ask) {
             Ok(answer) => answer.map(Some),
             Err(_) => Err(VaultError::Unreachable(ROOT_MISSING.to_string())),
+        })
+        .await
+    }
+
+    /// Turns a suggestion down, or takes it back. Whoever asks has made sure that
+    /// it is theirs to settle.
+    pub(crate) async fn settle(
+        &self,
+        id: &str,
+        result: Outcome,
+        by: Actor,
+        reason: Option<String>,
+    ) -> Result<Proposal, VaultError> {
+        let (disk, id) = (Arc::clone(&self.disk), id.to_string());
+        blocking(move || {
+            let ask = move |history: &History| history.settle(&id, history.ended(result, by, reason));
+            let decided = disk.ask_suggestions(proposals::not_settled, ask).map_err(|(refusal, _)| refusal)?;
+            match decided.ok_or_else(proposals::no_such)? {
+                Decided { already: true, settled, .. } => Err(settled.result.already()),
+                Decided { proposal, .. } => Ok(proposal),
+            }
         })
         .await
     }

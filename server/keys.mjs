@@ -12,8 +12,8 @@ import { randomBytes } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-import { lowerOf, rulesOf } from './access.mjs'
-import { foldEmail, holdingFile, sessionId, shortText, writePrivately } from './accounts.mjs'
+import { LEVELS, lowerOf, rulesOf } from './access.mjs'
+import { foldEmail, holdingFile, plainText, sessionId, shortText, writePrivately } from './accounts.mjs'
 
 /** @typedef {import('./access.mjs').Rule} Rule */
 /** @typedef {import('./access.mjs').Rules} Rules */
@@ -162,14 +162,19 @@ function idFor(name, taken) {
  * means the same to whoever reads the file.
  * @param {Rule[]} access
  * @param {Key['kind'] | 'account'} kind
+ * @param {string} name whose rules they are, for the sentence that refuses them
  * @returns {Rule[]}
  */
-export function wholeList(access, kind) {
+export function wholeList(access, kind, name) {
+  const person = kind === 'person' || kind === 'account'
   for (const { folder, access: word } of access) {
-    if (word !== 'none' && word !== 'read' && word !== 'write') throw notARule(folder === '' ? word : `${folder}=${word}`)
+    if (!LEVELS.some((level) => level === word)) throw notARule(folder === '' ? word : `${folder}=${word}`)
+    if (word === 'propose' && person) {
+      throw new RuleError(`Only an AI can suggest changes. Give ${plainText(name)} read or write.`)
+    }
   }
   if (access.some(({ folder }) => folder === '')) return access
-  return [{ folder: '', access: kind === 'person' || kind === 'account' ? 'write' : 'none' }, ...access]
+  return [{ folder: '', access: person ? 'write' : 'none' }, ...access]
 }
 
 /** A rule that would not count as whoever typed it meant. */
@@ -177,7 +182,7 @@ export class RuleError extends Error {}
 
 /** @param {string} typed */
 export const notARule = (typed) =>
-  new RuleError(`"${typed}" is not a rule. Use none, read or write, for example Private=none.`)
+  new RuleError(`"${typed}" is not a rule. Use none, read, propose or write, for example Private=none.`)
 
 /**
  * @param {string | null} file where the keys live; null turns them off
@@ -284,7 +289,7 @@ export function createKeys(file) {
     async add({ kind, name: typed, vault, access: given, beforeAdding }) {
       const name = shortText(typed.normalize('NFC'), LONGEST_NAME)
       if (name === '') throw new Error('A key needs a name.')
-      const access = wholeList(given, kind)
+      const access = wholeList(given, kind, name)
       return change(async (content, entries) => {
         const keys = entries.filter(({ key }) => key.kind !== 'app')
         if (keys.some(({ key }) => foldEmail(key.name) === foldEmail(name))) {
@@ -305,13 +310,13 @@ export function createKeys(file) {
       return change((content, entries) => {
         const found = meant(entries, who)
         if (found) {
-          found.entry.access = wholeList(given, found.key.kind)
+          found.entry.access = wholeList(given, found.key.kind, found.key.name)
           if (found.key.kind === 'app') dropApp(content, entries, found.key, found.entry)
           return /** @type {Key} */ (keyOf(found.entry))
         }
         const name = APPS.get(who)
         if (name === undefined) throw new NobodyError(who)
-        const entry = { id: who, kind: 'app', name, access: wholeList(given, 'app'), createdAt: Date.now() }
+        const entry = { id: who, kind: 'app', name, access: wholeList(given, 'app', name), createdAt: Date.now() }
         content.keys.push(entry)
         return /** @type {Key} */ (keyOf(entry))
       })

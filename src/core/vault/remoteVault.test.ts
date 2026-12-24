@@ -18,6 +18,7 @@
  * as a program, rather than the Node one built in this process.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import { connect as connectSocket, createServer as createSocketServer, type Socket } from 'node:net'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -2826,7 +2827,6 @@ describe('a change that is not typing', () => {
   it('takes a hash for the version, and bytes for what to write', async () => {
     const remote = await connect()
     await remote.list()
-    const { createHash } = await import('node:crypto')
     const hash = createHash('sha256').update(HOME).digest('hex')
     const data = new NodeBlob(['\uFEFFback\r\n'], { type: 'text/markdown' }) as unknown as Blob
     expect(await remote.change!({ kind: 'write', path: 'Home.md', data, base: { hash: 'f'.repeat(64) } })).toBe('changed')
@@ -2870,6 +2870,21 @@ describe('a change that is not typing', () => {
     expect(await remote.change!({ kind: 'remove', path: 'House.md', base })).toBe('saved')
     expect(await files()).toEqual([])
     expect(await onDisk('Ideas/Seed.md')).toBe('# Seed\n')
+  })
+
+  it('renames the version it is told, and no other', async () => {
+    const remote = await connect()
+    await remote.list()
+    const base = { hash: createHash('sha256').update(HOME).digest('hex') }
+    await elsewhere('PUT', 'Home.md', 'theirs\n')
+    expect(await remote.change!({ kind: 'rename', from: 'Home.md', to: 'House.md', base })).toBe('changed')
+    expect(await files()).toEqual(['Home.md'])
+    const theirs = { hash: createHash('sha256').update('theirs\n').digest('hex') }
+    // Also when the answer was lost.
+    expect(
+      await withFetch(losing('after'), () => remote.change!({ kind: 'rename', from: 'Home.md', to: 'House.md', base: theirs })),
+    ).toBe('saved')
+    expect(await files()).toEqual(['House.md'])
   })
 
   it('is saved when its answer was lost and the file holds it', async () => {
@@ -2916,7 +2931,11 @@ describe('a change that is not typing', () => {
       init?.method === undefined ? real(url, init) : new Response(JSON.stringify({ error: 'Not you.' }), { status })
     const write = () => remote.change!({ kind: 'write', path: 'Home.md', data: 'x', base })
     await expect(withFetch(refusing(403), write)).rejects.toThrow('Not you.')
-    await expect(withFetch(refusing(503), write)).rejects.toThrow('Could not save "Home.md" (503).')
+    await expect(withFetch(refusing(503), write)).rejects.toThrow('Not you.')
+    // A page of something in between says nothing to a person.
+    const between = async (real: typeof fetch, url: string, init: RequestInit | undefined) =>
+      init?.method === undefined ? real(url, init) : new Response('<html>', { status: 503 })
+    await expect(withFetch(between, write)).rejects.toThrow('Could not save "Home.md" (503).')
     await expect(withFetch(refusing(401), write)).rejects.toThrow(RemoteRefused)
     await expect(
       withFetch(refusing(403), () => remote.change!({ kind: 'remove', path: 'Home.md', base })),
@@ -2933,7 +2952,10 @@ describe('a change that is not typing', () => {
       await withFetch(
         async (real, url, init) => {
           if (init?.method !== undefined) sent.push(Object.fromEntries(new Headers(init.headers)))
-          const response = await real(url, init)
+          // The real server knows no such suggestion, and it is only looked at what is sent.
+          const headers = new Headers(init?.headers)
+          headers.delete('x-spacelink-proposal')
+          const response = await real(url, { ...init, headers })
           if (!url.endsWith('/api/vault')) return response
           const { features: _, you: __, ...said } = (await response.json()) as Record<string, unknown>
           return new Response(JSON.stringify({ ...said, ...(features === undefined ? {} : { features }) }))
@@ -3044,9 +3066,58 @@ describe('the history of the vault', () => {
     const remote = await connect()
     expect(remote.history!.state).toEqual({ working: true, days: 90 })
     expect(await remote.history!.check()).toEqual({ working: true, days: 90 })
-    expect(remote.history!.proposals).toBeUndefined()
     expect(serverSays(remote).history).toEqual({ working: true, days: 90 })
     expect((await opened({})).history).toBeUndefined()
+  })
+
+  it('has suggestions only where the server keeps them, and names one to no other', async () => {
+    const without = await opened({ features: ['history'], history: { working: true, days: 90 } })
+    for (const part of ['proposals', 'proposalText', 'settle', 'watchProposals'] as const) expect(without.history![part]).toBeUndefined()
+    const { proposals } = (await connect()).history!
+    expect(await proposals!({ state: 'waiting' })).toEqual({ proposals: [], next: null, waiting: 0 })
+  })
+
+  it('tells a suggestion that is settled already from a note that was changed since', async () => {
+    const remote = await connect()
+    await remote.write(name, 'one\n', null)
+    const marks = { proposal: '0mk3x9q2f-7a1c22d0' }
+    // The real server's words for one it does not know, and those of a stand-in for the others.
+    const change = { kind: 'write', path: name, data: 'two\n', base: 'one\n' } as const
+    await expect(remote.change!(change, marks)).rejects.toThrow('There is no such suggestion.')
+    let says = { error: 'That suggestion was already accepted.' } as Record<string, string>
+    const sent: (string | null)[] = []
+    await withFetch(
+      async (real, url, init) => {
+        const mark = new Headers(init?.headers).get('x-spacelink-proposal')
+        if (mark === null) return real(url, init)
+        sent.push(mark)
+        return Response.json(says, { status: 409 })
+      },
+      async () => {
+        const remove = { kind: 'remove', path: name, base: 'one\n' } as const
+        const rename = { kind: 'rename', from: name, to: 'Elsewhere.md' } as const
+        for (const op of [change, remove, rename]) {
+          await expect(remote.change!(op, marks)).rejects.toThrow('That suggestion was already accepted.')
+        }
+        says = { error: 'The file changed.', currentHash: 'abc' }
+        for (const op of [change, remove, rename]) expect(await remote.change!(op, marks)).toBe('changed')
+      },
+    )
+    expect(sent).toEqual(Array(6).fill(marks.proposal))
+    expect(await onDisk(name)).toBe('one\n')
+  })
+
+  it('passes on why the server could not make a change that somebody asked for', async () => {
+    const remote = await connect()
+    await remote.write(name, 'one\n', null)
+    const full = 'The change could not be written down in the history, so it was not made.'
+    await withFetch(
+      async (real, url, init) => (init?.method === 'PUT' || init?.method === 'DELETE' ? Response.json({ error: full }, { status: 503 }) : real(url, init)),
+      async () => {
+        await expect(remote.change!({ kind: 'write', path: name, data: 'two\n', base: 'one\n' })).rejects.toThrow(full)
+        await expect(remote.change!({ kind: 'remove', path: name, base: 'one\n' })).rejects.toThrow(full)
+      },
+    )
   })
 
   it('says when it stopped being kept, and why', async () => {
@@ -3178,11 +3249,19 @@ describe('the history of the vault', () => {
       expect(heard).toEqual([news])
       ;(streams[0] as unknown as { onopen: () => void }).onopen()
       expect(heard).toEqual([news, null])
+      const suggestions: unknown[] = []
+      remote.history!.watchProposals!((one) => suggestions.push(one))
+      const settled = { id: '0mk3x9q2f-7a1c22d0', path: 'Work/B.md', state: 'settled' }
+      for (const data of [JSON.stringify(settled), '{"id":"1"}', '']) {
+        streams[0]!.dispatchEvent(new MessageEvent('proposal', { data }))
+      }
+      ;(streams[0] as unknown as { onopen: () => void }).onopen()
+      expect(suggestions).toEqual([settled, null])
       away()
       expect(closed).toBe(1)
       stop()
       say(JSON.stringify(news))
-      expect(heard).toHaveLength(2)
+      expect(heard).toHaveLength(3)
     } finally {
       delete (globalThis as { EventSource?: unknown }).EventSource
     }

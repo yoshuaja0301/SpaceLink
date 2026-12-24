@@ -158,7 +158,14 @@
             <p class="muted">
               An app that is not in this list goes by the first row. One with a choice of its own does not follow it.
             </p>
+            <p id="ask-first" class="muted"></p>
+            <p id="apps-old">
+              Did an AI app already run when you updated SpaceLink? Quit that AI app and open it again. Until then, it
+              changes your notes without asking you while SpaceLink is closed, whatever you choose here. &ldquo;No
+              access&rdquo; hides nothing from it, and a choice for that app alone does not count.
+            </p>
             <ul id="apps" class="who" aria-label="AI apps" aria-live="off"></ul>
+            <p id="apps-ask" class="banner warning" role="status" hidden></p>
             <div id="apps-add" class="row">
               <label for="other-app">Another app</label>
               <select id="other-app"></select>
@@ -167,10 +174,6 @@
             <p class="muted">
               AI apps on this PC run as you, so these rules hold only while they use SpaceLink. An AI on another PC with
               its own key cannot get around them.
-            </p>
-            <p class="muted">
-              An AI app set up before this version has to be started anew before &ldquo;No access&rdquo; hides notes from
-              it.
             </p>
           </div>
         </div>

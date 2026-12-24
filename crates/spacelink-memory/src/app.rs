@@ -50,7 +50,7 @@ impl App {
         let id = match (slug(given), known(client)) {
             (id, _) if !id.is_empty() => id,
             (_, Some((_, id, _))) => id.to_string(),
-            _ => slug(&own_name),
+            _ => slug(client.trim_end_matches("-mcp-client")),
         };
         App { id, name: name.to_string() }
     }
@@ -68,6 +68,10 @@ fn plain(client: &str) -> String {
     let plain: String =
         client.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { ' ' }).collect();
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Beside what it saves, and in what other apps are told, that is somebody else.
+    if ["user", "the user", "me", "you", "human", "spacelink"].contains(&plain.to_lowercase().as_str()) {
+        return String::new();
+    }
     plain.trim_end_matches("-mcp-client").chars().take(40).collect::<String>().trim_end().to_string()
 }
 
@@ -118,6 +122,17 @@ mod tests {
         assert_eq!(App::new("", "").name, "", "nothing is made up for the notes");
         let long = App::new("", &format!("{} b", "a".repeat(39)));
         assert_eq!(long.told().0, "a".repeat(39));
+    }
+
+    /// Beside what it saved and in what other apps are told, it would be the person.
+    #[test]
+    fn no_app_goes_by_the_name_of_the_user_or_of_spacelink() {
+        for (client, id) in [("The user", "the-user"), ("user", "user"), ("You", "you"), ("SpaceLink", "spacelink")] {
+            assert_eq!(told("", client), (id.to_string(), "An AI app".to_string()), "{client}");
+            assert_eq!(App::new(client, "").name, "", "{client}");
+            assert_eq!(told("codex", client), ("codex".into(), "ChatGPT Codex".into()), "{client}");
+        }
+        assert_eq!(told("", "User Bot").1, "User Bot");
     }
 
     #[test]

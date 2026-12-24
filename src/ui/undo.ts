@@ -18,7 +18,7 @@ import { reasonOf, useAppStore } from '../state/store'
 import { count, madeIt, nameOf, stretchOf, undidIt } from './changeWords'
 
 /** How often an undo is worked out anew when the file changes under it. */
-const ATTEMPTS = 3
+export const ATTEMPTS = 3
 /** As many as the server gives in one answer. */
 const PAGE = 500
 
@@ -87,7 +87,7 @@ export async function sinceThen(
 /* ---- one step ----------------------------------------------------------- */
 
 /** Save what is typed in the file. Whether nothing is left that only this window has. */
-async function saveTyping(path: NotePath): Promise<boolean> {
+export async function saveTyping(path: NotePath): Promise<boolean> {
   const unsaved = (): boolean => store().dirty.has(path) || unsavedDocuments().some((document) => document.path === path)
   // More than once, for somebody who types on.
   for (let attempt = 0; unsaved() && attempt < ATTEMPTS; attempt += 1) {
@@ -101,10 +101,10 @@ const unsavedStill = (path: NotePath): Outcome => ({
   message: `"${nameOf(path)}" has unsaved changes that could not be saved yet. Nothing was undone.`,
 })
 
-const bytesOf = async (blob: Blob): Promise<Uint8Array> => new Uint8Array(await blob.arrayBuffer())
+export const bytesOf = async (blob: Blob): Promise<Uint8Array> => new Uint8Array(await blob.arrayBuffer())
 
 /** What is typed while the undo is on its way, made anew in the text it leaves. */
-const retypeIn =
+export const retypeIn =
   (path: NotePath) =>
   (base: string, mine: string, theirs: string): string | null => {
     const merge = mergeFile(path, base, mine, theirs)
@@ -112,7 +112,7 @@ const retypeIn =
   }
 
 /** Whether two merges ask the reader the same, so that what was answered to one holds for the other. */
-const asksTheSame = (a: Merge, b: Merge): boolean => {
+export const asksTheSame = (a: Merge, b: Merge): boolean => {
   const places = (merge: Merge): string => JSON.stringify(merge.pieces.filter((piece) => 'conflict' in piece))
   return places(a) === places(b)
 }
@@ -134,7 +134,11 @@ export async function takeBack(history: VaultHistory, step: UndoStep, path = ste
   }
 }
 
-function failed(error: unknown, adapter: Parameters<typeof reasonOf>[1], again: string): Outcome {
+export function failed(
+  error: unknown,
+  adapter: Parameters<typeof reasonOf>[1],
+  again: string,
+): Extract<Outcome, { is: 'stuck' }> {
   const reason = reasonOf(error, adapter, again)
   if (reason.startsWith('Could not reach')) {
     return { is: 'stuck', away: true, message: 'The server cannot be reached. Try again in a moment.' }
@@ -204,21 +208,38 @@ async function renameBack(history: VaultHistory, step: UndoStep, path: NotePath,
   if (back === null) {
     return step.newest.from === path ? { is: 'nothing' } : { is: 'stuck', message: undoneProblem.renamed }
   }
-  const isNote = isMarkdown(path)
-  // Renamed a moment ago, and this window has not heard of it yet.
-  if (!knows(path)) await store().applyVaultChange({ type: 'upsert', path })
-  if (!knows(path) || (await history.present(path)) === null) return { is: 'nothing', gone: true }
-  // `plan.md` to `Plan.md` is one file on many disks, and no other in the way.
-  if (back.toLowerCase() !== path.toLowerCase()) {
-    if (await history.present(back)) return { is: 'name', path: back }
-    // Listed here and not there: this window has not heard yet that it went.
-    if (knows(back)) await store().applyVaultChange({ type: 'remove', path: back })
-    if (taken(back)) return { is: 'name', path: back }
+  switch (await renameTo(history, path, back, marks)) {
+    case 'done':
+      return { is: 'undone', path: back, kept: false }
+    case 'gone':
+      return { is: 'nothing', gone: true }
+    case 'taken':
+      return { is: 'name', path: back }
+    case 'refused':
+      return { is: 'stuck', message: `"${nameOf(path)}" could not be renamed back.` }
   }
-  const renamed = await (isNote ? store().renameNote(path, back, marks) : store().renameFile(path, back, marks))
-  if (renamed) return { is: 'undone', path: back, kept: false }
-  // The store has said why.
-  return { is: 'stuck', message: `"${nameOf(path)}" could not be renamed back.` }
+}
+
+/** Rename a file, and have its links follow. `refused`: the store has said why. With `base` only that version of it, or it throws. */
+export async function renameTo(
+  history: VaultHistory,
+  from: NotePath,
+  to: NotePath,
+  marks: ChangeMarks,
+  base?: { hash: string },
+): Promise<'done' | 'gone' | 'taken' | 'refused'> {
+  // Renamed a moment ago, and this window has not heard of it yet.
+  if (!knows(from)) await store().applyVaultChange({ type: 'upsert', path: from })
+  if (!knows(from) || (await history.present(from)) === null) return 'gone'
+  // `plan.md` to `Plan.md` is one file on many disks, and no other in the way.
+  if (to.toLowerCase() !== from.toLowerCase()) {
+    if (await history.present(to)) return 'taken'
+    // Listed here and not there: this window has not heard yet that it went.
+    if (knows(to)) await store().applyVaultChange({ type: 'remove', path: to })
+    if (taken(to)) return 'taken'
+  }
+  const renamed = await (isMarkdown(from) ? store().renameNote(from, to, marks, base) : store().renameFile(from, to, marks, base))
+  return renamed ? 'done' : 'refused'
 }
 
 const knows = (path: NotePath): boolean => store().notes.has(path) || store().attachments.some((file) => file.path === path)

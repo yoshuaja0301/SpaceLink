@@ -12,11 +12,13 @@ use bytes::Bytes;
 use super::files::{Folder, Ids};
 use super::logs::Logs;
 use super::outside::Held;
+use super::suggested::Shelf;
 use super::sweep::Room;
 use super::{Action, Before, By, Change, Entry, NoText, Token, Version, Working};
 use crate::accounts::errno_name;
 use crate::common::util::{now_ms, path_text, random_hex};
 use crate::common::{Actor, ActorKind, HistoryOptions, VaultError};
+use crate::proposals::Proposal;
 
 /// Saves of a person become one entry while the pauses between them are shorter than this…
 pub(super) const RUN_PAUSE_MS: i64 = 10 * 60 * 1000;
@@ -40,8 +42,8 @@ pub(super) fn unpoisoned<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Whoever wants to hear of an entry nobody asked for.
-type Tell = Box<dyn Fn(&Entry) + Send + Sync>;
+/// Whoever wants to hear of something nobody asked for.
+type Tell<T> = Box<dyn Fn(&T) + Send + Sync>;
 
 /// What [`super::History`] is behind, shared with its thread.
 pub(super) struct Recorder {
@@ -49,7 +51,12 @@ pub(super) struct Recorder {
     pub options: HistoryOptions,
     pub folder: Folder,
     pub record_outside: bool,
-    pub tell: OnceLock<Tell>,
+    pub tell: OnceLock<Tell<Entry>>,
+    /// Whoever wants to hear of a suggestion settled because its note is erased.
+    pub tell_settled: OnceLock<Tell<Proposal>>,
+    pub shelf: Shelf,
+    /// One suggestion is kept at a time, and none while a note is erased.
+    pub suggesting: Mutex<()>,
     pub state: Mutex<State>,
     pub logs: Mutex<Logs>,
     /// One look at how much room the texts take at a time.
@@ -253,10 +260,13 @@ impl Recorder {
         let device = device.filter(|id| id.len() == 8 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
         Recorder {
             folder: Folder::new(root.clone(), device.unwrap_or_else(|| NO_DEVICE.clone())),
+            shelf: Shelf::new(&root),
             root,
             options,
             record_outside,
             tell: OnceLock::new(),
+            tell_settled: OnceLock::new(),
+            suggesting: Mutex::default(),
             state: Mutex::default(),
             logs: Mutex::default(),
             counting: Mutex::default(),
@@ -722,7 +732,7 @@ impl Recorder {
                 self.wake();
             }
         }
-        Ok(Token { entry: Some(entry), take_back: Some(TakeBack::Entry(was)) })
+        Ok(Token { entry: Some(entry), take_back: Some(TakeBack::Entry(was)), accepted: None })
     }
 
     fn has_thread(&self) -> bool {
@@ -766,7 +776,7 @@ impl Recorder {
         run.written = false;
         run.last = now;
         state.put(path, Some(after.hash.clone()), now);
-        Some(Token { entry: None, take_back: Some(take_back) })
+        Some(Token { entry: None, take_back: Some(take_back), accepted: None })
     }
 
     /// Writes a run down as it is now. Its text is no longer kept in memory then.
@@ -834,13 +844,13 @@ impl Recorder {
 
 /// Keeps the texts of a change from being erased with those of another file,
 /// until its entry names them.
-struct InHand<'a> {
+pub(super) struct InHand<'a> {
     recorder: &'a Recorder,
     hashes: Vec<String>,
 }
 
 impl InHand<'_> {
-    fn new(recorder: &Recorder, hashes: Vec<String>) -> InHand<'_> {
+    pub fn new(recorder: &Recorder, hashes: Vec<String>) -> InHand<'_> {
         let mut state = recorder.state();
         for hash in &hashes {
             *state.in_hand.entry(hash.clone()).or_default() += 1;

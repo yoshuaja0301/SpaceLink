@@ -70,7 +70,7 @@ fn a_rule_that_is_none_is_refused_without_the_whole_help() {
     assert_eq!(refused.status.code(), Some(1));
     assert_eq!(
         text(&refused.stderr),
-        "\n  \"Private=hide\" is not a rule. Use none, read or write, for example Private=none.\n\n"
+        "\n  \"Private=hide\" is not a rule. Use none, read, propose or write, for example Private=none.\n\n"
     );
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }

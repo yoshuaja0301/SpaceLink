@@ -169,7 +169,7 @@ fn access_at(rules: Option<&Rules>, kind: ActorKind, path: &Key) -> Access {
         if (named && folder.depth < depth) || !folder.covers(path) {
             continue;
         }
-        let allowed = held_to(rule.access);
+        let allowed = held_to(rule.access, kind);
         access = if named && folder.depth == depth { access.min(allowed) } else { allowed };
         (named, depth) = (true, folder.depth);
     }
@@ -189,7 +189,7 @@ pub(crate) fn may_look_into(rules: Option<&Rules>, kind: ActorKind, folder: &str
     }
     let (Some(rules), Some(folder)) = (rules, key_of(folder)) else { return false };
     let is_in = |key: &Key| key.text.strip_prefix(folder.text.as_str()).is_some_and(|rest| rest.starts_with('/'));
-    rules.list.iter().zip(&rules.keys).any(|(rule, key)| held_to(rule.access) >= Access::Read && is_in(key))
+    rules.list.iter().zip(&rules.keys).any(|(rule, key)| rule.access >= Access::Read && is_in(key))
 }
 
 /// Whether anything may be hidden from somebody with these rules. A count of all
@@ -203,13 +203,17 @@ pub fn is_restricted(rules: Option<&Rules>, kind: ActorKind) -> bool {
 
 /// A list somebody gives by hand, as it is kept: the word for everything not
 /// named stands in it, so that it reads the same whoever has it, and folders are
-/// written one way. Refuses what is no rule, which kept would hide everything.
-pub(crate) fn with_the_rest(given: &[Rule], kind: ActorKind) -> Result<Vec<Rule>, AccountsError> {
+/// written one way. Refuses what is no rule, which kept would hide everything,
+/// and letting a person called `name` suggest changes: nobody else would decide.
+pub(crate) fn with_the_rest(given: &[Rule], kind: ActorKind, name: &str) -> Result<Vec<Rule>, AccountsError> {
     let mut list = Vec::with_capacity(given.len() + 1);
     for rule in given {
-        if key_of(&rule.folder).is_none() || rule.access == Access::Propose {
+        if key_of(&rule.folder).is_none() {
             let named = if rule.folder.is_empty() { String::new() } else { format!("{}=", rule.folder) };
             return Err(not_a_rule(&format!("{named}{}", rule.access.word())));
+        }
+        if rule.access == Access::Propose && kind == ActorKind::Person {
+            return Err(AccountsError::new(format!("Only an AI can suggest changes. Give {name} read or write.")));
         }
         let names: Vec<&str> = rule.folder.split(['/', '\\']).filter(|name| !name.is_empty()).collect();
         list.push(Rule { folder: names.join("/"), access: rule.access });
@@ -222,7 +226,8 @@ pub(crate) fn with_the_rest(given: &[Rule], kind: ActorKind) -> Result<Vec<Rule>
 
 /// The refusal of a rule as it was typed.
 pub(crate) fn not_a_rule(typed: &str) -> AccountsError {
-    AccountsError::new(format!("\"{typed}\" is not a rule. Use none, read or write, for example Private=none."))
+    let message = format!("\"{typed}\" is not a rule. Use none, read, propose or write, for example Private=none.");
+    AccountsError::new(message)
 }
 
 /// What a list that says nothing about the rest means for it.
@@ -230,9 +235,10 @@ fn not_named(kind: ActorKind) -> Access {
     if kind == ActorKind::Person { Access::Write } else { Access::None }
 }
 
-/// Nobody can suggest a change yet, so whoever may do no more than that reads.
-fn held_to(access: Access) -> Access {
-    if access == Access::Propose { Access::Read } else { access }
+/// What a rule means for them. A person suggests nothing to themselves, so one
+/// written for them by hand lets them read.
+fn held_to(access: Access, kind: ActorKind) -> Access {
+    if access == Access::Propose && kind == ActorKind::Person { Access::Read } else { access }
 }
 
 /// Whether Windows may know something else by this path: `PRIVAT~1` is `Private`
@@ -351,12 +357,10 @@ mod tests {
                 assert_eq!(can(rules.as_ref(), kind, &path, level), access >= level, "{said}, {level:?}");
             }
             assert_eq!(is_restricted(rules.as_ref(), kind), restricted, "{said}");
-            // Read as the one list that counts, it says the same to everybody.
+            // The one list that counts says the same.
             let one = Rules::lower_of(&[(rules.as_ref(), kind), (None, ActorKind::Person)]);
-            for reader in [ActorKind::Person, ActorKind::Ai] {
-                assert_eq!(access_for(one.as_ref(), reader, &path), access, "{said}, as one list");
-                assert_eq!(is_restricted(one.as_ref(), reader), restricted, "{said}, as one list");
-            }
+            assert_eq!(access_for(one.as_ref(), kind, &path), access, "{said}, as one list");
+            assert_eq!(is_restricted(one.as_ref(), kind), restricted, "{said}, as one list");
         }
     }
 
@@ -385,6 +389,27 @@ mod tests {
     fn a_list_is_written_as_it_was_read() {
         let list = json!([{ "folder": "", "access": "propose" }, { "folder": "Work/Pay", "access": "none" }]);
         assert_eq!(serde_json::to_value(Rules::read(&list).unwrap().list()).unwrap(), list);
+    }
+
+    #[test]
+    fn only_an_ai_is_given_leave_to_suggest() {
+        let given = [Rule { folder: "Work".into(), access: Access::Propose }];
+        let rest = with_the_rest(&given, ActorKind::Ai, "Claude").unwrap();
+        assert_eq!(rest[0], Rule { folder: String::new(), access: Access::None });
+        assert_eq!(rest[1], given[0]);
+        let refused = with_the_rest(&given, ActorKind::Person, "Rina").unwrap_err();
+        assert_eq!(refused.message, "Only an AI can suggest changes. Give Rina read or write.");
+    }
+
+    /// An AI with the key of a person who may only read there suggests nothing.
+    #[test]
+    fn suggesting_is_less_than_changing_and_more_than_reading() {
+        let ai = list(json!([{ "folder": "", "access": "propose" }, { "folder": "Memory", "access": "write" }]));
+        let person = list(json!([{ "folder": "Old", "access": "read" }, { "folder": "Odd", "access": "propose" }]));
+        let one = Rules::lower_of(&[(person.as_ref(), ActorKind::Person), (ai.as_ref(), ActorKind::Ai)]).unwrap();
+        let of = |path| access_for(Some(&one), ActorKind::Ai, path);
+        assert_eq!([of("A.md"), of("Memory/A.md")], [Access::Propose, Access::Write]);
+        assert_eq!([of("Old/A.md"), of("Odd/A.md")], [Access::Read; 2]);
     }
 
     #[test]

@@ -209,6 +209,27 @@ export function applyHunks(base: string, hunks: readonly Hunk[], chosen: Readonl
   return out + lines.slice(at).join('')
 }
 
+/**
+ * `text` with its lines ended as `like` ends them: a field on the screen makes
+ * every ending `\n`, and so do most programs. A line `like` has too keeps the
+ * ending it has there; any other gets the one most lines of `like` have.
+ */
+export function endedLike(like: string, text: string): string {
+  const old = splitLines(like)
+  const endings = old.map((line) => /\r?\n$|\r$/.exec(line)?.[0] ?? '')
+  const times = (ending: string): number => endings.filter((one) => one === ending).length
+  const usual = ['\n', '\r\n', '\r'].reduce((a, b) => (times(b) > times(a) ? b : a))
+  const plain = (line: string): string => line.replace(/\r?\n$|\r$/, '\n')
+  const lines = splitLines(text.replace(/\r\n?/g, '\n'))
+  let out = ''
+  let at = 0
+  for (const hunk of diffOf(old.map(plain), lines)) {
+    out += old.slice(at, hunk.at).join('') + hunk.added.map((line) => line.replace(/\n$/, usual)).join('')
+    at = hunk.at + hunk.removed.length
+  }
+  return out + old.slice(at).join('')
+}
+
 /** `+12 −3`: how many lines came and went. */
 export function countLines(hunks: readonly Hunk[]): { added: number; removed: number } {
   let added = 0

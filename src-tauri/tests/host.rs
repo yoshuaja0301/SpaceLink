@@ -310,3 +310,97 @@ async fn the_ai_apps_that_changed_a_note_are_known() {
     assert_eq!(ids, ["open-bot", "claude-code"], "the last one first");
     host.shutdown().await;
 }
+
+/// "Ask me first": what such an AI wants to change waits, whether it is an app on
+/// this PC or has a key on another one, until a person on this PC decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ai_that_asks_first_changes_nothing_until_a_person_accepts_it() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("Notes");
+    std::fs::create_dir_all(vault.join("Work")).unwrap();
+    let plan = vault.join("Work/Plan.md");
+    std::fs::write(&plan, "old").unwrap();
+    let file = home.path().join("keys.json");
+    let token = spacelink_server::config::generate_token();
+    let mut host = Host::start(HostOptions {
+        vault: vault.clone(),
+        token: token.clone(),
+        dist_dir: home.path().join("no-dist"),
+        port: 0,
+        keys_file: Some(file.clone()),
+        history: HistoryOptions::default(),
+    })
+    .await
+    .unwrap();
+    let share = reach(host.share(0).await.unwrap());
+    let here = SocketAddr::from((Ipv4Addr::LOCALHOST, host.port()));
+    // What the window sets for "Ask me first".
+    let asks = || May {
+        everywhere: Level::Propose,
+        folders: vec![Folder { folder: "Memory".into(), access: Level::Write, missing: false }],
+    };
+    let key = rules::add_key(&file, &vault, true, "Claude on the server", asks()).await.unwrap().token;
+    rules::set_app(&file, &vault, "open-bot", "OpenBot", Some(asks())).await.unwrap();
+    let app = format!("{token}\r\nX-SpaceLink-Actor: open-bot\r\nX-SpaceLink-Actor-Name: OpenBot");
+
+    let mut ids = Vec::new();
+    for (addr, who, text) in [(share, &key, "from the server"), (here, &app, "from the app")] {
+        let kept = request(addr, "PUT", "/api/file?path=Work%2FPlan.md", who, text).await.unwrap();
+        assert_eq!(kept.status, 423, "{}", kept.body);
+        assert!(kept.body.contains("waiting for the user's approval"), "{}", kept.body);
+        let kept: serde_json::Value = serde_json::from_str(&kept.body).unwrap();
+        ids.push(kept["proposal"]["id"].as_str().unwrap().to_string());
+        let saved = request(addr, "PUT", &format!("/api/file?path=Memory%2F{}.md", ids.len()), who, "x").await.unwrap();
+        assert_eq!(saved.status, 200, "its memory is its own: {}", saved.body);
+    }
+    assert_eq!(std::fs::read_to_string(&plan).unwrap(), "old");
+
+    // They wait on the disk: a new token starts the server anew.
+    let new = spacelink_server::config::generate_token();
+    host.restart(new.clone(), vault.clone()).await.unwrap();
+    let here = SocketAddr::from((Ipv4Addr::LOCALHOST, host.port()));
+    let waiting = request(here, "GET", "/api/proposals?state=waiting", &new, "").await.unwrap();
+    assert_eq!(waiting.status, 200, "{}", waiting.body);
+    assert!(ids.iter().all(|id| waiting.body.contains(id)), "{}", waiting.body);
+    let accept = format!("{new}\r\nX-SpaceLink-Proposal: {}", ids[1]);
+    let accepted = request(here, "PUT", "/api/file?path=Work%2FPlan.md", &accept, "from the app").await.unwrap();
+    assert_eq!(accepted.status, 200, "{}", accepted.body);
+    assert_eq!(std::fs::read_to_string(&plan).unwrap(), "from the app");
+    host.shutdown().await;
+}
+
+/// One that asks first may never have changed a note, and is then the one whose
+/// choice somebody looks for in the settings.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ai_app_that_only_suggested_something_is_known_too() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("Notes");
+    let file = home.path().join("keys.json");
+    let token = spacelink_server::config::generate_token();
+    let mut host = Host::start(HostOptions {
+        vault: vault.clone(),
+        token: token.clone(),
+        dist_dir: home.path().join("no-dist"),
+        port: 0,
+        keys_file: Some(file.clone()),
+        history: HistoryOptions::default(),
+    })
+    .await
+    .unwrap();
+    let here = SocketAddr::from((Ipv4Addr::LOCALHOST, host.port()));
+    let may = |everywhere| Some(May { everywhere, folders: Vec::new() });
+    rules::set_app(&file, &vault, rules::ANY_APP, "Any other AI app", may(Level::Propose)).await.unwrap();
+    rules::set_app(&file, &vault, "claude-code", "Claude Code", may(Level::Write)).await.unwrap();
+    for (nth, (app, status)) in
+        [("claude-code", 200), ("open-bot", 423), ("claude-code", 200), ("late-bot", 423)].into_iter().enumerate()
+    {
+        let named = format!("{token}\r\nX-SpaceLink-Actor: {app}");
+        let put = request(here, "PUT", &format!("/api/file?path={nth}.md"), &named, "x").await.unwrap();
+        assert_eq!(put.status, status, "{}", put.body);
+        // Two in one millisecond have no first.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let ids: Vec<String> = host::ai_apps(&host.server()).await.into_iter().map(|app| app.id).collect();
+    assert_eq!(ids, ["late-bot", "claude-code", "open-bot"], "the last one first");
+    host.shutdown().await;
+}

@@ -103,6 +103,9 @@ export function StarredPanel(): JSX.Element {
   const [dropTarget, setDropTarget] = useState<NotePath | null>(null)
 
   const ordered = useMemo(() => orderStarred(starred, order), [starred, order])
+  // Not named: a note that is gone here may have been hidden from this reader.
+  const here = ordered.filter((path) => notes.has(path))
+  const away = ordered.filter((path) => !notes.has(path))
   const recentPaths = useMemo(() => recent.slice(0, RECENT_LIMIT), [recent])
 
   /** Title as the note itself calls it, falling back to the file name. */
@@ -185,22 +188,19 @@ export function StarredPanel(): JSX.Element {
   /* -- render -------------------------------------------------------- */
 
   const renderStarred = (path: NotePath): JSX.Element => {
-    const exists = notes.has(path)
     return (
       <div
         key={path}
         className={classes(
           'nav-item',
           'starred-item',
-          !exists && 'is-missing',
           dragPath === path && 'is-dragging',
           dropTarget === path && 'is-drop-target',
         )}
         role="button"
         tabIndex={0}
-        aria-disabled={exists ? undefined : true}
         draggable
-        title={exists ? path : `${path} — missing from this vault`}
+        title={path}
         onClick={() => open(path)}
         onKeyDown={(event) => onRowKeyDown(event, path)}
         onMouseEnter={() => setHoveredPath(path)}
@@ -270,7 +270,7 @@ export function StarredPanel(): JSX.Element {
       <div className="sidebar-body">
         <div className="panel-header">
           <span>Starred</span>
-          <span className="nav-file-count">{ordered.length}</span>
+          <span className="nav-file-count">{here.length}</span>
         </div>
         {ordered.length === 0 ? (
           <div className="empty-state">
@@ -280,9 +280,19 @@ export function StarredPanel(): JSX.Element {
               <kbd>Shift</kbd>+<kbd>S</kbd> while a note is open.
             </p>
           </div>
-        ) : (
+        ) : here.length > 0 && (
           <div className="starred-list" role="group" aria-label="Starred notes">
-            {ordered.map(renderStarred)}
+            {here.map(renderStarred)}
+          </div>
+        )}
+        {away.length > 0 && (
+          <div className="finding-actions">
+            <p className="finding-note">
+              {away.length === 1 ? '1 starred note is' : `${away.length} starred notes are`} not in this vault now.
+            </p>
+            <button type="button" className="btn btn-ghost" onClick={() => away.forEach(toggleStar)}>
+              Unstar {away.length === 1 ? 'it' : 'them'}
+            </button>
           </div>
         )}
 

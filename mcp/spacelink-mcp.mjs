@@ -49,7 +49,7 @@ const TEXT_EXTENSIONS = new Set([
 ])
 
 /** Directories never walked on import — the same heavy ones the vault skips. */
-const SKIP_DIRECTORIES = new Set(['.git', '.obsidian', '.spacelink', '.spacefore', 'node_modules', '.trash', 'Library', 'Applications'])
+const SKIP_DIRECTORIES = new Set(['.git', '.obsidian', '.spacelink', '.spacefore', 'md.spacelink.desktop', 'node_modules', '.trash', 'Library', 'Applications'])
 
 const log = (message) => process.stderr.write(`spacelink-mcp: ${message}\n`)
 
@@ -87,8 +87,12 @@ const slug = (name) =>
     .replace(/-$/, '')
 
 /** A name without the signs and the ending that say nothing. @param {string} name */
-const plain = (name) =>
-  [...name.replace(/[^\p{L}\p{N}_.-]+/gu, ' ').trim().replace(/(-mcp-client)+$/, '')].slice(0, 40).join('').trim()
+const plain = (name) => {
+  const words = name.replace(/[^\p{L}\p{N}_.-]+/gu, ' ').trim()
+  // In the history, that is somebody else.
+  if (/^(the user|user|me|you|human|spacelink)$/i.test(words)) return ''
+  return [...words.replace(/(-mcp-client)+$/, '')].slice(0, 40).join('').trim()
+}
 
 /** What `--app` says, or nothing. */
 function givenApp(words = process.argv.slice(2)) {
@@ -107,7 +111,7 @@ function introduce(client) {
   const known = knownApp(client)
   return {
     'x-spacelink-client': 'assistant',
-    'x-spacelink-actor': slug(given) || known?.[1] || slug(plain(client)) || 'ai-app',
+    'x-spacelink-actor': slug(given) || known?.[1] || slug(client.replace(/(-mcp-client)+$/, '')) || 'ai-app',
     'x-spacelink-actor-name': encodeURIComponent(
       (known ?? knownApp(given))?.[2] ?? (plain(client) || plain(given) || 'An AI app'),
     ),
@@ -195,18 +199,29 @@ class GoneError extends Error {}
  * What a server will not do, and why: not allowed, too big to keep a copy of,
  * no history kept of it. Its sentence is for whoever asked, and says it all.
  */
-const REFUSALS = new Set([403, 413, 503])
+const REFUSALS = new Set([403, 413, 423, 503])
 
-/** An answer of 403 with a sentence: whoever asks may not change this. */
+/** An answer of 403 with a sentence: whoever asks may not change this. Or of 413: nobody may. */
 class NotAllowedError extends Error {}
 
-/** The sentence in an answer of the server, if it has one. @param {string} answer */
-function sentence(answer) {
+/** An answer of 423: the change is kept, and made once a person agrees to it. */
+class WaitingError extends Error {}
+
+/** What a tool says of such a change. No error: AI apps try again what failed. @param {string} path */
+const notSavedYet = (path) =>
+  `Not saved yet: the user has to approve this change of "${path}" first. Do not send it again. Tell the user it is waiting in SpaceLink, under Changes.`
+
+/**
+ * The sentence in an answer of the server, if it has one, and whether the change
+ * became a suggestion: a 423 without one means that too many wait already.
+ * @param {string} answer
+ */
+function refusalIn(answer) {
   try {
-    const { error } = JSON.parse(answer)
-    return typeof error === 'string' ? error : ''
+    const { error, proposal } = JSON.parse(answer)
+    return { sentence: typeof error === 'string' ? error : '', kept: typeof proposal?.id === 'string' }
   } catch {
-    return ''
+    return { sentence: '', kept: false }
   }
 }
 
@@ -220,8 +235,11 @@ async function request(path, options) {
   })
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
-    const refusal = REFUSALS.has(response.status) && sentence(detail)
-    if (refusal) throw new (response.status === 403 ? NotAllowedError : Error)(refusal)
+    const { sentence, kept } = refusalIn(detail)
+    if (REFUSALS.has(response.status) && sentence) {
+      if (response.status === 423 && kept) throw new WaitingError(sentence)
+      throw new ([403, 413].includes(response.status) ? NotAllowedError : Error)(sentence)
+    }
     const message = `SpaceLink API ${response.status} on ${options.method ?? 'GET'} ${path}${detail ? `: ${detail}` : ''}`
     const Kind = { 404: GoneError, 409: ConflictError }[response.status] ?? Error
     throw new Kind(message)
@@ -231,24 +249,86 @@ async function request(path, options) {
 
 /* ------------------------------------------------------------------ vault ops */
 
-/** @returns {Promise<Array<{ path: string, size: number, mtime: number, isMarkdown: boolean }>>} */
+/** What parts a line, or cannot be seen in one. */
+const BREAKS = /[\p{Cc}\u2028\u2029]/gu
+
+/**
+ * The files of the vault. One with a line break in its name is left out: the rest
+ * of it would read as a line of this program's own. No program for notes makes one.
+ * @returns {Promise<Array<{ path: string, size: number, mtime: number, isMarkdown: boolean }>>}
+ */
 async function listFiles() {
   const data = await api('/api/files')
-  return Array.isArray(data?.files) ? data.files : []
+  return Array.isArray(data?.files) ? data.files.filter(({ path }) => path.search(BREAKS) === -1) : []
 }
 
 /**
  * What the server lets this app do, in a line, or nothing when it told of no
  * rules. What is kept back is not named, whatever the server says of it.
+ * @param {any} access
  */
-async function reach() {
-  const access = (await api('/api/vault'))?.access
+function reach(access) {
   if (!Array.isArray(access)) return ''
-  const words = { read: 'read', propose: 'read', write: 'change' }
+  const words = { read: 'read', propose: 'suggest changes', write: 'change' }
   const may = access.filter((rule) => typeof rule?.folder === 'string' && Object.hasOwn(words, rule.access))
   if (!may.length) return 'You are not allowed to see any of these notes. The user can change that in SpaceLink.'
   const rest = may.length > 1 ? 'everywhere else' : 'everywhere'
-  return `You may: ${may.map(({ folder, access }) => `${words[access]} ${folder || rest}`).join(', ')}`
+  const places = may.map(({ folder, access }) => {
+    const within = access === 'propose' && folder ? 'in ' : ''
+    return `${words[access]} ${within}${folder || rest}`
+  })
+  const waits = may.some((rule) => rule.access === 'propose') ? '. The user has to approve what you suggest.' : ''
+  return `You may: ${places.join(', ')}${waits}`
+}
+
+/**
+ * The changes this app suggested, newest first: those that wait, or those a
+ * person decided on. None when the server keeps none or cannot say: that is no
+ * reason to leave out what was asked for.
+ * @param {string} query
+ * @param {any} [about] the answer of /api/vault, when it is known
+ * @returns {Promise<any[]>}
+ */
+async function suggested(query, about) {
+  try {
+    const { features } = about ?? (await api('/api/vault'))
+    if (!features?.includes('proposals')) return []
+    const { proposals } = await api(`/api/proposals?${query}`)
+    return proposals.filter((one) => typeof one?.path === 'string')
+  } catch {
+    return []
+  }
+}
+
+/** How long an app is told that a change was turned down. */
+const REMEMBERED = 7 * 24 * 60 * 60 * 1000
+
+/** What of its suggestions waits, and what was turned down lately and why. @param {any} about */
+async function suggestions(about) {
+  const change = ({ action, path, from }) =>
+    action === 'remove' ? `delete ${path}` : action === 'rename' ? `rename ${from} to ${path}` : path
+  const lines = []
+  const counted = new Map()
+  for (const one of await suggested('state=waiting&limit=200', about)) {
+    counted.set(change(one), (counted.get(change(one)) ?? 0) + 1)
+  }
+  if (counted.size) {
+    const named = [...counted].slice(0, 10).map(([what, times]) => (times > 1 ? `${what} (${times})` : what))
+    const more = counted.size > named.length ? ` and ${counted.size - named.length} more` : ''
+    lines.push(`Waiting for the user's approval, so not in the notes yet: ${named.join(', ')}${more}.`)
+  }
+  const refused = (await suggested('state=settled&limit=500', about))
+    .filter((one) => one.result === 'rejected' && one.settledAt >= Date.now() - REMEMBERED)
+    .sort((a, b) => b.settledAt - a.settledAt)
+  if (refused.length) {
+    lines.push('Turned down by the user:')
+    for (const one of refused.slice(0, 10)) {
+      // Between quotes, so with none inside: it would seem to end there.
+      const why = String(one.reason ?? '').replace(/\s+/g, ' ').replaceAll('"', "'").trim()
+      lines.push(`- ${change(one)}${why && `: "${why}"`}`)
+    }
+  }
+  return lines.map((line) => `\n${line}`).join('')
 }
 
 /**
@@ -300,6 +380,10 @@ async function writeNote(path, content, over = '*') {
     method: 'PUT',
     headers: { 'content-type': 'text/markdown; charset=utf-8', 'if-match': over },
     body: Buffer.from(content, 'utf8'),
+  }).catch((error) => {
+    // What `fetch` throws when no answer came, or half of one.
+    if (!(error instanceof TypeError)) throw error
+    throw new Error(`${path}: the connection broke while it was being saved. It may have been saved or not: read the note before you try again.`)
   })
   if (typeof result?.hash !== 'string' || !result.hash) {
     throw new Error(`The server did not confirm that it wrote ${path}. Read the note to see what it holds.`)
@@ -307,18 +391,19 @@ async function writeNote(path, content, over = '*') {
   return result
 }
 
-/** A vault-relative path, cleaned so it cannot escape the vault. */
+/** A vault-relative path, on one line, cleaned so it cannot escape the vault. */
 function vaultPath(...parts) {
   return parts
     .join('/')
     .replace(/\\/g, '/')
+    .replace(BREAKS, ' ')
     .split('/')
     .filter((s) => s && s !== '.' && s !== '..')
     .join('/')
 }
 
-/** SpaceLink's own folders: the keys and tokens in the home folder, the history in a vault. */
-const OWN_FOLDERS = new Set(['.spacelink', '.spacefore'])
+/** SpaceLink's own folders: the keys and tokens in the home folder and the settings of the desktop app, the history in a vault. */
+const OWN_FOLDERS = new Set(['.spacelink', '.spacefore', 'md.spacelink.desktop'])
 
 /** Which folder or file this is, whatever it is called; nothing when it is not there. @param {string} path */
 async function identity(path) {
@@ -352,8 +437,9 @@ async function refuseOwn(source, absolute, vault) {
 /**
  * Copy every readable text file under `source` into the vault under `into`,
  * naming non-Markdown text files `.md` so they open as notes. The source is
- * only read; nothing is written back to it. Returns what was copied and what
- * was skipped.
+ * only read; nothing is written back to it. Returns what was copied, what waits
+ * for the user's approval and what was skipped; and when something ended it on
+ * the way, why, and how many files it did not come to.
  * @param {string} source
  * @param {string} into
  */
@@ -367,10 +453,17 @@ async function importPath(source, into) {
 
   const base = into ? vaultPath(into) : vaultPath(basename(absolute).replace(/\.[^.]+$/, '') || 'imported')
   const copied = []
+  const waiting = []
   const skipped = []
+  let left = 0
+  let stopped = ''
 
   /** @param {string} filePath @param {string} destRelative */
   const importFile = async (filePath, destRelative) => {
+    if (stopped) {
+      left++
+      return
+    }
     const raw = await fsReadFile(filePath).catch(() => null)
     if (!raw) {
       skipped.push({ path: destRelative, reason: 'unreadable' })
@@ -392,9 +485,15 @@ async function importPath(source, into) {
       await writeNote(dest, raw.toString('utf8'))
     } catch (error) {
       // One that may not be written is no reason to say nothing of the others.
-      if (error instanceof NotAllowedError) skipped.push({ path: dest, reason: error.message.replace(/\.$/, '') })
+      if (error instanceof WaitingError) waiting.push(dest)
+      else if (error instanceof NotAllowedError) skipped.push({ path: dest, reason: error.message.replace(/\.$/, '') })
       else if (error instanceof ConflictError) skipped.push({ path: dest, reason: 'the vault has another note there' })
-      else throw error
+      else if (!copied.length && !waiting.length) throw error
+      else {
+        // What is done already has to be told, and the rest would fare no better.
+        stopped = error.message
+        left++
+      }
       return
     }
     copied.push(dest)
@@ -402,7 +501,7 @@ async function importPath(source, into) {
 
   if (info.isFile()) {
     await importFile(absolute, vaultPath(base, basename(absolute)))
-    return { source: absolute, into: base, copied, skipped }
+    return { source: absolute, into: base, copied, waiting, skipped, left, stopped }
   }
 
   /** @param {string} dir */
@@ -413,7 +512,7 @@ async function importPath(source, into) {
       const child = join(dir, entry.name)
       if (entry.isDirectory()) {
         if (vault && (await identity(child)) === vault) {
-          skipped.push({ path: relative(absolute, child).split(sep).join('/'), reason: 'the vault itself' })
+          skipped.push({ path: vaultPath(relative(absolute, child)), reason: 'the vault itself' })
           continue
         }
         await walk(child)
@@ -421,7 +520,7 @@ async function importPath(source, into) {
       }
       if (!entry.isFile()) continue
       if (!TEXT_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
-        skipped.push({ path: relative(absolute, child).split(sep).join('/'), reason: 'not text' })
+        skipped.push({ path: vaultPath(relative(absolute, child)), reason: 'not text' })
         continue
       }
       const destRelative = vaultPath(base, relative(absolute, child).split(sep).join('/'))
@@ -429,7 +528,7 @@ async function importPath(source, into) {
     }
   }
   await walk(absolute)
-  return { source: absolute, into: base, copied, skipped }
+  return { source: absolute, into: base, copied, waiting, skipped, left, stopped }
 }
 
 /* --------------------------------------------------------------------- tools */
@@ -459,7 +558,18 @@ const TOOLS = [
       properties: { path: { type: 'string', description: 'Vault-relative path, e.g. "Ideas/Plan.md".' } },
       required: ['path'],
     },
-    run: async (args) => readNote(vaultPath(args.path), true),
+    run: async (args) => {
+      const path = vaultPath(args.path)
+      const text = await readNote(path, true)
+      const { length } = await suggested(`state=waiting&limit=200&path=${encodeURIComponent(path)}`)
+      if (!length) return text
+      // Beside the text, not in it: the text may come back as it is.
+      const those = length > 1 ? `${length} changes` : '1 change'
+      return [
+        text,
+        `(${those} you suggested to this note ${length > 1 ? 'are' : 'is'} waiting for approval. The text above is without ${length > 1 ? 'them' : 'it'}.)`,
+      ]
+    },
   },
   {
     name: 'search_notes',
@@ -508,6 +618,7 @@ const TOOLS = [
       const path = vaultPath(args.path)
       const over = args.create_only ? undefined : seen.get(path)
       const result = await writeNote(path, args.content, over).catch((error) => {
+        if (error instanceof WaitingError) return null
         if (!(error instanceof ConflictError)) throw error
         throw new Error(
           over
@@ -515,6 +626,7 @@ const TOOLS = [
             : `${path} already exists. Nothing was written. Read it first to replace it.`,
         )
       })
+      if (!result) return notSavedYet(path)
       seen.set(path, `"${result.hash}"`)
       return `Wrote ${result.path ?? args.path} (hash ${result.hash.slice(0, 12)}).`
     },
@@ -536,7 +648,11 @@ const TOOLS = [
       const skippedNote = result.skipped.length
         ? `\nSkipped ${result.skipped.length}:\n${result.skipped.map((s) => `${s.path} (${s.reason})`).join('\n')}`
         : ''
-      return `Imported ${result.copied.length} file(s) into "${result.into}" from ${result.source}. Originals unchanged.${skippedNote}\n\n${result.copied.join('\n')}`
+      const waitingNote = result.waiting.length
+        ? `\nNot saved yet, the user has to approve ${result.waiting.length} first. Do not send them again. They are waiting in SpaceLink, under Changes:\n${result.waiting.join('\n')}`
+        : ''
+      const leftNote = result.left ? `\nNot copied ${result.left} more: ${result.stopped}` : ''
+      return `Imported ${result.copied.length} file(s) into "${result.into}" from ${result.source}. Originals unchanged.${waitingNote}${skippedNote}${leftNote}\n\n${result.copied.join('\n')}`
     },
   },
   {
@@ -547,8 +663,9 @@ const TOOLS = [
       const { vault } = await discoverServer()
       const files = await listFiles()
       const notes = files.filter((f) => f.isMarkdown).length
-      const may = await reach()
-      return `Vault: ${vault}\nNotes: ${notes}\nFiles total: ${files.length}${may && `\n${may}`}`
+      const about = await api('/api/vault')
+      const may = reach(about?.access)
+      return `Vault: ${vault}\nNotes: ${notes}\nFiles total: ${files.length}${may && `\n${may}`}${await suggestions(about)}`
     },
   },
 ]
@@ -589,8 +706,8 @@ async function handle(message) {
     const tool = TOOL_BY_NAME.get(params?.name)
     if (!tool) return fail(id, -32602, `Unknown tool: ${params?.name}`)
     try {
-      const text = await tool.run(params?.arguments ?? {})
-      return reply(id, { content: [{ type: 'text', text: String(text) }] })
+      const texts = [await tool.run(params?.arguments ?? {})].flat()
+      return reply(id, { content: texts.map((text) => ({ type: 'text', text: String(text) })) })
     } catch (error) {
       // A tool failure is reported inside the result, not as a protocol error,
       // so the model sees what went wrong and can react.

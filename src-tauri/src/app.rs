@@ -792,7 +792,7 @@ async fn set_assistant(app: AppHandle, assistant: Assistant) -> Result<SettingsV
     Ok(view(&app).await)
 }
 
-/// The AI apps on this PC that changed a note lately. Their names cannot all be
+/// The AI apps that changed a note lately, or suggested to. Their names cannot all be
 /// known beforehand: an app may call itself anything.
 #[tauri::command]
 async fn seen_apps(app: AppHandle) -> Vec<AiApp> {

@@ -69,8 +69,12 @@ pub enum VaultError {
     /// The server will not do it, in a sentence that leaves nothing to add: it
     /// could not be undone.
     NotDone(String),
-    /// The change is kept, in a sentence, and made once a person agrees to it.
-    Waiting(String),
+    /// The change is kept under this id, and made once a person agrees to it.
+    /// Never sent again: it would wait there all the same.
+    Waiting {
+        why: String,
+        id: String,
+    },
     /// No answer.
     Unreachable(String),
     /// No answer to a save, which may have been done or not.
@@ -86,7 +90,7 @@ impl fmt::Display for VaultError {
             VaultError::NotAllowed(why)
             | VaultError::Refused(why)
             | VaultError::NotDone(why)
-            | VaultError::Waiting(why) => write!(f, "{why}"),
+            | VaultError::Waiting { why, .. } => write!(f, "{why}"),
             VaultError::Unreachable(why) => write!(f, "SpaceLink could not be reached ({why})"),
             VaultError::Unsure(why) => write!(f, "the connection broke while it was being saved ({why})"),
         }
@@ -126,6 +130,11 @@ impl About {
         self.features.iter().any(|feature| feature == "history")
     }
 
+    /// Whether a change this app may only suggest is kept for a person to decide on.
+    pub(crate) fn keeps_suggestions(&self) -> bool {
+        self.features.iter().any(|feature| feature == "proposals")
+    }
+
     /// The rules the server holds this app to; `None` when it told of none. They
     /// say beforehand what it will refuse; it refuses all the same.
     pub(crate) fn rules(&self) -> Option<Rules> {
@@ -155,6 +164,32 @@ struct BundleLine {
 #[derive(Deserialize)]
 struct Refusal {
     error: String,
+    /// The suggestion the change became, when it is kept.
+    #[serde(default)]
+    proposal: Value,
+}
+
+/// A change this app suggested, and what became of it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Suggestion {
+    /// `create`, `edit`, `delete` or `rename`.
+    #[serde(default)]
+    pub action: String,
+    pub path: String,
+    #[serde(default)]
+    pub from: Option<String>,
+    /// `accepted`, `rejected` or `withdrawn`; empty while it waits.
+    #[serde(default)]
+    pub result: String,
+    #[serde(default, rename = "settledAt")]
+    pub settled_at: i64,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Suggestions {
+    proposals: Vec<Suggestion>,
 }
 
 impl Vault {
@@ -290,6 +325,27 @@ impl Vault {
             .to_string())
     }
 
+    /// The changes this app suggested, the newest first: those that wait for a
+    /// person, of one note only when `path` names it, or those that are settled.
+    pub fn suggestions(&self, waiting: bool, path: Option<&str>) -> Result<Vec<Suggestion>, VaultError> {
+        // No more than 200 can wait.
+        let which = if waiting { "waiting&limit=200" } else { "settled&limit=500" };
+        let of = path.map(|path| format!("&path={}", utf8_percent_encode(path, NON_ALPHANUMERIC)));
+        let target = format!("/api/proposals?state={which}{}", of.unwrap_or_default());
+        Ok(self.json::<Suggestions>(&target)?.proposals)
+    }
+
+    /// Takes back a change this app suggested.
+    pub fn withdraw(&self, id: &str) -> Result<(), VaultError> {
+        let answer = self
+            .signed(self.agent.post(format!("{}/api/proposals/settle", self.base)))
+            .header("content-type", "application/json")
+            .header("x-spacelink-client", CLIENT)
+            .send(serde_json::json!({ "id": id, "result": "withdrawn" }).to_string())
+            .map_err(unreachable)?;
+        self.accept(answer).map(|_| ())
+    }
+
     fn signed<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
         self.sent.iter().fold(request, |request, (name, value)| request.header(*name, value))
     }
@@ -338,7 +394,11 @@ fn accept(mut answer: Response<Body>) -> Result<Response<Body>, VaultError> {
             let text = answer.body_mut().with_config().limit(64 << 10).read_to_string().unwrap_or_default();
             match serde_json::from_str::<Refusal>(&text) {
                 Ok(refusal) if status == 429 => Err(VaultError::Unreachable(refusal.error)),
-                Ok(refusal) if status == 423 => Err(VaultError::Waiting(refusal.error)),
+                Ok(refusal) if status == 423 => Err(match refusal.proposal["id"].as_str() {
+                    Some(id) => VaultError::Waiting { why: refusal.error, id: id.to_string() },
+                    // So many wait already that this one was not kept.
+                    None => VaultError::NotDone(refusal.error),
+                }),
                 // A server that cannot keep the history says 503 too: whoever asks
                 // is told so, and nothing here tries it again.
                 Ok(refusal) if status == 403 => Err(VaultError::NotAllowed(refusal.error)),
@@ -406,8 +466,12 @@ mod tests {
         let why = "\"A.md\" was not changed. The change is waiting for the user's approval.";
         let body = serde_json::json!({ "error": why, "proposal": { "id": "0mk3" } }).to_string();
         let write = |head: &str, body: &str| answering(head, body).write("A.md", "x", Over::Nothing).unwrap_err();
-        assert_eq!(write("423 Locked", &body), VaultError::Waiting(why.into()));
+        assert_eq!(write("423 Locked", &body), VaultError::Waiting { why: why.into(), id: "0mk3".into() });
         assert_eq!(write("423 Locked", &body).to_string(), why);
+        // Too many wait already: this one does not.
+        let full = "Claude Code has 200 changes waiting for approval already. Nothing was kept. Ask the user to look at them first.";
+        let refused = serde_json::json!({ "error": full }).to_string();
+        assert_eq!(write("423 Locked", &refused), VaultError::NotDone(full.into()));
         assert_eq!(write("400 Bad Request", &body), VaultError::Refused(why.into()));
         // Not a word of SpaceLink's.
         assert_eq!(write("423 Locked", "locked"), VaultError::Refused("the server answered 423".into()));

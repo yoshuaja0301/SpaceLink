@@ -188,8 +188,8 @@ impl KeysFile {
 
     fn set_rules(&mut self, at: usize, access: &[Rule]) -> Result<Key, AccountsError> {
         let entry = &mut self.entries[at];
-        let kind = Key::read(entry).map_or(ActorKind::Ai, |key| key.kind.actor());
-        entry["access"] = to_json(&with_the_rest(access, kind)?);
+        let (kind, name) = Key::read(entry).map_or((ActorKind::Ai, String::new()), |key| (key.kind.actor(), key.name));
+        entry["access"] = to_json(&with_the_rest(access, kind, &name)?);
         Key::read(entry).ok_or_else(|| nobody(""))
     }
 
@@ -369,7 +369,7 @@ impl Keys {
         if name.is_empty() {
             return Err(AccountsError::new("A key needs a name."));
         }
-        let access = to_json(&with_the_rest(access, kind.actor())?);
+        let access = to_json(&with_the_rest(access, kind.actor(), &name)?);
         let vault = queue_key(vault);
         let token = format!("{PREFIX}{}", random_base64url(32));
         let hash = sha256_hex(token.as_bytes());

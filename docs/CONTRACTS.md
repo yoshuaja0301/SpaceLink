@@ -571,7 +571,7 @@ type Base = string | null | { hash: string }
 type FileChange =
   | { kind: 'write'; path: NotePath; data: string | Blob; base: Base }
   | { kind: 'remove'; path: NotePath; base: Exclude<Base, null> }
-  | { kind: 'rename'; from: NotePath; to: NotePath }
+  | { kind: 'rename'; from: NotePath; to: NotePath; base?: { hash: string } }
 interface ChangeMarks { undo?: string[]; restore?: string; proposal?: string }
 ```
 
@@ -582,6 +582,7 @@ Everything works with an adapter that has none of them.
   of a rename or of a `write` with `base: null` is taken) and that nothing was
   done. Everything else that goes wrong is thrown, with the words `write` and
   `rename` use for it.
+- A rename without a `base` is made whatever the file holds.
 - A string `base` is the text as the file holds it, with its line endings and
   byte order mark; `null` means that there must be no such file.
 - An answer that was lost is not `'changed'`: the adapter reads the file, and when
@@ -604,7 +605,11 @@ text(id: string, side: 'before' | 'after'): Promise<Blob>
 present(path: NotePath): Promise<{ data: Blob; hash: string } | null>
 forget(path: NotePath): Promise<number>
 watch(listener: (news: HistoryNews | null) => void): () => void
-proposals?(…); proposalText?(…); settle?(…)   // only where the server keeps suggestions as well
+// Only where the server keeps suggestions as well:
+proposals?(query?: ProposalQuery): Promise<{ proposals: Proposal[]; next: string | null; waiting: number }>
+proposalText?(id: string, side: 'base' | 'after'): Promise<Blob>
+settle?(id: string, result: 'rejected' | 'withdrawn', reason?: string): Promise<void>
+watchProposals?(listener: (news: Pick<Proposal, 'id' | 'path' | 'from' | 'state'> | null) => void): () => void
 ```
 
 - What the server refuses is thrown in its own words (`RemoteSaid`), such as
@@ -619,6 +624,17 @@ proposals?(…); proposalText?(…); settle?(…)   // only where the server kee
   keep the feed by itself: after a sign-out nothing may go on asking.
 - `ChangeEntry.textKept` is about the text **before**; `undone` is for the
   server to say.
+- There is nothing called "accept": accepting is the change itself, by `change` or
+  `renameNote`, with `marks.proposal`. So it has a `base` like any other, and what
+  somebody wrote meanwhile is `'changed'` and never overwritten. Whether it has to
+  be merged, and what is to be asked, is for `src/ui/suggestions.ts` to say.
+- A suggested rename has a `base` too, and is accepted only for the text that was
+  shown: the two names do not say what would come to the new one, and the AI may
+  be free to write under the old one while the suggestion waits.
+- `waiting` counts what the reader may **see**. What they may decide on is less when
+  a folder is theirs to read only.
+- `watchProposals` is as `watch`. A suggestion that another PC puts in the folder
+  makes no event: it is there the next time the list is asked for.
 
 ## `src/core/history/`
 
@@ -1005,6 +1021,8 @@ What the store does with the feed and with these errors (`src/state/store.ts`):
   conflict is reported, unless unsaved text was moved to that copy before. If the
   note has shown another device's version since the write went out, what is typed
   in it now belongs there, and the refusal changes nothing more.
+- With `base`, `renameNote` and `renameFile` rename only that version, and throw what the
+  vault says against it instead of showing it.
 - A refused rename puts the note back under its old name, unless another note has
   been given that name here; then it stays, unsaved, and its save against the
   text it was made on makes a conflict copy beside the note that has the new one.
@@ -1107,8 +1125,8 @@ openLink(target: string, fromPath: NotePath, options?: OpenFileOptions): Promise
 openView(kind: ViewKind, options?: OpenOptions): void
 editNotes(edits: ReadonlyMap<NotePath, string>, again?: boolean): void
 changeNote(path: NotePath, edit: TextEdit): Promise<'saved' | 'unchanged' | 'refused' | 'missing' | 'failed'>
-renameNote(from: NotePath, to: NotePath, marks?: ChangeMarks): Promise<void>
-renameFile(from: NotePath, to: NotePath): Promise<boolean>
+renameNote(from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: string }): Promise<boolean>
+renameFile(from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: string }): Promise<boolean>
 deleteFile(path: NotePath, base?: string): Promise<boolean>
 createTextFile(path: NotePath, text: string): Promise<NotePath | null>
 createTask(task: Omit<NewTask, 'by' | 'now'>): Promise<NotePath | null>
@@ -1140,6 +1158,9 @@ Tabs:
   when one is given and keeps its own otherwise. Else the active tab is used,
   unless it is pinned. Files are not in `recent`.
 - `openView` does nothing for `base`, `canvas` and `file`: they need a file.
+- `openChanges(focus?: Omit<ChangesFocus, 'seq'>)` opens the Changes tab at one
+  change (`entry`), one file (`path`), the suggestions that wait (`waiting`) or one of
+  them (`proposal`, its id). `waitingCount` is how many the reader may decide on.
 - `openLink` looks for a note first, then for a file (`resolveFileTarget`: the exact
   path, the path from the folder of the note, then the name anywhere: one whose
   path ends as written first, then the folder of the note, then the shortest
@@ -1305,6 +1326,12 @@ in `src/styles/theme.css` — never hardcode a hex value in a component.
   place, and the rest of the app stays. A small part (a button, a background
   component) is left out, and a dialog says so in a toast. Functions of packs are
   asked through `fromPacks`, which passes over one that throws.
+- What AIs suggested is in `src/ui/waiting.ts` (the one list for the count, the toast
+  and the tab) and `src/ui/suggestions.ts` (`accept`, `reject`, all of a group). Both
+  are fetched only when a vault is opened whose server keeps suggestions. `accept`
+  does the change or answers what has to be asked first, and then has written nothing.
+  A text somebody began for a suggestion, and a reason, are kept as a form's are
+  until they are sent: `acceptAll` leaves such a one alone.
 - The shell's own lazy views are made with `fetched` (`lazy.tsx`), which fetches
   again after a failure; plain `lazy()` keeps a failure until the app is reloaded.
 

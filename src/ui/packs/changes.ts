@@ -14,7 +14,7 @@ import { openRightSidebarTab } from '../RightSidebar'
 import { UNDO_EVENT, askToUndo, historyHere, useHistoryChecks, useHistoryState } from '../useHistory'
 import type { UndoRequest } from '../useHistory'
 import type { ContextMenuItem } from '../useContextMenu'
-import type { Pack } from './types'
+import type { Pack, PackStatus } from './types'
 
 const store = () => useAppStore.getState()
 
@@ -54,6 +54,13 @@ function commands(): CommandSpec[] {
   return [
     { id: 'changes:open', title: 'Open changes', section: 'View', enabled: here, run: () => store().openChanges() },
     {
+      id: 'changes:review',
+      title: 'Review waiting changes',
+      section: 'View',
+      enabled: () => historyHere()?.proposals !== undefined,
+      run: () => store().openChanges({ waiting: true }),
+    },
+    {
       id: 'changes:note-history',
       title: "Show this note's history",
       section: 'View',
@@ -84,9 +91,39 @@ function commands(): CommandSpec[] {
   ]
 }
 
+/** How long until the code that follows the suggestions is asked for once more. */
+const AGAIN_MS = 30_000
+
+/** Follow what AIs suggest, on a server that keeps it: how much waits, and that something new does. */
+function useSuggestions(): void {
+  const history = useAppStore((state) => state.adapter?.history)
+  useEffect(() => {
+    if (!history?.proposals) return undefined
+    let over = false
+    let stop = (): void => {}
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const start = (): void =>
+      void import('../waiting').then(
+        ({ followWaiting }) => {
+          if (!over) stop = followWaiting(history)
+        },
+        () => {
+          if (!over) timer = setTimeout(start, AGAIN_MS)
+        },
+      )
+    start()
+    return () => {
+      over = true
+      clearTimeout(timer)
+      stop()
+    }
+  }, [history])
+}
+
 /** Follows the history, and shows the undo dialog when it is asked for. */
 function Background(): ReactElement | null {
   useHistoryChecks()
+  useSuggestions()
   const [request, setRequest] = useState<UndoRequest | null>(null)
   const epoch = useAppStore((state) => state.vaultEpoch)
   useEffect(() => {
@@ -114,13 +151,28 @@ export const changes: Pack = {
   commands,
   fileMenu: (node) => historyItem(node.path),
   tabMenu: (tab) => historyItem(tab.kind === 'table' ? null : tab.path),
-  useRibbon: () =>
-    useHistoryState() === null ? null : [{ icon: 'history', label: 'Changes', run: () => store().openChanges() }],
+  useRibbon() {
+    const here = useHistoryState() !== null
+    const badge = useAppStore((state) => state.waitingCount)
+    return here ? [{ icon: 'history', label: badge ? `Changes, ${badge} waiting` : 'Changes', badge, run: () => store().openChanges(badge ? { waiting: true } : undefined) }] : null
+  },
   useStatus() {
     const state = useHistoryState()
-    if (!state || state.working) return null
-    const title = state.problem ?? 'Changes are not written down at the moment, so they cannot be undone.'
-    return [{ text: 'History is off', title, run: () => store().openChanges() }]
+    const waiting = useAppStore((now) => now.waitingCount)
+    const items: PackStatus[] = []
+    if (waiting) {
+      items.push({
+        text: `${waiting} waiting`,
+        title: 'What AIs have suggested, for you to accept or reject',
+        onPhones: true,
+        run: () => store().openChanges({ waiting: true }),
+      })
+    }
+    if (state && !state.working) {
+      const title = state.problem ?? 'Changes are not written down at the moment, so they cannot be undone.'
+      items.push({ text: 'History is off', title, run: () => store().openChanges() })
+    }
+    return items
   },
   tabs: { changes: { title: () => 'Changes', icon: 'history', view: lazy(() => import('../ChangesView')) } },
   sidebar: [

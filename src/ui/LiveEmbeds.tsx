@@ -13,9 +13,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { mediaKindOf } from '../core/mediaKinds'
-import { plainName, useAppStore } from '../state/store'
+import { fileName, plainName, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { FileContent, numberIn } from './FileContent'
+import { keyOf, nameOfKey } from './fileKeys'
 import { Guard } from './Guard'
 import { ViewLoading, fetched } from './lazy'
 
@@ -43,13 +44,23 @@ interface Place {
   body: HTMLElement
 }
 
-/** What each place asked for, read before its body was put in it. */
+/**
+ * What each place asked for, read before its body was put in it. The files stand
+ * in it by their keys, and `name` is '' where it is only the name of the file.
+ */
 const asked = new WeakMap<HTMLElement, Embed>()
 
 function readPlace(place: HTMLElement): Embed {
   const { kind = '', path = '', subpath = '', from = '', size = '' } = place.dataset
   const content = place.textContent ?? ''
-  return { kind, path, subpath, from, size, name: path ? content : '', text: path ? '' : content }
+  const name = path === '' || content === fileName(path) ? '' : content
+  return { kind, path: keyOf(path), subpath, from: keyOf(from), size, name, text: path ? '' : content }
+}
+
+/** The same with its files as they are called now. */
+function withNames(embed: Embed): Embed {
+  const path = nameOfKey(embed.path)
+  return { ...embed, path, from: nameOfKey(embed.from), name: embed.name || fileName(path) }
 }
 
 /** The embeds of the page as it is now, each with its body in its place. */
@@ -115,8 +126,11 @@ function Content({ embed }: { embed: Embed }): JSX.Element {
   return <BaseEmbed {...(path ? { path } : { text })} {...(subpath ? { viewName: subpath } : {})} self={from} />
 }
 
-function LiveEmbed({ embed, body }: { embed: Embed; body: HTMLElement }): JSX.Element {
+function LiveEmbed({ embed: wanted, body }: { embed: Embed; body: HTMLElement }): JSX.Element {
   const near = useNear(body)
+  // In the same drawing as what is in it hears of the new name: a moment with the old one ends a cell that is typed in.
+  useAppStore((state) => state.renamed)
+  const embed = withNames(wanted)
   const { kind, path, subpath, size, name } = embed
   const [width, high] = size.split('x')
   const height = high ?? numberIn(subpath, 'height')

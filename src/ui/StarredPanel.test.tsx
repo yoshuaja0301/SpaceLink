@@ -89,6 +89,23 @@ describe('StarredPanel keyboard', () => {
     expect(openPath).toHaveBeenCalledTimes(2)
   })
 
+  it('does not name a note that is not here: it may have been hidden from this reader', () => {
+    seed({ 'A.md': '# Alpha', 'C.md': '# C' }, ['A.md', 'Private/Diary.md', 'C.md'])
+    const { container } = render(<StarredPanel />)
+    expect(rows(container, '.starred-item')).toHaveLength(2)
+    expect(container.innerHTML).not.toContain('Diary')
+    expect(screen.getByText('1 starred note is not in this vault now.')).toBeTruthy()
+    // It keeps its star and its place, for when it is here again.
+    const [first, last] = rows(container, '.starred-item')
+    fireEvent.dragStart(first!, { dataTransfer: dataTransfer() })
+    fireEvent.drop(last!, { dataTransfer: dataTransfer() })
+    expect(loadStarredOrder(useAppStore.getState().listsOf)).toEqual(['Private/Diary.md', 'C.md', 'A.md'])
+    expect(useAppStore.getState().starred).toContain('Private/Diary.md')
+    fireEvent.click(screen.getByRole('button', { name: 'Unstar it' }))
+    expect(useAppStore.getState().starred).toEqual(['A.md', 'C.md'])
+    expect(screen.queryByText(/not in this vault/)).toBeNull()
+  })
+
   it('opens a recent row from the keyboard too', () => {
     const openPath = vi.fn()
     seed({ 'A.md': '# Alpha' }, [], ['A.md'])
@@ -120,17 +137,12 @@ describe('StarredPanel keyboard', () => {
     expect(openPath).not.toHaveBeenCalled()
   })
 
-  it('does not open a starred note the vault no longer has', () => {
-    const openPath = vi.fn()
-    seed({ 'A.md': '# Alpha' }, ['Gone.md'])
-    useAppStore.setState({ openPath })
-    const { container } = render(<StarredPanel />)
-
-    const row = rows(container, '.starred-item')[0]!
-    expect(row.getAttribute('aria-disabled')).toBe('true')
-    fireEvent.keyDown(row, { key: 'Enter' })
-    fireEvent.click(row)
-    expect(openPath).not.toHaveBeenCalled()
+  it('leaves no empty list when none of the starred notes is here', () => {
+    seed({ 'A.md': '# Alpha' }, ['Gone.md', 'Also.md'])
+    render(<StarredPanel />)
+    expect(screen.getByText('2 starred notes are not in this vault now.')).toBeTruthy()
+    expect(screen.queryByRole('group', { name: 'Starred notes' })).toBeNull()
+    expect(screen.queryByText('Nothing starred yet.')).toBeNull()
   })
 
   it('still reorders starred notes by dragging one onto another', () => {

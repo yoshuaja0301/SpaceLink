@@ -477,12 +477,27 @@ long as the AI app runs.
 
 The switches above are for all AI apps together. Below *Connect an AI app* is **What
 each AI app may do**, where you can hold one back further: *Change notes, I can
-undo*, *Only read* or *No access*, and with **Folders…** another choice for a
+undo*, *Ask me first*, *Only read* or *No access*, and with **Folders…** another choice for a
 single folder. The first row, *Any other AI app*, is for all without a choice of
-their own. The stricter of the two counts.
+their own. The stricter of the two counts. An app you do not choose anything for goes on as it did.
 
-An AI app set up before this version has to be started anew before *No access*
-hides notes from it. [RULES.md](RULES.md#ai-apps-on-this-pc) has more.
+Did an AI app already run when you updated SpaceLink from 0.4.0? Quit it and open it
+again. Until then it changes your notes without asking while SpaceLink is closed,
+whatever you choose here, and *No access* hides nothing from it.
+[RULES.md](RULES.md#ai-apps-on-this-pc) has more.
+
+### Having an AI ask first
+
+With *Ask me first*, what an AI app wants to change in your notes waits until you have
+looked at it. The AI is told so, and goes on working. In the SpaceLink window the status bar says
+how many changes wait; click it, look at one, and **Accept** it, in part if you like, or
+**Reject…** it and say why. The memory folder is left out: there the app goes on writing
+by itself, or it could not take [tasks](#sharing-work-between-ai-apps).
+
+The switches above still count: an app can only suggest what they let it change. To have
+suggestions for all your notes, choose *Ask me first* for this app and for *Any other AI
+app*, so that no app changes them without asking, and then *Read and change all notes*
+above. [RULES.md](RULES.md#ask-me-first) has the whole of it.
 
 ### Going on where another AI stopped
 
@@ -708,6 +723,13 @@ on another PC, its key under *People and AIs on other PCs*. The strictest counts
 It needs *Change notes, I can undo* for the memory folder to remember anything or
 to take a task.
 
+### An AI app says that its change waits for you
+
+It has to [ask first](#having-an-ai-ask-first). Click *… waiting* in the status bar of
+SpaceLink, or choose *Review waiting changes* in the command palette. To let the app change
+notes by itself from now on, choose *Change notes, I can undo* for it. What waits already
+still waits for you.
+
 ### A PC cannot reach the sharing PC
 
 - Is SpaceLink running on the sharing PC, with sharing on? Settings says *On.
@@ -866,7 +888,9 @@ melanjutkan pekerjaan AI yang lain.
    memberi tahu jika ada nama yang salah. PC yang memakai catatan dari PC lain
    tidak bisa memeriksanya, jadi tulis dengan teliti.
 4. Kalau satu aplikasi harus dibatasi lebih ketat daripada yang lain, atur di
-   *What each AI app may do*. Lihat
+   *What each AI app may do*. Di sana Anda juga bisa memilih *Ask me first*: AI
+   hanya mengusulkan perubahan, dan catatan baru berubah setelah
+   [Anda setujui](RULES.md#menyetujui-usulan-ai). Lihat
    [panduan aturan](RULES.md#mengatur-aplikasi-ai-di-pc-ini).
 5. Sambungkan tiap aplikasi AI: pilih namanya di bagian *Connect an AI app*, lalu
    salin teks yang muncul.

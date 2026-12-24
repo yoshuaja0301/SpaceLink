@@ -359,7 +359,7 @@ select,
   margin: 8px 0 0;
 }
 
-.who + .row,
+#apps-add,
 .who + .made + div + .row {
   margin: 10px 0;
 }

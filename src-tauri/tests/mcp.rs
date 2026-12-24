@@ -9,6 +9,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 use spacelink_desktop::config::{self, Config, Role};
+use spacelink_memory::access::Level;
 use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, WatchMode};
 
 struct Program {
@@ -460,6 +461,48 @@ fn an_ai_app_is_held_to_its_rules() {
         }
         let zoo = fs::read_to_string(office.notes.join("Zoo.md")).unwrap();
         assert_eq!(zoo, "---\ntype: task\n---\n# Zebra pen\n");
+        office.close();
+    }
+}
+
+/// "Ask me first", as *Add an AI…* sets it: the change of an AI app waits in the
+/// notes folder, wherever the app is, and only the one that made it hears of it.
+#[test]
+fn a_change_of_an_ai_app_waits_for_the_user() {
+    for with in [With::AppClosed, With::AppOpen, With::OtherPcs] {
+        let mut office = Office::new(with, &["claude-code", "codex-mcp-client"]);
+        let access = json!([{ "folder": "", "access": "propose" }, { "folder": "Memory", "access": "write" }]);
+        let keys = json!({ "version": 1, "keys": [{ "id": "*", "kind": "app", "name": "*", "access": access }] });
+        let settings = office.home.path().join("md.spacelink.desktop").join(config::FILE_NAME);
+        fs::write(config::keys_file(&settings), keys.to_string()).unwrap();
+        // The choice for all AI apps, which every PC has for itself, leaves it to that.
+        for pc in ["", "pc0", "pc1"] {
+            let file = office.home.path().join(pc).join("md.spacelink.desktop").join(config::FILE_NAME);
+            if file.exists() {
+                let mut config = config::peek(&file).unwrap();
+                config.assistant.access = Level::Full;
+                config::save(&file, &config).unwrap();
+            }
+        }
+        fs::write(office.notes.join("Plan.md"), "Open in June.\n").unwrap();
+
+        let claude = &mut office.programs[0];
+        claude.does("read_note", json!({ "path": "Plan.md" })).unwrap();
+        let change = json!({ "path": "Plan.md", "old_text": "June", "new_text": "July" });
+        let told = claude.does("edit_note", change).unwrap();
+        assert!(told.starts_with("Not saved yet: the user has to approve this change of \"Plan.md\" first."), "{told}");
+        let told = claude.does("read_note", json!({ "path": "Plan.md" })).unwrap();
+        assert!(told.contains("Open in June.") && told.contains("(1 change you suggested to this note"), "{told}");
+        let told = claude.does("memory_overview", json!({})).unwrap();
+        assert!(told.contains("not in the notes yet: Plan.md."), "{with:?}: {told}");
+        claude.does("remember", json!({ "text": "Likes tea." })).unwrap();
+
+        let told = office.programs[1].does("memory_overview", json!({})).unwrap();
+        assert!(!told.contains("not in the notes yet"), "{with:?}: {told}");
+        assert_eq!(fs::read_to_string(office.notes.join("Plan.md")).unwrap(), "Open in June.\n");
+        let kept = fs::read_dir(office.notes.join(".spacelink/proposals")).unwrap();
+        let kept = kept.filter(|file| file.as_ref().unwrap().path().extension().is_some_and(|kind| kind == "json"));
+        assert_eq!(kept.count(), 1);
         office.close();
     }
 }

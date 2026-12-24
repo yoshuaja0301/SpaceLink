@@ -5,7 +5,7 @@
  * word. Of what stayed the same only a few lines around are shown.
  */
 import type { JSX, ReactNode } from 'react'
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 
 import { diffOf, splitLines } from '../core/history/diff'
 import { count } from './changeWords'
@@ -106,13 +106,22 @@ export interface DiffViewProps {
   /** Null when nobody knows it: then `after` is shown as it is. */
   before: string | null
   after: string
+  /** What the whole of it is called. */
+  label?: string
+  /** Each part has a box, and is used when its number is in `chosen`. The numbers are those of `diffLines`. */
+  parts?: { chosen: ReadonlySet<number>; onToggle(part: number): void }
 }
 
-export function DiffView({ before, after }: DiffViewProps): JSX.Element {
+export function DiffView({ before, after, label, parts: choice }: DiffViewProps): JSX.Element {
   const parts = useMemo(
     (): Part[] => (before === null ? splitLines(after).map((text): Line => ({ kind: 'same', text: bare(text) })) : diffParts(before, after)),
     [before, after],
   )
+  /** The parts that start a place where something is different: between two such places lines stayed the same. */
+  const starts = useMemo(() => {
+    const changed = (part: Part | undefined): boolean => part !== undefined && 'kind' in part && part.kind !== 'same'
+    return parts.flatMap((part, index) => (changed(part) && !changed(parts[index - 1]) ? [index] : []))
+  }, [parts])
   const [whole, setWhole] = useState(false)
   const shown = whole ? parts : parts.slice(0, MOST_LINES)
 
@@ -122,10 +131,25 @@ export function DiffView({ before, after }: DiffViewProps): JSX.Element {
     return <p className="changes-note">Only the way lines end was changed. The words are the same.</p>
   }
   return (
-    <div className="diff" role="group" aria-label={before === null ? 'The text after this change' : 'What was changed'}>
-      {shown.map((part, index) =>
-        'skipped' in part ? <Skipped key={index} lines={part.skipped} /> : <DiffLine key={index} line={part} />,
-      )}
+    <div className="diff" role="group" aria-label={label ?? (before === null ? 'The text after this change' : 'What was changed')}>
+      {shown.map((part, index) => {
+        if ('skipped' in part) return <Skipped key={index} lines={part.skipped} />
+        const place = choice ? starts.indexOf(index) : -1
+        const line = <DiffLine key={index} line={part} />
+        if (!choice || place === -1) return line
+        return (
+          <Fragment key={index}>
+            <label className="diff-part">
+              <input type="checkbox" checked={choice.chosen.has(place)} onChange={() => choice.onToggle(place)} />
+              Use this part
+              <span className="changes-spoken">
+                , {place + 1} of {starts.length}
+              </span>
+            </label>
+            {line}
+          </Fragment>
+        )
+      })}
       {shown.length < parts.length && (
         <button type="button" className="diff-skipped" onClick={() => setWhole(true)}>
           Show {count(parts.length - shown.length, 'more line')}

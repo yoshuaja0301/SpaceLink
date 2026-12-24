@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { sessionId } from './accounts.mjs'
-import { createKeys, isKey, KEYS_OFF, KeysError, NobodyError } from './keys.mjs'
+import { createKeys, isKey, KEYS_OFF, KeysError, NobodyError, wholeList } from './keys.mjs'
 
 /** @type {string} */
 let home
@@ -154,9 +154,27 @@ it('gives an id that can be sent, whatever the name', async () => {
   expect(made).toEqual(['x'.repeat(39), 'x'.repeat(40), 'key-1', 'key-2', 'a', 'a-2'])
   await expect(keys.add({ kind: 'person', name: 'КЛОД', vault: home, access: READ })).rejects.toThrow('"КЛОД" already has a key. Remove it first, or choose another name.')
   await expect(keys.add({ kind: 'person', name: '\u0007 ', vault: home, access: READ })).rejects.toThrow('A key needs a name.')
-  await expect(keys.add({ kind: 'ai', name: 'B', vault: home, access: [{ folder: 'Work', access: 'propose' }] })).rejects.toThrow(
-    '"Work=propose" is not a rule. Use none, read or write, for example Private=none.',
+  await expect(keys.add({ kind: 'ai', name: 'B', vault: home, access: [{ folder: 'Work', access: 'hide' }] })).rejects.toThrow(
+    '"Work=hide" is not a rule. Use none, read, propose or write, for example Private=none.',
   )
+})
+
+it('lets an AI suggest changes, and nobody else', async () => {
+  const propose = [{ folder: '', access: 'propose' }]
+  await put({ id: 'codex', kind: 'app', name: 'ChatGPT Codex', access: READ })
+  const keys = createKeys(file)
+  expect((await keys.add({ kind: 'ai', name: 'Claude', vault: home, access: propose })).key.access).toEqual(propose)
+  expect((await keys.setAccess('codex', propose)).access).toEqual(propose)
+  expect((await keys.setAccess('cursor', [{ folder: 'Work', access: 'propose' }])).access).toEqual([
+    { folder: '', access: 'none' },
+    { folder: 'Work', access: 'propose' },
+  ])
+  const refused = 'Only an AI can suggest changes. Give Rina read or write.'
+  await expect(keys.add({ kind: 'person', name: ' Rina ', vault: home, access: propose })).rejects.toThrow(refused)
+  await keys.add({ kind: 'person', name: 'Rina', vault: home, access: READ })
+  await expect(keys.setAccess('rina', [...READ, { folder: 'Work', access: 'propose' }])).rejects.toThrow(refused)
+  expect((await keys.list()).find(({ id }) => id === 'rina')?.access).toEqual(READ)
+  expect(() => wholeList(propose, 'account', 'you@example.com')).toThrow('Only an AI can suggest changes. Give you@example.com read or write.')
 })
 
 it('has nobody, and keeps nothing, when keys are off', async () => {

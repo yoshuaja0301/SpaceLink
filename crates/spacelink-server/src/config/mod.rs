@@ -82,12 +82,13 @@ Accounts — sign in from any device instead of pasting a token
 
 Keys and rules — let an AI or a person in with only what they need
   --add-ai <name>         Make a key for an AI. It opens --vault. The key is shown once.
-                          Without --access it may read everything and change Memory.
+                          Without --access it may read everything, change Memory, and
+                          suggest changes to the rest.
   --add-person <name>     Make a key for a person, who uses it as an access token.
   --access <folder>=<what>
-                          What a key, an account or an app may do in a folder: none, read
-                          or write. Without <folder>= it counts for everything not named.
-                          May be given more than once.
+                          What a key, an account or an app may do in a folder: none, read,
+                          propose (AIs only) or write. Without <folder>= it counts for
+                          everything not named. May be given more than once.
   --set-access <who>      Replace the rules of a key, an account (by email) or an app
                           with the ones given by --access.
   --remove-key <name>     Take a key away. Whoever used it is cut off within seconds.
@@ -329,6 +330,7 @@ fn rule_from(typed: &str) -> Result<Rule, Refused> {
     let access = match js::js_trim(word) {
         "none" => Some(Access::None),
         "read" => Some(Access::Read),
+        "propose" => Some(Access::Propose),
         "write" => Some(Access::Write),
         _ => None,
     };
@@ -793,12 +795,14 @@ mod tests {
         assert_eq!(rules(&["=read"]), one("", Access::Read));
         assert_eq!(rules(&["/=read"]), one("", Access::Read));
         assert_eq!(rules(&[" \\Work\\\\Pay/ = write "]), one("Work/Pay", Access::Write));
+        assert_eq!(rules(&["Work=propose"]), one("Work", Access::Propose));
         assert_eq!(rules(&["a=b=none"]), one("a=b", Access::None));
         // Both are kept; the lower counts.
         assert_eq!(rules(&["A=none", "A=write"]).len(), 2);
-        for typed in ["Private=hide", "Work=propose", "", "Private", "../x=none", "a/ . /b=none", "=", "Read"] {
+        for typed in ["Private=hide", "Work=Propose", "", "Private", "../x=none", "a/ . /b=none", "=", "Read"] {
             let refused = parse_args_in(&args(&["--add-ai", "x", "--access", typed]), Path::new("/work")).unwrap_err();
-            let message = format!("\"{typed}\" is not a rule. Use none, read or write, for example Private=none.");
+            let message =
+                format!("\"{typed}\" is not a rule. Use none, read, propose or write, for example Private=none.");
             assert_eq!(refused, Refused { message, with_help: false });
         }
         // One that would be passed over is refused.

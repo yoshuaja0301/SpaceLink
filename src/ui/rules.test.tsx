@@ -104,7 +104,7 @@ describe('a note that is only to be read', { timeout: 30_000 }, () => {
     act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'mine' } }))
     change({ '': 'write', Work: 'read' })
     const bar = await screen.findByRole('alert')
-    expect(bar.textContent).toContain('You are not allowed to change this note any more. What you typed is not saved.')
+    expect(bar.textContent).toContain('You are not allowed to change this note any more. Your changes are not saved.')
     expect(getActiveEditor()).toBe(view)
     expect(view.state.readOnly).toBe(true)
     expect(view.state.doc.toString()).toBe('mine')
@@ -124,6 +124,24 @@ describe('a note that is only to be read', { timeout: 30_000 }, () => {
     await waitFor(() => expect(store().notes.get('Work/Plan.md')?.content).toBe(FILES['Work/Plan.md']))
     expect(store().dirty.size).toBe(0)
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('says what is true when it was a click, and not typed text', async () => {
+    await open({ '': 'write' }, { 'Work/List.md': '- [ ] bread\n' })
+    store().openPath('Work/List.md', { mode: 'preview' })
+    render(
+      <>
+        <Workspace />
+        <DialogHost />
+      </>,
+    )
+    fireEvent.click(await screen.findByRole('checkbox'))
+    change({ '': 'write', Work: 'read' })
+    expect((await screen.findByRole('alert')).textContent).not.toMatch(/typed/)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard…' }))
+    expect((await screen.findByRole('dialog')).textContent).not.toMatch(/typed/)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(store().notes.get('Work/List.md')?.content).toBe('- [ ] bread\n'))
   })
 
   it('gives typed text up only after a question', async () => {

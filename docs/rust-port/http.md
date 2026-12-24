@@ -558,7 +558,9 @@ header for attachments.
    `store.rename(from, to)` (VS:687-713; vault.md §9): both resolved on disk; source missing:
    404 ‹"${source rel}" is not in the vault.›; source not a file: 400 ‹"${source rel}" is a
    folder, not a file.›; anything at the target (including `from === to`): `409`
-   ‹"${target rel}" already exists.› with `currentHash: ""`; parent clash or disk refusal: 400.
+   ‹"${target rel}" already exists.› with `currentHash: ""`; then `If-Match`, read as for PUT
+   (§6.9 step 2) and compared with what the source holds as for DELETE (§6.10): 409 ‹The file
+   changed since you last read it.› with `currentHash`; parent clash or disk refusal: 400.
 5. Broadcast `{"type":"rename","from":<source rel>,"to":<target rel>,"origin":<client>}`, then
    `200 {"from": <source rel>, "to": <target rel>, "renamed": true}` (IX:961-962). **(f67b534)**
    Both are canonical paths, always strings. The old code echoed the raw JSON values.
@@ -678,7 +680,7 @@ The lookup key is the extension lowercased (`.PNG` gives `image/png`).
 |---|---|---|
 | `Origin` | every request | CORS reflection (§3) |
 | `Authorization` | authenticated routes, logout | `Bearer <token>` (§5.1) |
-| `If-Match` | `PUT` and `DELETE /api/file` **(f67b534: DELETE)** | conditional write or delete |
+| `If-Match` | `PUT` and `DELETE /api/file` **(f67b534: DELETE)**, `POST /api/rename` | conditional write, delete or rename |
 | `X-SpaceLink-Client` | `PUT`/`DELETE /api/file`, `POST /api/rename` | copied into the event's `origin`; the client drops events carrying its own id |
 | `X-SpaceLink-Device` | `POST /api/auth/login`; the change routes with the static token | device label for the session; for the history |
 | `X-SpaceLink-Actor`, `-Actor-Name`, `-Session` | every route after identify | an AI app, its name, and what its changes are grouped by (history.md §3) |

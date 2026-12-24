@@ -1208,3 +1208,364 @@ fn an_ai_that_floods_the_history_is_stopped_soon() {
     }
     panic!("{made} changes, and room for four");
 }
+
+/* ------------------------------------------------------------------ *
+ * What AIs suggest
+ * ------------------------------------------------------------------ */
+
+use crate::proposals::{Outcome, Proposal, Query as Sought, Settled, Side as Of};
+
+impl Vault {
+    fn proposals(&self) -> PathBuf {
+        self.root().join(".spacelink").join("proposals")
+    }
+
+    /// The names in that folder, but for the one git reads.
+    fn shelf(&self) -> Vec<String> {
+        let Ok(items) = fs::read_dir(self.proposals()) else { return Vec::new() };
+        let mut names: Vec<String> = items.map(|item| item.unwrap().file_name().into_string().unwrap()).collect();
+        names.retain(|name| name != ".gitignore");
+        names.sort();
+        names
+    }
+}
+
+impl Server {
+    fn try_suggest(&self, path: &str, text: Option<&str>, by: &By) -> Result<(Proposal, bool), VaultError> {
+        let action = match (text, self.root.join(path).exists()) {
+            (None, _) => Action::Remove,
+            (_, true) => Action::Edit,
+            (_, false) => Action::Create,
+        };
+        self.history.suggest(&self.change(action, path, text.map(version)), by)
+    }
+
+    fn suggest(&self, path: &str, text: &str) -> Proposal {
+        self.try_suggest(path, Some(text), &ai()).unwrap().0
+    }
+
+    /// The path of each, and what became of it, the oldest first.
+    fn suggested(&self) -> Vec<(String, Option<Outcome>)> {
+        let page = self.history.suggestions(&Sought { limit: 500, ..Sought::default() }, &|_| true).unwrap();
+        let each = page.proposals.into_iter().rev();
+        each.map(|one| (one.proposal.path, one.settled.map(|settled| settled.result))).collect()
+    }
+
+    fn side(&self, id: &str, side: Of) -> Option<String> {
+        let kept = self.history.suggested_text(id, side, &|_| true).unwrap().expect("no such suggestion");
+        kept.body.map(|body| String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    fn settle(&self, id: &str, result: Outcome) -> bool {
+        let settled = self.history.ended(result, person().actor, None);
+        !self.history.settle(id, settled).unwrap().expect("no such suggestion").already
+    }
+}
+
+/// What a person makes of a suggestion.
+fn accepting(proposal: &Proposal) -> By {
+    let accepts = Some(Accepted { proposal: proposal.id.clone(), by: person().actor, edited: false });
+    By { accepts, ..ai() }
+}
+
+#[test]
+fn a_suggestion_is_two_files_that_are_never_written_again() {
+    let vault = Vault::new();
+    vault.write("Plan.md", "plan");
+    let server = vault.open();
+    let (proposal, is_new) = server.try_suggest("Plan.md", Some("better"), &ai()).unwrap();
+    assert!(is_new && files::time_of(&proposal.id) == Some(proposal.time));
+    let file = vault.proposals().join(format!("{}.json", proposal.id));
+    let kept = fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        kept,
+        format!(
+            r#"{{"id":"{}","time":{},"action":"edit","path":"Plan.md","base":"{}","after":"{}","actor":{{"kind":"ai","id":"robot","name":"Robot","via":"key"}},"session":"s1"}}"#,
+            proposal.id,
+            proposal.time,
+            version("plan").hash,
+            version("better").hash
+        )
+    );
+    assert_eq!(fs::read_to_string(vault.proposals().join(".gitignore")).unwrap(), "*\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&vault.proposals()), mode(&file)), (0o700, 0o600));
+    }
+    assert_eq!(
+        (server.side(&proposal.id, Of::Base), server.side(&proposal.id, Of::After)),
+        (Some("plan".into()), Some("better".into()))
+    );
+    // The same again is the one that waits, and an app of that name is another.
+    assert_eq!(server.try_suggest("Plan.md", Some("better"), &ai()).unwrap(), (proposal.clone(), false));
+    let app = Actor { via: Some(Via::App), ..ai().actor };
+    assert!(server.try_suggest("Plan.md", Some("better"), &By { actor: app, ..ai() }).unwrap().1);
+
+    assert!(server.settle(&proposal.id, Outcome::Rejected));
+    assert!(!server.settle(&proposal.id, Outcome::Rejected));
+    assert_eq!(fs::read_to_string(&file).unwrap(), kept);
+    assert!(vault.shelf().contains(&format!("{}.settled.json", proposal.id)));
+    // After that it is a new one.
+    assert!(server.try_suggest("Plan.md", Some("better"), &ai()).unwrap().1);
+    assert_eq!(server.story(), [] as [&str; 0], "nothing was changed");
+}
+
+#[test]
+fn ten_alike_at_once_are_one_and_the_last_that_may_wait_is_taken_once() {
+    let vault = Vault::new();
+    let server = vault.open();
+    let at_once = |text: &(dyn Fn(usize) -> String + Sync)| -> Vec<Result<bool, u16>> {
+        std::thread::scope(|threads| {
+            let all: Vec<_> = (0..10)
+                .map(|number| {
+                    let server = &server;
+                    threads.spawn(move || {
+                        let change = Change {
+                            action: Action::Create,
+                            path: "New.md".into(),
+                            from: None,
+                            before: Before::Nothing,
+                            after: Some(version(&text(number))),
+                        };
+                        server.history.suggest(&change, &ai()).map(|(_, new)| new).map_err(|error| refusal(error).0)
+                    })
+                })
+                .collect();
+            all.into_iter().map(|one| one.join().unwrap()).collect()
+        })
+    };
+    let answers = at_once(&|_| "same".into());
+    assert_eq!(answers.iter().filter(|answer| **answer == Ok(true)).count(), 1);
+    assert_eq!((answers.len(), vault.shelf().len()), (10, 1));
+    for number in 1..195 {
+        server.suggest(&format!("{number}.md"), "x");
+    }
+    let answers = at_once(&|number| number.to_string());
+    let kept = answers.iter().filter(|answer| **answer == Ok(true)).count();
+    let refused = answers.iter().filter(|answer| **answer == Err(423)).count();
+    assert_eq!((kept, refused, vault.shelf().len()), (5, 5, 200));
+    let (status, said) = refusal(server.try_suggest("201.md", Some("x"), &ai()).unwrap_err());
+    let sentence = "Robot has 200 changes waiting for approval already. Nothing was kept. Ask the user to look at \
+                    them first.";
+    assert_eq!((status, said.as_str()), (423, sentence));
+    // The same as one of those is still that one.
+    assert!(!server.try_suggest("5.md", Some("x"), &ai()).unwrap().1);
+    assert!(server.try_suggest("5.md", Some("x"), &By { actor: person().actor, ..ai() }).unwrap().1);
+}
+
+#[test]
+fn what_cannot_be_shown_whole_is_not_kept_as_a_suggestion() {
+    let vault = Vault::new();
+    vault.write("film.mp4", "x");
+    let server = vault.open();
+    let big = || Version { hash: String::new(), body: None, size: MAX_KEPT_BYTES + 1 };
+    let change = |action, before, after| Change { action, path: "film.mp4".into(), from: None, before, after };
+    let too_big = (413, "\"film.mp4\" is too big to keep a copy of, so an AI cannot change it.".to_string());
+    for (action, before, after) in [
+        (Action::Edit, Before::Version(big()), Some(version("x"))),
+        (Action::Edit, Before::Version(version("x")), Some(big())),
+        (Action::Remove, Before::Version(big()), None),
+    ] {
+        assert_eq!(refusal(server.history.suggest(&change(action, before, after), &ai()).unwrap_err()), too_big);
+    }
+    let unread = change(Action::Edit, Before::Unreadable("EACCES".into()), Some(version("x")));
+    let not_kept = (503, "The suggestion could not be kept, and nothing was changed.".to_string());
+    assert_eq!(refusal(server.history.suggest(&unread, &ai()).unwrap_err()), not_kept);
+    assert_eq!(vault.shelf(), [] as [&str; 0]);
+    // A rename moves it, however big it is, and says which it was.
+    let mut rename = change(Action::Rename, Before::Version(Version { hash: version("film").hash, ..big() }), None);
+    rename.from = Some("old.mp4".into());
+    let (kept, _) = server.history.suggest(&rename, &ai()).unwrap();
+    assert_eq!((kept.base, kept.after), (Some(version("film").hash), None));
+    rename.before = Before::Unreadable("EACCES".into());
+    assert_eq!(refusal(server.history.suggest(&rename, &ai()).unwrap_err()), not_kept);
+}
+
+#[test]
+fn an_accepted_suggestion_is_one_entry_and_waits_again_when_the_change_fails() {
+    let vault = Vault::new();
+    vault.write("Plan.md", "plan");
+    let server = vault.open();
+    server.compare();
+    let proposal = server.suggest("Plan.md", "better");
+    let change = || server.change(Action::Edit, "Plan.md", Some(version("better")));
+    let token = server.history.prepare(change(), &accepting(&proposal)).unwrap();
+    assert_eq!(server.suggested(), [("Plan.md".to_string(), Some(Outcome::Accepted))]);
+    server.history.failed(token);
+    assert_eq!(server.suggested(), [("Plan.md".to_string(), None)]);
+    assert_eq!(server.story(), [] as [&str; 0]);
+
+    server.save("Plan.md", "better", &accepting(&proposal));
+    let entry = &server.all(Query::default())[0].entry;
+    assert_eq!((entry.proposal.as_ref(), entry.approved_by.as_ref()), (Some(&proposal.id), Some(&person().actor)));
+    assert_eq!((entry.actor.id.as_str(), entry.session.as_deref(), entry.edited), ("robot", Some("s1"), false));
+    let settled = server.history.suggestion(&proposal.id).unwrap().unwrap().settled.unwrap();
+    assert_eq!((settled.entry.as_ref(), settled.by), (Some(&entry.id), person().actor));
+
+    // Of two who accept it, one does, and the other leaves nothing behind.
+    let other = || server.change(Action::Edit, "Plan.md", Some(version("other")));
+    let late = refusal(server.history.prepare(other(), &accepting(&proposal)).unwrap_err());
+    assert_eq!(late, (409, "That suggestion was already accepted.".to_string()));
+    assert_eq!(server.story(), ["robot edit Plan.md"]);
+
+    let gone = Proposal { id: "0mk3x9r00-11ffab09".into(), ..proposal };
+    let refused = server.history.prepare(other(), &accepting(&gone)).unwrap_err();
+    assert_eq!(refused, VaultError::NotFound("There is no such suggestion.".into()));
+    assert_eq!(server.story().len(), 1);
+}
+
+#[test]
+fn one_accepted_with_no_entry_waits_again_too() {
+    let vault = Vault::new();
+    let server = vault.open();
+    server.compare();
+    let proposal = server.suggest("New.md", "ours");
+    let accepted = accepting(&proposal).accepts.unwrap();
+    server.history.accept(&accepted, None).unwrap();
+    assert_eq!(server.suggested(), [("New.md".to_string(), Some(Outcome::Accepted))]);
+    server.history.failed(Token { accepted: Some(Box::new(proposal)), ..Token::default() });
+    assert_eq!(server.suggested(), [("New.md".to_string(), None)]);
+}
+
+/// The texts are in use for as long as somebody has to decide on them, whichever
+/// PC the suggestion is from.
+#[test]
+fn the_sweep_leaves_what_waits_and_takes_what_was_settled_long_ago() {
+    let vault = Vault::new();
+    vault.write("Plan.md", "plan");
+    let theirs = vault.open_as("0a0b0c0d", HistoryOptions { days: 1, megabytes: 1000 });
+    theirs.suggest("Plan.md", "from another PC");
+    let server = vault.open_as(DEVICE, HistoryOptions { days: 1, megabytes: 1000 });
+    server.compare();
+    let refused = server.suggest("Plan.md", "refused");
+    server.settle(&refused.id, Outcome::Rejected);
+    server.suggest("New.md", "ours");
+    // What a crash leaves behind.
+    fs::write(vault.proposals().join(".tmp-0011"), "{").unwrap();
+    let lone = vault.proposals().join("0mk3x9r00-11ffab09.settled.json");
+    fs::write(&lone, "{}").unwrap();
+
+    server.wait(29 * DAY);
+    server.history.recorder.sweep().unwrap();
+    let all = [("Plan.md", None), ("Plan.md", Some(Outcome::Rejected)), ("New.md", None)];
+    assert_eq!(server.suggested(), all.map(|(path, end)| (path.to_string(), end)));
+    assert!(vault.keeps("refused") && lone.exists() && !vault.shelf().contains(&".tmp-0011".to_string()));
+
+    server.wait(371 * DAY);
+    server.history.recorder.sweep().unwrap();
+    assert_eq!(server.suggested(), [("Plan.md".to_string(), None), ("New.md".to_string(), None)]);
+    assert_eq!(vault.shelf().len(), 2);
+    assert!(!vault.keeps("refused"));
+    assert!(vault.keeps("from another PC") && vault.keeps("ours") && vault.keeps("plan"));
+}
+
+/// When the disk does not say what waits, any text may be one that does.
+#[test]
+fn no_text_goes_while_a_suggestion_cannot_be_read() {
+    let vault = Vault::new();
+    let server = vault.open();
+    server.compare();
+    let ours = server.suggest("New.md", "ours");
+    let theirs = server.suggest("Other.md", "theirs");
+    server.save("Old.md", "forgotten", &ai());
+    server.save("Old.md", "x", &ai());
+    server.wait(3 * DAY);
+    let recorder = &server.history.recorder;
+    let lines = vault.lines().len();
+    let unread = (503, "The suggestions could not be read. (EIO)".to_string());
+    for (broken, listed) in [("proposals", None), (ours.id.as_str(), Some(1))] {
+        *recorder.shelf.broken.lock().unwrap() = Some(broken.to_string());
+        assert!(recorder.sweep().is_err() && recorder.make_room().is_err(), "{broken}");
+        let hash = version("ours").hash;
+        let file = vault.history().join("texts").join(&hash[..2]).join(format!("{hash}.gz"));
+        assert!(recorder.drop_unless_named(&hash, &file, recorder.now()).is_err());
+        assert_eq!(refusal(server.history.forget("Old.md", &person(), &|_, _| true).unwrap_err()).0, 503);
+        assert_eq!(vault.lines().len(), lines, "nothing was erased, then");
+        assert!(vault.keeps("ours") && vault.keeps("forgotten"));
+        // Whoever asks for that one is not told that it is not there. A list
+        // goes on without it.
+        assert_eq!(refusal(server.history.suggestion(&ours.id).unwrap_err()), unread);
+        let list = server.history.suggestions(&Sought::default(), &|_| true);
+        assert_eq!(list.as_ref().ok().map(|page| page.proposals.len()), listed);
+        assert_eq!(list.err().map(refusal), listed.is_none().then(|| unread.clone()));
+    }
+    assert_eq!(server.history.suggestion(&theirs.id).unwrap().unwrap().proposal, theirs);
+    *recorder.shelf.broken.lock().unwrap() = None;
+    recorder.sweep().unwrap();
+    assert!(vault.keeps("ours") && vault.keeps("theirs"));
+}
+
+#[test]
+fn erasing_a_note_turns_down_what_waits_for_it() {
+    let vault = Vault::new();
+    vault.write("A.md", "a");
+    vault.write("B.md", "b");
+    let server = vault.open();
+    server.compare();
+    let told: Arc<Mutex<Vec<String>>> = Arc::default();
+    let into = Arc::clone(&told);
+    server.history.on_settled(Box::new(move |proposal| into.lock().unwrap().push(proposal.path.clone())));
+    // From a PC whose clock is ahead: what is erased is erased all the same.
+    let theirs = vault.open_as("0a0b0c0d", HistoryOptions { days: 90, megabytes: 1000 });
+    theirs.wait(HOUR);
+    let ahead = theirs.suggest("A.md", "secret 1");
+    let ours = server.suggest("A.md", "secret 2");
+    let shared = server.suggest("A.md", "shared");
+    let other = server.suggest("B.md", "shared");
+    assert_eq!(server.history.forget("A.md", &person(), &|_, _| true).unwrap(), 0);
+    assert_eq!(told.lock().unwrap().len(), 3);
+    for proposal in [&ahead, &ours, &shared] {
+        let settled = server.history.suggestion(&proposal.id).unwrap().unwrap().settled.unwrap();
+        assert_eq!(settled.reason.as_deref(), Some("The history of this note was erased."));
+        assert_eq!((settled.result, server.side(&proposal.id, Of::After)), (Outcome::Rejected, None));
+    }
+    assert!(!vault.keeps("secret 1") && !vault.keeps("secret 2"));
+    assert_eq!(server.side(&other.id, Of::After).as_deref(), Some("shared"));
+
+    // One that comes from a PC that was asleep is not there, and does not come
+    // back when the line that says so is gone.
+    let late = Proposal { id: files::Ids::default().next(now_ms() - HOUR).0, ..ours };
+    fs::write(vault.proposals().join(format!("{}.json", late.id)), serde_json::to_vec(&late).unwrap()).unwrap();
+    assert_eq!(server.history.suggestion(&late.id).unwrap(), None);
+    server.history.recorder.sweep().unwrap();
+    assert!(vault.shelf().contains(&format!("{}.settled.json", late.id)));
+    assert_eq!(server.suggested().iter().filter(|(_, end)| end.is_none()).count(), 1);
+    // What is suggested from now on is another matter.
+    assert!(server.try_suggest("A.md", Some("secret 2"), &ai()).unwrap().1);
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_kept_through_a_link() {
+    let vault = Vault::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::create_dir(vault.root().join(".spacelink")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), vault.proposals()).unwrap();
+    let server = vault.open();
+    let refused = refusal(server.try_suggest("New.md", Some("x"), &ai()).unwrap_err());
+    assert_eq!(refused, (503, "The suggestion could not be kept, and nothing was changed.".to_string()));
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    assert_eq!(server.suggested(), []);
+}
+
+/// Somebody settled it, so it never waits again, whatever stands in that file.
+#[test]
+fn one_settled_in_a_way_nobody_can_read_is_said_nothing_of() {
+    let vault = Vault::new();
+    let server = vault.open();
+    server.compare();
+    let proposal = server.suggest("New.md", "ours");
+    let settled = vault.proposals().join(format!("{}.settled.json", proposal.id));
+    fs::write(&settled, "{\"result\":").unwrap();
+    assert_eq!(server.suggested(), []);
+    let end = server.history.ended(Outcome::Rejected, person().actor, None);
+    assert_eq!(server.history.settle(&proposal.id, end).unwrap(), None);
+    assert_eq!(fs::read_to_string(&settled).unwrap(), "{\"result\":");
+    server.history.recorder.sweep().unwrap();
+    assert!(vault.keeps("ours"));
+    let whole: Settled = server.history.ended(Outcome::Rejected, person().actor, Some("No.".into()));
+    fs::write(&settled, serde_json::to_vec(&whole).unwrap()).unwrap();
+    assert_eq!(server.suggested(), [("New.md".to_string(), Some(Outcome::Rejected))]);
+}

@@ -15,6 +15,8 @@ use crate::accounts::{DEVICE_CHARS, short_text};
 use crate::common::{Actor, ActorKind, ServerState, VaultError, Via};
 use crate::feed::VaultContext;
 use crate::history::By;
+use crate::proposals::Proposal;
+use crate::vault::How;
 
 /// How much of an app's name is kept.
 const NAME_CHARS: usize = 64;
@@ -128,17 +130,42 @@ impl access::Caller {
     /// The refusal of a change they may not make, in the same words whether or
     /// not there is anything at `path`.
     pub(super) fn must_be_allowed_to_change(&self, path: &str) -> Result<(), VaultError> {
-        if self.may_reach(path, Access::Write) {
-            return Ok(());
+        match self.how_to_change(path)? {
+            How::Make => Ok(()),
+            How::Suggest => Err(may_not_change(path)),
         }
-        let message = format!("You are not allowed to change \"{path}\".");
-        Err(VaultError::Refused { status: 403, message })
+    }
+
+    /// Whether they change this themselves or only suggest it, or the refusal.
+    pub(super) fn how_to_change(&self, path: &str) -> Result<How, VaultError> {
+        if self.may_reach(path, Access::Write) {
+            return Ok(How::Make);
+        }
+        // Under another name of the file a suggestion could get round a rule too.
+        let is_second_name = cfg!(windows) && may_be_second_name(path);
+        if self.may(path, Access::Propose) && !is_second_name { Ok(How::Suggest) } else { Err(may_not_change(path)) }
     }
 
     /// Whether an entry of the history may be seen: both names of a rename, or
     /// it would tell of a file in a folder that is hidden.
     pub(super) fn may_read_both(&self, path: &str, from: Option<&str>) -> bool {
         self.may(path, Access::Read) && from.is_none_or(|from| self.may(from, Access::Read))
+    }
+
+    /// Whether a suggestion may be seen: by a person who may read what it is
+    /// about, and by the AI that made it.
+    pub(super) fn may_see(&self, proposal: &Proposal) -> bool {
+        let is_theirs = self.actor.kind == ActorKind::Person || self.actor.is(&proposal.actor);
+        is_theirs && self.may_read_both(&proposal.path, proposal.from.as_deref())
+    }
+
+    /// The suggestion a person says yes to with this change. An AI's word for
+    /// that is no word.
+    pub(super) fn accepts(&self, headers: &HeaderMap) -> Result<Option<String>, VaultError> {
+        if self.actor.kind != ActorKind::Person {
+            return Ok(None);
+        }
+        Ok(changes_named(headers, "X-SpaceLink-Proposal", 1)?.pop())
     }
 
     /// Who asks for a change, and what the request says about it, for the history.
@@ -155,6 +182,10 @@ impl access::Caller {
         let restores = changes_named(headers, "X-SpaceLink-Restore", 1)?.pop();
         Ok(By { undoes, restores, ..nothing })
     }
+}
+
+fn may_not_change(path: &str) -> VaultError {
+    VaultError::Refused { status: 403, message: format!("You are not allowed to change \"{path}\".") }
 }
 
 fn is_word(text: &str, longest: usize, allowed: impl Fn(u8) -> bool) -> bool {
@@ -277,6 +308,51 @@ mod tests {
         }
         let two = by(&[("x-spacelink-restore", &many(2))]);
         assert_eq!(two.unwrap_err(), "X-SpaceLink-Restore does not name a change.");
+    }
+
+    #[test]
+    fn only_a_person_accepts_a_suggestion_and_only_one_at_a_time() {
+        let one = "0mk3x9r00-11ffab09";
+        let accepts = |sent: &[(&str, &str)]| {
+            let headers = headers(sent);
+            access::Caller::of(&headers, owner(None)).accepts(&headers).map_err(|error| error.message().to_string())
+        };
+        assert_eq!(accepts(&[]), Ok(None));
+        assert_eq!(accepts(&[("x-spacelink-proposal", one)]), Ok(Some(one.to_string())));
+        for bad in ["", "x", &format!("{one},{one}")] {
+            assert_eq!(
+                accepts(&[("x-spacelink-proposal", bad)]).unwrap_err(),
+                "X-SpaceLink-Proposal does not name a change."
+            );
+            assert_eq!(accepts(&[("x-spacelink-proposal", bad), ("x-spacelink-actor", "helper")]), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_change_is_made_or_suggested_or_neither() {
+        let held = |kind: ActorKind, rules: serde_json::Value| {
+            let actor = Actor { kind, ..app("helper", "Helper") };
+            access::Caller { actor, rules: Rules::read(&rules) }
+        };
+        let rules = serde_json::json!([
+            {"folder": "", "access": "propose"},
+            {"folder": "Memory", "access": "write"},
+            {"folder": "Private", "access": "read"},
+        ]);
+        let helper = held(ActorKind::Ai, rules.clone());
+        assert_eq!(helper.how_to_change("Memory/a.md"), Ok(How::Make));
+        assert_eq!(helper.how_to_change("a.md"), Ok(How::Suggest));
+        let refusal = |path: &str| VaultError::Refused {
+            status: 403,
+            message: format!("You are not allowed to change \"{path}\"."),
+        };
+        assert_eq!(helper.how_to_change("private/a.md"), Err(refusal("private/a.md")));
+        // What erases or decides is never only suggested.
+        assert_eq!(helper.must_be_allowed_to_change("a.md"), Err(refusal("a.md")));
+        assert_eq!(held(ActorKind::Person, rules).how_to_change("a.md"), Err(refusal("a.md")));
+        if cfg!(windows) {
+            assert_eq!(helper.how_to_change("PRIVAT~1/a.md"), Err(refusal("PRIVAT~1/a.md")));
+        }
     }
 
     #[test]

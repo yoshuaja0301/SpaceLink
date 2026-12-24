@@ -20,8 +20,9 @@ import { headingElementId, slugOfHeadingId, slugifyHeading } from '../core/markd
 import type { RenderContext } from '../core/markdown/render'
 import { renderMarkdown } from '../core/markdown/render'
 import { whyNot } from '../core/vault/access'
-import { useAppStore } from '../state/store'
+import { fileName, useAppStore } from '../state/store'
 import { openAppLink, searchFor } from './appLinks'
+import { keyOf } from './fileKeys'
 import { Guard } from './Guard'
 import { ownerIn, showBlock } from './noteLinks'
 import { useRenderContext } from './useRenderContext'
@@ -111,6 +112,21 @@ function updateHash(slug: string): void {
 /** What each block of the page was, as HTML, when it was put there: `LiveEmbeds` draws in some of them since. */
 const sources = new WeakMap<Element, string>()
 
+/** A new block as HTML, the same for a file in it that only got another name. */
+function sourceOf(block: Element): string {
+  const copy = block.cloneNode(true) as Element
+  for (const { dataset, firstElementChild: link } of [copy, ...copy.querySelectorAll<HTMLElement>(LIVE)] as HTMLElement[]) {
+    const { path, from } = dataset
+    if (from) dataset.from = keyOf(from)
+    if (!path) continue
+    dataset.path = keyOf(path)
+    // The words after a `|` are not its name.
+    if (link && link.textContent === fileName(path)) link.remove()
+    else link?.removeAttribute('data-href')
+  }
+  return copy.outerHTML
+}
+
 /**
  * Put `html` in `page`. A block with something live in it that has not changed
  * stays where it is, and only what is around it is replaced: a PDF that is taken
@@ -120,7 +136,7 @@ const sources = new WeakMap<Element, string>()
 function fillPage(page: HTMLElement, html: string): void {
   const liveBlocks = (root: ParentNode): Element[] =>
     [...root.children].filter((block) => block.matches(LIVE) || block.querySelector(LIVE) !== null)
-  const remember = (blocks: Element[]): void => blocks.forEach((block) => void sources.set(block, block.outerHTML))
+  const remember = (blocks: Element[]): void => blocks.forEach((block) => void sources.set(block, sourceOf(block)))
 
   if (page.querySelector(LIVE) === null) {
     page.innerHTML = html

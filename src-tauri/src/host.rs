@@ -25,7 +25,9 @@ use serde::Serialize;
 use spacelink_server::common::{ActorKind, Via};
 use spacelink_server::config::load_or_create_device;
 use spacelink_server::history::Query;
-use spacelink_server::{HistoryOptions, RunningServer, ServerConfig, ServerState, StartError, WatchMode, http};
+use spacelink_server::{
+    HistoryOptions, RunningServer, ServerConfig, ServerState, StartError, WatchMode, http, proposals,
+};
 use tokio_util::sync::CancellationToken;
 
 /// The longest the share listener is given to close its connections.
@@ -245,16 +247,26 @@ pub struct AiApp {
     pub name: String,
 }
 
-/// How many of the AIs' last changes are looked at for [`ai_apps`].
+/// How many of the AIs' last changes are looked at for [`ai_apps`], and how many
+/// of their last suggestions.
 const LOOKED_AT: usize = 1000;
 
-/// The AI apps that changed a note lately, the last one first. None when the
-/// history does not answer: they are only a help for choosing one.
+/// The AI apps that changed a note lately, or suggested a change, the last one
+/// first. One that has to ask first may never have changed anything. None when
+/// the history does not answer: they are only a help for choosing one.
 pub async fn ai_apps(server: &ServerState) -> Vec<AiApp> {
-    let query = Query { kind: Some(ActorKind::Ai), limit: LOOKED_AT, ..Query::default() };
-    let asked = server.vaults.primary().store().ask_history(move |history| history.list(&query, &|_| true)).await;
+    let asked = server.vaults.primary().store().ask_history(|history| {
+        let query = Query { kind: Some(ActorKind::Ai), limit: LOOKED_AT, ..Query::default() };
+        let changes = history.list(&query, &|_| true)?.entries.into_iter().map(|one| (one.entry.time, one.entry.actor));
+        let query = proposals::Query { limit: LOOKED_AT, ..proposals::Query::default() };
+        let suggested = history.suggestions(&query, &|_| true).unwrap_or_default().proposals.into_iter();
+        let suggested = suggested.map(|one| (one.proposal.time, one.proposal.actor));
+        Ok(changes.chain(suggested).collect::<Vec<_>>())
+    });
+    let mut by_ai = asked.await.ok().flatten().unwrap_or_default();
+    by_ai.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
     let mut apps: Vec<AiApp> = Vec::new();
-    for actor in asked.ok().flatten().unwrap_or_default().entries.into_iter().map(|listed| listed.entry.actor) {
+    for (_, actor) in by_ai {
         // One with a key of its own goes by the rules of the key.
         if actor.via == Some(Via::App) && !apps.iter().any(|app| app.id == actor.id) {
             apps.push(AiApp { id: actor.id, name: actor.name });

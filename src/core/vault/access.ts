@@ -49,9 +49,9 @@ function keyOf(path: unknown): string | null {
 type Kind = 'person' | 'ai'
 type Parsed = ReadonlyMap<string, Access>
 
-function levelOf(word: unknown): Access {
-  // Nobody can suggest a change yet. Whoever may do no more than that may read.
-  if (word === 'propose') return 'read'
+function levelOf(word: unknown, kind: Kind): Access {
+  // Only an AI can suggest a change. A person who may do no more than that may read.
+  if (word === 'propose' && kind === 'person') return 'read'
   // A word from a newer version may mean less than any known here.
   return LEVELS.find((one) => one === word) ?? 'none'
 }
@@ -60,7 +60,7 @@ function parse(rules: unknown, kind: Kind): Parsed {
   const list = new Map<string, Access>()
   for (const rule of (Array.isArray(rules) ? rules : [null]) as (Partial<AccessRule> | null)[]) {
     const key = keyOf(rule?.folder)
-    const level = key === null ? 'none' : levelOf(rule?.access)
+    const level = key === null ? 'none' : levelOf(rule?.access, kind)
     const before = list.get(key ?? '')
     list.set(key ?? '', before ? lower(before, level) : level)
   }
@@ -103,11 +103,12 @@ export const NOTE_READ_ONLY = 'You can read this note but not change it.'
  * Whether the rules keep this device from changing the file at `path`, or from
  * making it. `accessOf` says it, and a vault without one has no rules: whether
  * it can be written to at all is `writable`, which is another question.
+ *
+ * So does `propose`, which only an AI's key has: every save of what somebody
+ * types would be one more suggestion.
  */
-export function isDenied(adapter: VaultAdapter | null, path: NotePath): boolean {
-  const access = adapter?.accessOf?.(path) ?? 'write'
-  return access === 'read' || access === 'none'
-}
+export const isDenied = (adapter: VaultAdapter | null, path: NotePath): boolean =>
+  (adapter?.accessOf?.(path) ?? 'write') !== 'write'
 
 /** What the rules say of changing the file at `path`, in words; null when nothing is in the way. */
 export function whyNot(adapter: VaultAdapter | null, path: NotePath): string | null {

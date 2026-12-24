@@ -180,8 +180,8 @@ async function saveElsewhere(path: NotePath): Promise<void> {
 
 async function discard(path: NotePath): Promise<void> {
   const store = useAppStore.getState()
-  const sure = { message: 'What you typed is saved nowhere else. This cannot be undone.', confirmLabel: 'Discard', danger: true }
-  if (!(await store.askConfirm(`Discard what you typed in "${plainName(path)}"?`, sure))) return
+  const sure = { message: 'They are saved nowhere else. This cannot be undone.', confirmLabel: 'Discard', danger: true }
+  if (!(await store.askConfirm(`Discard your changes in "${plainName(path)}"?`, sure))) return
   await (useAppStore.getState().notes.has(path) ? dropUnsaved(path) : dropUnsavedDocument(path))
 }
 
@@ -189,7 +189,7 @@ async function discard(path: NotePath): Promise<void> {
 function Unsaved({ path, what }: { path: NotePath; what: 'note' | 'file' }): JSX.Element {
   return (
     <div className="note-unsaved" role="alert">
-      <p>You are not allowed to change this {what} any more. What you typed is not saved.</p>
+      <p>You are not allowed to change this {what} any more. Your changes are not saved.</p>
       <button type="button" className="btn" onClick={() => copyTyped(path)}>
         Copy
       </button>

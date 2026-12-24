@@ -167,10 +167,10 @@ pub async fn run_keys_command(
         if look_at(&options.vault).await == Some(false) {
             return Err(not_a_folder(&options.vault));
         }
-        // An AI that is told nothing else reads everything, and has a place of
-        // its own.
+        // An AI that is told nothing else may suggest anything, and has a place
+        // of its own: a claim on a task there has to count at once.
         let rule = |folder: &str, access| Rule { folder: folder.into(), access };
-        let usual = [rule("", Access::Read), rule("Memory", Access::Write)];
+        let usual = [rule("", Access::Propose), rule("Memory", Access::Write)];
         let access = if options.access.is_empty() && kind == KeyKind::Ai { &usual[..] } else { &options.access };
         let made = keys.add_and(kind, name, &options.vault, access, accounts::make_folder).await;
         let (made, new_folder) = made.map_err(|error| error.message)?;
@@ -275,14 +275,16 @@ fn may_lines(kind: ActorKind, access: Option<&Rules>, indent: usize) -> String {
     let list = whole.as_ref().map_or(&[][..], Rules::list);
     let word = |access| match access {
         Access::None => "not see",
-        Access::Read | Access::Propose => "read",
+        Access::Read => "read",
+        Access::Propose => "suggest changes",
         Access::Write => "change",
     };
     let rest = list.first().map_or(Access::Write, |rule| rule.access);
     let mut out = format!("{} everywhere{}", word(rest), if list.len() > 1 { " else" } else { "" });
     for rule in list.iter().skip(1) {
         // A folder can come from a file edited by hand, and this is a terminal.
-        out += &format!("\n{}{} {}", " ".repeat(indent), word(rule.access), plain_text(&rule.folder));
+        let within = if rule.access == Access::Propose { "in " } else { "" };
+        out += &format!("\n{}{} {within}{}", " ".repeat(indent), word(rule.access), plain_text(&rule.folder));
     }
     out
 }
@@ -921,7 +923,7 @@ mod tests {
         assert_eq!(
             made,
             format!(
-                "\n  Made a key for Claude (AI)\n    notes  {notes} (new folder)\n    may    read everywhere else\n           change Memory\n    key    {token}\n\n  The key is shown only now. Give it to the AI as its access token.\n\n"
+                "\n  Made a key for Claude (AI)\n    notes  {notes} (new folder)\n    may    suggest changes everywhere else\n           change Memory\n    key    {token}\n\n  The key is shown only now. Give it to the AI as its access token.\n\n"
             )
         );
         std::fs::create_dir_all(scratch.path().join("Notes/Work")).unwrap();
@@ -933,6 +935,10 @@ mod tests {
 
         let changed = keys(home, &["--set-access", "codex", "--access", "read"]).await.unwrap().unwrap();
         assert_eq!(changed, "\n  Changed the rules for ChatGPT Codex (AI app)\n    may    read everywhere\n\n");
+        let asked = ["--set-access", "cursor", "--access", "read", "--access", "Work=propose", "--access", "propose"];
+        let changed = keys(home, &asked).await.unwrap().unwrap();
+        assert!(changed.ends_with("may    read everywhere else\n           suggest changes in Work\n\n"), "{changed}");
+        keys(home, &["--remove-key", "cursor"]).await.unwrap();
         std::fs::rename(scratch.path().join("Notes"), scratch.path().join("Moved")).unwrap();
         let shown = keys(home, &["--list-keys"]).await.unwrap().unwrap();
         let gone =
@@ -940,7 +946,7 @@ mod tests {
         assert_eq!(
             shown,
             format!(
-                "\n  Keys in {}\n\n    Claude (AI)\n      id     claude\n      notes  {notes}\n{gone}      may    read everywhere else\n             change Memory\n\n    Rina (person)\n      id     rina\n      notes  {notes}\n{gone}      may    change everywhere else\n             not see Privat\n             read WORK\n\n    ChatGPT Codex (AI app)\n      id     codex\n      may    read everywhere\n\n",
+                "\n  Keys in {}\n\n    Claude (AI)\n      id     claude\n      notes  {notes}\n{gone}      may    suggest changes everywhere else\n             change Memory\n\n    Rina (person)\n      id     rina\n      notes  {notes}\n{gone}      may    change everywhere else\n             not see Privat\n             read WORK\n\n    ChatGPT Codex (AI app)\n      id     codex\n      may    read everywhere\n\n",
                 path_text(&home.join("keys.json"))
             )
         );
@@ -976,6 +982,24 @@ mod tests {
         assert!(shown.contains(&lines), "{shown}");
     }
 
+    /// Nobody but a person decides on a suggestion, so none is made by one.
+    #[tokio::test]
+    async fn a_person_is_not_given_leave_to_suggest() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (home, notes) = (scratch.path(), path_text(&scratch.path().join("Notes")));
+        let refused = async |args: &[&str]| keys(home, args).await.unwrap_err();
+        let why = |name| format!("Only an AI can suggest changes. Give {name} read or write.");
+        let add = ["--add-person", "Rina", "--vault", &notes, "--access", "Work=propose"];
+        assert_eq!(refused(&add).await, why("Rina"));
+        assert_eq!(std::fs::read_dir(home).unwrap().count(), 0);
+        keys(home, &add[..4]).await.unwrap();
+        assert_eq!(refused(&["--set-access", "rina", "--access", "propose"]).await, why("Rina"));
+        let account = ["--vault", &notes, "--add-account", "me@example.com", "--password", "a long password"];
+        run(&home.join("accounts.json"), &account).await.unwrap();
+        assert_eq!(refused(&["--set-access", "ME@example.com", "--access", "propose"]).await, why("me@example.com"));
+        assert!(!std::fs::read_to_string(home.join("accounts.json")).unwrap().contains("propose"));
+    }
+
     #[tokio::test]
     async fn a_command_for_keys_that_cannot_be_done_says_why_and_writes_nothing() {
         let scratch = tempfile::tempdir().unwrap();
@@ -989,6 +1013,7 @@ mod tests {
         assert_eq!(refused(&["--set-access", "A"]).await, "--set-access needs at least one --access.");
         let nobody = "There is no key, account or app called \"Bob\".";
         assert_eq!(refused(&["--set-access", "Bob", "--access", "read"]).await, nobody);
+        assert_eq!(refused(&["--set-access", "Bob", "--access", "propose"]).await, nobody);
         assert_eq!(refused(&["--remove-key", "Bob"]).await, nobody);
         let notes = path_text(&home.join("Notes"));
         assert_eq!(refused(&["--add-ai", " ", "--vault", &notes]).await, "A key needs a name.");

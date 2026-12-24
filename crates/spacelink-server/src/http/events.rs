@@ -54,6 +54,10 @@ fn framed(item: &FeedItem, caller: &Caller) -> Option<Bytes> {
             let framed = || Bytes::from(format!("event: history\ndata: {}\n\n", item.json));
             caller.may_read_both(path, from.as_deref()).then(framed)
         }
+        News::Suggestion(proposal) => {
+            let framed = || Bytes::from(format!("event: proposal\ndata: {}\n\n", item.json));
+            caller.may_see(proposal).then(framed)
+        }
         News::Change(ChangeEvent::Upsert { path, .. } | ChangeEvent::Remove { path, .. }) => {
             may(path).then(|| data(&item.json))
         }
@@ -170,9 +174,11 @@ async fn run(
 mod tests {
     use super::*;
     use crate::access::Rules;
-    use crate::common::{Actor, ActorKind, HistoryOptions, ServerConfig, ServerState, WatchMode};
+    use crate::common::{Actor, ActorKind, HistoryOptions, ServerConfig, ServerState, Via, WatchMode};
     use crate::feed::VaultContext;
+    use crate::history::Action;
     use crate::http::auth::identify;
+    use crate::proposals::Proposal;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -259,6 +265,44 @@ mod tests {
             let whole = |text: &str| Bytes::from(format!("{text}\n\n"));
             assert_eq!(framed(&item, &owner()), Some(whole(to_the_owner)));
             assert_eq!(framed(&item, &some), to_the_other.map(whole), "{to_the_owner}");
+        }
+    }
+
+    #[test]
+    fn an_ai_hears_only_of_what_it_suggested_itself() {
+        let ai = |id: &str| Actor {
+            kind: ActorKind::Ai,
+            id: id.into(),
+            name: "A".into(),
+            via: Some(Via::App),
+            device: None,
+        };
+        let suggested = |path: &str, from: Option<&str>| {
+            let proposal = Proposal {
+                id: "0mk3x9r00-11ffab09".into(),
+                time: 5,
+                action: Action::Rename,
+                path: path.into(),
+                from: from.map(str::to_string),
+                base: None,
+                after: None,
+                actor: ai("helper"),
+                session: None,
+            };
+            FeedItem { json: "{}".into(), news: News::Suggestion(Box::new(proposal)) }
+        };
+        let hidden = serde_json::json!([{"folder":"","access":"propose"},{"folder":"Private","access":"none"}]);
+        let caller = |actor: Actor| Caller { actor, rules: Rules::read(&hidden) };
+        let [person, helper, other] = [caller(owner().actor), caller(ai("helper")), caller(ai("other"))];
+        for (item, heard) in [
+            (suggested("a.md", None), [true, true, true, false]),
+            (suggested("a.md", Some("b.md")), [true, true, true, false]),
+            (suggested("a.md", Some("Private/b.md")), [true, false, false, false]),
+            (suggested("Private/a.md", None), [true, false, false, false]),
+        ] {
+            let frames = [&owner(), &person, &helper, &other].map(|caller| framed(&item, caller));
+            assert_eq!(frames.each_ref().map(Option::is_some), heard);
+            assert_eq!(frames[0].as_deref(), Some(&b"event: proposal\ndata: {}\n\n"[..]));
         }
     }
 

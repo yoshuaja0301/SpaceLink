@@ -65,7 +65,7 @@ normalised relative path (§2.1).
 | ‹The path this vault points at is not a folder.› | 503 | root is not a folder | VS:325, 432 |
 | ‹"<rel>" is not in the vault.› | 404 | read, remove, rename source | VS:495, 666, 670, 692 |
 | ‹That file already exists.› | 409 | `If-Match: *` on an existing file | VS:602 |
-| ‹The file changed since you last read it.› | 409 | hash mismatch on write or remove | VS:605, 672 |
+| ‹The file changed since you last read it.› | 409 | hash mismatch on write, remove or rename | VS:605, 672 |
 | ‹"<target rel>" already exists.› | 409, `currentHash: ""` | rename onto anything | VS:695 |
 
 Two more 400s come from the rename route, not the store (IX:948, 953; http.md §6.11):
@@ -490,6 +490,10 @@ The web client sends `If-Match: "<hash>"` for a note it knows and treats a 409 a
    regular file: 400 ‹"<source rel>" is a folder, not a file.›.
 4. `stat(target)` succeeds (file or folder): 409 ‹"<target rel>" already exists.› with
    `currentHash: ""`. There is no overwrite.
+   Then `If-Match`, unless it is absent or `*`: the hash of the source's bytes, read in pieces
+   (`""` when it cannot be read, or is 2 GiB or more), is another: 409 ‹The file changed since you
+   last read it.› with it as `currentHash`. An AI that has to ask gets the same hash as the `base` of
+   its suggestion.
 5. `makeFolderFor(target)`.
 6. `hash = hashFor(source, info) ?? ""` **(f67b534: computed before the move)**; for an attachment
    over 32 MiB the listing pseudo-hash instead, as the watcher has it (feed.md §3.5).

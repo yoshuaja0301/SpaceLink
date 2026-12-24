@@ -131,10 +131,17 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   go through. Old versions stay in the notes folder for 90 days. See
   [docs/SERVER.md](docs/SERVER.md#history-what-was-changed-by-whom-and-how-to-undo-it)
 
+**An AI that asks first**
+- With *Ask me first*, an AI app changes nothing in your notes by itself: what it
+  wants to change waits, and the status bar says how many changes do
+- Accept a suggestion whole or in part, edit it first, or turn it down with a reason
+  the AI is told. What you wrote meanwhile stays, and what you accepted can still be
+  undone. See [docs/RULES.md](docs/RULES.md#ask-me-first)
+
 **Let somebody in with less**
 - Give a person, or an AI on another PC, a key of their own, and say for each
-  folder whether they see it, read it or change it. Taking the key away cuts them
-  off within seconds
+  folder whether they see it, read it or change it. An AI can also be let suggest
+  changes only. Taking the key away cuts them off within seconds
 - A folder they may not see is not there for them: not in the list, the search,
   the history or the graph
 - AI apps on your own PC can be held to rules too, but only while they use
@@ -255,7 +262,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 5134 unit and component tests
+npm test         # vitest — 5810 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -293,8 +300,8 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 428 real
-user flows — 279 of them in desktop Chromium, 133 on phone-sized screens (Pixel 7
+`npm run e2e` starts the preview server, opens a real browser and walks 458 real
+user flows — 295 of them in desktop Chromium, 147 on phone-sized screens (Pixel 7
 and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
@@ -347,13 +354,19 @@ folder. Everything the server sends either of them is searched for the words tha
 are only in there. Then a right is taken away while the person types, and later the
 key, and what they typed has to be on their screen still, and not in the note.
 
-A fifth has **two AI apps want the same task**, each through a program of its
+A fifth has an **AI that must ask first** suggest changes to a note while the person
+writes in it. One is accepted in part, one written over before it is accepted, one
+turned down with a reason, which the AI then reads. A rename and a deletion wait as
+well. No note may change before the person decides, and nothing they typed may be lost
+when they do.
+
+A sixth has **two AI apps want the same task**, each through a program of its
 own (`spacelink-desktop mcp`). One gets it, the other is told who has it; the one
 that has it asks something, the person answers on the board, and it finishes. A
 task taken back from an app is not written over by it, and half an answer is still
-there after a reload. It uses the program that was built last in `target/`, or the
-one `SPACELINK_MCP_CMD` names. Where there is none that knows tasks, as in the
-`e2e` job, it plays the two apps by requests and says so.
+there after a reload. These two use the program that was built last in `target/`, or
+the one `SPACELINK_MCP_CMD` names. Where there is none that knows suggestions or
+tasks, as in the `e2e` job, they play the AI apps by requests and say so.
 
 They exist because a whole class of defect passes every unit test and still
 breaks the app: a keymap CodeMirror swallows before the app sees it, a panel
@@ -443,7 +456,8 @@ src/
     graph/layout.ts     deterministic force-directed simulation
     search/engine.ts    query parsing, ranking, quick switcher
     search/fuzzy.ts     fuzzy matcher + highlighter
-    history/            comparing two texts, and taking a change back out of a third
+    history/            comparing two texts, taking a change back out of a third, and
+                         working a suggestion into it
     canvas/             reading, changing and joining canvases
     tasks.ts            the tasks shared with AI apps: reading, sorting and changing them
     vault/              memory / IndexedDB / File System Access / sync-server adapters

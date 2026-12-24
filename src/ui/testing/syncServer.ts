@@ -27,6 +27,8 @@ export interface TestServer {
     remove(path: string, name?: string): Promise<void>
     rename(from: string, to: string, name?: string): Promise<void>
   }
+  /** Ask the server for something as the AI does; the answer, whatever it is. */
+  request(path: string, init: RequestInit & { headers?: Record<string, string> }, name?: string): Promise<Response>
   /** Every file on the disk, without the server's own. */
   disk(): Promise<Record<string, string>>
   /** Open the vault in the store, as the app does. */
@@ -34,7 +36,8 @@ export interface TestServer {
   close(): Promise<void>
 }
 
-export async function startTestServer(files: Record<string, string | Uint8Array> = {}): Promise<TestServer> {
+/** `asks`: every AI app has to ask first outside of `Memory`, so what it does is kept as a suggestion, and that is no refusal. */
+export async function startTestServer(files: Record<string, string | Uint8Array> = {}, { asks = false } = {}): Promise<TestServer> {
   const folder = await mkdtemp(join(tmpdir(), 'spacelink-undo-'))
   const put = async (path: string, text: string | Uint8Array): Promise<void> => {
     await mkdir(dirname(join(folder, path)), { recursive: true })
@@ -42,7 +45,13 @@ export async function startTestServer(files: Record<string, string | Uint8Array>
   }
   for (const [path, text] of Object.entries(files)) await put(path, text)
 
-  const sync = createSyncServer({ vault: folder, token: TOKEN, distDir: join(folder, '__no_dist__') })
+  const keys = asks ? await mkdtemp(join(tmpdir(), 'spacelink-keys-')) : null
+  const keysFile = keys && join(keys, 'keys.json')
+  if (keysFile) {
+    const rule = { id: '*', kind: 'app', name: 'Any other', access: [{ folder: '', access: 'propose' }, { folder: 'Memory', access: 'write' }] }
+    await writeFile(keysFile, JSON.stringify({ version: 1, keys: [rule] }), { mode: 0o600 })
+  }
+  const sync = createSyncServer({ vault: folder, token: TOKEN, distDir: join(folder, '__no_dist__'), keysFile })
   const listener: Server = createServer((request, response) => void sync.handle(request, response))
   await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', () => resolve()))
   const address = listener.address()
@@ -57,8 +66,8 @@ export async function startTestServer(files: Record<string, string | Uint8Array>
     await new Promise((done) => setTimeout(done, 10))
   }
 
-  const ask = async (path: string, init: RequestInit & { headers?: Record<string, string> }, name = 'Claude Code'): Promise<void> => {
-    const response = await fetch(origin + path, {
+  const request: TestServer['request'] = (path, init, name = 'Claude Code') =>
+    fetch(origin + path, {
       ...init,
       headers: {
         authorization: `Bearer ${TOKEN}`,
@@ -69,13 +78,17 @@ export async function startTestServer(files: Record<string, string | Uint8Array>
         ...init.headers,
       },
     })
-    if (!response.ok) throw new Error(`${init.method} ${path}: ${response.status} ${await response.text()}`)
+  const ask = async (path: string, init: RequestInit & { headers?: Record<string, string> }, name?: string): Promise<void> => {
+    const response = await request(path, init, name)
+    if (response.ok || (asks && response.status === 423)) return
+    throw new Error(`${init.method} ${path}: ${response.status} ${await response.text()}`)
   }
   const fileAt = (path: string): string => `/api/file?path=${encodeURIComponent(path)}`
 
   return {
     origin,
     folder,
+    request,
     ai: {
       // Without `if-match`: what an AI wrote over is the tests' affair, and not the server's.
       write: (path, text, name) => ask(fileAt(path), { method: 'PUT', body: text as BodyInit }, name),
@@ -103,7 +116,7 @@ export async function startTestServer(files: Record<string, string | Uint8Array>
       await new Promise<void>((resolve) => listener.close(() => resolve()))
       // What the last change left to write goes into the folder before the folder goes.
       await sync.closeHistory()
-      await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      for (const made of keys ? [folder, keys] : [folder]) await rm(made, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     },
   }
 }

@@ -50,7 +50,7 @@ describe('a change on its way to the disk', () => {
     expect(await save('Work/Plan.md', 'one')).toMatchObject({ changed: true, entry: { id: 'one', action: 'create' } })
     expect(await save('Work/Plan.md', 'two', AI)).toMatchObject({ entry: { action: 'edit' } })
     expect(await store.rename('Work/Plan.md', 'Plan.md', PERSON)).toMatchObject({ entry: { action: 'rename' } })
-    expect(await store.remove('Plan.md', undefined, AI)).toEqual({ path: 'Plan.md', entry: { id: 'one', action: 'remove' } })
+    expect(await store.remove('Plan.md', undefined, AI)).toEqual({ path: 'Plan.md', changed: true, entry: { id: 'one', action: 'remove' } })
     expect(history.prepare.mock.calls).toEqual([
       [{ action: 'create', path: 'Work/Plan.md', after: version('one') }, PERSON],
       [{ action: 'edit', path: 'Work/Plan.md', before: version('one'), after: version('two') }, AI],

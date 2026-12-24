@@ -20,6 +20,7 @@ use crate::client::{About, Over, Text, Vault, VaultError, too_large};
 use crate::index::{Index, Note, answers, asked, day_of, strip_md, title};
 use crate::local::Local;
 use crate::tasks::{Claims, NewTask, is_task, touches_a_claim};
+use crate::waiting::not_saved_yet;
 use crate::{text, turn};
 
 /// Where the notes are.
@@ -130,7 +131,17 @@ pub(crate) struct View<'a> {
     /// The notes' folder, when it is on this PC.
     root: Option<PathBuf>,
     /// What the server says of itself; `None` when it knows no such question.
-    about: Option<About>,
+    pub(crate) about: Option<About>,
+}
+
+/// What became of a change.
+pub(crate) enum Done {
+    /// The note said so already.
+    Nothing,
+    /// Made; the note's hash now.
+    Saved(String),
+    /// Kept, until a person agrees to it.
+    Waits,
 }
 
 impl Memory {
@@ -355,6 +366,7 @@ impl View<'_> {
         if about.is_some_and(|about| !about.keeps_history()) {
             let _ = writeln!(out, "This server keeps no history, so changes made here cannot be undone in SpaceLink.");
         }
+        out.push_str(&self.suggestions(budget.saturating_sub(text::tokens(&out)) / 4));
         // Tasks are told of in one line: forty of them would leave no room.
         let (tasks, notes): (Vec<&Note>, Vec<&Note>) =
             self.index.by_date().into_iter().partition(|note| is_task(&note.path, &note.text));
@@ -369,7 +381,7 @@ impl View<'_> {
                 format!("Nothing is in the memory folder `{folder}/` yet.")
             };
             // Not what would be refused.
-            let use_it = if access.can_write(&format!("{folder}/{GENERAL}.md")) {
+            let use_it = if access.can_propose(&format!("{folder}/{GENERAL}.md")) {
                 " Use `remember` and `save_conversation` for what should outlast this conversation."
             } else {
                 ""
@@ -731,14 +743,18 @@ impl View<'_> {
         let today = Zone::now().format("%Y-%m-%d").to_string();
         let entry = entry(what, &today, self.by);
         let mut known = false;
-        self.change(&path, |now| {
+        let done = self.change(&path, |now| {
             let Some(now) = now else {
                 return Ok(Some(format!("# {topic}\n\n{entry}\n")));
             };
             known = holds(&now.text, what, &today);
             Ok((!known).then(|| append(&now.text, &entry)))
         })?;
-        Ok(if known { format!("{path} already says so.") } else { format!("Remembered in {path}.") })
+        Ok(match done {
+            Done::Waits => not_saved_yet(&path),
+            _ if known => format!("{path} already says so."),
+            _ => format!("Remembered in {path}."),
+        })
     }
 
     /// Every part under a heading with its time and the app it is from, so that
@@ -753,7 +769,7 @@ impl View<'_> {
         let date = now.format("%Y-%m-%d").to_string();
         let path = self.spelled(&format!("{}/{CONVERSATIONS}/{date} {name}.md", self.access.folder()))?;
         let (mut added, mut said) = (false, false);
-        self.change(&path, |there| {
+        let done = self.change(&path, |there| {
             let Some(there) = there else {
                 return Ok(Some(format!(
                     "---\ndate: {date}\ntags: [conversation]\n---\n# {whole}\n\n{time}\n\n{part}\n"
@@ -768,7 +784,9 @@ impl View<'_> {
             let other = if other { format!(": {whole}") } else { String::new() };
             Ok((!said).then(|| append(&there.text, &format!("\n{time}{other}\n\n{part}"))))
         })?;
-        Ok(if said {
+        Ok(if matches!(done, Done::Waits) {
+            not_saved_yet(&path)
+        } else if said {
             format!("It is saved there already: {path}.")
         } else if added {
             format!("Added to {path}, which was there already.")
@@ -778,10 +796,11 @@ impl View<'_> {
     }
 
     fn read_note(&self, path: &str, offset: usize, budget: usize) -> Answer {
-        let note = self.note(path)?;
+        let note = self.note(path).map_err(|why| self.maybe_waits(path, why))?;
+        let waits = self.waits_for_note(&note.path).map(|line| format!("\n{line}")).unwrap_or_default();
         let start = text::floor(&note.text, offset);
         let rest = &note.text[start..];
-        let part = text::within(rest, budget);
+        let part = text::within(rest, budget - text::tokens(&waits));
         let mut out = format!("{} (version {}, changed {})", note.path, short(&note.hash), day(note.mtime));
         if start > 0 {
             let _ = write!(out, ", from offset {start}");
@@ -792,7 +811,7 @@ impl View<'_> {
             let _ =
                 write!(out, ", cut at offset {end} of {}: call again with offset {end} for the rest", note.text.len());
         }
-        let _ = write!(out, "\n---\n{part}");
+        let _ = write!(out, "{waits}\n---\n{part}");
         Ok(out)
     }
 
@@ -860,6 +879,7 @@ impl View<'_> {
                 self.shown.borrow_mut().insert(path.clone(), Shown { hash: hash.clone(), to: content.len() });
                 Ok(format!("{done} {path} (version {}).", short(&hash)))
             }
+            Err(VaultError::Waiting { .. }) => Ok(not_saved_yet(&path)),
             Err(VaultError::Conflict) if there.is_none() && self.vault.read(&path) == Err(VaultError::NotFound) => {
                 Err(unreadable(&path))
             }
@@ -873,7 +893,7 @@ impl View<'_> {
         let mut times = 0;
         // The length of the new text, when the old one was read to its end.
         let mut read = None;
-        let hash = self.change(&path, |now| {
+        let done = self.change(&path, |now| {
             let Some(now) = now else { return Err(format!("{path} is not there any more.")) };
             let (text, n) = replace(&now.text, old, new, every).map_err(|why| format!("{path}: {why}"))?;
             if is_task(&path, &now.text) && touches_a_claim(&now.text, &text) {
@@ -883,6 +903,11 @@ impl View<'_> {
             read = self.read_to(&path, &now.hash).filter(|to| *to >= now.text.len()).map(|_| text.len());
             Ok(Some(text))
         })?;
+        let hash = match done {
+            Done::Waits => return Ok(not_saved_yet(&path)),
+            Done::Saved(hash) => Some(hash),
+            Done::Nothing => None,
+        };
         let done = format!("Changed {} in {path}", many(times, "place"));
         Ok(match (hash, read) {
             (Some(hash), Some(to)) => {
@@ -1017,9 +1042,9 @@ impl View<'_> {
         ))
     }
 
-    /// `path`, if it may be written to.
+    /// `path`, if a change of it may be sent.
     pub(crate) fn allowed(&self, path: &str) -> Result<String, String> {
-        if self.access.can_write(path) {
+        if self.access.can_propose(path) {
             return Ok(path.to_string());
         }
         Err(if self.access.only_in_memory(path) {
@@ -1085,6 +1110,13 @@ impl View<'_> {
             Err(VaultError::Unreachable(why)) => why,
             done => return done,
         };
+        if self.only_suggests(path) {
+            // The note does not tell. The same suggestion again is still one.
+            return match self.vault.write(path, text, over) {
+                Err(VaultError::Unreachable(why)) => Err(VaultError::Unsure(why)),
+                done => done,
+            };
+        }
         let before = match over {
             Over::Nothing => None,
             Over::Version(hash) => Some(hash),
@@ -1099,12 +1131,12 @@ impl View<'_> {
 
     /// Reads a note, has `edit` make its new text (`None` leaves it), and saves
     /// it only over the version that was read. When someone else got in first,
-    /// their version is edited instead. Returns the new hash, if it was changed.
+    /// their version is edited instead.
     pub(crate) fn change(
         &self,
         path: &str,
         mut edit: impl FnMut(Option<&Text>) -> Result<Option<String>, String>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Done, String> {
         let mut never_read = true;
         for _ in 0..TRIES {
             let there = match self.vault.read(path) {
@@ -1113,10 +1145,11 @@ impl View<'_> {
                 Err(error) => return Err(failed(path, &error)),
             };
             never_read &= there.is_none();
-            let Some(text) = edit(there.as_ref())? else { return Ok(None) };
+            let Some(text) = edit(there.as_ref())? else { return Ok(Done::Nothing) };
             let over = there.as_ref().map_or(Over::Nothing, |there| Over::Version(&there.hash));
             match self.save(path, &text, over) {
-                Ok(hash) => return Ok(Some(hash)),
+                Ok(hash) => return Ok(Done::Saved(hash)),
+                Err(VaultError::Waiting { .. }) => return Ok(Done::Waits),
                 Err(VaultError::Conflict) => {}
                 Err(error) => return Err(failed(path, &error)),
             }

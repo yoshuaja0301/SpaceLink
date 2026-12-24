@@ -84,16 +84,72 @@ it('tells of an entry by its name, and only a listener that may read it', async 
   expect(heard.map((event) => JSON.parse(event.slice('data: '.length)).type)).toEqual(['upsert', 'rename'])
 })
 
+it('tells of a suggestion only those who may see it, and nothing to one that nobody said what it may read', async () => {
+  const [vault, keysFile] = [join(home, 'Notes'), join(home, 'keys.json')]
+  const keys = createKeys(keysFile)
+  /** @param {'ai' | 'person'} kind @param {string} name @param {import('./access.mjs').Rule[]} access */
+  const make = async (kind, name, access) => (await keys.add({ kind, name, vault, access })).token
+  /** @type {import('./access.mjs').Rule[]} */
+  const asks = [{ folder: '', access: 'propose' }]
+  const callers = {
+    me: TOKEN,
+    ai: await make('ai', 'Helper', asks),
+    other: await make('ai', 'Other', asks),
+    rina: await make('person', 'Rina', [{ folder: 'Work', access: 'none' }]),
+  }
+  const theirs = createSyncServer({ vault, token: TOKEN, keysFile, device: '0123abcd', recordOutside: false })
+  listener.removeAllListeners('request')
+  listener.on('request', (request, response) => void theirs.handle(request, response))
+  /** @type {string[]} */
+  const heard = []
+  const standIn = /** @type {any} */ ({ writableEnded: false, destroyed: false, write: (/** @type {string} */ text) => heard.push(text) })
+  theirs.listeners.add(standIn)
+  const as = (/** @type {string} */ key) => ({ authorization: `Bearer ${key}` })
+  /** @type {Record<string, any[]>} */
+  const told = {}
+  const streams = await Promise.all(Object.entries(callers).map(async ([name, key]) => {
+    const { body } = await ask('/api/events', { headers: as(key) })
+    const reader = /** @type {ReadableStream<Uint8Array>} */ (body).getReader()
+    let text = ''
+    const all = (async () => {
+      while (!text.includes('"Last.md"')) text += new TextDecoder().decode((await reader.read()).value)
+      told[name] = text.split('\n\n').filter((event) => event.startsWith('event: proposal\n')).map((event) => JSON.parse(event.split('data: ')[1]))
+      await reader.cancel()
+    })()
+    return { all }
+  }))
+  try {
+    const sent = await ask('/api/file?path=Work/Plan.md', { method: 'PUT', body: 'text', headers: as(callers.ai) })
+    const { error, proposal } = await sent.json()
+    expect([sent.status, error]).toEqual([423, `"Work/Plan.md" was not changed. The change is waiting for the user's approval.`])
+    expect(proposal).toEqual({ id: proposal.id, action: 'create', path: 'Work/Plan.md' })
+    // The same again is no news.
+    await ask('/api/file?path=Work/Plan.md', { method: 'PUT', body: 'text', headers: as(callers.ai) })
+    const accept = await ask('/api/file?path=Work/Plan.md', { method: 'PUT', body: 'text', headers: { 'if-match': '""', 'x-spacelink-proposal': proposal.id } })
+    expect([accept.status, (await accept.json()).changed]).toEqual([200, true])
+    await ask('/api/file?path=Last.md', { method: 'PUT', body: 'text' })
+    await Promise.all(streams.map(({ all }) => all))
+    const both = [{ id: proposal.id, path: 'Work/Plan.md', state: 'waiting' }, { id: proposal.id, path: 'Work/Plan.md', state: 'settled' }]
+    expect(told).toEqual({ me: both, ai: both, other: [], rina: [] })
+    expect(heard.map((event) => JSON.parse(event.slice('data: '.length)).path)).toEqual(['Work/Plan.md', 'Last.md'])
+  } finally {
+    theirs.listeners.delete(standIn)
+    theirs.endStreams()
+    await theirs.closeHistory()
+  }
+})
+
 it('goes by no second name of Windows, for those who may not change everything', async () => {
   const vault = join(home, 'Notes')
   const keysFile = join(home, 'keys.json')
   const keys = createKeys(keysFile)
   /** @param {string} name @param {import('./access.mjs').Rule[]} access */
-  const make = async (name, access) => (await keys.add({ kind: 'person', name, vault, access })).token
+  const make = async (name, access) => (await keys.add({ kind: name === 'Helper' ? 'ai' : 'person', name, vault, access })).token
   const callers = {
     free: await make('Free', []),
     reader: await make('Reader', [{ folder: 'Work', access: 'read' }]),
     rina: await make('Rina', [{ folder: 'Work', access: 'none' }]),
+    helper: await make('Helper', [{ folder: '', access: 'write' }, { folder: 'Work', access: 'propose' }]),
   }
   // Files called so, where a disk has no other names: it is the server that says no.
   await mkdir(join(vault, 'WORK~1'))
@@ -121,6 +177,8 @@ it('goes by no second name of Windows, for those who may not change everything',
   const all = { 'WORK~1/Plan.md': [200, 200], 'Home.md::$DATA': [200, 200], 'Home.md': [200, 200] }
   expect(said.free).toEqual(all)
   expect(said.reader).toEqual({ 'WORK~1/Plan.md': [200, 403, 403], 'Home.md::$DATA': [200, 403, 403], 'Home.md': [200, 200, 403] })
+  // Not even a suggestion. (Rina has moved Home.md away before.)
+  expect(said.helper).toEqual({ 'WORK~1/Plan.md': [200, 403, 403], 'Home.md::$DATA': [200, 403, 403], 'Home.md': [404, 200, 409] })
   expect(said.rina).toEqual({ 'WORK~1/Plan.md': [404, 403, 403], 'Home.md::$DATA': [404, 403, 403], 'Home.md': [200, 200, 200] })
 })
 

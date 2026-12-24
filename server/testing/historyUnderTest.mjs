@@ -271,6 +271,9 @@ export async function rawStream(server, { token = TOKEN, headers = {} } = {}) {
     /** @returns {any[]} */
     history: () =>
       blocks.filter((block) => block.startsWith('event: history\n')).map((block) => JSON.parse(block.slice('event: history\ndata: '.length))),
+    /** @returns {any[]} */
+    proposals: () =>
+      blocks.filter((block) => block.startsWith('event: proposal\n')).map((block) => JSON.parse(block.slice('event: proposal\ndata: '.length))),
     close: () => (controller.abort(), pump),
   }
 }

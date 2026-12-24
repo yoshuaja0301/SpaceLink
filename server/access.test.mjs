@@ -117,6 +117,8 @@ async function strangers(vault) {
     ...Object.values(keys).map(({ entry }) => entry),
     appFor('my-helper', { '': 'write', Zebra: 'none' }),
     appFor('free-app', { '': 'write' }),
+    appFor('asks-first', { '': 'propose', Memory: 'write', Zebra: 'none' }),
+    appFor('asks-too', { '': 'propose' }),
     appFor('*', { '': 'read', Zebra: 'none' }),
   ])
   /** @param {Opened} server @returns {Promise<Record<string, Caller>>} */
@@ -126,6 +128,7 @@ async function strangers(vault) {
     'an AI with a key': as(server, keys.claude.token, { 'x-spacelink-client': 'assistant' }),
     'an AI that was given one folder': as(server, keys.worker.token, { 'x-spacelink-client': 'assistant' }),
     'an app on this PC': app(server),
+    'an app that has to ask first': app(server, { ...AI, 'x-spacelink-actor': 'asks-first' }),
     'an app nobody made rules for': app(server, { ...AI, 'x-spacelink-actor': 'somebody-new' }),
     'an app whose name is no name': app(server, { 'x-spacelink-actor': 'NOT A NAME' }),
     'a memory command from before there were rules': app(server, { 'x-spacelink-client': 'assistant' }),
@@ -158,7 +161,7 @@ function timeless(value) {
   if (typeof value === 'string') return value.replace(/^[0-9a-z]{9}-[0-9a-f]{8}$/, '<id>').replace(/^out-.*/, '<outside>')
   if (Array.isArray(value)) return value.map(timeless)
   if (typeof value !== 'object' || value === null) return value
-  const same = Object.fromEntries(Object.entries(value).map(([key, one]) => [key, ['time', 'mtime', 'until'].includes(key) ? 0 : timeless(one)]))
+  const same = Object.fromEntries(Object.entries(value).map(([key, one]) => [key, ['time', 'mtime', 'until', 'settledAt'].includes(key) ? 0 : timeless(one)]))
   // A vault has the id of its folder, and an account one that was drawn for it.
   if (('features' in same && 'id' in same) || same.via === 'account') same.id = '<drawn>'
   // In a listing the hash of a file that is no note is one of its size and time.
@@ -181,7 +184,7 @@ function comparable({ status, headers, body }) {
 }
 
 describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
-  /** @typedef {{ vault: Vault, server: Opened, callers: Record<string, Caller>, hidden: any[], streams: Record<string, Awaited<ReturnType<Caller['stream']>>> }} Twin */
+  /** @typedef {{ vault: Vault, server: Opened, callers: Record<string, Caller>, hidden: any[], suggested: any[], streams: Record<string, Awaited<ReturnType<Caller['stream']>>> }} Twin */
   /** @type {Twin} */
   let there
   /** @type {Twin} */
@@ -195,11 +198,34 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
   async function twin(hides) {
     const vault = await vaultWith(hides ? { ...SEEN, ...HIDDEN } : SEEN)
     const known = await strangers(vault)
+    const { keys } = await readKeys(vault)
     const server = await vault.open()
     await vault.copied()
+    // Before the folder was closed to it, one of them had asked for something in there.
+    const early = app(server, { ...AI, 'x-spacelink-actor': 'asks-first' })
+    await writeKeys(vault, keys.map((/** @type {any} */ key) => (key.id === 'asks-first' ? appFor('asks-first', { '': 'propose' }) : key)))
+    if (hides) for (const answer of [early.put('Zebra/Diary.md', 'quagga early\n'), early.rename('Work/Plan.md', 'Zebra/Early.md')]) expect((await answer).status).toBe(423)
+    expect((await early.put('Work/Plan.md', 'plan, early\n')).status).toBe(423)
+    await writeKeys(vault, keys)
     const callers = await known(server)
     const me = owner(server)
     const ai = app(server, { ...AI, 'x-spacelink-actor': 'free-app' })
+    /** What two apps would like to change, and what the owner said to it. @param {string} folder @param {string} text */
+    const suggest = async (folder, text) => {
+      for (const asking of [app(server, { ...AI, 'x-spacelink-actor': 'asks-too' }), ...(folder === 'Zebra' ? [] : [callers['an app that has to ask first']])]) {
+        /** @type {string[]} */
+        const ids = []
+        // One after the other, so that they stand in one order in both.
+        for (const ask of [() => asking.put(`${folder}/Asked.md`, `${text} asked\n`), () => asking.put(`${folder}/Asked too.md`, `${text} asked too\n`), () => asking.rename('Memory/Tea.md', `${folder}/Tea.md`)]) {
+          const { proposal } = /** @type {any} */ (await (await ask()).json())
+          if (proposal) ids.push(proposal.id)
+        }
+        expect(ids).toHaveLength(3)
+        await fine(me.put(`${folder}/Asked.md`, `${text} asked\n`, { 'x-spacelink-proposal': ids[0] }))
+        await fine(me.settle(ids[1], 'rejected', `${text}: no.`))
+        await fine(me.remove(`${folder}/Asked.md`))
+      }
+    }
     /** @type {Twin['streams']} */
     const streams = {}
     for (const [name, caller] of Object.entries(callers)) streams[name] = await caller.stream()
@@ -223,6 +249,9 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
     })
     await dropIn(vault, 'Work/Outside.md', 'outside\n')
     await until(async () => (await me.history({ path: 'Work/Outside.md' })).length > 0)
+    await secretly(() => suggest('Zebra', 'quagga'))
+    await suggest('Work', 'plain')
+    await secretly(() => suggest('Zebra', 'quagga again'))
     await secretly(() => fine(me.put('Zebra/Last.md', 'quagga eight\n')))
     await fine(me.put('Work/End.md', 'the end\n'))
     await secretly(() => fine(me.put('Zebra/Last.md', 'quagga nine\n')))
@@ -232,7 +261,9 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
     }
     const hidden = (await me.history()).filter(({ path }) => TELLTALE.test(path))
     expect(hidden.length > 0).toBe(hides)
-    return { vault, server, callers, hidden, streams }
+    const suggested = (await me.suggestions()).proposals.filter(({ path, from }) => TELLTALE.test(`${path} ${from}`))
+    expect(suggested.length > 0).toBe(hides)
+    return { vault, server, callers, hidden, suggested, streams }
   }
 
   beforeAll(async () => {
@@ -243,7 +274,7 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
   })
 
   const NAMES = [
-    'a person with a key', 'a person who may only read', 'an AI with a key', 'an AI that was given one folder', 'an app on this PC',
+    'a person with a key', 'a person who may only read', 'an AI with a key', 'an AI that was given one folder', 'an app on this PC', 'an app that has to ask first',
     'an app nobody made rules for', 'an app whose name is no name', 'a memory command from before there were rules',
     'an app that comes with the key of a person', 'an app that may more than the key it comes with', 'an account', 'an app that comes with an account',
   ]
@@ -252,6 +283,11 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
     expect(await me.paths()).toEqual(expect.arrayContaining(['Zebra.md', 'Zebra/Diary.md', 'Zebra/Deep/Old.md', 'Zebra/Newer.md']))
     expect(await (await fine(me.get('Zebra/Diary.md'))).text()).toBe('quagga four\n')
     expect(Object.keys(there.callers)).toEqual(NAMES)
+    // Of each kind one that waits, one that was agreed to and one that was not.
+    expect(new Set(there.suggested.map(({ state, result }) => result ?? state))).toEqual(new Set(['waiting', 'accepted', 'rejected']))
+    expect(there.suggested.filter(({ actor }) => actor.id === 'asks-first')).toHaveLength(2)
+    expect((await never.callers['an app that has to ask first'].suggestions()).proposals).toHaveLength(4)
+    expect((await never.callers['a person with a key'].suggestions()).proposals).toHaveLength(7)
   })
 
   it.each(NAMES)('is in no answer to %s', async (name) => {
@@ -264,6 +300,8 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
       '/api/history?kind=ai', '/api/history?kind=person', '/api/history?kind=outside', '/api/history?actor=owner', '/api/history?actor=free-app',
       '/api/history?session=talk-1', '/api/history?since=0', `/api/history?until=${now}`, '/api/history?path=Work/New.md', '/api/history?path=Work/Gone.md',
       '/api/history/text', '/api/history/text?side=before', '/api/history/forget', '/api/rename', '/api/proposals', '/api/proposals?state=waiting',
+      '/api/proposals?state=settled', '/api/proposals?limit=1', '/api/proposals?limit=2', '/api/proposals?limit=500', '/api/proposals?limit=1&state=waiting', '/api/proposals?limit=1&state=settled',
+      '/api/proposals?path=Work/Plan.md', '/api/proposals?path=Memory/Tea.md', '/api/proposals?path=Work/Tea.md', '/api/proposals?state=gone', '/api/proposals/text', '/api/proposals/text?side=base', '/api/proposals/settle',
     ]
     for (const question of questions) {
       const [answer, other] = [await whole(one.call(question)), await whole(two.call(question))]
@@ -271,7 +309,7 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
       expect(comparable(answer), question).toEqual(comparable(other))
     }
     for (const method of ['HEAD', 'PATCH', 'POST', 'PUT', 'DELETE', 'OPTIONS']) {
-      for (const question of ['/api/vault', '/api/files', '/api/bundle', '/api/history', '/api/history/text', '/api/events', '/api/file?path=Zebra/Diary.md&side=before']) {
+      for (const question of ['/api/vault', '/api/files', '/api/bundle', '/api/history', '/api/history/text', '/api/proposals', '/api/proposals/text', '/api/events', '/api/file?path=Zebra/Diary.md&side=before']) {
         if (question.startsWith('/api/file?') && ['PUT', 'DELETE'].includes(method)) continue
         const [answer, other] = [await whole(one.call(question, { method })), await whole(two.call(question, { method }))]
         expect(comparable(answer), `${method} ${question}`).toEqual(comparable(other))
@@ -296,6 +334,7 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
     const said = (/** @type {typeof told} */ stream) => [
       timeless(eventsOf(stream.unnamed())),
       timeless(stream.history()),
+      timeless(stream.proposals()),
       [...new Set(stream.blocks.map((block) => block.split('\n')[0]).filter((line) => !line.startsWith('data: ')))].sort(),
     ]
     expect(said(told)).toEqual(said(other))
@@ -320,6 +359,7 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
     const [one, two] = [there.callers[name], never.callers[name]]
     const current = `"${hashOf('quagga four\n')}"`
     const [change] = there.hidden
+    const [suggestion] = there.suggested
     const before = await owner(there.server).json('/api/files')
     /** @type {[string, (caller: Caller) => Promise<Response>][]} */
     const attempts = SPELLINGS.filter((path) => !ANOTHER.includes(path)).flatMap((path) => /** @type {[string, (caller: Caller) => Promise<Response>][]} */ ([
@@ -329,6 +369,7 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
       [`PUT ${path} if it is new`, (caller) => caller.put(path, 'mine\n', { 'if-match': '""' })],
       [`PUT ${path} as it is`, (caller) => caller.put(path, 'quagga four\n')],
       [`PUT ${path} to undo`, (caller) => caller.put(path, 'mine\n', { 'x-spacelink-undo': change.id })],
+      [`PUT ${path} as suggested`, (caller) => caller.put(path, 'mine\n', { 'x-spacelink-proposal': suggestion.id })],
       [`DELETE ${path}`, (caller) => caller.remove(path)],
       [`DELETE ${path} if it is that`, (caller) => caller.remove(path, { 'if-match': current })],
       [`DELETE ${path} if it is something else`, (caller) => caller.remove(path, { 'if-match': `"${'0'.repeat(64)}"` })],
@@ -348,6 +389,36 @@ describe('a folder that somebody may not see', { timeout: 120_000 }, () => {
     for (const answer of [one.put(path, 'x'), one.remove(path), one.rename(path, 'Zebra/x.md')]) expect(await refusal(answer)).toEqual(NOT_ALLOWED(path))
     expect(await owner(there.server).json('/api/files')).toEqual(before)
     expect((await owner(there.server).history()).filter(({ path }) => TELLTALE.test(path))).toEqual(there.hidden)
+  })
+
+  it.each(NAMES)('has no suggestion that %s could read, count or decide on', async (name) => {
+    const [caller, other] = [there.callers[name], never.callers[name]]
+    const nothing = await whole(caller.suggestion('000000000-00000000', 'base'))
+    expect(JSON.parse(nothing.body)).toEqual({ error: 'There is no such suggestion.' })
+    const { proposals: shown, waiting } = await caller.suggestions()
+    expect(waiting).toBe(shown.filter(({ state }) => state === 'waiting').length)
+    for (const { id } of there.suggested) {
+      for (const side of /** @type {const} */ (['base', 'after'])) expect(await whole(caller.suggestion(id, side)), `${side} of ${id}`).toEqual(nothing)
+      expect((await caller.suggestions({ before: id })).proposals).toEqual(shown.filter((one) => one.id < id))
+      for (const result of ['rejected', 'withdrawn', 'accepted']) {
+        const answer = await whole(caller.settle(id, result, 'Mine.'))
+        expect(answer.status, result).toBeGreaterThanOrEqual(400)
+        expect(answer, result).toEqual(await whole(other.settle(id, result, 'Mine.')))
+        expect(answer, result).toEqual(await whole(caller.settle('000000000-00000000', result, 'Mine.')))
+      }
+      // Named for another note, it is as little there as one that never was. An AI's word for it counts for nothing.
+      if ((await caller.about()).you.kind === 'person') {
+        const agree = (/** @type {string} */ one) => whole(caller.put('Work/Never.md', 'x', { 'x-spacelink-proposal': one }))
+        expect(await agree(id)).toEqual(await agree('000000000-00000000'))
+      }
+    }
+    for (const path of SPELLINGS.filter((one) => !one.includes('\0'))) {
+      const asked = `/api/proposals?path=${encodeURIComponent(path)}`
+      const answer = await whole(caller.call(asked))
+      expect(comparable(answer), asked).toEqual(comparable(await whole(other.call(asked))))
+      if (answer.status === 200) expect(JSON.parse(answer.body), asked).toEqual({ proposals: [], next: null, waiting })
+    }
+    expect((await owner(there.server).suggestions()).proposals.filter(({ path, from }) => TELLTALE.test(`${path} ${from}`))).toEqual(there.suggested)
   })
 
   it.each(NAMES)('has no change that %s could read', async (name) => {
@@ -726,7 +797,7 @@ describe('a note that crosses the border of a hidden folder', { timeout: 60_000 
 })
 
 describe('what each level lets somebody do', { timeout: 60_000 }, () => {
-  it('is to read, or to write, folder by folder', async () => {
+  it('is to read, to suggest, or to write, folder by folder', async () => {
     const vault = await newVault({ 'Home.md': 'home\n', 'Work/Plan.md': 'plan\n', 'Work/Pay/2026.md': 'pay\n', 'Memory/Tea.md': 'tea\n', 'Later/x.md': 'later\n' })
     const levels = { '': 'read', Work: 'write', 'Work/Pay': 'none', Memory: 'write', 'Memory/Fixed.md': 'read', Later: 'comment', Wish: 'propose' }
     const people = keyFor(vault, 'person', 'rina', levels)
@@ -739,7 +810,13 @@ describe('what each level lets somebody do', { timeout: 60_000 }, () => {
       expect(paths).toEqual(expect.arrayContaining(['Home.md', 'Memory/Tea.md', 'Work/Plan.md']))
       expect(paths.filter((path) => /^(Work\/Pay|Later)/.test(path))).toEqual([])
       expect(await (await fine(caller.get('Home.md'))).text()).toBe('home\n')
-      for (const path of ['Home.md', 'Never.md', 'Shelf/New.md', 'Memory/Fixed.md', 'Wish/New.md', 'Later/x.md', 'Later/Never.md', 'Work/Pay/2026.md', 'Work/Pay.md']) {
+      // A person does not suggest: there they read.
+      if (entry.kind === 'ai') {
+        const { status, error } = await refusal(caller.put('Wish/New.md', 'mine\n'))
+        expect({ status, error }).toEqual({ status: 423, error: `"Wish/New.md" was not changed. The change is waiting for the user's approval.` })
+        expect(await refusal(caller.rename('Home.md', 'Wish/Home.md'))).toEqual(NOT_ALLOWED('Home.md'))
+      }
+      for (const path of ['Home.md', 'Never.md', 'Shelf/New.md', 'Memory/Fixed.md', ...(entry.kind === 'ai' ? [] : ['Wish/New.md']), 'Later/x.md', 'Later/Never.md', 'Work/Pay/2026.md', 'Work/Pay.md']) {
         for (const headers of [{}, { 'if-match': `"${hashOf('home\n')}"` }, { 'if-match': '"nothing"' }]) {
           expect(await refusal(caller.put(path, 'mine\n', headers)), path).toEqual(NOT_ALLOWED(path))
           expect(await refusal(caller.remove(path, headers)), path).toEqual(NOT_ALLOWED(path))
@@ -774,15 +851,22 @@ describe('what each level lets somebody do', { timeout: 60_000 }, () => {
       { '': 'write', 'work/pay.': 'read', Later: 'comment', Wish: 'propose' },
       { '': 'none', Zebra: 'none', 'Zebra/Open': 'write' },
       { '': 'read', Memory: 'write', 'Work.md': 'none' },
+      { '': 'propose', Memory: 'write', Zebra: 'none', 'Zebra/Open': 'propose' },
+      { '': 'propose' },
     ]
     const people = lists.map((levels, at) => keyFor(vault, 'person', `p${at}`, levels))
     const ais = lists.map((levels, at) => keyFor(vault, 'ai', `a${at}`, levels))
     await writeKeys(vault, [...people, ...ais].map(({ entry }) => entry).concat(/** @type {any} */ (lists.map((levels, at) => appFor(`app-${at}`, levels)))))
     const server = await vault.open()
-    /** What may be done there in truth, asked without changing anything. @param {Caller} caller @param {string} path */
+    /** What may be done there in truth: it is tried, and taken back. @param {Caller} caller @param {string} path */
     const inTruth = async (caller, path) => {
-      const change = await refusal(caller.put(path, 'x\n', { 'if-match': `"${'0'.repeat(64)}"` }))
-      if (change.status !== 403) return 'write'
+      const change = await caller.put(path, 'tried\n')
+      const { proposal } = /** @type {any} */ (await change.json())
+      if (change.status === 423) await fine(caller.settle(proposal.id, 'withdrawn'))
+      if (change.status === 423) return 'propose'
+      if (change.status === 200) await fine(owner(server).put(path, 'there\n'))
+      if (change.status === 200) return 'write'
+      expect(change.status).toBe(403)
       return (await caller.get(path)).status === 404 && !(await caller.paths()).includes(path) ? 'none' : 'read'
     }
     for (const path of names) if (path !== 'Home.md') await fine(owner(server).put(path, 'there\n'))
@@ -790,11 +874,11 @@ describe('what each level lets somebody do', { timeout: 60_000 }, () => {
     /** @param {Caller} caller @param {string} about @param {(path: string) => string} expected */
     const check = async (caller, about, expected) => {
       const said = await caller.about()
-      expect(said.features, about).toEqual(['history', 'access'])
+      expect(said.features, about).toEqual(['history', 'proposals', 'access'])
       const list = /** @type {{ folder: string, access: string }[]} */ (said.access)
       expect(list.filter(({ folder }) => folder === ''), about).toHaveLength(1)
       expect(list.filter(({ folder, access }) => access === 'none' && folder !== ''), about).toEqual([])
-      expect(list.every(({ access }) => ['none', 'read', 'write'].includes(access)), about).toBe(true)
+      expect(list.every(({ access }) => ['none', 'read', ...(said.you.kind === 'ai' ? ['propose'] : []), 'write'].includes(access)), about).toBe(true)
       expect(said.writable, about).toBe(list.some(({ access }) => access === 'write'))
       for (const path of names) {
         const truth = await inTruth(caller, path)
@@ -803,7 +887,7 @@ describe('what each level lets somebody do', { timeout: 60_000 }, () => {
         if (truth !== 'none') expect(accessFor(list, said.you.kind, path), `${about}: ${path} in ${JSON.stringify(list)}`).toBe(truth)
       }
     }
-    const LEVELS = ['none', 'read', 'write']
+    const LEVELS = ['none', 'read', 'propose', 'write']
     const lower = (/** @type {string} */ a, /** @type {string} */ b) => LEVELS[Math.min(LEVELS.indexOf(a), LEVELS.indexOf(b))]
     for (const [at, levels] of lists.entries()) {
       await check(as(server, people[at].token), `a person with ${JSON.stringify(levels)}`, (path) => accessFor(rules(levels), 'person', path))
@@ -814,7 +898,7 @@ describe('what each level lets somebody do', { timeout: 60_000 }, () => {
         lower(accessFor(rules(levels), 'person', path), accessFor(rules(lists[other]), 'ai', path)))
     }
     const mine = await owner(server).about()
-    expect(mine).toMatchObject({ writable: true, features: ['history', 'access'], access: [{ folder: '', access: 'write' }], you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' } })
+    expect(mine).toMatchObject({ writable: true, features: ['history', 'proposals', 'access'], access: [{ folder: '', access: 'write' }], you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' } })
   })
 })
 
@@ -1294,7 +1378,7 @@ describe('the commands for keys', { timeout: 120_000 }, () => {
     const token = keyIn(out)
     expect(token).toMatch(/^slk_[A-Za-z0-9_-]{43}$/)
     expect(out).toBe(
-      `\n  Made a key for Claude on the server (AI)\n    notes  ${vault.root}\n    may    read everywhere else\n           change Memory\n    key    ${token}\n${LAST}`,
+      `\n  Made a key for Claude on the server (AI)\n    notes  ${vault.root}\n    may    suggest changes everywhere else\n           change Memory\n    key    ${token}\n${LAST}`,
     )
     const file = await readFile(keysFileOf(vault), 'utf8')
     expect(file).not.toContain(token)
@@ -1303,7 +1387,7 @@ describe('the commands for keys', { timeout: 120_000 }, () => {
       version: 1,
       keys: [{
         id: 'claude-on-the-server', kind: 'ai', name: 'Claude on the server', hash: hashOf(token), vault: vault.root,
-        access: rules({ '': 'read', Memory: 'write' }), createdAt: expect.any(Number),
+        access: rules({ '': 'propose', Memory: 'write' }), createdAt: expect.any(Number),
       }],
     })
     if (process.platform !== 'win32') expect((await stat(keysFileOf(vault))).mode & 0o777).toBe(0o600)
@@ -1312,7 +1396,35 @@ describe('the commands for keys', { timeout: 120_000 }, () => {
     const claude = as(server, token)
     expect(await claude.paths()).toEqual(['Home.md', 'Memory/Tea.md', 'Private/x.md'])
     await fine(claude.put('Memory/Tea.md', 'black\n'))
-    expect(await refusal(claude.put('Home.md', 'x'))).toEqual(NOT_ALLOWED('Home.md'))
+    expect((await claude.put('Home.md', 'x')).status).toBe(423)
+    expect((await claude.about()).access).toEqual([{ folder: '', access: 'propose' }, { folder: 'Memory', access: 'write' }])
+    expect((await vault.read('Home.md')).toString()).toBe('home\n')
+  })
+
+  it('let an AI suggest, and nobody else', async () => {
+    const { vault, run, root } = await stage()
+    const said = [
+      await run('--add-ai', 'Claude', '--vault', root, '--access', 'propose'),
+      await run('--add-ai', 'Codex', '--vault', root, '--access', 'read', '--access', 'Work=propose', '--access', 'Private=none'),
+      await run('--set-access', 'claude-code', '--access', 'propose', '--access', 'Memory=write'),
+      await run('--set-access', '*', '--access', 'Memory=propose', '--access', 'read'),
+    ]
+    for (const { code, err } of said) expect({ code, err }).toEqual({ code: 0, err: '' })
+    const words = said.map(({ out }) => out)
+    expect(words[0]).toContain('may    suggest changes everywhere\n')
+    expect(words[1]).toContain('read everywhere else\n')
+    expect(words[1]).toContain('suggest changes in Work\n')
+    expect(words[2]).toContain('suggest changes everywhere else\n')
+    expect(words[3]).toContain('suggest changes in Memory\n')
+    const list = await run('--list-keys')
+    for (const part of ['suggest changes everywhere\n', 'suggest changes in Work\n', 'suggest changes everywhere else\n', 'suggest changes in Memory\n']) expect(list.out).toContain(part)
+
+    // Nothing of what is there changes by itself, neither when it is read nor when it is written again.
+    const server = await vault.open()
+    expect((await app(server, { 'x-spacelink-actor': 'claude-code' }).put('Home.md', 'x')).status).toBe(423)
+    const before = (await readKeys(vault)).keys
+    expect((await run('--add-person', 'Rina', '--vault', root)).code).toBe(0)
+    expect((await readKeys(vault)).keys.slice(0, before.length)).toEqual(before)
   })
 
   it('change what a server that is running does, within seconds', async () => {
@@ -1363,21 +1475,24 @@ describe('the commands for keys', { timeout: 120_000 }, () => {
     const { vault, run, root } = await stage()
     expect((await run('--add-ai', 'Claude', '--vault', root)).code).toBe(0)
     expect((await run('--add-person', 'Rina', '--vault', root)).code).toBe(0)
+    const onlyAis = (/** @type {string} */ name) => `Only an AI can suggest changes. Give ${name} read or write.`
     const before = await readFile(keysFileOf(vault), 'utf8')
-    const notARule = (/** @type {string} */ rule) => `"${rule}" is not a rule. Use none, read or write, for example Private=none.`
+    const notARule = (/** @type {string} */ rule) => `"${rule}" is not a rule. Use none, read, propose or write, for example Private=none.`
     /** @type {[(string | ((vault: Vault) => string))[], string | null][]} */
     const refused = [
       [['--add-ai', 'Bob'], '--add-ai needs --vault, so the key has a folder of notes.'],
       [['--add-person', 'Bob'], '--add-person needs --vault, so the key has a folder of notes.'],
       [['--add-ai', 'Claude', '--vault', root], '"Claude" already has a key. Remove it first, or choose another name.'],
       [['--add-ai', 'Bob', '--vault', root, '--access', 'Private=hide'], notARule('Private=hide')],
-      [['--add-ai', 'Bob', '--vault', root, '--access', 'propose'], notARule('propose')],
-      [['--add-ai', 'Bob', '--vault', root, '--access', 'Work=propose'], notARule('Work=propose')],
-      [['--add-person', 'Bob', '--vault', root, '--access', 'Work=propose'], notARule('Work=propose')],
+      [['--add-ai', 'Bob', '--vault', root, '--access', 'Work=suggest'], notARule('Work=suggest')],
+      [['--add-ai', 'Bob', '--vault', root, '--access', 'Propose'], notARule('Propose')],
+      [['--add-person', 'Bob', '--vault', root, '--access', 'propose'], onlyAis('Bob')],
+      [['--add-person', 'Bob', '--vault', root, '--access', 'read', '--access', 'Work=propose'], onlyAis('Bob')],
+      [['--set-access', 'Rina', '--access', 'Work=propose'], onlyAis('Rina')],
+      [['--set-access', 'rina', '--access', 'propose'], onlyAis('Rina')],
       [['--add-ai', 'Bob', '--vault', root, '--access', 'Private'], notARule('Private')],
       [['--add-ai', 'Bob', '--vault', root, '--access', 'Private=None'], notARule('Private=None')],
       [['--add-ai', 'Bob', '--vault', root, '--access', 'Private='], notARule('Private=')],
-      [['--set-access', 'Claude', '--access', 'Work=propose'], notARule('Work=propose')],
       [['--set-access', 'Claude', '--access', 'read', '--access', 'x=y'], notARule('x=y')],
       [['--set-access', 'Bob', '--access', 'read'], 'There is no key, account or app called "Bob".'],
       [['--remove-key', 'Bob'], 'There is no key, account or app called "Bob".'],
@@ -1480,6 +1595,8 @@ describe('the commands for keys', { timeout: 120_000 }, () => {
     expect(out.replace(/\s+/g, ' ')).toContain('An older SpaceLink server does not know these rules. Do not run one on these accounts.')
     expect(out).toContain('read everywhere else\n           not see Private')
     expect(existsSync(keysFileOf(vault)), 'it is no key').toBe(false)
+    const refused = await run('--set-access', 'rina@example.com', '--access', 'propose')
+    expect({ code: refused.code, out: refused.out, err: refused.err.trim() }).toEqual({ code: 1, out: '', err: 'Only an AI can suggest changes. Give rina@example.com read or write.' })
     expect((await run('--list-accounts')).out).toContain('not see Private')
   })
 
@@ -1529,7 +1646,8 @@ describe('the commands for keys', { timeout: 120_000 }, () => {
       expect(out, flag).toContain(flag)
     }
     expect(out).toContain('--history-days <n>')
-    expect(out).not.toMatch(/propose/i)
+    expect(out.replace(/\s+/g, ' ')).toContain('Without --access it may read everything, change Memory, and suggest changes to the rest.')
+    expect(out.replace(/\s+/g, ' ')).toContain('What a key, an account or an app may do in a folder: none, read, propose (AIs only) or write.')
   })
 })
 
@@ -1559,6 +1677,10 @@ describe.skipIf(PROGRAMS.length < 2)('two servers with one keys file', { timeout
     await fine(app(first, { ...AI, 'x-spacelink-actor': 'free-app' }).put('Work/Diary.md', 'three\n'))
     const ids = (await owner(first).history()).map(({ id }) => id)
     expect(ids).toHaveLength(3)
+    const asking = app(first, { ...AI, 'x-spacelink-actor': 'asks-too' })
+    for (const answer of [asking.put('Zebra/Diary.md', 'quagga asked\n'), asking.rename('Work/Diary.md', 'Zebra/Mine.md'), asking.put('Work/Diary.md', 'asked\n'), app(first, { ...AI, 'x-spacelink-actor': 'asks-first' }).put('Work/Diary.md', 'asked first\n')]) expect((await answer).status).toBe(423)
+    const suggested = (await owner(first).suggestions()).proposals.map(({ id }) => id)
+    expect(suggested).toHaveLength(4)
     await first.stop()
     const said = []
     for (const command of PROGRAMS) {
@@ -1572,8 +1694,14 @@ describe.skipIf(PROGRAMS.length < 2)('two servers with one keys file', { timeout
           const { 'content-type': type, etag, 'cache-control': cache } = headers
           answers[`${name}: ${what}`] = { status, type, etag, cache, body }
         }
-        for (const question of ['/api/vault', '/api/files', '/api/bundle', '/api/history', '/api/history?limit=1', '/api/history?path=Work/Diary.md', '/api/auth/me', '/api/nothing']) await ask(question, caller.call(question))
+        for (const question of ['/api/vault', '/api/files', '/api/bundle', '/api/history', '/api/history?limit=1', '/api/history?path=Work/Diary.md', '/api/proposals', '/api/proposals?limit=1', '/api/proposals?state=settled', '/api/proposals?path=Work/Diary.md', '/api/auth/me', '/api/nothing']) await ask(question, caller.call(question))
         for (const id of [...ids, 'nothing']) for (const side of /** @type {const} */ (['before', 'after'])) await ask(`${side} of ${id}`, caller.text(id, side))
+        for (const id of [...suggested, 'nothing']) {
+          for (const side of /** @type {const} */ (['base', 'after'])) await ask(`${side} of the suggestion ${id}`, caller.suggestion(id, side))
+          // Nobody may do this, whoever asks: for a person it is not theirs, for an AI it is not to decide.
+          await ask(`accept ${id}`, caller.settle(id, 'accepted'))
+          await ask(`settle ${id}`, (await caller.about()).you.kind === 'person' ? caller.settle(id, 'withdrawn') : caller.settle(id, 'rejected'))
+        }
         for (const path of SPELLINGS) {
           await ask(`GET ${path}`, caller.get(path))
           if (name === 'the owner' || ANOTHER.includes(path)) continue
@@ -1583,7 +1711,7 @@ describe.skipIf(PROGRAMS.length < 2)('two servers with one keys file', { timeout
           await ask(`forget ${path}`, caller.forget(path))
         }
         if (name !== 'the owner') {
-          for (const mark of ['x-spacelink-undo', 'x-spacelink-restore']) await ask(`${mark} where it is not allowed`, caller.put('Zebra/x.md', 'x', { [mark]: 'no id' }))
+          for (const mark of ['x-spacelink-undo', 'x-spacelink-restore', 'x-spacelink-proposal']) await ask(`${mark} where it is not allowed`, caller.put('Zebra/x.md', 'x', { [mark]: 'no id' }))
         }
       }
       said.push(answers)

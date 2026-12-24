@@ -31,6 +31,14 @@ describe('what the screen asks', () => {
     expect(whyNotMake({} as VaultAdapter, 'a.md')).toBeNull()
   })
 
+  it('lets nobody type where only suggestions are allowed: every save would be one', () => {
+    const rules = [{ folder: '', access: 'propose' }, { folder: 'Memory', access: 'write' }]
+    const vault = { accessOf: accessBy(rules, 'ai') } as VaultAdapter
+    expect(vault.accessOf!('Plan.md')).toBe('propose')
+    expect(isDenied(vault, 'Plan.md')).toBe(true)
+    expect(isDenied(vault, 'Memory/Tea.md')).toBe(false)
+  })
+
   it('names the folder in which nothing can be made, or the one name', () => {
     const vault = ruled({ '': 'read', Work: 'write', 'Work/Pay': 'read' })
     expect(whyNot(vault, 'Home.md')).toBe('You can read this note but not change it.')

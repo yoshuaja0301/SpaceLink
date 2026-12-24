@@ -32,6 +32,8 @@ pub(super) struct Logs {
     made: HashMap<Change, Vec<String>>,
     /// The newest entry about each file, also the one that took it away from there.
     last: HashMap<String, String>,
+    /// The last line that erased the history of a name.
+    erased: HashMap<String, Arc<Entry>>,
     /// What was appended to the logs of this PC since somebody last took this.
     pub fresh: Vec<Arc<Entry>>,
 }
@@ -153,6 +155,13 @@ impl Logs {
                     made.push(entry.id.clone());
                 }
             }
+            if entry.action == Action::Forget {
+                for name in entry.names.iter().chain([&entry.path]) {
+                    if self.erased.get(name).is_none_or(|last| last.id < entry.id) {
+                        self.erased.insert(name.clone(), Arc::clone(&entry));
+                    }
+                }
+            }
             for path in [Some(&entry.path), entry.from.as_ref()].into_iter().flatten() {
                 match self.last.get_mut(path) {
                     Some(last) if entry.void => {
@@ -222,6 +231,13 @@ impl Logs {
             let is_erased = entry.id < erased.id && (of_it(&entry.path) || entry.from.as_ref().is_some_and(of_it));
             !is_erased && texts_of(entry).any(|of| of == hash)
         })
+    }
+
+    /// The last line that erased the history of one of these names since
+    /// something with this id was written down.
+    pub fn erased_by(&self, id: &str, names: &[&str]) -> Option<&Entry> {
+        let since = names.iter().filter_map(|name| self.erased.get(*name)).filter(|entry| entry.id.as_str() > id);
+        since.max_by_key(|entry| entry.time).map(|entry| &**entry)
     }
 
     /// Whether a person may still be typing into a file: joined saves go on

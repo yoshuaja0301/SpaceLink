@@ -10,8 +10,9 @@
 //! - [`accounts`]: accounts, sessions, scrypt, the sign-in limiter (owner: accounts).
 //! - [`access`]: the rules on who may see and change what.
 //! - [`history`]: every change, with who made it and the text before.
-//! - [`keys`], [`proposals`], [`meaning`]: names and shapes so far; nothing
-//!   calls them yet.
+//! - [`keys`]: the keys of AIs and people, and the rules for AI apps.
+//! - [`proposals`]: changes that AIs suggest, which wait until a person decides.
+//! - [`meaning`]: names and shapes so far; nothing calls them yet.
 //! - [`feed`]: per-folder contexts, echo suppression, watchers, listeners (owner: feed).
 //! - [`http`]: the listener, routing, every endpoint (owner: http, who also owns this file).
 //!

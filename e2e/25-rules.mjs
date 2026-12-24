@@ -387,7 +387,7 @@ async function walk(browser, { name, width, height, touch }) {
       // Some of it may have been saved while it still could be.
       const kept = await onDisk('Plan.md')
       must(kept.startsWith(before) && (await typedLines()).startsWith(lastLine(kept)), `the note holds ${JSON.stringify(kept)}`)
-      await unsaved.getByText('You are not allowed to change this note any more. What you typed is not saved.').waitFor()
+      await unsaved.getByText('You are not allowed to change this note any more. Your changes are not saved.').waitFor()
       if (touch) {
         const low = await unsaved.getByRole('button').evaluateAll((buttons) =>
           buttons.filter((button) => button.getBoundingClientRect().height < 43.5).map((button) => button.textContent),
@@ -435,7 +435,7 @@ async function walk(browser, { name, width, height, touch }) {
       await eventually(async () => !/Budget|Orders/.test((await listing()) ?? 'Orders'), 'the listing still has it')
       await unsaved.getByRole('button', { name: 'Discard…' }).click()
       const dialog = page.getByRole('dialog')
-      await dialog.getByText('What you typed is saved nowhere else. This cannot be undone.').waitFor()
+      await dialog.getByText('They are saved nowhere else. This cannot be undone.').waitFor()
       await dialog.getByRole('button', { name: 'Discard', exact: true }).click()
       await eventually(async () => !(await seen()).includes('Rent 950'), 'the note is still on the screen')
       if (!(await explorer.isVisible())) await run('Toggle left sidebar')
@@ -546,7 +546,7 @@ async function walk(browser, { name, width, height, touch }) {
       await going
       const words = shown.trimEnd().split('own box').at(-1).trim()
       must(words.length > 0, 'nothing was typed')
-      await unsaved.getByText('You are not allowed to change this file any more. What you typed is not saved.').waitFor()
+      await unsaved.getByText('You are not allowed to change this file any more. Your changes are not saved.').waitFor()
       must((await card('text').innerText()).includes(words), 'what was typed is gone from the card')
       await mustFit()
       await command('--set-access', 'Rina', ...READ_WORK.flatMap((rule) => ['--access', rule]))
@@ -640,7 +640,7 @@ async function walk(browser, { name, width, height, touch }) {
       await toast('You are not allowed to make "Bookmarks.md".').waitFor()
       must((await toast('Bookmarked').count()) === 0, 'it says that it is bookmarked')
       must((await onDisk('Bookmarks.md').catch(() => null)) === null, 'it was made')
-      must((await page.locator('.toast', { hasText: 'What you typed is not saved' }).count()) === 0, 'it speaks of typed text')
+      must((await page.locator('.toast', { hasText: 'are not saved' }).count()) === 0, 'it speaks of unsaved changes')
       refusing = false
       await nothingLeaked(toRina)
     })

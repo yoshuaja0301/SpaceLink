@@ -97,21 +97,32 @@ describe('somebody held to two lists', () => {
   it('may nowhere do more, or less, by the one list than by the two', () => {
     const lists = [...new Set(cases.map(({ rules }) => JSON.stringify(rules)))].map((text) => JSON.parse(text)).filter((rules) => rules !== null)
     const paths = [...new Set(cases.map(({ path }) => path))]
-    const order = ['none', 'read', 'write']
     const wrong = []
     for (const one of lists) {
       for (const other of lists) {
         const list = lowerOf([{ rules: one, kind: 'person' }, { rules: other, kind: 'ai' }])
         for (const path of paths) {
-          const least = Math.min(order.indexOf(accessFor(one, 'person', path)), order.indexOf(accessFor(other, 'ai', path)))
-          // The kind makes no difference any more.
+          const least = LEVELS[Math.min(LEVELS.indexOf(accessFor(one, 'person', path)), LEVELS.indexOf(accessFor(other, 'ai', path)))]
+          // The kind makes no difference any more, but that a person suggests nothing.
           for (const kind of /** @type {const} */ (['person', 'ai'])) {
-            if (accessFor(list, kind, path) !== order[least]) wrong.push({ one, other, path, kind, is: accessFor(list, kind, path), least: order[least] })
+            const most = kind === 'person' && least === 'propose' ? 'read' : least
+            if (accessFor(list, kind, path) !== most) wrong.push({ one, other, path, kind, is: accessFor(list, kind, path), most })
           }
         }
       }
     }
     expect(wrong.slice(0, 5)).toEqual([])
+  })
+
+  it('may suggest where one of the two lets an AI do no more, and a person never does', () => {
+    const propose = [{ folder: '', access: 'propose' }, { folder: 'Memory', access: 'write' }]
+    const change = [{ folder: '', access: 'write' }]
+    expect(lowerOf([{ rules: change, kind: 'person' }, { rules: propose, kind: 'ai' }])).toEqual(propose)
+    expect(lowerOf([{ rules: propose, kind: 'ai' }, { rules: change, kind: 'ai' }])).toEqual(propose)
+    // What a person was given by hand is reading, and an app that comes in with it may do no more.
+    const read = [{ folder: '', access: 'read' }, { folder: 'Memory', access: 'write' }]
+    expect(lowerOf([{ rules: propose, kind: 'person' }])).toEqual(read)
+    expect(lowerOf([{ rules: propose, kind: 'person' }, { rules: propose, kind: 'ai' }])).toEqual(read)
   })
 
   it('is held to nothing without a list, and to the other with one', () => {

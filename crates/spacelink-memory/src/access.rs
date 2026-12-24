@@ -136,10 +136,17 @@ impl Access {
     }
 
     pub fn can_write(&self, path: &str) -> bool {
-        clean(path).is_some()
-            && !self.is_hidden(path)
-            && (self.level == Level::Full || self.in_memory(path))
-            && self.rules_let(path, Allowed::Write)
+        self.settings_let(path) && self.rules_let(path, Allowed::Write)
+    }
+
+    /// Whether a change of `path` may be sent: it is made, or kept until a person
+    /// agrees to it.
+    pub(crate) fn can_propose(&self, path: &str) -> bool {
+        self.settings_let(path) && self.rules_let(path, Allowed::Propose)
+    }
+
+    fn settings_let(&self, path: &str) -> bool {
+        clean(path).is_some() && !self.is_hidden(path) && (self.level == Level::Full || self.in_memory(path))
     }
 
     fn rules_let(&self, path: &str, level: Allowed) -> bool {
@@ -149,11 +156,11 @@ impl Access {
     /// Whether the settings are why `path` may not be changed, in that they leave
     /// only the memory folder: not a reason to give when that is closed too.
     pub(crate) fn only_in_memory(&self, path: &str) -> bool {
-        self.level != Level::Full && !self.in_memory(path) && self.can_write(&self.inside(&self.folder))
+        self.level != Level::Full && !self.in_memory(path) && self.can_propose(&self.inside(&self.folder))
     }
 
     /// The path of some note in `folder`; in none that has a rule for `""`.
-    fn inside(&self, folder: &str) -> String {
+    pub(crate) fn inside(&self, folder: &str) -> String {
         if folder.is_empty() { "\u{1}.md".to_string() } else { format!("{folder}/\u{1}.md") }
     }
 
@@ -170,29 +177,57 @@ impl Access {
             }
         }
         folders.sort_by_key(|(parts, _)| parts.len());
-        let mut seen: Vec<(Vec<String>, String, bool)> = Vec::new();
+        let mut seen: Vec<(Vec<String>, String, Allowed)> = Vec::new();
         for (parts, folder) in folders {
             let some = self.inside(&folder);
             if self.can_read(&some) {
-                seen.push((parts, folder, self.can_write(&some)));
+                let level = if self.can_write(&some) {
+                    Allowed::Write
+                } else if self.can_propose(&some) {
+                    Allowed::Propose
+                } else {
+                    Allowed::Read
+                };
+                seen.push((parts, folder, level));
             }
         }
-        // Whether what is around a folder may be changed; `None` when that is not seen.
+        // What may be done around a folder; `None` when that is not seen.
         let around = |parts: &[String]| {
             let above =
-                |(other, ..): &&(Vec<String>, String, bool)| other.len() < parts.len() && parts.starts_with(other);
-            seen.iter().rev().find(above).map(|(.., write)| *write)
+                |(other, ..): &&(Vec<String>, String, Allowed)| other.len() < parts.len() && parts.starts_with(other);
+            seen.iter().rev().find(above).map(|(.., level)| *level)
         };
-        let pick = |wanted: &dyn Fn(&[String], bool) -> bool| -> Vec<&str> {
-            let some = seen.iter().filter(|(parts, _, write)| wanted(parts, *write));
+        let pick = |wanted: &dyn Fn(&[String], Allowed) -> bool| -> Vec<&str> {
+            let some = seen.iter().filter(|(parts, _, level)| wanted(parts, *level));
             some.map(|(_, folder, _)| folder.as_str()).collect()
         };
         let read = pick(&|parts, _| around(parts).is_none());
-        let write = pick(&|parts, write| write && around(parts) != Some(true));
-        let not = pick(&|parts, write| !write && around(parts) == Some(true));
+        let changed = Some(Allowed::Write);
+        let write = pick(&|parts, level| level == Allowed::Write && around(parts) != changed);
+        let not = pick(&|parts, level| level != Allowed::Write && around(parts) == changed);
+        let asks = pick(&|parts, level| level == Allowed::Propose && around(parts) != Some(level));
+        let closed = pick(&|parts, level| level == Allowed::Read && around(parts) == Some(Allowed::Propose));
         let all = seen.first()?.0.is_empty();
         let but = if not.is_empty() { String::new() } else { format!(", but not those in {}", list(&not)) };
-        Some(match (all, write.as_slice()) {
+        let waits = match asks.as_slice() {
+            [] => String::new(),
+            ["", ..] => {
+                let what = if write.is_empty() { "Every change" } else { "What you change elsewhere" };
+                let but = if closed.is_empty() {
+                    String::new()
+                } else {
+                    format!(", but {} you cannot change", list(&closed))
+                };
+                format!(" {what} waits until the user approves it{but}.")
+            }
+            some => format!(" A change in {} waits until the user approves it.", list(some)),
+        };
+        let reach = match (all, write.as_slice()) {
+            (true, []) if !waits.is_empty() => "You can read these notes.".into(),
+            (true, some) if asks.first() == Some(&"") => {
+                format!("You can read these notes, and change those in {}{but}.", list(some))
+            }
+            (false, []) if !waits.is_empty() => format!("You can see only the {}.", folders_of(&read)),
             (true, []) => "You can read these notes, but not change any of them.".into(),
             (true, [""]) if not.is_empty() => "You can read and change these notes.".into(),
             (true, ["", more @ ..]) => {
@@ -206,7 +241,8 @@ impl Access {
             (false, some) => {
                 format!("You can see only the {}, and change only the notes in {}{but}.", folders_of(&read), list(some))
             }
-        })
+        };
+        Some(format!("{reach}{waits}"))
     }
 
     /// `Private/Diary` hides the note `Private/Diary.md` too. A path that cannot
@@ -462,6 +498,69 @@ mod tests {
             (Level::Full, "", Some("=none B=write"), Some("You can see and change only the folder `B/`.")),
             (Level::Full, "", Some("=none"), None),
             (Level::Full, "", Some(""), None),
+            (
+                Level::Full,
+                "",
+                Some("=propose Memory=write"),
+                Some(
+                    "You can read these notes, and change those in `Memory/`. What you change elsewhere waits until the user approves it.",
+                ),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=propose"),
+                Some("You can read these notes. Every change waits until the user approves it."),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=propose Work=read Work/Own=write Private=none"),
+                Some(
+                    "You can read these notes, and change those in `Work/Own/`. What you change elsewhere waits until the user approves it, but `Work/` you cannot change.",
+                ),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=read Memory=write Work=propose"),
+                Some(
+                    "You can read these notes, and change only those in `Memory/`. A change in `Work/` waits until the user approves it.",
+                ),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=read Work=propose"),
+                Some("You can read these notes. A change in `Work/` waits until the user approves it."),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=write Work=propose Old=read"),
+                Some(
+                    "You can read these notes, and change all but those in `Work/` and `Old/`. A change in `Work/` waits until the user approves it.",
+                ),
+            ),
+            (
+                Level::Full,
+                "",
+                Some("=none Work=propose"),
+                Some("You can see only the folder `Work/`. A change in `Work/` waits until the user approves it."),
+            ),
+            // The settings leave only the memory folder, whatever the rules allow.
+            (
+                Level::Read,
+                "",
+                Some("=propose Memory=write"),
+                Some("You can read these notes, and change only those in `Memory/`."),
+            ),
+            (
+                Level::Memory,
+                "",
+                Some("=propose"),
+                Some("You can see only the folder `Memory/`. A change in `Memory/` waits until the user approves it."),
+            ),
             (Level::Memory, "Memory", None, None),
             (Level::Memory, "", Some("=write Memory=none"), None),
         ] {

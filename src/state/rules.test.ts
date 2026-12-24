@@ -150,7 +150,7 @@ describe('a right that is taken away while somebody types', () => {
     await change({ '': 'write', Work: 'read' })
     await change({ '': 'write', Work: 'read', Private: 'read' })
     const said = toasts().filter((one) => one.includes('"Plan"'))
-    expect(said).toEqual(['You are not allowed to change "Plan" any more. What you typed is not saved. Open it to keep it elsewhere.'])
+    expect(said).toEqual(['You are not allowed to change "Plan" any more. Your changes are not saved. Open it to keep them elsewhere.'])
     expect(text('Work/Plan.md')).toBe('mine')
   })
 

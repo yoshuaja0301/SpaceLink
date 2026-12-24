@@ -363,7 +363,8 @@ oracle with extra steps, and a test times both to keep it closed.
 
 An account, and the access token, open everything in a folder of notes. To let
 somebody in with less, give them **rules**: for each folder, whether they may not
-see it, only read it, or change it. An account can have rules, and there is a
+see it, only read it, or change it. An AI can also be let in to
+[suggest changes](RULES.md#ask-me-first), which wait for you. An account can have rules, and there is a
 third way in made for them, a **key**, for one person or one AI:
 
 ```bash
@@ -635,6 +636,9 @@ so, because only the time it was found is known.
 | Any program that **edits the notes folder directly** | nobody | Seen afterwards as "Outside SpaceLink", and can be undone where the text before is known |
 | Anybody holding the **access token** | nobody | The access token is the owner. It may do everything, erasing history included |
 
+The same holds for an AI that has to [ask first](RULES.md#ask-me-first): with its own
+key it is a wall, and for an app on this PC a label.
+
 An AI app on your PC runs as you. The history tells you what it did and lets you
 take it back, and [rules](RULES.md) hold while it uses SpaceLink. Neither stops a
 program from opening the folder itself. An AI on another PC with its own key
@@ -659,6 +663,22 @@ AI is told so:
 While the history cannot be kept the app shows *History is off* in the status bar, and the server
 says why once on stderr. It starts again by itself when the cause is gone.
 
+### An AI that has to ask first
+
+Where the [rules](RULES.md#ask-me-first) of an AI say `propose`, its change is not made.
+The server keeps it as a suggestion and answers `423`, `"Work/Plan.md" was not changed.
+The change is waiting for the user's approval.` In the app it waits under **Changes →
+Waiting**, on every device of whoever may change that note. Accepted, it is a change
+like any other: in the history it is put down to the AI, with who approved it.
+
+Suggestions are in `.spacelink/proposals/`, two small files each: what is suggested, and
+later what became of it. Their texts are among those of the history, where a text that
+a suggestion waits with is never dropped, however old it is or however little room there
+is. Where the history cannot be written to, a suggestion cannot either, and the AI is told
+that nothing was kept. Accepting one is held to what an AI's change is held to: while
+the history is full or cannot be kept, it is refused, and the suggestion goes on waiting.
+Those that were decided go after 30 days.
+
 ### How long, and how much room
 
 | | |
@@ -678,7 +698,8 @@ In the desktop app both are in the settings, under *Old versions*.
 
 *Erase this note's history…* in the History tab, or `POST /api/history/forget`,
 erases every old version of one note, under its earlier names too, and those
-other PCs wrote. The note itself stays. This cannot be undone, and an AI is not
+other PCs wrote. Suggestions that wait for that note are turned down, with `The history of
+this note was erased.` as the reason. The note itself stays. This cannot be undone, and an AI is not
 allowed to do it. Somebody with [rules](RULES.md) can do it where they may change
 notes, and only for the names of the note they may change. Use it for a password that was pasted into a note by mistake,
 for instance: deleting it from the note leaves it in the history for 90 days.
@@ -739,6 +760,8 @@ the log names.
   name.
 - **This app, connected to an older server**, has no History and no Changes, and
   saves as it did.
+- **An older app** does not show suggestions, and one made by an AI waits until somebody
+  looks at it in this one.
 - **An older server does not know rules.** It turns [keys](RULES.md) away, but
   opens everything to an account that has rules. Do not run one on such accounts.
 - **An older server on a folder that has a history** leaves it alone. What was
@@ -909,6 +932,11 @@ versions of the last seven days take more than `--history-size` allows, and thos
 are not dropped. Give it more room and start the server again. What usually fills
 it is a program that keeps writing the same big files.
 
+**An AI says that its change waits for approval, and you see nothing waiting.** Look in
+the app at **Changes → Waiting**. You see there what is suggested for notes that you
+may read, in the folder of notes you are connected to. An older app has no such place:
+reload the page, or update the app.
+
 **A change says that the text before is not known.** It was made outside
 SpaceLink before the file had been looked at once: in the first moments after a
 folder was opened, or to an attachment, or to a file over 1 MiB. It cannot be
@@ -1037,8 +1065,8 @@ is taken in place of a command line, for a path a shell would need quoting for.
 The few tests that can only work in the test process — they call the store or
 the argument parser directly, or reach into the server's own objects — are
 skipped, each with the reason in its name. `e2e/08-sync-server.mjs`,
-`e2e/14-switch-account.mjs`, `e2e/15-history.mjs` and `e2e/25-rules.mjs` take the
-same variable.
+`e2e/14-switch-account.mjs`, `e2e/15-history.mjs`, `e2e/25-rules.mjs` and
+`e2e/26-approval.mjs` take the same variable.
 
 Every server the harness starts gets a home folder of its own, so a test run
 never writes `~/.spacelink/runtime.json` or creates `~/.spacelink` on the
@@ -1067,17 +1095,20 @@ change, whether or not there is such a file.
 | `POST /api/auth/login` | `{ email, password }` → `{ token, email, vault }`. The token is this device's session. `401` for a wrong password *and* for an address with no account — identical byte for byte, and deliberately identical in how long it takes, so neither the message nor the delay says which addresses exist. `429` after a run of wrong guesses, with `Retry-After`. `404` on a server that has no accounts |
 | `POST /api/auth/logout` | end the session in the `Authorization` header — that device only, not the account's others. Always `200`, whether or not there was one |
 | `GET /api/auth/me` | `{ signedIn, email, vault }` for whatever credential was presented |
-| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "access"]`), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem? }`); an older server has none of them |
+| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "proposals", "access"]`: ask for each by its name), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem? }`); an older server has none of them |
 | `GET /api/files` | every file with size, mtime and a SHA-256 of its contents |
 | `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash. A session that ends meanwhile breaks the response off |
 | `GET /api/file?path=…` | the file; `ETag` is its hash |
-| `PUT /api/file?path=…` | write it. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices. The credential is checked again once the body has arrived: `401`, and nothing written, when the session has ended meanwhile. A rename does the same |
+| `PUT /api/file?path=…` | write it → `{ path, hash, mtime, changed }`. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices. The credential is checked again once the body has arrived: `401`, and nothing written, when the session has ended meanwhile. A rename does the same |
 | `DELETE /api/file?path=…` | remove it. `If-Match: "<hash>"` makes it conditional exactly as for `PUT`: a file that no longer has that hash is left alone and the answer is `409` with the current hash. Without the header (or with `If-Match: *`) it removes whatever is there |
-| `POST /api/rename` | `{ from, to }` |
+| `POST /api/rename` | `{ from, to }`. `If-Match: "<hash>"` makes it conditional on what `from` holds, exactly as for `DELETE`; a file that cannot be read has no hash and is left alone. A name that is taken is a `409` first, with an empty `currentHash` |
 | `GET /api/history` | `{ entries, next }`, the changes to the vault, newest first. All of these may be left out: `path` (one file, under its earlier names too), `actor` (an `id`), `kind` (`person`, `ai` or `outside`), `session`, `since` and `until` (milliseconds), `limit` (1 to 500, default 100) and `before` (the `next` of the page before). An entry has `id`, `time`, `action` (`create`, `edit`, `remove` or `rename`), `path`, `from` for a rename, `actor`, the hashes `before` and `after`, `textKept` (whether the text before is still there) and `undone`. A question it cannot read is a `400`, a history that cannot be read a `503` |
 | `GET /api/history/text?id=…&side=before` | the text before that change, or `after` it, byte for byte. `404` when there is no such change, `410` when the text is no longer kept |
 | `POST /api/history/forget` | `{ path }` → `{ path, forgotten }`, the number of entries erased. `403` for an AI |
-| `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request. The stream opens with the comment `: connected`, then carries one `data: <json>` message per change and a heartbeat, `event: ping` / `data: {}`, as it opens and every 25 seconds — a named event, so a client listening with `onmessage` never sees it, while one listening for `ping` can tell a quiet stream from a dead one (see "Changes are not appearing on the other device" above). After the message of a change comes a second named event, `event: history`, with the `id`, `action`, `path` and `actor` of its entry in the history |
+| `GET /api/proposals` | `{ proposals, next, waiting }`, what AIs [suggested](RULES.md#ask-me-first), newest first, and how many wait. May be left out: `state` (`waiting` or `settled`), `path`, `limit` and `before`, as for the history. A suggestion has `id`, `time`, `action`, `path`, `from` for a rename, `actor`, `session`, `state`, and the hashes `base` (the text it was made on; for a rename what the file held, whatever its size) and `after`. One that was decided also has `result` (`accepted`, `rejected` or `withdrawn`), `settledAt`, `by`, `reason` and `entry`, the change in the history. An AI gets its own and no others |
+| `GET /api/proposals/text?id=…&side=base` | the text the suggestion was made on, or `after` it, byte for byte. `404`, `There is no such suggestion.`, also for one the caller may not see |
+| `POST /api/proposals/settle` | `{ id, result, reason? }`. A person who may change the note sends `rejected`, with up to 500 characters of `reason` for the AI. The AI itself sends `withdrawn`. `409` when it was decided already. Accepting has no request of its own: see `X-SpaceLink-Proposal` below |
+| `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request. The stream opens with the comment `: connected`, then carries one `data: <json>` message per change and a heartbeat, `event: ping` / `data: {}`, as it opens and every 25 seconds — a named event, so a client listening with `onmessage` never sees it, while one listening for `ping` can tell a quiet stream from a dead one (see "Changes are not appearing on the other device" above). After the message of a change comes a second named event, `event: history`, with the `id`, `action`, `path` and `actor` of its entry in the history. `event: proposal` tells of a suggestion that was made or decided: its `id`, `path` and `state` |
 
 What a script changes is put down in the history to whoever's credential it
 uses. These headers, sent with a change, say more:
@@ -1089,6 +1120,7 @@ uses. These headers, sent with a change, say more:
 | `X-SpaceLink-Session` | anything an AI groups its changes by (letters, digits, `_` and `-`, up to 64), so that they can be undone together |
 | `X-SpaceLink-Device` | the name of the device, for a person's change made with the access token |
 | `X-SpaceLink-Undo`, `X-SpaceLink-Restore` | the `id` of the change this one takes back (up to 100, with commas between), or of the one whose text it puts back. The server does not undo anything itself: the app works out the new text and saves it with an ordinary `PUT`. Only a person's are heeded |
+| `X-SpaceLink-Proposal` | the `id` of the suggestion this change accepts. Send it with the change itself: a `PUT` whose body is the text you agree to, which may be another than was suggested, a `DELETE`, or a `POST /api/rename`, with `If-Match` as always. For a rename too: an AI that may write where the file is can change it while the suggestion waits, so send the hash of the text you looked at. The change is then the AI's, `approvedBy` you, and `edited` when what you saved is not word for word what was suggested. `400` when the suggestion is about another note, `409` when it was decided already; a `409` with `currentHash` is about the note, and leaves the suggestion waiting. Only a person's is heeded |
 
 Writes are atomic: the file is written beside the target and moved into place, so
 an interrupted save leaves the previous version whole rather than a truncated

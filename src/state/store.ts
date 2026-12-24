@@ -221,7 +221,7 @@ const VAULT_FILE_EXTENSIONS = new Set(['base', 'canvas'])
 const NOTE_NAME_EXTENSIONS = new Set(['md', 'js'])
 
 const isNotePath = (path: string): boolean => path.toLowerCase().endsWith('.md')
-const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
+export const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
 
 /** A name to read, as the tab of the file says it: a base or a canvas goes without its extension, as a note does. */
 export function plainName(path: NotePath): string {
@@ -448,6 +448,10 @@ export interface ChangesFocus {
   /** Only what happened to this file. */
   path?: NotePath
   filter?: 'deleted'
+  /** What waits for a decision, and not what was done. */
+  waiting?: boolean
+  /** The suggestion with this id, opened. */
+  proposal?: string
   /** Which time this is, so that the same can be asked for again. */
   seq: number
 }
@@ -519,6 +523,8 @@ export interface AppState {
   retargeted: { from: NotePath; to: NotePath; seq: number } | null
   /** What the Changes tab was last asked to show. */
   changesFocus: ChangesFocus | null
+  /** How many changes AIs have suggested that this reader may decide on (`ui/waiting.ts`). */
+  waitingCount: number
 
   /* actions: vault --------------------------------------------------- */
   /**
@@ -590,10 +596,14 @@ export interface AppState {
   restoreAttachments: (entries: readonly [NotePath, Blob][]) => Promise<number>
   /** Put a pasted or dropped file in the vault; returns what to type in the note. */
   attachFile: (file: File) => Promise<{ path: NotePath; embed: string } | null>
-  /** `marks` tells a vault with a history what the rename was for. Whether it was renamed. */
-  renameNote: (from: NotePath, to: NotePath, marks?: ChangeMarks) => Promise<boolean>
-  /** Rename or move a file that is not a note, and the links to it. Whether it was. */
-  renameFile: (from: NotePath, to: NotePath, marks?: ChangeMarks) => Promise<boolean>
+  /**
+   * `marks` tells a vault with a history what the rename was for. Whether it was
+   * renamed. With `base` only that version is, and what the vault says against
+   * it is thrown, for the caller to look at what is there instead.
+   */
+  renameNote: (from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: string }) => Promise<boolean>
+  /** Rename or move a file that is not a note, and the links to it. Whether it was; `base` as for a note. */
+  renameFile: (from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: string }) => Promise<boolean>
   /**
    * Delete a file that is not a note, with what is unsaved in it. `base` is the
    * text the reader was throwing away; an open document's is known. Whether it
@@ -1353,7 +1363,7 @@ function rightsChanged(adapter: VaultAdapter): void {
   for (const path of get().dirty) {
     if (!isDenied(adapter, path) || lockedText.has(path)) continue
     lockedText.add(path)
-    if (!open.has(path)) get().pushToast(`You are not allowed to change "${basename(path)}" any more. What you typed is not saved. Open it to keep it elsewhere.`, 'error')
+    if (!open.has(path)) get().pushToast(`You are not allowed to change "${basename(path)}" any more. Your changes are not saved. Open it to keep them elsewhere.`, 'error')
   }
 }
 
@@ -1801,10 +1811,10 @@ async function makeNewFile(
   return null
 }
 
-/** Rename a file in the vault; throws when the name is taken. */
-async function moveFile(adapter: VaultAdapter, from: NotePath, to: NotePath, marks?: ChangeMarks): Promise<void> {
+/** Rename a file in the vault; throws when the name is taken, or it is not the version `base` names. */
+async function moveFile(adapter: VaultAdapter, from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: string }): Promise<void> {
   if (!marks || !adapter.change) return adapter.rename(from, to)
-  if ((await adapter.change({ kind: 'rename', from, to }, marks)) === 'changed') {
+  if ((await adapter.change({ kind: 'rename', from, to, base }, marks)) === 'changed') {
     throw new Error(`"${fileName(to)}" already exists, or "${fileName(from)}" is not there any more.`)
   }
 }
@@ -1999,6 +2009,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   renamed: null,
   retargeted: null,
   changesFocus: null,
+  waitingCount: 0,
 
   /* ------------------------------------------------------------------ */
 
@@ -2238,6 +2249,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // it was about; what was searched for is nobody else's to read.
         vaultEpoch: reloading || same ? s.vaultEpoch : s.vaultEpoch + 1,
         changesFocus: reloading || same ? s.changesFocus : null,
+        waitingCount: reloading || same ? s.waitingCount : 0,
         searchQuery: reloading || (same && sameLists) ? s.searchQuery : '',
         listsOf: lists,
         starred: sameLists ? s.starred : loadVaultList('starred', lists),
@@ -3112,7 +3124,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     return 'deleted'
   },
 
-  async renameNote(from, to, marks) {
+  async renameNote(from, to, marks, base) {
     const state = get()
     const { adapter, notes, vaultEpoch } = state
     const note = notes.get(from)
@@ -3259,7 +3271,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       try {
         const sent = changeSent.get(from)
         if (sent) await sent.catch(() => {})
-        await moveFile(adapter, from, target, marks)
+        await moveFile(adapter, from, target, marks, base)
         settle()
         sayMoved(from, target, vaultEpoch)
         if (get().adapter !== adapter) {
@@ -3290,6 +3302,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // What took the name is a note in the vault, so it is shown; and the
         // old name may not be there any more, or hold something newer.
         for (const path of [target, from]) void get().applyVaultChange({ type: 'upsert', path })
+        if (base) throw error
         get().pushToast(`Could not rename: ${reasonOf(error, adapter, 'rename')}`, 'error')
         return false
       }
@@ -3303,7 +3316,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     return true
   },
 
-  async renameFile(from, to, marks) {
+  async renameFile(from, to, marks, base) {
     const { adapter, attachments, notes, vaultEpoch } = get()
     if (from === to) return true
     if (isNotePath(to) || !adapter?.writable) {
@@ -3330,15 +3343,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       // A save on its way to the old name would put the file back there.
       await documentAtRest(from)
-      await moveFile(adapter, from, to, marks)
+      await moveFile(adapter, from, to, marks, base)
     } catch (error) {
       settle()
       if (get().vaultEpoch !== vaultEpoch) return false
-      get().pushToast(`Could not rename: ${reasonOf(error, adapter, 'rename')}`, 'error')
+      if (!base) get().pushToast(`Could not rename: ${reasonOf(error, adapter, 'rename')}`, 'error')
       // What took the new name is a file in the vault, so the listing shows
       // it. And the old name may be free already, of which this may be the
       // only word.
       await Promise.all([lookFor(adapter, to), lookFor(adapter, from)])
+      if (base) throw error
       return false
     }
     // Another vault was opened meanwhile: the file has its name there, and nothing here has.
