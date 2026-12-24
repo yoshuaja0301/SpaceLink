@@ -669,6 +669,41 @@ describe('signing out', () => {
     expect(toasts().join(' ')).toMatch(/Could not save Home\.md: this device is signed out/)
   })
 
+  it('gives up what it was still reading, without a word and without having it refused', async () => {
+    await signIn(ANNA)
+    const send = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      if (init?.method === undefined) {
+        await new Promise((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('given up', 'AbortError')))
+          setTimeout(resolve, 200)
+        })
+      }
+      return send(input, init)
+    }
+    try {
+      const said = everyToast()
+      // A note saved on another PC, and one made there, as the change feed tells of them.
+      const { applyVaultChange } = useAppStore.getState()
+      const reading = Promise.all([
+        applyVaultChange({ type: 'upsert', path: 'Home.md' }),
+        applyVaultChange({ type: 'upsert', path: 'New.md' }),
+      ])
+      await signOutOf(ANNA)
+      await act(async () => {
+        await reading
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      })
+      expect(asked.filter(({ status }) => status === 401)).toEqual([])
+      expect(said).toEqual([`Signed out of ${ANNA}.`])
+      // The notes stay on the screen as they were.
+      expect(useAppStore.getState().notes.get('Home.md')?.content).toBe('# Home of Anna\n')
+      expect(useAppStore.getState().loadingProgress).toBeNull()
+    } finally {
+      globalThis.fetch = send
+    }
+  })
+
   it('ends the session of the vault this window shows, not of the one signed in last', async () => {
     await signIn(ANNA)
     // Another tab of this browser signs in as Ben.

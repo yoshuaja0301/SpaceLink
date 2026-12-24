@@ -1672,6 +1672,14 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
   let stopping = false
 
   /**
+   * The answers that are not wholly sent yet, the open change streams among them.
+   * @type {Set<import('node:http').ServerResponse>}
+   */
+  const answering = new Set()
+  /** Called after each answer; set by `stopServing`. */
+  let answered = () => {}
+
+  /**
    * One context per *folder*, not per account, keyed by its resolved path.
    *
    * Two accounts can name the same folder — the guide's own "several people,
@@ -2014,6 +2022,12 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    * @param {import('node:http').ServerResponse} response
    */
   async function handle(request, response) {
+    answering.add(response)
+    response.once('close', () => {
+      answering.delete(response)
+      answered()
+    })
+    if (stopping) response.setHeader('connection', 'close')
     try {
       await route(request, response)
     } catch (error) {
@@ -2606,6 +2620,11 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       })
       response.write(': connected\n\n')
       response.write(SSE_PING)
+      // Asked for just before the open ones were ended (`endStreams`).
+      if (stopping) {
+        response.end()
+        return
+      }
       context.readers.set(response, { mayRead: (file) => may(file, 'read'), maySee: (proposal) => maySee(proposal) })
       context.listeners.add(response)
       // A heartbeat every 25s keeps proxies and phone radios from closing an
@@ -2837,9 +2856,46 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     return watcher
   }
 
-  /** From now on every change to the vault is refused (`refuseWhileStopping`). */
+  /**
+   * From now on every change to the vault is refused (`refuseWhileStopping`),
+   * and a connection is closed with its answer.
+   */
   function beginStopping() {
     stopping = true
+    for (const response of answering) if (!response.headersSent) response.setHeader('connection', 'close')
+  }
+
+  /**
+   * Stop answering on `listener`. Resolves once every request has its answer
+   * and the history is written down; whoever cannot wait for a slow one sets a
+   * limit of their own.
+   *
+   * `close` ends the connections that are idle when it is called, and waits for
+   * the others. One in the middle of an answer was kept for the next request
+   * after it, and a device that goes on asking kept it for as long as it asked:
+   * the server did not stop by itself. And one that nothing was asked on yet,
+   * as a browser opens ahead of time, does not count as idle. So they are looked
+   * at again after each answer, and nothing is left open after the last.
+   * @param {import('node:http').Server | import('node:https').Server} listener
+   * @returns {Promise<void>}
+   */
+  async function stopServing(listener) {
+    beginStopping()
+    // Beside the requests that still end, so that a drive that no longer
+    // answers keeps nobody waiting twice.
+    const written = closeHistory()
+    const closed = new Promise((resolve) => listener.close(resolve))
+    answered = () => {
+      if (answering.size === 0) listener.closeAllConnections()
+      else listener.closeIdleConnections()
+    }
+    answered()
+    // On their own these never would.
+    void endStreams()
+    await closed
+    await written
+    // Again: the last request may have been the first one to open a vault.
+    await closeHistory()
   }
 
   /**
@@ -2873,7 +2929,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     await Promise.all([...new Set(byFolder.values())].map((context) => context.closeHistory()))
   }
 
-  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams, beginStopping, closeHistory }
+  return { store: primary.store, handle, startWatching, listeners: primary.listeners, identify, endStreams, beginStopping, stopServing, closeHistory }
 }
 
 /**
@@ -3969,15 +4025,9 @@ async function main() {
     controller.abort()
     stopping = true
     if (options.printReady) removeRuntimeFile()
-    server.beginStopping()
-    // Again once the last request is done: that may have been the first one to
-    // open a vault. A drive that does not answer does not keep the process: see
-    // the timer below.
-    const written = server.closeHistory()
-    listener.close(() => void written.then(server.closeHistory).then(leave))
-    // Open change streams are ended first; once they are, their connections
-    // are idle and can be closed, and nothing is left for `close` to wait on.
-    void server.endStreams().then(() => listener.closeIdleConnections())
+    void server.stopServing(listener).then(leave)
+    // A drive that does not answer, or a device that does not take its answer,
+    // does not keep the process.
     setTimeout(leave, 2000).unref()
   }
   // A second one means at once, whatever is still under way. Only of these

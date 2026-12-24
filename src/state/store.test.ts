@@ -2173,11 +2173,13 @@ describe('two devices on a real sync server', () => {
   let listener: Server
   let origin: string
   let stopWatching: AbortController
+  let stopServing: () => Promise<void>
 
   beforeAll(async () => {
     vault = await mkdtemp(join(tmpdir(), 'spacelink-store-'))
     const sync = createSyncServer({ vault, token: TOKEN, distDir: join(vault, '__no_dist__') })
     listener = createServer((request, response) => void sync.handle(request, response))
+    stopServing = () => sync.stopServing(listener)
     await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', () => resolve()))
     const address = listener.address()
     origin = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
@@ -2187,7 +2189,7 @@ describe('two devices on a real sync server', () => {
 
   afterAll(async () => {
     stopWatching.abort()
-    await new Promise<void>((resolve) => listener.close(() => resolve()))
+    await stopServing()
     await rm(vault, { recursive: true, force: true })
   })
 

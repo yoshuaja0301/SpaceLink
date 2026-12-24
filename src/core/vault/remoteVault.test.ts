@@ -396,6 +396,129 @@ describe('signing in', () => {
     expect((await probeServer(accountOrigin, laptop.token, 'account')).ok).toBe(true)
   }, 30_000)
 
+  describe('while requests are under way', () => {
+    /** As the network does: `ms` passes before a request arrives, unless it is given up on first. */
+    const slowly = (ms: number, init: RequestInit | undefined): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const giveUp = (): void => reject(new DOMException('given up', 'AbortError'))
+        if (init?.signal?.aborted) return giveUp()
+        init?.signal?.addEventListener('abort', giveUp)
+        setTimeout(resolve, ms)
+      })
+    const open = async (): Promise<{ adapter: VaultAdapter; token: string }> => {
+      const session = await signIn(accountOrigin, 'me@example.com', PASSWORD)
+      if (!session.ok) throw new Error(session.error)
+      const { token, email } = session
+      return { adapter: await createRemoteVault({ url: accountOrigin, token, email }), token }
+    }
+
+    it('gives up what is still being read, rather than have it refused', async () => {
+      const { adapter, token } = await open()
+      const refused: string[] = []
+      await withFetch(
+        async (real, url, init) => {
+          if (init?.method === undefined) await slowly(300, init)
+          const answer = await real(url, init)
+          if (answer.status === 401) refused.push(url)
+          return answer
+        },
+        async () => {
+          const reads = [
+            adapter.history!.proposals!({ state: 'waiting' }),
+            adapter.history!.list(),
+            adapter.read('Only Mine.md'),
+            adapter.exists('Only Mine.md'),
+          ].map((read) => read.catch((error: unknown) => error))
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          await signOut(accountOrigin, token)
+          // And what is asked for after it.
+          reads.push(adapter.read('Only Mine.md').catch((error: unknown) => error))
+          // As a refusal is told: the reader signed out, the server is not away.
+          for (const outcome of await Promise.all(reads)) {
+            expect(outcome).toBeInstanceOf(RemoteRefused)
+            expect((outcome as Error).message).toBe('That sign-in is no longer valid. Sign in again.')
+          }
+          await new Promise((resolve) => setTimeout(resolve, 400))
+        },
+      )
+      expect(refused).toEqual([])
+    }, 20_000)
+
+    it('lets an answer that has begun come to its end', async () => {
+      const { adapter, token } = await open()
+      const text = await withFetch(
+        async (real, url, init) => {
+          const answer = await real(url, init)
+          if (!url.includes('/api/file?')) return answer
+          const body = new ReadableStream<Uint8Array>({
+            start(pieces) {
+              init?.signal?.addEventListener('abort', () => pieces.error(new DOMException('given up', 'AbortError')))
+              setTimeout(() => {
+                pieces.enqueue(new TextEncoder().encode('all of it'))
+                pieces.close()
+              }, 200)
+            },
+          })
+          return new Response(body, { status: answer.status, headers: answer.headers })
+        },
+        async () => {
+          const read = adapter.read('Only Mine.md')
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          void signOut(accountOrigin, token)
+          return read
+        },
+      ).catch((error: unknown) => error)
+      expect(text).toBe('all of it')
+    }, 20_000)
+
+    it('never gives up a change, nor what is read to make one', async () => {
+      const { adapter, token } = await open()
+      await writeFile(join(accountVault, 'Typed.md'), 'base\n')
+      expect(await adapter.read('Typed.md')).toBe('base\n')
+      const asked: string[] = []
+      await withFetch(
+        async (real, url, init) => {
+          // The sign-out does not arrive, so that only this device could end anything.
+          if (url.endsWith('/logout')) throw new TypeError('lost')
+          asked.push(init?.method ?? 'GET')
+          if (asked.length === 1) {
+            await real(url, init)
+            throw new TypeError('the answer was lost')
+          }
+          await slowly(200, init)
+          return real(url, init)
+        },
+        async () => {
+          await expect(adapter.write('Typed.md', 'base\none\n', 'base\n')).rejects.toThrow(/could not reach/i)
+          const save = adapter.write('Typed.md', 'base\none\ntwo\n', 'base\n')
+          // Refused by its own first half, it looks whose that is.
+          await vi.waitFor(() => expect(asked).toEqual(['PUT', 'PUT', 'GET']))
+          void signOut(accountOrigin, token)
+          await save
+        },
+      )
+      expect(await readFile(join(accountVault, 'Typed.md'), 'utf8')).toBe('base\none\ntwo\n')
+      await rm(join(accountVault, 'Typed.md'))
+      await signOut(accountOrigin, token)
+    }, 20_000)
+
+    it('goes on reading with an access token, and with a session that is opened again', async () => {
+      // There is no session to end: the vault stays open, and the token stays good.
+      const byToken = await connect()
+      const reading = byToken.read('Home.md')
+      await signOut(origin, TOKEN)
+      expect(await reading).toContain('# Home')
+      expect(await byToken.read('Home.md')).toContain('# Home')
+
+      const { adapter, token } = await open()
+      await signOut('http://127.0.0.1:1', token)
+      await expect(adapter.read('Only Mine.md')).rejects.toBeInstanceOf(RemoteRefused)
+      const again = await createRemoteVault({ url: accountOrigin, token, email: 'me@example.com' })
+      expect(await again.read('Only Mine.md')).toBe('# Only mine\n')
+      await signOut(accountOrigin, token)
+    }, 20_000)
+  })
+
   it('does not throw when there is no server to sign out of', async () => {
     await expect(signOut('http://127.0.0.1:1', 'anything')).resolves.toBeUndefined()
   })

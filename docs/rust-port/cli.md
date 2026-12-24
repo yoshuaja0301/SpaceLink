@@ -412,7 +412,7 @@ bound to `0.0.0.0`.
 
 ## 10. Signals, the leash and shutdown
 
-### 10.1 `shutdown()` (IX:1900-1916)
+### 10.1 `shutdown()` (`stopServing`)
 
 Triggered by SIGINT, SIGTERM or the stdin leash, and with `--print-ready` by SIGHUP too: the terminal
 a launched server belongs to has closed. Without `--print-ready` SIGHUP keeps its usual meaning, so
@@ -422,9 +422,11 @@ that `nohup` still keeps a server running.
 2. with `--print-ready`, remove `runtime.json` if it is our own (§8);
 3. `listener.close(cb)`: stop accepting; `cb` calls `process.exit(0)` once every connection is
    gone;
-4. `endStreams()` (feed.md §5.6), then `closeIdleConnections()`: the change streams are ended and
-   their now idle keep-alive connections closed, so `close` has nothing left to wait for and the
-   process exits within milliseconds. Meanwhile, beside the requests that still end and not after them,
+4. `endStreams()` (feed.md §5.6): the change streams are ended, and one asked for from now on ends as
+   it opens. Every answer whose head is not sent yet says `connection: close`, the connections that
+   are idle are closed after each answer, and after the last one those nothing was ever asked on as
+   well (a browser opens one ahead of time). So `close` has nothing left to wait for, and the
+   process exits within milliseconds of its last answer. Meanwhile, beside the requests that still end and not after them,
    every folder's history writes down what it has only in memory and gives its watch lock back. A drive
    that does not answer therefore costs the 2 s of step 5 once;
 5. a fallback `process.exit(0)` after **2000 ms**, on an unref'd timer (it does not by itself keep

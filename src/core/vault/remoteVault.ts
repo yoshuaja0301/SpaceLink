@@ -340,6 +340,13 @@ export const accountKey = (email: string): string => email.trim().normalize('NFC
 const ended = new Set<string>()
 
 /**
+ * What ends the reading requests of an account's session with that session, one
+ * for each. Answered after it, they were refused: a 401 for every sign-out made
+ * while the app was looking something up.
+ */
+const readings = new Map<string, AbortController>()
+
+/**
  * What `adapter` was opened with, or null for a vault that is on no server.
  *
  * The pairing in storage does not say it: every tab of the browser shares that
@@ -505,9 +512,14 @@ export async function signIn(
  *
  * `keepalive`, so that it still goes out when the page is closed right after:
  * signing out is often the last thing done on a borrowed device.
+ *
+ * What is only being read with it is given up. A change on its way is not: it
+ * may yet arrive.
  */
 export async function signOut(url: string, token: string): Promise<void> {
   ended.add(token)
+  readings.get(token)?.abort()
+  readings.delete(token)
   try {
     await fetch(`${normalizeServerUrl(url)}/api/auth/logout`, {
       method: 'POST',
@@ -963,19 +975,34 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
    * gave for it (a proxy says 502 or 504 while the server restarts, and may
    * say so of a change that was made), leaves this device not knowing: it
    * looks again by itself; see `owe`.
+   *
+   * Something only read is given up when this window ends the session, unless its
+   * answer has begun, and ends as if refused. `ofChange` is for what is read in
+   * the middle of a change.
    */
-  async function request(path: string, init: RequestInit & { carries?: number } = {}): Promise<Response> {
-    const { carries, ...rest } = init
+  async function request(
+    path: string,
+    init: RequestInit & { carries?: number; ofChange?: boolean } = {},
+  ): Promise<Response> {
+    const { carries, ofChange, ...rest } = init
+    const whileSignedIn = init.method === undefined && !init.signal && !ofChange ? reading?.signal : undefined
     const bounded = carries !== undefined
     if (bounded) {
       while (bounding >= BOUNDED_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve))
       bounding += 1
     }
+    const no = (): RemoteRefused => new RemoteRefused(refused(options.email ? 'account' : 'token', options.token))
+    const limit = bounded ? answered(carries) : {}
+    const stop = whileSignedIn && new AbortController()
+    const giveUp = (): void => stop?.abort()
     let response: Response
     try {
+      if (whileSignedIn?.aborted) throw no()
+      whileSignedIn?.addEventListener('abort', giveUp)
+      limit.signal?.addEventListener('abort', () => stop?.abort(limit.signal?.reason))
       response = await fetch(`${origin}${path}`, {
         ...rest,
-        ...(bounded ? answered(carries) : {}),
+        ...(stop ? { signal: stop.signal } : limit),
         headers: {
           ...headers(),
           // With every change, for the history. Every server allows it from another origin.
@@ -984,15 +1011,17 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
         },
       })
     } catch {
+      if (whileSignedIn?.aborted) throw no()
       owe()
       throw new Error(`Could not reach ${origin}. Your notes are safe; the change will be saved when it is back.`)
     } finally {
+      whileSignedIn?.removeEventListener('abort', giveUp)
       if (bounded) {
         bounding -= 1
         waiting.shift()?.()
       }
     }
-    if (response.status === 401) throw new RemoteRefused(refused(options.email ? 'account' : 'token', options.token))
+    if (response.status === 401) throw no()
     if (response.status >= 500) owe()
     return response
   }
@@ -1007,6 +1036,10 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     throw probe.said ? new RemoteSaid(probe.error) : new Error(probe.error)
   }
   const { features, you, history: historyAtFirst } = probe
+  // An access token has no session to end: a vault opened with it stays open,
+  // and the token good, when this device is told to forget it.
+  const reading = options.email ? (readings.get(token) ?? new AbortController()) : undefined
+  if (reading) readings.set(token, reading)
 
   /* ---- who may change what -------------------------------------------- */
 
@@ -1817,7 +1850,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     if (sent === undefined) return false
     // Asked once: kept until there is an answer, so a check the network cuts
     // off is made again on the next save rather than lost.
-    const response = await request(`/api/file?path=${encodeURIComponent(target)}`, { carries: 0 })
+    const response = await request(`/api/file?path=${encodeURIComponent(target)}`, { carries: 0, ofChange: true })
     unanswered.delete(target)
     if (!response.ok) return false
     const text = await response.text()
@@ -2005,7 +2038,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   async function hasMoved(source: NotePath, target: NotePath): Promise<boolean | null> {
     if (hashes.has(target) || listed.has(target)) return false
     try {
-      const response = await request('/api/files', { carries: 0 })
+      const response = await request('/api/files', { carries: 0, ofChange: true })
       if (!response.ok) return null
       const there = new Set<NotePath>()
       for (const file of ((await response.json()) as { files: RemoteFile[] }).files) {

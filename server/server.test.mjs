@@ -5762,8 +5762,9 @@ const within = (work, ms) => Promise.race([work, pause(ms).then(() => /** @type 
  * @param {string} head the request line and the headers of its own
  * @param {string} token
  * @param {string} body
+ * @param {string} [connection] whether another request may follow on it
  */
-async function halfSent(port, head, token, body) {
+async function halfSent(port, head, token, body, connection = 'close') {
   const socket = connect(port, '127.0.0.1')
   await new Promise((done, fail) => socket.once('connect', done).once('error', fail))
   let answer = ''
@@ -5771,7 +5772,7 @@ async function halfSent(port, head, token, body) {
   socket.on('error', () => {})
   const closed = new Promise((done) => socket.once('close', done))
   socket.write(
-    `${head}\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n` +
+    `${head}\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\nConnection: ${connection}\r\n` +
       `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body.slice(0, 5)}`,
   )
   await pause(300)
@@ -7108,6 +7109,68 @@ describe.skipIf(process.platform === 'win32')('a server told to stop more than o
       expect(existsSync(join(home, 'Notes', 'late.md'))).toBe(false)
     } finally {
       save.drop()
+    }
+  })
+
+  it('goes once it has answered what was under way, though that connection could be asked more', async () => {
+    // It was kept open for the next request: the server stopped only when its
+    // two seconds were over, and answered meanwhile whatever still came on it.
+    const save = await halfSent(port, 'PUT /api/file?path=late.md HTTP/1.1', TOKEN, 'sent as it stopped\n', 'keep-alive')
+    try {
+      const exited = exitOf(child)
+      const asked = performance.now()
+      child.kill('SIGTERM')
+      await pause(300)
+      const answer = await save.finish()
+      expect(answer.split('\r\n')[0]).toBe('HTTP/1.1 503 Service Unavailable')
+      expect(answer.toLowerCase()).toContain('\r\nconnection: close\r\n')
+      expect(await exited).toBe(0)
+      expect(performance.now() - asked).toBeLessThan(1500)
+    } finally {
+      save.drop()
+    }
+  })
+
+  it('ends a change stream asked for as it stops, like the ones already open', async () => {
+    const save = await halfSent(port, 'PUT /api/file?path=late.md HTTP/1.1', TOKEN, 'sent as it stopped\n')
+    const socket = connect(port, '127.0.0.1')
+    socket.on('error', () => {})
+    let heard = ''
+    socket.on('data', (chunk) => (heard += String(chunk)))
+    const ended = new Promise((resolve) => socket.once('close', () => resolve('ended')))
+    try {
+      await new Promise((resolve) => socket.once('connect', resolve))
+      socket.write(`GET /api/events?token=${TOKEN} HTTP/1.1\r\nHost: 127.0.0.1\r\n`)
+      await pause(200)
+      const exited = exitOf(child)
+      child.kill('SIGTERM')
+      await pause(200)
+      socket.write('\r\n')
+      expect(await within(ended, 1000)).toBe('ended')
+      // A server may also close it unanswered, since the request was not whole yet.
+      expect(heard).toMatch(/^(HTTP\/1\.1 200 OK\r\n|$)/)
+      await save.finish()
+      expect(await exited).toBe(0)
+    } finally {
+      socket.destroy()
+      save.drop()
+    }
+  })
+
+  it('does not wait for a connection that nothing was asked on', async () => {
+    // A browser opens one ahead of time, for what it may want next.
+    const socket = connect(port, '127.0.0.1')
+    socket.on('error', () => {})
+    try {
+      await new Promise((resolve) => socket.once('connect', resolve))
+      await pause(200)
+      const exited = exitOf(child)
+      const asked = performance.now()
+      child.kill('SIGTERM')
+      expect(await exited).toBe(0)
+      expect(performance.now() - asked).toBeLessThan(1500)
+    } finally {
+      socket.destroy()
     }
   })
 

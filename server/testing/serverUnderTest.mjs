@@ -280,9 +280,9 @@ export async function startServer({ vault, token, accountsFile = null, distDir, 
       alive: () => true,
       stop: async () => {
         controller.abort()
-        await new Promise((done) => listener.close(() => done(undefined)))
-        // Or it still writes there while the test takes its folder away.
-        await sync.closeHistory()
+        // The history written down too, or it still writes there while the test
+        // takes its folder away.
+        await sync.stopServing(listener)
       },
       inProcess: sync,
       watcher,
