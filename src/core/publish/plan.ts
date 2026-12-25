@@ -8,7 +8,7 @@
 import type { Note, NotePath, VaultFile, VaultIndex } from '../../types'
 import type { SiteDiagram } from '../diagram'
 import type { RenderContext } from '../markdown/render'
-import { baseName, comparePaths } from '../vault/paths'
+import { baseName, comparePaths, dirName } from '../vault/paths'
 import {
   beginsLikePage,
   isDrawing,
@@ -21,6 +21,8 @@ import {
   photoPart,
   runsInBrowser,
 } from './inspect'
+import { APART, leakFinder, lookedAt, lookedAtDrawing, sweptText } from './leaks'
+import type { LeakFinder, Sweep } from './leaks'
 import type { MathDrawer } from './math'
 import { fileNames, pageNames } from './names'
 import { drawNote, listOfPages, pageHtml } from './page'
@@ -96,6 +98,12 @@ export interface PrivateLink {
   label: string
   /** A picture, a sound or another file that is not there, or not this reader's to see: `target` is null then. */
   isFile: boolean
+  /**
+   * What stands on the pages of its address, as it was typed: in code, in the
+   * address of another website, or where it may be words. Only some of it when
+   * there is much.
+   */
+  stays?: string[]
 }
 
 export interface SitePlan {
@@ -132,6 +140,8 @@ export const MAX_SITE = 500 * 1024 * 1024
 export const MAX_SITE_FILE = 200 * 1024 * 1024
 
 const MB = 1024 * 1024
+/** As much of an address as is shown to the person. */
+const MAX_STAYS = 160
 
 /** Why no website can be made of this, or null. */
 export function tooLarge(plan: Pick<SitePlan, 'pages' | 'files' | 'size'> & Partial<Pick<SitePlan, 'diagrams'>>): string | null {
@@ -185,6 +195,8 @@ export interface Site {
   source: SiteSource
   choices: SiteChoices
   names: ReadonlyMap<NotePath, string>
+  /** Finds the addresses of notes that are not published in what a page says. */
+  leaks: LeakFinder
   anchors: ReadonlyMap<NotePath, ReadonlyMap<string, string>>
   texts: ReadonlyMap<NotePath, ReadonlyMap<string, string>>
   /** The address of a file, or null when it is no part of the website. */
@@ -199,6 +211,8 @@ export interface Site {
     file(path: NotePath, from: NotePath): void
     away(target: NotePath | null, label: string, from: NotePath, isFile: boolean): void
     leftOut(what: 'table' | 'canvas', from: NotePath): void
+    /** An address that stood in what was made, and as much of it as `stays` there. */
+    named(target: NotePath | null, label: string, from: NotePath, stays: string | null): void
   }
 }
 
@@ -234,15 +248,32 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
     choices.folder,
     choices.first,
   )
-  const used = new Set<NotePath>()
+  const leaks = leakFinder(source.notes, (path) => names.has(path))
+  const used = new Map<NotePath, Set<NotePath>>()
   const away = new Map<string, PrivateLink>()
   const [tables, canvases] = [new Set<NotePath>(), new Set<NotePath>()]
   const diagrams = new Map<string, SiteDrawing | null>()
   const missing = new Set<string>()
+  const [toLookAt, nothing] = [new Set<NotePath>(), (): void => {}]
+  const tellAway = (target: NotePath | null, label: string, from: NotePath, isFile: boolean): PrivateLink => {
+    const key = target ?? `${isFile ? 'file' : ''} ${label.toLowerCase()}`
+    const link = away.get(key) ?? { target, from: [], label, isFile }
+    away.set(key, link)
+    if (!link.from.includes(from)) link.from.push(from)
+    return link
+  }
+  const tellNamed = (target: NotePath | null, label: string, from: NotePath, stays: string | null): void => {
+    const link = tellAway(target, label, from, false)
+    if (stays === null) return
+    const words = stays.length > MAX_STAYS ? `${stays.slice(0, MAX_STAYS)}…` : stays
+    link.stays ??= []
+    if (link.stays.length < 5 && !link.stays.includes(words)) link.stays.push(words)
+  }
   const site: Site = {
     source,
     choices,
     names,
+    leaks,
     anchors: new Map(),
     texts: new Map(),
     file: () => 'files/x',
@@ -253,14 +284,11 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
       return diagrams.get(text) ?? null
     },
     seen: {
-      file: (path) => void used.add(path),
-      away: (target, label, from, isFile) => {
-        const key = target ?? `${isFile ? 'file' : ''} ${label.toLowerCase()}`
-        const link = away.get(key) ?? { target, from: [], label, isFile }
-        away.set(key, link)
-        if (!link.from.includes(from)) link.from.push(from)
-      },
+      file: (path, from) => void used.set(path, (used.get(path) ?? new Set()).add(from)),
+      away: (...link) => void tellAway(...link),
       leftOut: (what, from) => void (what === 'table' ? tables : canvases).add(from),
+      // Not known yet: the words of a link to a heading are those of its page, which may not be drawn so far.
+      named: (_target, _label, from) => void toLookAt.add(from),
     },
   }
 
@@ -299,12 +327,27 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
     }
     options.onNote?.(pages.length, notes.length)
   }
+  const finished: Site = { ...site, anchors, texts, seen: { file: nothing, away: nothing, leftOut: nothing, named: tellNamed } }
+  for (const path of toLookAt) {
+    await pause()
+    drawNote(finished, source.notes.get(path)!)
+  }
+  const sweepOf = (from: Iterable<NotePath>): Sweep => ({
+    find: leaks,
+    instead: choices.words === 'hide' ? 'not published' : null,
+    found(note, name, stays) {
+      for (const one of from) tellNamed(note, note === null ? name : baseName(note).replace(/\.md$/i, ''), one, stays)
+    },
+  })
+  // The names of the folders are in the list of all pages, and in the addresses.
+  const folders = new Map(pages.map(({ from }) => [dirName(from).slice(choices.folder === '' ? 0 : choices.folder.length + 1), from]))
+  for (const [folder, from] of folders) lookedAt(folder.replaceAll('/', APART), sweepOf([from]))
   if (choices.list && pages.length <= MAX_PAGES) {
     size += pages.length * listOfPages(pages, choices.folder, 'index.html').length
   }
 
   const known = new Map(source.files.map((file) => [file.path, file]))
-  const all = [...used].sort(comparePaths)
+  const all = [...used.keys()].sort(comparePaths)
   const outside = all.filter((path) => !isIn(path, choices.folder))
   const [taken, unsafe, unread, photos] = [[] as NotePath[], [] as NotePath[], [] as NotePath[], [] as NotePath[]]
   for (const path of all) {
@@ -313,8 +356,12 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
     const large = (known.get(path)?.size ?? 0) > MAX_SITE_FILE
     let isSafe = !runsInBrowser(path)
     try {
-      if (isDrawing(path)) isSafe = isStillDrawing(await textOf(await source.read(path)))
-      else if (isPhoto(path) && !large) {
+      if (isDrawing(path)) {
+        const svg = await textOf(await source.read(path))
+        isSafe = isStillDrawing(svg)
+        // It goes along as it is, with what a drawing program noted in it.
+        if (isSafe) lookedAtDrawing(svg, sweepOf(used.get(path)!))
+      } else if (isPhoto(path) && !large) {
         if (mayTellPlace(await bytesOf(source, path, photoPart(path)), path)) photos.push(path)
       } else if (isSafe && isUnknown(path)) {
         isSafe = !beginsLikePage(await bytesOf(source, path, PAGE_START))
@@ -325,7 +372,7 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
     }
     ;(isSafe ? taken : unsafe).push(path)
   }
-  const to = fileNames(taken)
+  const to = fileNames(taken, (path) => sweptText(baseName(path), sweepOf(used.get(path)!)))
   const files = taken.map((from) => ({ from, to: to.get(from)!, size: known.get(from)?.size ?? 0 }))
   return {
     pages,

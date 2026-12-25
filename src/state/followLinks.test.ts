@@ -202,7 +202,7 @@ describe('every kind of link', () => {
 })
 
 describe('a folder that is renamed as one', () => {
-  const all = (from: string, to: string) => (): Promise<void> =>
+  const all = (from: string, to: string) => (): Promise<unknown> =>
     store().moveTogether(async () => {
       for (const path of [...store().notes.keys()]) if (path.startsWith(from)) await store().renameNote(path, to + path.slice(from.length))
       for (const { path } of store().attachments) if (path.startsWith(from)) await store().renameFile(path, to + path.slice(from.length))

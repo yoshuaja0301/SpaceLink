@@ -100,7 +100,7 @@ const AROUND = ['<div class="live-embed-body"><div><div style="position:fixed;in
   .join('\n\n')
 
 /** One of each that only a note can write. */
-const WHOLE = 'So $E = \\alpha c^2$ is.\n\n$$\n\\frac{a}{b}\n$$\n\n> [!warning] My **title**\n> body\n\n- [x] done\n- [/] half\n- [ ] open\n\n```mermaid\nflowchart LR\n A-->B\n```\n\nEnd.\n'
+const WHOLE = 'So $E = \\alpha c^2$ is #physics/light.\n\n$$\n\\frac{a}{b}\n$$\n\n> [!warning] My **title**\n> body\n\n- [x] done\n- [/] half\n- [ ] open\n\n```mermaid\nflowchart LR\n A-->B\n```\n\nEnd.\n'
 
 const problems = []
 

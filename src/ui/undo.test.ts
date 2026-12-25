@@ -462,7 +462,12 @@ describe('everything an AI did', () => {
     expect(await server.disk()).toEqual({ ...before, 'Plan.md': plan({ 6: 'Codex' }) })
   })
 
-  it('is taken back too where only the links in it have followed a name', async () => {
+  it.each([
+    ['', null],
+    [', also beside a folder that is there before the undo is over', 60],
+    [', also beside a folder that is on its way for longer', 1_500],
+  ])('is taken back too where only the links in it have followed a name%s', async (_, ms) => {
+    const pause = (time: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, time))
     const before = await server.disk()
     await server.ai.write('Home.md', 'See [[Plan]].\nBy the AI: [[Plan]].\n')
     await server.ai.write('New.md', 'By the AI: [[Plan]].\n')
@@ -475,8 +480,14 @@ describe('everything an AI did', () => {
 
     const all = await listAll(history, {})
     const steps = undoPlan(all.filter((entry) => entry.actor.id === 'claude-code'), all)
+    if (ms !== null) {
+      const present = history.present.bind(history)
+      history.present = async (path) => (await pause(100), present(path))
+    }
+    const other = ms === null ? null : store().moveTogether(() => pause(ms))
     const seen: number[] = []
     const carried = await carryOut(history, steps, { stopped: () => false, onStep: (done) => seen.push(done) })
+    await other
     expect(carried).toEqual({ undone: 3, left: [], rest: 0 })
     expect(seen).toEqual([1, 2, 3])
     expect(await server.disk()).toEqual(before)

@@ -7,7 +7,7 @@
  * store's `askText`/`askConfirm` and is rendered here.
  */
 import type { JSX } from 'react'
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 
 import { useAppStore } from '../state/store'
 import { Modal } from './Modal'
@@ -18,6 +18,8 @@ export function DialogHost(): JSX.Element | null {
   const [asked, setAsked] = useState<typeof dialog>(null)
   const [value, setValue] = useState('')
   const fieldId = useId()
+  /** The question whose text was selected to be typed over. */
+  const selectedFor = useRef<typeof dialog>(null)
 
   // Reload the field whenever a new question opens. Before it is drawn, so that
   // the text is there to be selected when the field gets the focus.
@@ -57,7 +59,12 @@ export function DialogHost(): JSX.Element | null {
             className="input dialog-input"
             value={value}
             autoFocus
-            onFocus={(event) => event.target.select()}
+            onFocus={(event) => {
+              // Once: the field gets the focus again when one comes back from another program.
+              if (selectedFor.current === dialog) return
+              selectedFor.current = dialog
+              event.target.select()
+            }}
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {

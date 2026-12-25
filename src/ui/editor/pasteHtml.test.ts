@@ -36,6 +36,8 @@ const later = (): Promise<void> => new Promise((done) => setTimeout(done, 60))
 const HTML = '<p>Some <b>bold</b> words</p><ul><li>one</li></ul>'
 const PLAIN = 'Some bold words\none'
 
+const LONG = Array.from({ length: 40 }, (_, at) => `${'a'.repeat(1000)}${1000 + at}${'a'.repeat(1000)}`)
+
 describe('a page that is pasted', () => {
   it('is there at once as words, then as Markdown, and one undo gives the words back', async () => {
     open('before ')
@@ -47,6 +49,17 @@ describe('a page that is pasted', () => {
     expect(text()).toBe(`before ${PLAIN}`)
     undo(view)
     expect(text()).toBe('before ')
+  })
+
+  it('knows a tag of the app from one of a website', async () => {
+    const tag = (address: string): string => `<p>See <a class="tag" data-tag="garden" href="${address}#">#garden</a></p>`
+    open()
+    paste(tag('https://news.example/'), 'See #garden')
+    await vi.waitFor(() => expect(text()).toBe('See [\\#garden](https://news.example/)'))
+    view.destroy()
+    open()
+    paste(`${tag(`${location.origin}/`)}<p><b>b</b></p>`, 'See #garden\n\nb')
+    await vi.waitFor(() => expect(text()).toBe('See #garden\n\n**b**'))
   })
 
   it('stays as words when somebody wrote in them meanwhile', async () => {
@@ -127,8 +140,35 @@ describe('a page that is pasted', () => {
     ['a word in the middle of which a link begins', '看这里吧', '看[这里](https://a.org/b)吧', true],
     ['the markers of a list', ' iv. one\n•\ttwo', '1. one\n2. two', true],
     ['signs of Markdown', 'a_b*c `d`', 'a\\_b\\*c `d`', true],
+    ['a footnote before a bracket', 'Words1(so)', 'Words\\[1\\](so)', true],
     ['a word that is missing', 'one two', 'one', false],
+    ['words in another order', 'one two three', 'three one two', true],
+    ['a word that begins as itself again', `xaab ${'aab'.repeat(30)}aaab`, `${'aab'.repeat(32)}aaab xaab`, true],
+    ['a word that only nearly is there', `${'aab'.repeat(30)}aaab`, `${'aab'.repeat(40)} ${'aab'.repeat(30)}aaaa`, false],
+    ['a long word that comes earlier', `one ${'ab'.repeat(40)}`, `${'ab'.repeat(40)} one`, true],
+    ['nothing but signs', ' - ', '', true],
   ])('looks for each word: %s', (_what, plain, markdown, isThere) => {
     expect(holdsWordsOf(plain, markdown)).toBe(isThere)
+  })
+
+  it.each([
+    ['blank lines', `one${'\n'.repeat(60_000)}x`, 'one x'],
+    ['blank lines of another kind', `one${'\u2028'.repeat(60_000)}x`, 'one x'],
+    ['signs over one letter', `a${'\u0301\u0316'.repeat(60_000)}`, 'a'],
+    ['words that are far away', Array.from({ length: 60_000 }, (_, at) => `aab${at}`).join(' '), 'a'.repeat(100_000) + Array.from({ length: 60_000 }, (_, at) => `aab${59_999 - at}`).join(' ')],
+    // One word is nearly found at each letter of the row before them.
+    ['long words that are nearly alike', LONG.join(' '), `${'a'.repeat(1_000_000)} ${[...LONG].reverse().join(' ')}`],
+  ])('is soon done with a hostile page: %s', (_what, plain, markdown) => {
+    const start = performance.now()
+    holdsWordsOf(plain, markdown)
+    expect(performance.now() - start).toBeLessThan(2000)
+  })
+
+  it('is soon done with a page of remarks', async () => {
+    open()
+    const start = performance.now()
+    paste(`${'<!--a-->'.repeat(30)}${HTML}`, PLAIN)
+    expect(performance.now() - start).toBeLessThan(1000)
+    await vi.waitFor(() => expect(text()).toContain('**bold**'))
   })
 })

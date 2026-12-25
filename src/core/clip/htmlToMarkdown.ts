@@ -43,6 +43,8 @@ export interface ClipOptions {
    * note. A page that is clipped gives only its text: it is a stranger's.
    */
   isPasted?: boolean
+  /** Of a paste, what the addresses in the app itself begin with. Tags and footnotes of other pages are not ours. */
+  app?: string
 }
 
 /** What is taken in. The clipper sends less; this is for a page that is pasted. */
@@ -176,7 +178,7 @@ interface Mark {
 type Piece =
   /** Escaped, on one line; the spaces at its ends count. */
   | { kind: 'text'; text: string }
-  /** A picture, written as it is. */
+  /** A picture, a formula or a tag, written as it is. */
   | { kind: 'whole'; text: string }
   /** What stands between backticks. */
   | { kind: 'code'; text: string }
@@ -192,6 +194,9 @@ interface Part {
 }
 
 const isMark = ({ text, pair }: Part): boolean => pair !== undefined && /^[*~=]/.test(text)
+
+/** What would go on with a tag, and what keeps a `$` from ending a formula, right behind them. */
+const GOES_ON: Record<string, RegExp> = { '#': /^[-/]*[\p{L}\p{N}]/u, $: /^\d/ }
 
 /** The line `pieces` make; in a heading and in a cell a line break is a space. */
 function joinPieces(pieces: readonly Piece[], into: 'text' | 'line' | 'cell'): string {
@@ -244,6 +249,8 @@ function joinPieces(pieces: readonly Piece[], into: 'text' | 'line' | 'cell'): s
   dropDeadMarks(out)
 
   let line = ''
+  /** The sign that the tag or formula at the end of the line begins with. In a text both have a `\` before them. */
+  let whole = ''
   let code: string[] = []
   const endCode = (): void => {
     if (code.length > 0) line += writeCode(code.join(''), into === 'cell')
@@ -251,9 +258,13 @@ function joinPieces(pieces: readonly Piece[], into: 'text' | 'line' | 'cell'): s
   }
   for (const part of out) {
     // Code beside code would be read as one with backticks in it, so it is written as one.
-    if (part.code !== undefined) code.push(part.code)
-    else if (part.text !== '') {
+    if (part.code !== undefined) {
+      code.push(part.code)
+      whole = ''
+    } else if (part.text !== '') {
       endCode()
+      if (GOES_ON[whole]?.test(part.text)) line += ' '
+      if (whole !== '#' || !/^[-/]+$/.test(part.text)) whole = /^[#$]/.exec(part.text)?.[0] ?? ''
       line = (part.text.startsWith('[') ? beforeLink(line) : line) + part.text
     }
   }
@@ -425,11 +436,12 @@ class Writer {
     const { tag, attributes } = node
     const classes = attributes.get('class') ?? ''
     if (tag === 'input' || tag === 'annotation') return true
-    if (tag === 'math' || /(?:^|\s)(?:math(?:-block)?|katex(?:-display)?)(?:\s|$)/.test(classes)) {
+    // An article about mathematics can have the class as well.
+    if (tag === 'math' || (hasClass(node, 'math', 'math-block', 'katex', 'katex-display') && isOneFormula(node))) {
       const own = attributes.get('data-tex')
       const math = tag === 'math' ? node : find(node, ({ tag: one }) => one === 'math')
       const tex = safeTex(own ?? (math ? texOf(math) : ''))
-      this.shown += ` ${textOf(node)}`
+      if (this.shown.length < MAX_HTML) this.shown += ` ${textOf(node)}`
       if (tex === '') {
         // The rest of it says the same once more.
         this.all((math ?? node).children)
@@ -438,17 +450,18 @@ class Writer {
       this.formula(tex, own === undefined ? math?.attributes.get('display') === 'block' : /math-(?:block|display)/.test(classes))
       return true
     }
-    const diagram = tag === 'figure' && !this.isInLine() ? decoded(attributes.get('data-source')) : ''
+    const picture = tag === 'figure' && hasClass(node, 'diagram') && !this.isInLine() ? find(node, ({ tag: one }) => one === 'img') : null
+    // The app has the picture in the page itself; one with an address is that of a website.
+    const diagram = picture && !/^\s*https?:/i.test(picture.attributes.get('src') ?? '') ? decoded(attributes.get('data-source')) : ''
     if (diagram !== '') {
-      const picture = find(node, ({ tag: one }) => one === 'img')
-      this.shown += ` ${textOf(node)} ${picture?.attributes.get('alt') ?? ''}`
+      this.shown += ` ${textOf(node)} ${picture!.attributes.get('alt') ?? ''}`
       this.flush()
       this.fenced(diagram, 'mermaid')
       return true
     }
     // What somebody said about a note is not theirs to say in another one.
     const kind = /^[a-z][\w-]{0,29}$/i.exec(attributes.get('data-callout') ?? '')?.[0]
-    if (kind && !/^comment$/i.test(kind) && /(?:^|\s)callout(?:\s|$)/.test(classes) && !this.isInLine()) {
+    if (kind && !/^comment$/i.test(kind) && hasClass(node, 'callout') && !this.isInLine()) {
       this.callout(kind, node)
       return true
     }
@@ -465,7 +478,7 @@ class Writer {
 
   private callout(kind: string, node: HtmlElement): void {
     this.flush()
-    const head = node.children.find((one): one is HtmlElement => typeof one !== 'string' && /(?:^|\s)callout-title(?:\s|$)/.test(one.attributes.get('class') ?? ''))
+    const head = node.children.find((one): one is HtmlElement => typeof one !== 'string' && hasClass(one, 'callout-title'))
     const words = head ? this.lineOf(head.children) : ''
     const fold = /^[+-]$/.exec(node.attributes.get('data-callout-fold') ?? '')?.[0] ?? ''
     // The name of its kind is what it has for a title when it is given none.
@@ -544,9 +557,25 @@ class Writer {
     const address = href === undefined || this.link ? '' : wholeAddress(href.trim(), this.base)
     const isOnPage = this.isOnPage(address)
     if ((isOnPage || (this.options.isPasted && address.includes('#'))) && ANCHOR_SIGN.test(textOf(node))) return
-    // A link in the app leads nowhere that has an address.
-    const isOfTheApp = this.options.isPasted && node.attributes.get('data-href') !== undefined
-    if (address === '' || isOfTheApp || (isOnPage && this.innermost().kind === 'line')) {
+    // A link in the app has only `#` and a name for an address, to which the browser adds where the app is.
+    const { isPasted, app } = this.options
+    const place = isPasted && (href?.startsWith('#') || (app && href?.startsWith(app))) ? /#[^#]*$/.exec(href.trim())?.[0] : undefined
+    if (place?.startsWith('#fnref-') && hasClass(node, 'footnote-backref')) return
+    if (place?.startsWith('#fn-') && /^fnref-/.test(node.attributes.get('id') ?? '')) {
+      // Only words: its name could be one that the note has already. Without brackets `2020` and a 1 are 20201.
+      const number = textOf(node)
+      if (number !== '') this.text(`[${number}]`)
+      return
+    }
+    const isOwnTag = place === '#' && hasClass(node, 'tag')
+    if (isOwnTag && isTag(node)) {
+      const text = textOf(node)
+      this.spend(text.length)
+      this.pieces.push({ kind: 'whole', text })
+      return
+    }
+    const isOwnLink = isPasted && hasClass(node, 'internal-link') && /#\s*$/.test(href ?? '')
+    if (address === '' || isOwnTag || isOwnLink || (isOnPage && this.innermost().kind === 'line')) {
       this.all(node.children)
       return
     }
@@ -878,6 +907,27 @@ function markOf({ tag, attributes }: HtmlElement): string | undefined {
   return /^(?:italic|oblique)/.test(slant) ? '*' : undefined
 }
 
+/** Whether `node` has one of these classes. */
+const hasClass = ({ attributes }: HtmlElement, ...names: string[]): boolean => attributes.get('class')?.split(/\s+/).some((one) => names.includes(one)) ?? false
+
+/** Whether `node` is a tag as the app draws one, with a name that is a tag again where it is typed. */
+function isTag(node: HtmlElement): boolean {
+  const name = node.attributes.get('data-tag') ?? ''
+  return textOf(node) === `#${name}` && /^[\p{L}\p{N}_\-/]*[\p{L}\p{N}]$/u.test(name) && !/^\d+$/.test(name)
+}
+
+/** Whether there is nothing in `node` but one formula, as KaTeX draws it or as the app shows one that was not drawn. */
+function isOneFormula(node: HtmlElement): boolean {
+  const parts = node.children.filter((one) => typeof one !== 'string' || one.trim() !== '')
+  const isEach = (is: (one: HtmlElement) => boolean): boolean => parts.every((one) => typeof one !== 'string' && is(one))
+  // Once for who listens and once for who sees.
+  if (hasClass(node, 'katex')) return parts.length <= 2 && isEach((one) => hasClass(one, 'katex-mathml', 'katex-html'))
+  return (
+    parts.length === 1 &&
+    isEach((one) => one.tag === 'math' || hasClass(one, 'katex-error', 'math-pending', 'math-error') || (hasClass(one, 'katex', 'katex-display') && isOneFormula(one)))
+  )
+}
+
 /** The first element in `node` that `is` it, not looked for in what `isWall` says. */
 function find(node: HtmlElement, is: (one: HtmlElement) => boolean, isWall?: (one: HtmlElement) => boolean): HtmlElement | null {
   for (const child of node.children) {
@@ -906,12 +956,31 @@ function safeTex(tex: string): string {
 /** Names that TeX knows. */
 const FUNCTIONS = /^(?:sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|arcsin|arccos|arctan|exp|log|ln|lim|max|min|sup|inf|det|dim|gcd|ker|arg)$/
 
+/** What letters look like can be what they mean: ℝ is not R. */
+const LOOKS: Record<string, string> = {
+  'double-struck': 'mathbb',
+  bold: 'mathbf',
+  'bold-italic': 'boldsymbol',
+  italic: 'mathit',
+  script: 'mathcal',
+  fraktur: 'mathfrak',
+  'sans-serif': 'mathsf',
+  monospace: 'mathtt',
+}
+/** The same for a sign. */
+const LOOKS_OF_SIGNS: Record<string, string> = { bold: 'boldsymbol', 'bold-italic': 'boldsymbol' }
+/** The same for words in a formula. */
+const LOOKS_OF_WORDS: Record<string, string> = { bold: 'textbf', italic: 'textit', 'sans-serif': 'textsf', monospace: 'texttt' }
+
+/** Whether `node` is for one letter or sign, but holds elements: KaTeX has one around all of a `\boldsymbol`, and around what has something over it. */
+const isAroundMore = ({ tag, children }: HtmlElement): boolean => /^m[ion]$/.test(tag) && children.some((one) => typeof one !== 'string')
+
 /** A formula as MathML in TeX, or '' when there is something in it that is not known here. Browsers leave out the TeX when they copy one. */
 function texOf(math: HtmlElement): string {
   const given = find(math, ({ tag, attributes }) => tag === 'annotation' && /tex/i.test(attributes.get('encoding') ?? ''))
   if (given) return given.children.filter((one) => typeof one === 'string').join('')
   let isKnown = true
-  const words = (text: string): string => text.replace(/[\u2061-\u2064]/g, '').replace(/[\\^~]/g, () => ((isKnown = false), '')).replace(/[{}$&#%_]/g, '\\$&')
+  const words = (text: string): string => text.replace(/[\u2061-\u2064]/g, '').replace(/[\\^~\u0338]/g, () => ((isKnown = false), '')).replace(/[{}$&#%_]/g, '\\$&')
   const all = (nodes: readonly HtmlNode[]): string => nodes.map(read).join('')
   const group = (node: HtmlNode | undefined): string => {
     const text = node === undefined ? '' : read(node)
@@ -920,10 +989,23 @@ function texOf(math: HtmlElement): string {
   const read = (node: HtmlNode): string => {
     if (typeof node === 'string') return node.trim() === '' ? '' : ((isKnown = false), '')
     const { tag, attributes } = node
-    const children = node.children.filter((one) => typeof one !== 'string' || one.trim() !== '')
+    // KaTeX has a sign that nobody sees behind the name of a function, also where only a base and an index may stand.
+    const children = node.children.filter((one) => (typeof one === 'string' ? one.trim() !== '' : one.tag !== 'mo' || textOf(one).trim() !== '\u2061'))
     const [base, one, other] = children
+    const hasMore = isAroundMore(node)
+    const look = attributes.get('mathvariant')?.trim().toLowerCase() ?? 'normal'
+    if (look !== 'normal') {
+      if (hasMore) isKnown = false
+      const names = tag === 'mi' || tag === 'mn' ? LOOKS : tag === 'mo' ? LOOKS_OF_SIGNS : tag === 'mtext' ? LOOKS_OF_WORDS : {}
+      if (!Object.hasOwn(names, look)) isKnown = false
+      return `\\${names[look]}{${words(tag === 'mtext' ? textOf(node) : textOf(node).trim())}}`
+    }
+    if (hasMore) return all(children)
+    if (tag === 'mi' && attributes.has('mathvariant') && /^\s*[a-z]\s*$/i.test(textOf(node))) return `\\mathrm{${textOf(node).trim()}}`
     if (tag === 'mi' || tag === 'mo' || tag === 'mn') {
       const text = textOf(node).trim()
+      // A line through a sign.
+      if (/^.\u0338$/su.test(text)) return `\\not ${words(text.slice(0, -1))}`
       if (FUNCTIONS.test(text)) return `\\${text} `
       return tag === 'mi' && /^[a-z]{2,}$/i.test(text) ? `\\operatorname{${text}}` : words(text)
     }
@@ -932,8 +1014,13 @@ function texOf(math: HtmlElement): string {
     if (tag === 'math' || tag === 'semantics' || tag === 'mrow' || tag === 'mstyle') return all(children)
     if (tag === 'msqrt') return `\\sqrt{${all(children)}}`
     const isAround = tag === 'munder' || tag === 'mover' || tag === 'munderover'
+    const isAccent = attributes.get('accent') === 'true' || attributes.get('accentunder') === 'true'
+    if (isAround && !isAccent && typeof base === 'object' && isAroundMore(base)) {
+      const under = tag === 'mover' ? read(base) : `\\underset{${read(one ?? '')}}{${read(base)}}`
+      return tag === 'munder' ? under : `\\overset{${read((tag === 'mover' ? one : other) ?? '')}}{${under}}`
+    }
     // Over a letter it is an arrow or a hat, which TeX has names for.
-    if (isAround && !(typeof base === 'object' && (base.tag === 'mo' || FUNCTIONS.test(textOf(base).trim())))) isKnown = false
+    if (isAround && (isAccent || !(typeof base === 'object' && (base.tag === 'mo' || FUNCTIONS.test(textOf(base).trim()))))) isKnown = false
     if (tag === 'msup' || tag === 'mover') return `${group(base)}^${group(one)}`
     if (tag === 'msub' || tag === 'munder') return `${isAround ? read(base!) : group(base)}_${group(one)}`
     if (tag === 'msubsup' || tag === 'munderover') return `${isAround ? read(base!) : group(base)}_${group(one)}^${group(other)}`

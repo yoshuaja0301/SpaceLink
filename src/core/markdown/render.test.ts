@@ -2020,6 +2020,15 @@ describe('HTML in a note that is made like that of the app', () => {
     expect([...page.querySelectorAll('input')].map(({ type }) => type)).toEqual(['hidden', 'hidden', 'checkbox'])
     expect([...page.querySelectorAll('a')].map(({ target, rel }) => `${target} ${rel}`)).toEqual(['_blank noopener noreferrer', ' '])
   })
+
+  it.each(['ht&#9;tps://example.com', '/\\example.com', '\\\\example.com', '/&#9;/example.com', '&#1;https://example.com', 'Beds.md', '?a', '/other', ''])(
+    'nor does a link that only a browser knows for one: "%s"',
+    (href) => {
+      for (const link of render(`<a href="${href}">x</a> <map><area href="${href}"></map> <svg><a xlink:href="${href}"><text>x</text></a></svg>`).querySelectorAll('a, area')) {
+        if (link.hasAttribute('href') || link.hasAttribute('xlink:href')) expect(link.getAttribute('target')).toBe('_blank')
+      }
+    },
+  )
 })
 
 describe('notes that show each other', () => {
@@ -2037,6 +2046,15 @@ describe('notes that show each other', () => {
   it('counts the letters too, and begins anew with the next drawing', () => {
     const vault: Partial<RenderContext> = { resolveLink: (target) => `${target}.md`, getEmbedContent: () => 'word '.repeat(120_000) }
     for (const _ of [1, 2]) expect(render('![[a]]\n\n![[b]]\n\n![[c]]', vault).querySelectorAll('.embed-cycle')).toHaveLength(1)
+  })
+
+  it('counts what is read to find a part, and leaves room for many parts of a long note', () => {
+    const shownOf = (text: string): number => {
+      const vault: Partial<RenderContext> = { resolveLink: (target) => `${target}.md`, getEmbedContent: () => text }
+      return render('![[Big#^id]]\n\n'.repeat(100), vault).querySelectorAll('.embed:not(.embed-cycle)').length
+    }
+    expect(shownOf(`${`${'word '.repeat(40)}\n\n`.repeat(5_000)}last ^id`)).toBeLessThan(15)
+    expect(shownOf(`${`${'word '.repeat(40)}\n\n`.repeat(300)}last ^id`)).toBe(100)
   })
 })
 

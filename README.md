@@ -19,7 +19,8 @@ its address and access token — five PCs or fifty, at home or over Tailscale.
 connecting the PCs, firewalls, conflicts and troubleshooting, in English and in
 Bahasa Indonesia, and [docs/RULES.md](docs/RULES.md) who may see and change what. The installers are built by the desktop workflow in GitHub
 Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
-[src-tauri](src-tauri/README.md).
+[src-tauri](src-tauri/README.md). What each version brings is in
+[CHANGELOG.md](CHANGELOG.md).
 
 AI apps on the PC (Claude, ChatGPT with Codex, Gemini, OpenClaw, Cursor and
 others) can use the notes as one shared memory, and go on where another stopped:
@@ -363,7 +364,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 9437 unit and component tests
+npm test         # vitest — 9665 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -670,9 +671,9 @@ with touch on an iPhone 14 (WebKit) and a Pixel 7 (Chromium).
 
 Two caveats worth stating plainly. Playwright's WebKit is the engine behind
 Safari, not Safari itself, so it will not catch everything Safari does — it does
-catch the class of thing that actually differs between engines. And the macOS
-app has never been built on a Mac; what has and has not been checked there is
-set out in [macos/README.md](macos/README.md).
+catch the class of thing that actually differs between engines. And the older
+app in `macos/` is compiled on a Mac by GitHub Actions, but nobody has used it on one;
+what has and has not been checked is set out in [macos/README.md](macos/README.md).
 
 ## Licence
 

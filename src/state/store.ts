@@ -603,8 +603,12 @@ export interface AppState {
    * Work in which many files get another name, as those of a folder do. The links
    * are worked out once, when all of them are there: what still leads right then
    * stays as it is.
+   *
+   * Begun within another, it is over with its own `work`, and the links follow with
+   * those of the other, which waits for it. `followed` waits for the links to all
+   * that `work` renamed.
    */
-  moveTogether: (work: () => Promise<void>) => Promise<void>
+  moveTogether: (work: () => Promise<void>, own?: OwnLinks) => Promise<{ followed: Promise<unknown> }>
   /**
    * Delete a file that is not a note, with what is unsaved in it. `base` is the
    * text the reader was throwing away; an open document's is known. Whether it
@@ -1657,7 +1661,9 @@ function owedLinksFollow(from: NotePath, to: NotePath): void {
 }
 
 /** The renames made since a `moveTogether` began in the vault of `epoch`, whose links are still to follow. */
-let together: { epoch: number; moves: Move[]; over: Promise<unknown> } | null = null
+let together: { epoch: number; moves: Move[]; over: Promise<unknown>; within: Promise<void>[]; own: OwnLinks | undefined } | null = null
+/** Each `moveTogether` until its links have followed, or another vault was opened. */
+const unfollowed = new Set<{ epoch: number; followed: Promise<unknown> }>()
 /** Where a rename in the vault that is open is put, so that its links follow with those of the others. */
 const movedTogether = (): Move[] | null => (together?.epoch === useAppStore.getState().vaultEpoch ? together.moves : null)
 
@@ -1695,8 +1701,19 @@ async function followInTask(owed: OwedLinks, relinked: (text: string) => string)
   }
 }
 
+/**
+ * The links in the text of a moved note itself. `../Plan.md` is read from where the note
+ * was, so they may follow only once, and the text does not say whether they have.
+ */
+export interface OwnLinks {
+  /** Whether those in `text`, of the note that is at `path` now, have followed already. */
+  haveFollowed: (path: NotePath, text: string) => boolean
+  /** Told of these texts, by where the notes are now, before any is written anew. */
+  willFollow: (texts: ReadonlyMap<NotePath, string>) => void
+}
+
 /** Have the links in all notes follow these renames, which the vault has made. */
-export async function linksFollow(moves: readonly Move[]): Promise<void> {
+export async function linksFollow(moves: readonly Move[], own?: OwnLinks): Promise<void> {
   const { getState: get } = useAppStore
   const ends = endsOf(moves)
   if (ends.size === 0) return
@@ -1707,7 +1724,7 @@ export async function linksFollow(moves: readonly Move[]): Promise<void> {
     { index: settled === notes ? currentIndex(get()) : buildIndex(settled), files: attachments },
   ]
   const [was, is] = [linkResolver(before.index), linkResolver(after.index)]
-  const cameFrom = new Map([...ends].map(([from, to]) => [to, from]))
+  const cameFrom = new Map([...ends].filter(([, to]) => !own?.haveFollowed(to, settled.get(to)?.content ?? '')).map(([from, to]) => [to, from]))
   const names = new Set([...ends].flatMap(([from, to]) => [...namesFor(from, settled.get(to)?.parsed.frontmatter.aliases), lastName(to)]))
   const how: Follow = { ...followAll(ends, before, after), names }
   const lost = new Map<NotePath, number>()
@@ -1728,6 +1745,8 @@ export async function linksFollow(moves: readonly Move[]): Promise<void> {
     else edits.set(path, text)
   }
   for (const owed of tasks) owedLinks.add(owed)
+  const all = [...edits.keys(), ...tasks.map(({ was }) => was)]
+  own?.willFollow(new Map(all.filter((path) => cameFrom.has(path)).map((path) => [path, settled.get(path)!.content])))
   if (edits.size > 0) {
     get().editNotes(edits)
     await Promise.all([...edits.keys()].map((path) => get().saveNote(path)))
@@ -3564,21 +3583,42 @@ export const useAppStore = create<AppState>((set, get) => ({
     return true
   },
 
-  async moveTogether(work) {
-    if (movedTogether()) return work()
+  async moveTogether(work, own) {
     const { vaultEpoch } = get()
+    /** Those of an earlier one may still be on their way. */
+    const allUntilNow = (): Promise<unknown> => Promise.all([...unfollowed].filter(({ epoch }) => epoch === vaultEpoch).map(({ followed }) => followed))
+    if (together && movedTogether()) {
+      together.own ??= own
+      const mine = work()
+      together.within.push(mine)
+      await mine
+      return { followed: allUntilNow() }
+    }
     const moves: Move[] = []
     let isOver = (): void => {}
-    const mine = { epoch: vaultEpoch, moves, over: new Promise<void>((resolve) => (isOver = resolve)) }
+    const mine: NonNullable<typeof together> = { epoch: vaultEpoch, moves, over: new Promise<void>((resolve) => (isOver = resolve)), within: [], own }
     together = mine
+    let haveFollowed = (): void => {}
+    const links = { epoch: vaultEpoch, followed: new Promise<void>((resolve) => (haveFollowed = resolve)) }
+    unfollowed.add(links)
+    let followed: Promise<unknown> = links.followed
     try {
       await work()
     } finally {
+      // More may be begun while these are waited for.
+      for (const one of mine.within) await one.catch(() => {})
       // Another vault may have begun one of its own meanwhile.
       if (together === mine) together = null
       isOver()
-      if (get().vaultEpoch === vaultEpoch) await linksFollow(moves)
+      followed = allUntilNow()
+      try {
+        if (get().vaultEpoch === vaultEpoch) await linksFollow(moves, mine.own)
+      } finally {
+        unfollowed.delete(links)
+        haveFollowed()
+      }
     }
+    return { followed }
   },
 
   async deleteFile(path, base) {

@@ -58,11 +58,27 @@ The list shows each of them, and which pages link to it:
 - **Files that are not in your vault, or not yours to see**: the same for pictures
   and other files.
 
+SpaceLink does not only look at the links. When the pages are finished it looks
+through all of them once more, with their titles, the words for pictures, the
+diagrams and the names of files, for the **address** of a note that stays behind:
+`Work/Plan.md`, `../Work/Plan`, `Work\Plan`, `Work%2FPlan.md` or `Plan.md`, also in
+code, in a formula or in the address of another website. Such a note is on the list
+too. A name alone is a word like others: a note called `Home` does not bring every
+page with that word in it on the list.
+
 Then choose what happens to the words:
 
-- **Keep the words**: the text reads as you wrote it.
-- **Write "not published" instead**: each of these links says "not published".
-  A name that you typed without making a link of it stays.
+- **Keep the words**: the text reads as you wrote it, but does not say in which
+  folder the note lies. `Work/Plan.md` in a sentence becomes `Plan`.
+- **Write "not published" instead**: each of these links, and each address, says
+  "not published". A name that you typed without making a link of it stays.
+
+Some addresses stay as you typed them, and the list says so with **stays as typed**
+and the words themselves. With *Keep the words* these are the ones in code and in
+formulas. With both choices they are the address of another website, also without
+`https://` (`example.org/Work/Plan.md`), words that only may be an address
+(`Work/Life` can be two words), what stands in a drawing of yours, and the path of a
+note that is not in your vault. Change the note if you do not want them to be read.
 
 If the notes change while you are looking, the button says **Look again**.
 
@@ -82,9 +98,14 @@ If the notes change while you are looking, the button says **Look again**.
 
 **Things SpaceLink cannot see for you:**
 
-- What you typed goes along as it stands. The name or the path of a private note
-  that you wrote as plain words, or inside a table, a formula or code, is not a
-  link, so it is not on the list. A `[[link]]` in a diagram is on it.
+- What you typed goes along as it stands. The name of a private note that you wrote
+  as plain words is not a link, so it is not on the list. Its address is.
+- This is only so for notes. The path of another file that you typed as words, such
+  as `Work/pay.pdf`, stays as it is and is not on the list. A link to it is taken
+  care of.
+- What is in a file goes along as it is. SpaceLink looks for addresses in drawings
+  (`.svg`), but not in a PDF, a table or a text file. The name of the website is
+  what you type there.
 - A diagram becomes a picture without its text, so remarks in it (`%%`) stay out.
   One with a mistake in it is shown as its text, as in the app.
 - Photos can hold the place where they were taken. The dialog names the photos
@@ -145,8 +166,14 @@ SpaceLink tidak mengirim apa pun ke mana pun.
    catatan yang ditautkan oleh halaman Anda tetapi **tidak** ikut diterbitkan. Isi
    catatan itu tetap rahasia, tetapi **namanya** bisa dibaca semua orang. Gambar dan
    berkas yang tidak ada, atau tidak boleh Anda lihat, ada di daftar yang sama.
-   - **Keep the words**: nama itu tetap tampil.
-   - **Write "not published" instead**: nama itu diganti dengan "not published".
+   Alamat catatan yang tidak ikut, misalnya `Work/Plan.md`, juga dicari di seluruh
+   halaman yang sudah jadi, termasuk di judul, kode, rumus, dan diagram.
+   - **Keep the words**: nama itu tetap tampil, tetapi foldernya tidak.
+   - **Write "not published" instead**: nama dan alamat itu diganti dengan "not
+     published".
+   - **stays as typed** berarti alamat itu tetap tampil persis seperti yang Anda
+     ketik, misalnya di dalam kode atau di alamat situs lain. Kalau tidak mau,
+     ubah catatannya dulu.
 4. Tekan **Make the zip** (atau **Make the zip anyway**). Berkas zip masuk ke
    folder unduhan.
 5. Buka zip itu, lalu buka `index.html` untuk melihat hasilnya.
@@ -157,8 +184,12 @@ SpaceLink tidak mengirim apa pun ke mana pun.
 
 - Semua orang yang bisa membuka situs itu bisa membaca halamannya.
 - Agar satu catatan tidak ikut, tambahkan properti `publish: false`.
-- Komentar dan properti tidak ikut. Tabel, rumus, dan kode ikut persis seperti yang
-  Anda ketik, termasuk nama yang ada di dalamnya.
+- Komentar dan properti tidak ikut. Tabel, rumus, dan kode ikut seperti yang Anda
+  ketik. Nama catatan rahasia yang Anda tulis sebagai kata biasa tidak ada di
+  daftar.
+- Hanya alamat catatan yang dicari. Alamat berkas lain yang Anda ketik sebagai kata
+  biasa, misalnya `Work/pay.pdf`, tetap tampil dan tidak ada di daftar.
+- Isi berkas seperti PDF tidak diperiksa.
 - Diagram menjadi gambar. Kalau ada kesalahan di dalamnya, yang tampil adalah
   teksnya, sama seperti di aplikasi.
 - Foto bisa menyimpan tempat foto itu diambil. SpaceLink memberi tahu, tetapi tidak

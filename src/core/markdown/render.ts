@@ -128,6 +128,8 @@ const MAX_EMBED_DEPTH = 3
  */
 const MAX_EMBEDS = 300
 const MAX_EMBED_LETTERS = 1_000_000
+/** To find a part of a note all of it is read, which takes about a tenth of the time that drawing it does. */
+const READ_FOR_ONE_DRAWN = 10
 
 /* ------------------------------------------------------------------ *
  * Small utilities
@@ -553,7 +555,7 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
       ? extractBlock(body, t.blockId)
       : { text: body, line: 0 }
   const lineOffset = countLines(content.slice(0, parsed.bodyOffset)) + slice.line
-  embedsLeft.letters -= slice.text.length
+  embedsLeft.letters -= slice.text.length + content.length / READ_FOR_ONE_DRAWN
 
   const parent = sf.ctx
   const childCtx: RenderContext = {
@@ -2087,12 +2089,13 @@ if (DOMPurify.isSupported) {
     // A field to write in could ask for a password in the name of the app.
     if (element.nodeName === 'INPUT' && element.getAttribute('type')?.toLowerCase() !== 'checkbox') element.setAttribute('type', 'hidden')
   })
-  // Typed as HTML it would open in the place of the app, with what was not saved yet.
+  // Typed as HTML it would open in the place of the app, with what was not saved yet. Any address: which one leads
+  // out only a browser can tell, as it leaves out line breaks and takes `\` for `/`.
   DOMPurify.addHook('afterSanitizeAttributes', (element) => {
     if (!isCleaning) return
     const name = element.nodeName.toLowerCase()
     if (name !== 'a' && name !== 'area') return
-    if (!isExternalHref(element.getAttribute('href') ?? element.getAttribute('xlink:href') ?? '')) return
+    if ((element.getAttribute('href') ?? element.getAttribute('xlink:href') ?? '#').startsWith('#')) return
     element.setAttribute('target', '_blank')
     element.setAttribute('rel', 'noopener noreferrer')
   })

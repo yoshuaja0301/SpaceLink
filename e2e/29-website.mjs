@@ -106,13 +106,14 @@ async function walk(browser, { name, width, height, touch }) {
       await writeFile(join(folder, path), text)
     }
     await write('Garden/Start.md', [
-      '---', 'title: The garden', 'zqkey: zqvalue', '---',
+      '---', 'title: "The [garden](../Work/Salaries.md)"', 'zqkey: zqvalue', '---',
       '# Welcome', '',
       'See [[Beds]], [[Vegetables/Tomatoes#In the soil|the tomatoes]] and ![[plan.png]].', '',
       'Who digs is paid: [[Salaries|what we pay]]. Ask [[Zqboss]].', '',
       '![[Attachments/yard.jpg]] ![[run.html]]', '',
       `![a picture](${web}/a.png) [their page](${web}/b)`, '',
       '%%zqcomment%% <!-- zqremark --> <img src="plan.png" onerror="zqscript()">', '',
+      '<div>', '[their pay][pay]', '[pay]: ../Work/Salaries.md', '</div>', '', 'Kept in ../Work/Salaries.md.', '',
       '- [x] dug', '', '$x^2$', '', '[^1]', '', '[^1]: By hand.', '',
     ].join('\n'))
     await write('Garden/Beds.md', 'Back to [the start](Start.md). [[Salaries]]\n\n![[Vegetables/Tomatoes]] ![[Salaries]]\n')
@@ -289,7 +290,7 @@ async function walk(browser, { name, width, height, touch }) {
     await step(at('no word that is nobody else’s business is in any byte of it'), async () => {
       // The name of a note she linked are her own words, and these she was shown.
       const html = site.files.get('index.html').toString()
-      must(html.includes('Ask Zqboss') && html.includes('what we pay'), 'the words of the links are gone')
+      must(html.includes('Ask Zqboss') && html.includes('what we pay') && html.includes('their pay') && html.includes('Kept in Salaries.'), 'the words of the links are gone')
       mustHoldNothing(new Map([...site.files].map(([file, data]) => [file, Buffer.from(data.toString('latin1').replaceAll('Zqboss', ''), 'latin1')])), /zq/i)
       mustHoldNothing(site.files, /<script|\son\w+=|\sstyle=|\sdata-|src="http|Work\/|SpaceLink/i)
     })
@@ -361,7 +362,7 @@ async function walk(browser, { name, width, height, touch }) {
       await dialog.getByLabel('Write "not published" instead').check()
       const { name: file, files } = await make('Make the zip anyway')
       must(file === 'Our garden.zip', file)
-      mustHoldNothing(files, /zq|Salaries|what we pay/i)
+      mustHoldNothing(files, /zq|Salaries|what we pay|their pay/i)
       must(files.get('index.html').toString().includes('Ask <span class="left-out">not published</span>.'), 'nothing stands in their place')
       await button('Close').click()
     })

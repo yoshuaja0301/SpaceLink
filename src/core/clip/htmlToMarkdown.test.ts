@@ -301,7 +301,7 @@ describe('any page', () => {
 })
 
 describe('what is pasted', () => {
-  const pasted = (html: string): string => markdown(html, { title: 'Pasted', url: '', isPasted: true })
+  const pasted = (html: string): string => markdown(html, { title: 'Pasted', url: '', isPasted: true, app: 'http://127.0.0.1:4173/' })
   /** As browsers copy a formula: the TeX in it is not shown, so it is left out. */
   const copied = (tex: string, displayMode = false): string => katex.renderToString(tex, { displayMode }).replace(/<annotation.*?<\/annotation>/s, '')
 
@@ -311,11 +311,95 @@ describe('what is pasted', () => {
     ['\\sin x', '\\sin x'],
     ['x_i^2', 'x_i^2'],
     ['\\text{if } n', '\\text{if }n'],
+    ['{\\log}_2 n', '{\\log }_2n'],
+    ['{\\sin}^2 x', '{\\sin }^2x'],
+    ['{\\sin}_a^b', '{\\sin }_a^b'],
+    ['\\frac{\\log}{2}', '\\frac{\\log }{2}'],
+    ['a \\not= b', 'a\\not =b'],
+    ['a \\not\\in b', 'a\\not ∈b'],
+    ['a \\not\\equiv b', 'a\\not ≡b'],
+    ['a \\not< b', 'a\\not <b'],
+    ['\\not\\exists x', '\\not ∃x'],
   ])('a formula of a website, %s', (tex, written) => {
     expect(pasted(`<p>so ${copied(tex)} is</p>`)).toBe(`so $${written}$ is`)
     // It is drawn as the same again.
     const drawn = (one: string): string => new DOMParser().parseFromString(katex.renderToString(one, { output: 'html', throwOnError: true }), 'text/html').body.textContent!
     expect(drawn(written).replace(/\s/g, '')).toBe(drawn(tex).replace(/\s/g, ''))
+  })
+
+  it.each([
+    ['x \\in \\mathbb{R}^n', 'x∈{\\mathbb{R}}^n'],
+    ['\\mathbf{v} = \\mathcal{L}', '\\mathbf{v}=\\mathcal{L}'],
+    ['\\mathfrak{g} \\mathsf{a} \\mathtt{b}', '\\mathfrak{g}\\mathsf{a}\\mathtt{b}'],
+    ['\\mathrm{d}x', '\\mathrm{d}x'],
+    ['\\boldsymbol{\\alpha} \\mathbf{12}', '\\boldsymbol{α}\\mathbf{12}'],
+    ['\\Gamma \\ell', 'Γℓ'],
+    ['\\text{a \\textbf{b}}', '\\text{a }\\textbf{b}'],
+  ])('keeps letters that mean something by how they look, %s', (tex, written) => {
+    expect(pasted(`<p>so ${copied(tex)} is</p>`)).toBe(`so $${written}$ is`)
+    const looks = (one: string): string[] => {
+      const math = new DOMParser().parseFromString(katex.renderToString(one, { output: 'mathml', throwOnError: true, strict: false }), 'text/html')
+      return [...math.querySelectorAll('mi, mn, mo, mtext')].map((each) => `${each.getAttribute('mathvariant') ?? ''} ${each.textContent}`)
+    }
+    expect(looks(written)).toEqual(looks(tex))
+  })
+
+  it.each([
+    ['\\boldsymbol{x^2+y}', '{\\boldsymbol{x}}^{\\mathbf{2}}\\boldsymbol{+}\\boldsymbol{y}'],
+    ['\\boldsymbol{\\theta_{t+1}}', '{\\boldsymbol{θ}}_{\\boldsymbol{t}\\boldsymbol{+}\\mathbf{1}}'],
+    ['\\boldsymbol{\\frac{a}{b}}', '\\frac{\\boldsymbol{a}}{\\boldsymbol{b}}'],
+    ["\\boldsymbol{\\sin x'}", '\\sin {\\boldsymbol{x}}^{\\boldsymbol{′}}'],
+    ['a \\overset{def}{=} b', 'a\\overset{def}{=}b'],
+    ['a \\stackrel{\\text{def}}{\\le} b', 'a\\overset{\\text{def}}{≤}b'],
+    ['\\underset{x}{\\arg\\min} f', '\\underset{x}{\\arg \\min }f'],
+    ['\\overset{a}{\\underset{b}{X}}', '\\overset{a}{\\underset{b}{X}}'],
+    ['a \\mathbin{x^2} b', 'ax^2b'],
+  ])('a formula in which one letter is around others, %s', (tex, written) => {
+    expect(pasted(`<p>so ${copied(tex)} is</p>`)).toBe(`so $${written}$ is`)
+    /** Its letters, and what stands over, under or behind what, without what only holds others together. */
+    const shape = (one: string): string => {
+      const math = new DOMParser().parseFromString(katex.renderToString(one, { output: 'mathml', throwOnError: true, strict: false }), 'text/html')
+      const read = (node: Element): string => {
+        if (node.localName === 'annotation' || node.textContent === '\u2061') return ''
+        if (node.childElementCount === 0) return `${node.textContent};`
+        const inside = [...node.children].map(read).join('')
+        return /^(?:msu|mund|mov|mfr)/.test(node.localName) ? `${node.localName}(${inside})` : inside
+      }
+      return read(math.querySelector('math')!)
+    }
+    expect(shape(written)).toBe(shape(tex))
+  })
+
+  it('a line over a sign that holds others is not known', () => {
+    expect(pasted(`<p>so ${copied('\\overline{\\mathop{xy}}')} is</p>`)).not.toContain('$')
+  })
+
+  it('a formula with a look that TeX has no name for gives its words', () => {
+    expect(pasted('<p>so <math><mi mathvariant="bold-fraktur">g</mi></math> is</p>')).toBe('so g is')
+    expect(pasted('<p>so <math><mstyle mathvariant="bold"><mi>g</mi></mstyle></math> is</p>')).toBe('so g is')
+  })
+
+  it.each([
+    ['an article about mathematics', '<div class="post math"><h2>Proof</h2><p>First many words.</p><p>So <math><mi>x</mi></math> is <math><mi>y</mi></math>.</p></div>', '## Proof\n\nFirst many words.\n\nSo $x$ is $y$.'],
+    ['words with a TeX beside them', '<p><span class="math" data-tex="x">many words</span></p>', 'many words'],
+    ['two formulas', `<p class="math">${copied('x')} ${copied('y')}</p>`, '$x$ $y$'],
+    ['a figure with its source', '<figure data-source="Reuters"><img src="https://e.org/a.png" alt="Pic"><figcaption>The caption</figcaption></figure>', '[Pic](https://e.org/a.png)\n\nThe caption'],
+    ['a diagram with its source', '<figure class="diagram" data-source="Reuters"><img src="https://e.org/a.png" alt="Pic"></figure>', '[Pic](https://e.org/a.png)'],
+    ['a link with its address said twice', '<p>See <a href="https://e.org/a" data-href="https://e.org/a">this</a></p>', 'See [this](https://e.org/a)'],
+    ['a link inside of a website', '<p>See <a class="internal-link" href="https://e.org/a" data-href="a">this</a></p>', 'See [this](https://e.org/a)'],
+  ])('is not taken for what the app draws: %s', (_what, html, expected) => {
+    expect(pasted(html)).toBe(expected)
+  })
+
+  it('a formula that the app could not draw is still how it was typed', () => {
+    for (const name of ['katex-error', 'math-pending', 'math-error']) {
+      expect(pasted(`<p>so <span class="math math-inline" data-tex="\\foo"><span class="${name}">\\foo</span></span></p>`)).toBe('so $\\foo$')
+    }
+  })
+
+  it('keeps no pile of words for formulas inside each other', () => {
+    const nested = '<math><span class="math" data-tex="$"><span class="katex">'.repeat(30) + '<math><mtext>' + 'word '.repeat(200_000)
+    expect(clipOf(nested, { title: 'Pasted', url: '', pictures: 'links', isPasted: true }).shown.length).toBeLessThan(5_000_000)
   })
 
   it('a formula with its TeX, and one on a line of its own', () => {
@@ -346,6 +430,11 @@ describe('what is pasted', () => {
     ['a comment is only words', '<div class="callout" data-callout="comment"><div class="callout-title">Rina</div><div class="callout-body"><p>a</p></div></div>', 'Rina\n\na'],
     ['what is said to who sees and not to who listens', '<p>a <span aria-hidden="true">b</span></p><nav>c</nav><aside>d</aside><form>e <button>f</button></form>', 'a b\n\nc\n\nd\n\ne f'],
     ['a link of the app', '<a class="internal-link" data-href="Note" href="http://127.0.0.1:4173/#">Note</a> <h2>A<a class="heading-anchor" href="http://127.0.0.1:4173/#a" aria-hidden="true">#</a></h2>', 'Note\n\n## A'],
+    ['a tag of the app', '<p>Words <a class="tag" data-tag="garden/beds" href="http://127.0.0.1:4173/#">#garden/beds</a> here, <a class="tag" data-tag="garden" href="#">#garden</a>.</p>', 'Words #garden/beds here, #garden.'],
+    ['a property of the app that is no tag in a text', '<p>Words <a class="tag" data-tag="two words" href="http://127.0.0.1:4173/#">#two words</a> <a class="tag" data-tag="12" href="http://127.0.0.1:4173/#">#12</a></p>', 'Words \\#two words \\#12'],
+    ['a filter of a website', '<p>Topics: <a class="tag" data-tag="politics" href="https://news.example/#">#politics</a> x</p>', 'Topics: [\\#politics](https://news.example/) x'],
+    ['a footnote of a website', '<p>So<sup class="footnote-ref"><a href="https://b.example/post#fn-1" id="fnref-1">1</a></sup> x</p>', 'So[1](https://b.example/post#fn-1) x'],
+    ['a tag of a website', '<p><a class="tag" href="https://e.org/tags/a">#a</a></p>', '[\\#a](https://e.org/tags/a)'],
     ['Google Docs', '<b style="font-weight:normal" id="docs-internal-guid-1"><p><span style="font-weight:400">Plain words of a document.</span></p><p><span style="font-weight:700;font-style:normal">Bold</span><span style="font-weight:400;font-style:italic"> slanted</span> <span style="font-weight:700;font-style:italic">both</span></p></b>', 'Plain words of a document.\n\n**Bold** *slanted* ***both***'],
     ['Word', "<p class=MsoNormal><b style='mso-bidi-font-weight:normal'>Bold</b> <span style='mso-bidi-font-weight:bold'>plain</span> <i style='mso-bidi-font-style:normal'>slanted</i></p>", '**Bold** plain *slanted*'],
     ['Chrome says the looks of all it copies', '<p style="font-weight:400"><strong style="font-weight:700">a</strong><span style="font-weight: 400; font-style: normal; float: none;"> b</span></p>', '**a** b'],
@@ -353,9 +442,33 @@ describe('what is pasted', () => {
     expect(pasted(html)).toBe(expected)
   })
 
+  it('a footnote of the app is words, without a link to where the app is', () => {
+    const drawn = renderMarkdown('Words[^a] and^[more *so*] again[^a].\n\n[^a]: The first.', { currentPath: 'A.md', resolveLink: () => null })
+    // As a browser copies it.
+    const text = pasted(drawn.replaceAll('href="#', 'href="http://127.0.0.1:4173/#'))
+    expect(text).toBe('Words\\[1\\] and\\[2\\] again\\[1\\].\n\n***\n\n1. The first.\n2. more *so*')
+    expect(pasted(drawn)).toBe(text)
+    expect(pasted('<p>Words<sup><a href="https://e.org/a#fn-1" id="ref-1">1</a></sup></p>')).toBe('Words[1](https://e.org/a#fn-1)')
+  })
+
+  it('what stands right behind a tag, a number or a formula of the app changes none of them', async () => {
+    await loadMath()
+    const copy = (note: string): string =>
+      pasted(
+        renderMarkdown(`${note}\n\n[^1]: A.\n[^2]: B.`, { currentPath: 'A.md', resolveLink: () => null }).replaceAll('href="#', 'href="http://127.0.0.1:4173/#'),
+      ).split('\n')[0]!
+    expect(copy('Grow #garden[^1] now')).toBe('Grow #garden\\[1\\] now')
+    expect(copy('In 2020[^1][^2] it')).toBe('In 2020\\[1\\]\\[2\\] it')
+    expect(copy('So $E=mc^2$[^1] is')).toBe('So $E=mc^2$\\[1\\] is')
+    expect(copy('#garden[[Note]] #a/b-[[2]] #c-[^1] #d. **#e**[[Note]] $x$[[2020]] $y$[[Note]]')).toBe(
+      '#garden Note #a/b- 2 #c-\\[1\\] #d. **#e**Note $x$ 2020 $y$Note',
+    )
+    expect(parseNote(copy('#garden[[Note]] #a/b-[[2]] #c[^1] **#e**[[Note]]'), 'A.md').tags.map(({ tag }) => tag)).toEqual(['garden', 'a/b', 'c', 'e'])
+  })
+
   it('is the note again when it was copied from the reading view', async () => {
     await loadMath()
-    const note = 'So $E = \\alpha c^2$.\n\n$$\n\\frac{a}{b}\n$$\n\n> [!warning]- My **title**\n> body\n\n- [x] done\n- [/] half\n- [ ] open\n\n```js\nx\n```'
+    const note = 'So $E = \\alpha c^2$ is #physics/light, **#bold** too.\n\n$$\n\\frac{a}{b}\n$$\n\n> [!warning]- My **title**\n> body\n\n- [x] done\n- [/] half\n- [ ] open\n\n```js\nx\n```'
     expect(pasted(renderMarkdown(note, { currentPath: 'A.md', resolveLink: () => null }))).toBe(note)
   })
 })

@@ -3661,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "spacelink-bases"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "icu_collator",
@@ -3674,7 +3674,7 @@ dependencies = [
 
 [[package]]
 name = "spacelink-desktop"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dirs 7.0.0",
  "percent-encoding",
@@ -3698,7 +3698,7 @@ dependencies = [
 
 [[package]]
 name = "spacelink-import"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "icu_normalizer",
@@ -3712,7 +3712,7 @@ dependencies = [
 
 [[package]]
 name = "spacelink-memory"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "icu_normalizer",
@@ -3730,7 +3730,7 @@ dependencies = [
 
 [[package]]
 name = "spacelink-server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",

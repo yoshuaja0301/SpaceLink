@@ -311,9 +311,14 @@ export class TableView implements DrawnBlock {
     if (this.field && isSame(this.field, at)) {
       this.syncField()
       const { editor } = this.field
-      const skipped = blanksBefore(editor.state.doc.toString())
-      const most = editor.state.doc.length
-      const next = { anchor: Math.min(anchor + skipped, most), head: Math.min(head + skipped, most) }
+      const shown = editor.state.doc.toString()
+      const isAsWritten = trimmed(shown) === shownText(raw)
+      const inField = (offset: number, offsetRaw: number): number => {
+        const before = raw.slice(0, offsetRaw)
+        const hidden = isAsWritten ? 0 : before.length - withoutEscape(before).length
+        return Math.min(blanksBefore(shown) + offset - hidden, shown.length)
+      }
+      const next = { anchor: inField(anchor, anchorRaw), head: inField(head, headRaw) }
       const { main } = editor.state.selection
       if (main.anchor !== next.anchor || main.head !== next.head) this.quietly(() => editor.dispatch({ selection: next }))
       return
@@ -399,9 +404,11 @@ export class TableView implements DrawnBlock {
     if (!field || !range || !table?.rows[field.row]) return false
     const shown = last.state.doc.toString()
     const raw = writtenText(trimmed(shown))
-    let change = changeCell(table, field.row, field.column, raw)
+    let written = raw
+    let change = changeCell(table, field.row, field.column, written)
     if (change && raw.includes('%%') && this.opensComment(range.from, table.rows[field.row]!.cells[field.column], change)) {
-      change = changeCell(table, field.row, field.column, withoutOpenComment(raw))
+      written = withoutOpenComment(raw)
+      change = changeCell(table, field.row, field.column, written)
     }
     if (!change) return true
     const source = table.source.slice(0, change.from) + change.insert + table.source.slice(change.to)
@@ -409,7 +416,7 @@ export class TableView implements DrawnBlock {
     const { main } = last.newSelection
     const at = next && { row: field.row, column: field.column }
     const start = next && at ? range.from + placeOf(next, at.row, at.column) : range.from + change.from + change.insert.length
-    const inNote = (offset: number): number => (next ? start + writtenOffset(shown, offset) : start)
+    const inNote = (offset: number): number => (next ? start + writtenOffset(shown, offset, written) : start)
     this.isWriting = true
     try {
       // Without a name of what was done: the suggestions of the note would open for `input.type`.
@@ -471,7 +478,8 @@ export class TableView implements DrawnBlock {
     if (!field || !range) return null
     const start = range.from + placeOf(this.table, field.row, field.column)
     const { doc, selection } = field.editor.state
-    const place = (offset: number): number => start + (this.table.rows[field.row]!.cells[field.column] ? writtenOffset(doc.toString(), offset) : 0)
+    const raw = rawAt(this.table, field)
+    const place = (offset: number): number => start + writtenOffset(doc.toString(), offset, raw)
     return { anchor: place(selection.main.anchor), head: place(selection.main.head) }
   }
 
@@ -737,9 +745,14 @@ function drawAround(kept: Element, fresh: Element, root: Element): void {
   }
 }
 
-/** The place in what a cell has in the note for one in the field, whose blanks at the ends are not in it. */
-function writtenOffset(shown: string, offset: number): number {
+/** The place in `raw`, what a cell has in the note, for one in the field. Blanks at the ends are not in the note, and the sign in `%\%` may be only there. */
+function writtenOffset(shown: string, offset: number, raw: string): number {
   const text = trimmed(shown)
   const within = Math.max(0, Math.min(offset - blanksBefore(shown), text.length))
-  return writtenText(text.slice(0, within)).length
+  let at = 0
+  for (const letter of writtenText(text.slice(0, within)).split('')) {
+    if (letter === '%' && at > 0 && raw.startsWith('%\\%', at - 1)) at += 1
+    at += 1
+  }
+  return Math.min(at, raw.length)
 }

@@ -35,8 +35,8 @@ const set = (names: string): ReadonlySet<string> => new Set(names.split(' '))
 /** The attributes anybody asks for. Of a hostile page the rest is only weight. */
 const KEPT = set(
   'href src alt title start colspan rowspan class style role hidden aria-hidden width height srcset data-src data-original ' +
-    'data-lazy-src data-srcset data-lazy-srcset type checked aria-checked encoding display linethickness ' +
-    'data-href data-tex data-task data-callout data-callout-fold data-source',
+    'data-lazy-src data-srcset data-lazy-srcset type checked aria-checked encoding display linethickness mathvariant accent accentunder ' +
+    'id data-tag data-tex data-task data-callout data-callout-fold data-source',
 )
 const VOID = set('area base br col embed hr img input link meta param source track wbr')
 /** What stands in these is no HTML, and nothing to read either. */

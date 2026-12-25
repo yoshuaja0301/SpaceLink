@@ -29,19 +29,22 @@ export function relinkCards(
   return relinker(moves, before, after)(model, canvas)
 }
 
-/** `relinkCards` for a round of many canvases: what they share is made once. */
+/**
+ * `relinkCards` for a round of many canvases: what they share is made once.
+ * `haveFollowed`: the links in this canvas are those of its new place already.
+ */
 export function relinker(
   moves: readonly Move[],
   before: Known,
   after: Known,
-): (model: CanvasModel, canvas: NotePath) => CanvasModel {
+): (model: CanvasModel, canvas: NotePath, haveFollowed?: boolean) => CanvasModel {
   const ends = endsOf(moves)
   const cameFrom = new Map([...ends].map(([from, to]) => [to, from]))
   const how = followAll(ends, before, after)
 
-  return (model, canvas) => {
+  return (model, canvas, haveFollowed = false) => {
     if (ends.size === 0) return model
-    const old = cameFrom.get(canvas) ?? canvas
+    const old = haveFollowed ? canvas : (cameFrom.get(canvas) ?? canvas)
     const texts = new Map<string, string>()
     for (const node of model.nodes) {
       if (kindOf(node) !== 'text') continue

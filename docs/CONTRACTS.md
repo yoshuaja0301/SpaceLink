@@ -346,7 +346,9 @@ and one of `canvasLocked` the path of a canvas. `clips` has one entry, the folde
 for pages of the web, and an entry of `websites` is the choices for one folder as
 JSON. An entry of `moves` is a folder on its way to another place, kept until all
 links to it have followed, so that a page closed before that goes on with it when
-the vault is opened again in the same browser. All of these start empty, and only
+the vault is opened again in the same browser; one of which some files could not be
+moved is kept until they are. It waits while another vault of the same name is open,
+and is free for any window once the one that moves it has left the vault. All of these start empty, and only
 the first four are taken over from the time when all vaults shared them.
 
 ## `src/core/templates.ts`

@@ -148,6 +148,78 @@ describe('another vault that is opened meanwhile', () => {
   })
 })
 
+/** What the browser keeps of the folders on their way, in the vault called `name`. */
+const keptOf = (name: string): Record<string, unknown>[] =>
+  (JSON.parse(localStorage.getItem(`spacelink.moves@demo:${name}`) ?? '[]') as string[]).map((entry) => JSON.parse(entry) as Record<string, unknown>)
+
+describe('a folder that is tried again while the server is still away', () => {
+  it('can be moved on once the server is back', async () => {
+    const vault = createMemoryVault({ ...booksOf(6), 'Shelf/x.md': 'x', 'hub.md': '[[Books/b0]] [[Books/b5]]', 'All.base': 'filters: file.inFolder("Books")\n' }, { name: 'Away' })
+    const rename = vault.rename.bind(vault)
+    let more = 2
+    vault.rename = async (from, to) => {
+      more -= 1
+      if (more < 0) throw new Error('Could not reach the server')
+      return rename(from, to)
+    }
+    await act(() => store().openVault(vault))
+    everyPack()
+    const sorry = '2 of 6 files are in "Shelf/Books" now. 4 could not be moved. Move the folder there again to go on.'
+    for (let times = 0; times < 2; times += 1) {
+      useAppStore.setState({ toasts: [] })
+      expect(await moveInto('Books', 'Shelf', true)).toBe(false)
+      expect(said()).toContain(sorry)
+      await act(() => pause(800))
+    }
+    // One more goes, and it is said of all of them.
+    more = 1
+    expect(await moveInto('Books', 'Shelf', true)).toBe(false)
+    expect(said().at(-1)).toBe('3 of 6 files are in "Shelf/Books" now. 3 could not be moved. Move the folder there again to go on.')
+    more = 99
+    expect(await moveInto('Books', 'Shelf', true)).toBe(true)
+    expect(await vault.read('hub.md')).toBe('[[Shelf/Books/b0]] [[Shelf/Books/b5]]')
+    await waitFor(async () => expect(await vault.read('All.base')).toBe('filters: file.inFolder("Shelf/Books")\n'))
+    await waitFor(() => expect(keptOf('Away')).toEqual([]))
+  })
+
+  it('is forgotten when none of it has ever been moved', async () => {
+    const vault = createMemoryVault({ ...booksOf(3), 'Shelf/x.md': 'x' }, { name: 'Away' })
+    vault.rename = () => Promise.reject(new Error('Could not reach the server'))
+    await act(() => store().openVault(vault))
+    everyPack()
+    expect(await moveInto('Books', 'Shelf', true)).toBe(false)
+    expect(keptOf('Away')).toEqual([])
+  })
+})
+
+describe('what is kept of a folder on its way', () => {
+  const entry = (more: object): string => JSON.stringify([JSON.stringify({ from: 'Books', to: 'Shelf/Books', files: ['/b0.md'], by: 'gone', at: 1, ...more })])
+  const MOVED = { 'Shelf/Books/b0.md': 'b0', 'hub.md': '[[Books/b0]]' }
+
+  it('waits for its own vault while another of the same name is open', async () => {
+    for (const more of [{}, { part: 'told', files: ['/b0.md', '/b1.md'] }]) {
+      localStorage.setItem('spacelink.moves@demo:Notes', entry(more))
+      await act(() => store().openVault(createMemoryVault({ 'other.md': 'o', 'A/Books/y.md': 'y' }, { name: 'Notes' })))
+      everyPack()
+      await act(() => pause(500))
+      expect(keptOf('Notes')).toHaveLength(1)
+      cleanup()
+    }
+    // What was moved there in part does not let two folders become one here.
+    localStorage.setItem('spacelink.moves@demo:Notes', entry({ part: 'told' }))
+    await act(() => store().openVault(createMemoryVault({ 'Books/a.md': 'a', 'Shelf/Books/z.md': 'z' }, { name: 'Notes' })))
+    expect(await moveInto('Books', 'Shelf', true)).toBe(false)
+    expect(said().at(-1)).toBe('A folder named Books already exists there')
+
+    localStorage.setItem('spacelink.moves@demo:Notes', entry({}))
+    const vault = createMemoryVault(MOVED, { name: 'Notes' })
+    await act(() => store().openVault(vault))
+    everyPack()
+    await waitFor(async () => expect(await vault.read('hub.md')).toBe('[[Shelf/Books/b0]]'), { timeout: 3_000 })
+    await waitFor(() => expect(keptOf('Notes')).toEqual([]), { timeout: 3_000 })
+  })
+})
+
 describe('a page that is closed meanwhile', () => {
   const FILES = {
     ...booksOf(6),
@@ -193,6 +265,78 @@ describe('a page that is closed meanwhile', () => {
     await waitFor(async () => expect(await vault.read('All.base')).toBe('filters: file.hasLink("Shelf/Books/b0") || file.inFolder("Shelf/Books")\n'), { timeout: 3_000 })
   })
 
+  const CARD = (link: string): string => `{"nodes":[{"id":"a","type":"text","text":"[up](${link})","x":0,"y":0,"width":10,"height":10}],"edges":[]}`
+  const DEEP = {
+    'README.md': 'top',
+    'A/README.md': 'a',
+    'A/B/x.md': 'x',
+    'A/C/n.md': '[up](../README.md)',
+    'A/C/o.md': '[up](../README.md)',
+    'A/C/Map.canvas': CARD('../README.md'),
+    'hub.md': '[[A/C/n]]',
+    'All.base': 'filters: file.inFolder("A/C")\n',
+  }
+  /** The page goes at the first moment `isThen`; what it is then is opened anew. */
+  async function closedWhen(vault: VaultAdapter, isThen: () => Promise<boolean>) {
+    await act(() => store().openVault(vault))
+    everyPack()
+    const moving = moveInto('A/C', 'A/B', true)
+    await waitFor(async () => expect(await isThen()).toBe(true), { interval: 5, timeout: 4_000 })
+    const kept = JSON.stringify({ ...localStorage })
+    const disk = Object.fromEntries(await Promise.all((await pathsOf(vault)).map(async (path) => [path, await vault.read(path)] as const)))
+    await moving
+    await act(() => pause(1_500))
+    cleanup()
+    localStorage.clear()
+    for (const [key, value] of Object.entries(JSON.parse(kept) as Record<string, string>)) localStorage.setItem(key, value)
+    useAppStore.setState(PRISTINE, true)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 100_000)
+    const again = createMemoryVault(disk, { name: 'Notes' })
+    await act(() => store().openVault(again))
+    everyPack()
+    return { again, disk }
+  }
+  async function allRight(vault: VaultAdapter) {
+    await waitFor(() => expect(keptOf('Notes')).toEqual([]), { timeout: 5_000 })
+    expect(await vault.read('A/B/C/n.md')).toBe('[up](../../README.md)')
+    expect(await vault.read('A/B/C/o.md')).toBe('[up](../../README.md)')
+    expect(await vault.read('A/B/C/Map.canvas')).toContain('[up](../../README.md)')
+    expect(await vault.read('hub.md')).toBe('[[A/B/C/n]]')
+    expect(await vault.read('All.base')).toBe('filters: file.inFolder("A/B/C")\n')
+  }
+
+  it('has no link follow twice when the notes have followed and the rest has not', async () => {
+    const vault = createMemoryVault(DEEP, { name: 'Notes' })
+    const { again, disk } = await closedWhen(vault, async () => (await vault.list()).some(({ path }) => path === 'A/B/C/n.md') && (await vault.read('A/B/C/n.md')).includes('../../'))
+    expect(disk['A/B/C/Map.canvas']).toBe(DEEP['A/C/Map.canvas'])
+    await allRight(again)
+  })
+
+  it('has no link follow twice when only some of the notes have followed', async () => {
+    const vault = createMemoryVault(DEEP, { name: 'Notes' })
+    const write = vault.write.bind(vault)
+    vault.write = async (path, ...more) => {
+      // The page goes before this one is written.
+      if (path === 'A/B/C/o.md' && String(more[0]).includes('../../')) await pause(700)
+      return write(path, ...more)
+    }
+    const { again, disk } = await closedWhen(vault, async () => (await vault.list()).some(({ path }) => path === 'A/B/C/n.md') && (await vault.read('A/B/C/n.md')).includes('../../'))
+    expect(disk['A/B/C/o.md']).toBe('[up](../README.md)')
+    await allRight(again)
+  })
+
+  it('has no card of a canvas follow twice either', async () => {
+    const vault = createMemoryVault(DEEP, { name: 'Notes' })
+    const write = vault.write.bind(vault)
+    vault.write = async (path, ...more) => {
+      if (path === 'All.base') await pause(700)
+      return write(path, ...more)
+    }
+    const { again, disk } = await closedWhen(vault, async () => (await vault.list()).some(({ path }) => path === 'A/B/C/Map.canvas') && (await vault.read('A/B/C/Map.canvas')).includes('../../'))
+    expect(disk['All.base']).toBe(DEEP['All.base'])
+    await allRight(again)
+  })
+
   it('asks before the page is left while a folder is on its way, and not after it', async () => {
     const vault = slowly(createMemoryVault(FILES, { name: 'Notes' }), 30, 'rename')
     await act(() => store().openVault(vault))
@@ -203,6 +347,197 @@ describe('a page that is closed meanwhile', () => {
     expect(leaves()).toBe(true)
     await waitFor(() => expect(Object.keys(localStorage).filter((key) => key.includes('.moves') && localStorage.getItem(key) !== '[]')).toEqual([]))
   })
+})
+
+describe('a folder that is moved while another is still on its way', () => {
+  const FILES = { ...booksOf(6), 'Small/s.md': '[up](../hub.md)', 'Small/t.md': 't', 'Shelf/x.md': 'x', 'hub.md': '[[Books/b0]] [[Small/s]] [[Small/t]]' }
+  const PACKS = { 'All.base': 'filters: file.inFolder("Books")\n', 'Top.canvas': '{"nodes":[],"edges":[]}' }
+  const CASES: [string, Record<string, string>][] = [
+    ['with bases and canvases', PACKS],
+    ['without', {}],
+  ]
+
+  /** `Books` is on its way, and `Small` is there, or all of it but `stays`. */
+  async function both(more: Record<string, string>, stays?: string) {
+    const vault = createMemoryVault({ ...FILES, ...more }, { name: 'First' })
+    const rename = vault.rename.bind(vault)
+    const state = { stays }
+    vault.rename = async (from, to) => {
+      // Longer than the bases and canvases wait for the next one.
+      await pause(from.startsWith('Books/') ? 400 : 50)
+      if (from === state.stays) throw new Error('Could not reach the server')
+      return rename(from, to)
+    }
+    await act(() => store().openVault(vault))
+    everyPack()
+    const big = moveInto('Books', 'Shelf', true)
+    await act(() => pause(100))
+    expect(await moveInto('Small', 'Shelf', true)).toBe(stays === undefined)
+    if (stays !== undefined) expect(said().at(-1)).toBe('1 of 2 files are in "Shelf/Small" now. 1 could not be moved. Move the folder there again to go on.')
+    return { vault, big, state }
+  }
+  /** Another vault is opened, and then the first again. */
+  async function away(vault: VaultAdapter, big: Promise<boolean>): Promise<void> {
+    expect(await vault.read('hub.md')).toBe(FILES['hub.md'])
+    await act(() => store().openVault(createMemoryVault({ 'z.md': 'z' }, { name: 'Second' })))
+    expect(await big).toBe(false)
+    await act(() => pause(500))
+    await act(() => store().openVault(vault))
+  }
+  async function allRight(vault: VaultAdapter, hub = '[[Shelf/Books/b0]] [[Shelf/Small/s]] [[Shelf/Small/t]]'): Promise<void> {
+    await waitFor(async () => expect(await vault.read('hub.md')).toBe(hub), { timeout: 4_000 })
+    await waitFor(async () => expect(await vault.read('Shelf/Small/s.md')).toBe('[up](../../hub.md)'), { timeout: 4_000 })
+  }
+
+  it.each(CASES)('has its links follow though another vault is opened, %s', async (_, more) => {
+    const { vault, big } = await both(more)
+    await act(() => pause(600))
+    await away(vault, big)
+    await allRight(vault)
+  }, 15_000)
+
+  it.each(CASES.flatMap(([how, more]) => [[`all of it, ${how}`, more, undefined], [`a part, ${how}`, more, 'Small/t.md']] as const))(
+    'has its links follow though the page is closed: %s',
+    async (_, more, stays) => {
+      const hub = `[[Shelf/Books/b0]] [[Shelf/Small/s]] [[${stays ? '' : 'Shelf/'}Small/t]]`
+      const { vault, big } = await both(more, stays)
+      await act(() => pause(600))
+      const disk = Object.fromEntries(await Promise.all((await pathsOf(vault)).map(async (path) => [path, await vault.read(path)] as const)))
+      expect(disk['hub.md']).toBe(FILES['hub.md'])
+      const kept = localStorage.getItem('spacelink.moves@demo:First')!
+      // In a page that stays they follow by themselves, and only what is left is kept.
+      await act(() => big.then(() => pause(1_000)))
+      await allRight(vault, hub)
+      expect(keptOf('First')).toEqual(stays ? [expect.objectContaining({ from: 'Small', files: ['/t.md'], there: ['/s.md'], part: 'told' })] : [])
+      cleanup()
+      localStorage.clear()
+      localStorage.setItem('spacelink.moves@demo:First', kept)
+      useAppStore.setState(PRISTINE, true)
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 100_000)
+      const again = createMemoryVault(disk, { name: 'First' })
+      await act(() => store().openVault(again))
+      everyPack()
+      await allRight(again, hub)
+    },
+    15_000,
+  )
+
+  it('has them follow also when it went there in two tries', async () => {
+    const { vault, big, state } = await both(PACKS, 'Small/t.md')
+    state.stays = undefined
+    expect(await moveInto('Small', 'Shelf', true)).toBe(true)
+    await away(vault, big)
+    await allRight(vault)
+  }, 15_000)
+})
+
+/** The page goes now: what the disk and the browser hold at this moment is opened anew, once `before` is over. */
+async function goneNow(vault: VaultAdapter, before: Promise<unknown>): Promise<VaultAdapter> {
+  const kept = JSON.stringify({ ...localStorage })
+  const disk = Object.fromEntries(await Promise.all((await pathsOf(vault)).map(async (path) => [path, await vault.read(path)] as const)))
+  await act(() => before.then(() => pause(1_500)))
+  cleanup()
+  localStorage.clear()
+  for (const [key, value] of Object.entries(JSON.parse(kept) as Record<string, string>)) localStorage.setItem(key, value)
+  useAppStore.setState(PRISTINE, true)
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 100_000)
+  const again = createMemoryVault(disk, { name: vault.name })
+  await act(() => store().openVault(again))
+  everyPack()
+  return again
+}
+
+describe('a folder that is moved again while the links of the first try are picked up', () => {
+  /** `s` went there before the page was closed; writing takes `ms`, and so does the move of `u`. */
+  async function pickedUp(files: Record<string, string>, ms: number, slow?: string) {
+    localStorage.setItem('spacelink.moves@demo:Notes', JSON.stringify([JSON.stringify({ from: 'Small', to: 'Shelf/Small', files: ['/s.md', '/t.md', '/u.md'], part: 'following', by: 'gone', at: 1 })]))
+    const vault = slowly(createMemoryVault({ 'Shelf/Small/s.md': 's', 'Small/t.md': 't', 'Small/u.md': 'u', ...files }, { name: 'Notes' }), ms, 'write')
+    const rename = vault.rename.bind(vault)
+    vault.rename = async (from, to) => {
+      if (from === slow) await pause(2_500)
+      return rename(from, to)
+    }
+    await act(() => store().openVault(vault))
+    everyPack()
+    return vault
+  }
+
+  it.each([100, 400])('has all of them follow though the page is closed again (%d ms after it was opened)', async (after) => {
+    const vault = await pickedUp({ 'hub.md': '[[Small/s]] [[Small/t]] [[Small/u]]' }, 600, 'Small/u.md')
+    await act(() => pause(after))
+    const second = moveInto('Small', 'Shelf', true)
+    await act(() => pause(1_700))
+    expect(await vault.read('hub.md')).toBe('[[Shelf/Small/s]] [[Small/t]] [[Small/u]]')
+    expect(await pathsOf(vault)).toContain('Shelf/Small/t.md')
+    const again = await goneNow(vault, second)
+    await waitFor(async () => expect(await again.read('hub.md')).toBe('[[Shelf/Small/s]] [[Shelf/Small/t]] [[Small/u]]'), { timeout: 4_000 })
+  }, 15_000)
+
+  it('keeps the first links until they are written, also when nothing leads to the rest', async () => {
+    const vault = await pickedUp({ 'hub.md': '[[Small/s]]' }, 1_500)
+    await act(() => pause(400))
+    const second = moveInto('Small', 'Shelf', true)
+    await act(() => pause(800))
+    expect(await vault.read('hub.md')).toBe('[[Small/s]]')
+    const again = await goneNow(vault, second)
+    await waitFor(async () => expect(await again.read('hub.md')).toBe('[[Shelf/Small/s]]'), { timeout: 4_000 })
+  }, 15_000)
+
+  it('goes on by itself once they have followed', async () => {
+    const vault = await pickedUp({ 'hub.md': '[[Small/s]] [[Small/t]] [[Small/u]]' }, 600)
+    await act(() => pause(400))
+    expect(await moveInto('Small', 'Shelf', true)).toBe(true)
+    await act(() => pause(1_500))
+    expect(await vault.read('hub.md')).toBe('[[Shelf/Small/s]] [[Shelf/Small/t]] [[Shelf/Small/u]]')
+    expect(keptOf('Notes')).toEqual([])
+  }, 15_000)
+})
+
+describe('a folder that is moved within other work', () => {
+  it('leaves nothing behind when it is moved back meanwhile', async () => {
+    const vault = createMemoryVault({ 'Books/b.md': 'b', 'Small/s.md': 's', 'Shelf/x.md': 'x', 'hub.md': '[[Small/s]]' }, { name: 'Notes' })
+    const rename = vault.rename.bind(vault)
+    vault.rename = async (from, to) => (await pause(from.startsWith('Books/') ? 600 : 10), rename(from, to))
+    await act(() => store().openVault(vault))
+    everyPack()
+    const big = moveInto('Books', 'Shelf', true)
+    await act(() => pause(50))
+    expect(await moveInto('Small', 'Shelf', true)).toBe(true)
+    expect(await moveInto('Shelf/Small', '', true)).toBe(true)
+    await act(() => big.then(() => pause(1_000)))
+    expect(await vault.read('hub.md')).toBe('[[Small/s]]')
+    expect(keptOf('Notes')).toEqual([])
+  })
+
+  const DEEP = { 'README.md': 'top', 'A/README.md': 'a', 'A/B/x.md': 'x', 'A/C/n.md': '[up](../README.md)', 'A/C/o.md': '[up](../README.md)', 'A/C/p.md': 'p' }
+  async function bothRight(vault: VaultAdapter): Promise<void> {
+    await waitFor(() => expect(said().some((one) => one.startsWith('Moving "A/C" was cut short'))).toBe(true), { timeout: 4_000 })
+    for (const name of ['n', 'o']) expect(await vault.read(`A/B/C/${name}.md`)).toBe('[up](../../README.md)')
+  }
+
+  it('has no link of its own follow twice when it outlasts that work and the page is closed', async () => {
+    const vault = slowly(createMemoryVault(DEEP, { name: 'Notes' }), 300, 'rename')
+    await act(() => store().openVault(vault))
+    const other = store().moveTogether(() => pause(100))
+    const small = moveInto('A/C', 'A/B', true)
+    await act(() => pause(750))
+    expect((await pathsOf(vault)).filter((path) => path.startsWith('A/B/C/'))).toHaveLength(2)
+    await bothRight(await goneNow(vault, Promise.all([other, small])))
+  }, 15_000)
+
+  it('has none follow twice either when that work, as an undo, knows nothing of folders', async () => {
+    const vault = createMemoryVault(DEEP, { name: 'Notes' })
+    const write = vault.write.bind(vault)
+    // The page goes before this one is written.
+    vault.write = async (path, ...more) => (await pause(path === 'A/B/C/o.md' ? 900 : 0), write(path, ...more))
+    await act(() => store().openVault(vault))
+    const undo = store().moveTogether(() => pause(300))
+    const small = moveInto('A/C', 'A/B', true)
+    await act(() => pause(700))
+    expect(await vault.read('A/B/C/n.md')).toBe('[up](../../README.md)')
+    expect(await vault.read('A/B/C/o.md')).toBe('[up](../README.md)')
+    await bothRight(await goneNow(vault, Promise.all([undo, small])))
+  }, 15_000)
 })
 
 describe('a folder no link can name', () => {

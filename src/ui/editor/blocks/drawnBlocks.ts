@@ -95,28 +95,54 @@ const linesOf = (state: EditorState, { from, to }: Block): Region => ({
   to: state.doc.line(Math.min(Math.max(to, from + 1), state.doc.lines)).to,
 })
 
-/** Which of the blocks there were this one is: at the same place, or with the same lines when its place is lost. */
-function finder(before: readonly PlacedBlock[], old: readonly PlacedBlock[]): (kind: BlockKind, place: Region, source: string) => PlacedBlock | undefined {
-  const known = new Map(before.map((one) => [one.from, one]))
+type FoundBlock = Omit<PlacedBlock, 'id' | 'widget'>
+
+/** How many lines of `source` are in `other` too. */
+function sharedLines(source: string, other: string): number {
+  const lines = new Set(other.split('\n'))
+  return source.split('\n').filter((line) => lines.has(line)).length
+}
+
+/**
+ * Which of the blocks there were each of `now` is. `old` has them as they were,
+ * `before` where their places went. The place alone does not tell: what somebody
+ * puts right above a table with the same heads begins where that one began. So
+ * the same lines come first, and then the most lines that are the same.
+ */
+function sameBlocks(now: readonly FoundBlock[], before: readonly PlacedBlock[], old: readonly PlacedBlock[]): Map<FoundBlock, PlacedBlock> {
+  const found = new Map<FoundBlock, PlacedBlock>()
   const taken = new Set<number>()
-  const isFree = (one: PlacedBlock, kind: BlockKind): boolean => one.kind === kind && !taken.has(one.id)
-  return (kind, { from, to }, source) => {
-    const there = known.get(from)
-    const found =
-      there && isFree(there, kind)
-        ? there
-        : (old.find((one) => isFree(one, kind) && one.source === source) ?? before.find((one) => isFree(one, kind) && one.from <= to && from <= one.to))
-    if (found) taken.add(found.id)
-    return found
+  const take = (block: FoundBlock, one: PlacedBlock | undefined): void => {
+    if (!one) return
+    found.set(block, one)
+    taken.add(one.id)
   }
+  const sources = new Map(old.map(({ id, source }) => [id, source]))
+  const placed = new Map(before.map((one) => [one.from, one]))
+  for (const block of now) {
+    const there = placed.get(block.from)
+    if (there?.kind === block.kind && sources.get(there.id) === block.source) take(block, there)
+  }
+  for (const block of now) {
+    if (!found.has(block)) take(block, old.find(({ id, kind, source }) => !taken.has(id) && kind === block.kind && source === block.source))
+  }
+  for (const one of before) {
+    if (taken.has(one.id)) continue
+    const source = sources.get(one.id) ?? one.source
+    const rated = now
+      .filter((block) => !found.has(block) && block.kind === one.kind && one.from <= block.to && block.from <= one.to)
+      .map((block) => ({ block, points: sharedLines(source, block.source) + (block.from === one.from ? 0.5 : 0) }))
+    const best = rated.find(({ points }) => rated.every((other) => other.points <= points))
+    if (best) take(best.block, one)
+  }
+  return found
 }
 
 function read(state: EditorState, setup: BlockSetup, before: readonly PlacedBlock[], version: number, old: readonly PlacedBlock[] = []): Reading {
   if (state.doc.length > MAX_DRAWN_NOTE) return { drawn: [], code: [], comments: [], names: '', isTooLong: true }
   const text = state.doc.toString()
   const draws = setup.draws()
-  const same = finder(before, old)
-  const drawn: PlacedBlock[] = []
+  const drawn: FoundBlock[] = []
   const code: CodeRegion[] = []
   const names: string[] = []
   // The first line below what is drawn already: a block in a block belongs to that one.
@@ -130,11 +156,15 @@ function read(state: EditorState, setup: BlockSetup, before: readonly PlacedBloc
     const kind = draws ? setup.kinds.find((one) => one.matches(block, source)) : undefined
     if (!kind) continue
     next = block.to
-    const known = same(kind, place, source)
-    const id = known?.id ?? (lastId += 1)
-    drawn.push({ ...place, id, kind, block, source, widget: widgetFor(id, kind, source, version, state, known?.widget) })
+    drawn.push({ ...place, kind, block, source })
   }
-  return { drawn, code, comments: commentsIn(text), names: names.join('\n\n'), isTooLong: false }
+  const same = sameBlocks(drawn, before, old)
+  const placed = drawn.map((one): PlacedBlock => {
+    const known = same.get(one)
+    const id = known?.id ?? (lastId += 1)
+    return { ...one, id, widget: widgetFor(id, one.kind, one.source, version, state, known?.widget) }
+  })
+  return { drawn: placed, code, comments: commentsIn(text), names: names.join('\n\n'), isTooLong: false }
 }
 
 function commentsIn(text: string): Region[] {

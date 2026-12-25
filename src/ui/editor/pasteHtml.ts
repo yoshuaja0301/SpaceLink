@@ -16,7 +16,7 @@ const LITERAL = /^(?:FencedCode|CodeBlock|Properties|HTMLBlock|CommentBlock)$/
 /** The clipboard of an editor of code has HTML only for its colours. */
 const isFromCodeEditor = (data: DataTransfer): boolean =>
   data.types.some((type) => /^vscode-|^application\/x-vnd\.code/.test(type)) ||
-  /^(?:\s|<!--.*?-->|<\/?(?:html|head|body|meta)\b[^>]*>)*<(?:pre|div)\b[^>]*font-family:[^>]*mono/is.test(data.getData('text/html').slice(0, 5000))
+  /^(?:\s|<!--(?:(?!-->).)*-->|<\/?(?:html|head|body|meta)\b[^>]*>)*<(?:pre|div)\b[^>]*font-family:[^>]*mono/is.test(data.getData('text/html').slice(0, 5000))
 
 function isLiteral({ state }: EditorView): boolean {
   const { from } = state.selection.main
@@ -30,14 +30,66 @@ function isLiteral({ state }: EditorView): boolean {
 const withoutEscapes = (markdown: string): string => markdown.replace(/\\([!-/:-@[-`{-~])/g, '$1').trim()
 
 /** What a list puts before its items: `a.`, `iv)`, a dot. Markdown has its own. */
-const MARKERS = /^\s*(?:\(?[\p{L}\p{N}]{1,5}[.)]|[•◦▪·o§-])\s+/gmu
+const MARKERS = /^[^\S\n\r\u2028\u2029]*(?:\(?[\p{L}\p{N}]{1,5}[.)]|[•◦▪·o§-])\s+/gmu
+
+/** A letter with more signs over it than any has. Putting them in order takes longer than anybody waits. */
+const PILE = /\p{M}{50}/u
+/** How many letters are gone through to find the words. */
+const MAX_LOOKED_AT = 200_000_000
+/** `indexOf` may compare all of a word anew at each letter, which for a longer one takes seconds. */
+const LONG_WORD = 64
+/** How many letters `placeOf` counts for, which is slower but as slow for any word. */
+const COST_OF_LONG = 4
+
+/**
+ * Where the long `word` begins in `text`, not before `from`, or -1. Every letter
+ * is passed once (Knuth, Morris and Pratt). `starts` is room for as many numbers
+ * as the word has letters.
+ */
+function placeOf(word: string, text: string, from: number, starts: Int32Array): number {
+  // For each letter, how much of the beginning of the word ends there once more.
+  let held = 0
+  for (let at = 1; at < word.length; at += 1) {
+    while (held > 0 && word.charCodeAt(at) !== word.charCodeAt(held)) held = starts[held - 1]!
+    if (word.charCodeAt(at) === word.charCodeAt(held)) held += 1
+    starts[at] = held
+  }
+  held = 0
+  for (let at = from; at < text.length; at += 1) {
+    while (held > 0 && text.charCodeAt(at) !== word.charCodeAt(held)) held = starts[held - 1]!
+    if (text.charCodeAt(at) === word.charCodeAt(held)) held += 1
+    if (held === word.length) return at - held + 1
+  }
+  return -1
+}
 
 /** Whether each word that was pasted is in the Markdown made of it. A page can hold what is not known here, and nothing may be lost unseen. */
 export function holdsWordsOf(plain: string, markdown: string): boolean {
+  if (PILE.test(plain) || PILE.test(markdown)) return false
   const lettersOf = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
   // An address may come in the middle of a word.
-  const there = lettersOf(markdown.replace(/\]\([^()\s]*\)|&#96;/g, '')).replace(/ /g, '')
-  return lettersOf(plain.replace(MARKERS, '')).split(' ').every((word) => there.includes(word))
+  const there = lettersOf(markdown.replace(/(?<!\\)\]\([^()\s]*\)|&#96;/g, '')).replace(/ /g, '')
+  // Each is looked for behind the one before it, where it nearly always is.
+  let at = 0
+  let lookedAt = 0
+  const words = new Set(lettersOf(plain.replace(MARKERS, '')).split(' '))
+  let longest = 0
+  for (const { length } of words) longest = Math.max(longest, length)
+  const starts = new Int32Array(longest)
+  for (const word of words) {
+    const isLong = word.length > LONG_WORD
+    const cost = isLong ? COST_OF_LONG : 1
+    const search = (from: number): number => (isLong ? placeOf(word, there, from, starts) : there.indexOf(word, from))
+    let found = search(at)
+    lookedAt += ((found === -1 ? there.length : found) - at) * cost
+    if (found === -1) {
+      found = search(0)
+      lookedAt += found * cost
+    }
+    if (found === -1 || lookedAt > MAX_LOOKED_AT) return false
+    at = found
+  }
+  return true
 }
 
 class Paster implements PluginValue {
@@ -102,7 +154,7 @@ class Paster implements PluginValue {
     // Without the connection the words are there all the same.
     const clip = await import('../../core/clip/htmlToMarkdown').then(
       // A title that no page has: with its own, its first heading would be left to the name of the note.
-      ({ clipOf }) => clipOf(html, { title: 'Pasted', url: '', pictures: 'links', isPasted: true }),
+      ({ clipOf }) => clipOf(html, { title: 'Pasted', url: '', pictures: 'links', isPasted: true, app: `${location.origin}/` }),
       () => null,
     )
     const place = this.place

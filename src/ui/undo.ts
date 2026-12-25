@@ -420,7 +420,11 @@ export async function carryOut(
     }
   }
   // The files of a folder come back one by one, and a link between two of them is right again once both have.
-  while (index < steps.length) await store().moveTogether(goOn)
+  while (index < steps.length) {
+    const { followed } = await store().moveTogether(goOn)
+    // Within another move the links follow only when that one is over.
+    if (index < steps.length) await followed
+  }
   return carried
 }
 

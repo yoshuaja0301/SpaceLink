@@ -141,6 +141,25 @@ describe('DialogHost', () => {
     expect(document.activeElement).toBe(note)
   })
 
+  it('leaves what is typed alone when the field gets the focus again', async () => {
+    render(<DialogHost />)
+    const { askText, resolveDialog } = useAppStore.getState()
+    await act(async () => void askText('Rename note', 'Old name', { inputLabel: 'New name' }))
+    const field = screen.getByLabelText<HTMLInputElement>('New name')
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 'Old name'.length])
+    fireEvent.change(field, { target: { value: 'Alpha' } })
+    field.setSelectionRange(5, 5)
+    // As when one goes to another program and comes back.
+    field.blur()
+    field.focus()
+    expect([field.selectionStart, field.selectionEnd]).toEqual([5, 5])
+    // The next question has its text to type over again.
+    await act(async () => resolveDialog(null))
+    await act(async () => void askText('Rename note', 'Alpha', { inputLabel: 'New name' }))
+    const next = screen.getByLabelText<HTMLInputElement>('New name')
+    expect([next.selectionStart, next.selectionEnd]).toEqual([0, 'Alpha'.length])
+  })
+
   it('keeps Tab in the dialog where the browser has no name for Shift+Tab', async () => {
     render(<DialogHost />)
     await act(async () => void useAppStore.getState().askText('Rename note', 'Old name'))

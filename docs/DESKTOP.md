@@ -371,8 +371,8 @@ Quitting stops sharing first; the other PCs then see the sharing PC as off.
 
 **What you typed last is saved.** Before a window closes, SpaceLink saves what is
 still unsaved in it, and in every other window when it quits. When that does not
-work within three seconds, it says so and asks whether you want to quit all the
-same. Two ways to end it cannot wait for that: *Quit* in the menu of the icon in
+work within three seconds, it says so and asks: *Try again*, *Quit anyway* or
+*Keep it open*. Two ways to end it cannot wait for that: *Quit* in the menu of the icon in
 the Dock of macOS, and shutting down or signing out on macOS and Windows. The app
 saves about a second after your last key, so only what you typed in that second is
 at risk there.

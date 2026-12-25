@@ -429,6 +429,7 @@ async function walk({ name, engine = 'chromium', width, height, touch = false, t
         ['a column before', plain(paint, sand, oil), (now) => now.replace(/^(\| [^|]*)/gm, '$1| q ').replace('| q | ---', '| --- | ---'), true],
         ['the first line of the note', plain(paint, sand, oil).slice(5), (now) => `# Title\n\n${now}`, true],
         ['its row at the end', plain(paint, sand, oil), (now) => now.replace(/(\| Paint.*\n)([^]*)/, '$2$1'), true],
+        ['a table with the same heads right above', plain(paint, sand, oil), (now) => now.replace(head, `${[head, line, '| Glue | Di | 4 |'].join('\n')}\n\n${head}`), true],
         ['its column deleted', plain(paint, sand, oil), (now) => now.replace(/(?<=^\| [^|]*)\|[^|]*/gm, ''), false],
       ]
       for (const [what, start, change, isThere] of rounds) {

@@ -17,9 +17,10 @@ import { isDenied } from '../../core/vault/access'
 import { documentAt, openDocument, saveDocument, setDocumentText } from '../../state/documents'
 import { plainName, useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
+import { ownLinks } from '../files/unfinished'
 import { moveLock } from './lock'
 
-type Relink = (model: CanvasModel, canvas: NotePath) => CanvasModel
+type Relink = (model: CanvasModel, canvas: NotePath, haveFollowed: boolean) => CanvasModel
 
 /**
  * What the links in the texts have to be, by the notes and files as they are at
@@ -29,10 +30,10 @@ type Relink = (model: CanvasModel, canvas: NotePath) => CanvasModel
 function relinkFor(moves: readonly Move[]): Relink {
   const { notes, index, attachments } = useAppStore.getState()
   let relink: Relink | null = null
-  return (model, canvas) => {
+  return (model, canvas, haveFollowed) => {
     if (!model.nodes.some((node) => /\[\[|\]\(|\]:|^cover *:/m.test(textIn(node, 'text')))) return model
     relink ??= relinker(moves, knownBefore(notes, attachments, moves), { index, files: attachments })
-    return relink(model, canvas)
+    return relink(model, canvas, haveFollowed)
   }
 }
 
@@ -48,9 +49,10 @@ async function updateOne(path: NotePath, moves: readonly Move[], relink: Relink)
     if (doc.status !== 'ready') return false
     const read = readCanvas(doc.text)
     if (!read.ok) return true
-    const next = relink(moves.reduce((model, { from, to }) => replaceFile(model, from, to), read.model), path)
+    const next = relink(moves.reduce((model, { from, to }) => replaceFile(model, from, to), read.model), path, ownLinks.haveFollowed(path, doc.text))
     if (next === read.model) return true
     if (doc.readOnly) return isDenied(useAppStore.getState().adapter, path) && 'denied'
+    ownLinks.willFollow(new Map([[path, doc.text]]))
     setDocumentText(path, writeCanvas(next, doc.text))
     await saveDocument(path)
     return documentAt(path)?.dirty === false

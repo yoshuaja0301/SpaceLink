@@ -11,8 +11,10 @@ import { renderMarkdown, withoutComments } from '../markdown/render'
 import type { RenderContext } from '../markdown/render'
 import { blockElementId, headingElementId, parseFrontmatter, slugifyHeading } from '../markdown/parse'
 import { baseName, dirName, extensionOf } from '../vault/paths'
-import { cleanPage, decoded, withoutLinks } from './clean'
+import { cleanPage, decoded, withoutAddresses, withoutDiagramRemarks, withoutLinks } from './clean'
 import { isFileName, isOutOfSight } from './inspect'
+import { lookedAtDrawing, sweepPage, sweptText } from './leaks'
+import type { Sweep } from './leaks'
 import { mathElement } from './math'
 import { relativeAddress } from './names'
 import type { Site, SiteChoices, SiteDrawing, SitePage, SiteSource } from './plan'
@@ -79,18 +81,31 @@ export function drawNote(site: Site, note: Note): DrawnNote {
     const to = site.file(file)
     return to === null ? null : relativeAddress(here, to)
   }
-  const away = (target: string, note?: NotePath, isShown = false): void =>
-    seen?.away(note ?? null, labelOf(note ?? target), path, note === undefined && (isShown || isFileName(target)))
+  const away = (target: string, to?: NotePath, isShown = false): void => {
+    if (!seen) return
+    // An address that leads nowhere in the app, `C:\Notes\Work\Plan.md`, may name a private note all the same.
+    const note = to ?? site.leaks(target).find((leak) => leak.note !== null)?.note ?? undefined
+    seen.away(note ?? null, labelOf(note ?? target), path, note === undefined && (isShown || isFileName(target)))
+  }
   const instead = choices.words === 'hide' ? 'not published' : null
   const inApp = appAddresses(choices.app)
+  const sweep: Sweep = {
+    find: site.leaks,
+    instead,
+    found: (of, name, stays) => seen?.named(of, of === null ? name : labelOf(of), path, stays),
+  }
   // The words of a link in a title are read by everybody too, so it counts like one in the text.
-  const titleOf = (text: string, owner: NotePath): string =>
-    withoutLinks(text.replace(inApp, ' '), (target) => {
+  const titleOf = (text: string, owner: NotePath): string => {
+    const isPart = (target: string): boolean => {
       const to = whereTo(source, target, owner)
-      if (to?.file !== undefined || (to?.note !== undefined && names.has(to.note))) return null
+      if (to?.file !== undefined || (to?.note !== undefined && names.has(to.note))) return true
       away(target, to?.note)
-      return instead
-    })
+      return false
+    }
+    const isThere = (target: string): boolean => whereTo(source, target, owner) !== null
+    const words = withoutAddresses(text.replace(inApp, ' '), { isPart, isThere, instead })
+    return sweptText(withoutLinks(words, (target) => (isPart(target) ? null : instead)), sweep).trim()
+  }
   /** What an address says in a page, for a note that is a part of the website; null for all others, and those are counted. */
   const linkTo = (target: string, owner: NotePath): string | null => {
     const to = cleanTarget(target) === '' ? { note: owner } : whereTo(source, target, owner)
@@ -111,18 +126,24 @@ export function drawNote(site: Site, note: Note): DrawnNote {
       return href === null ? (instead ?? words) : words
     })
     // Without quotes it is a box with two edges, and may be meant as a link all the same.
-    const text = named.text.replace(BOXED, (box, target: string, words?: string) => {
+    const linked = named.text.replace(BOXED, (box, target: string, words?: string) => {
       if (!/[/\\]/.test(target) && whereTo(source, target.trim(), owner) === null) return box
       return linkTo(target.trim(), owner) === null ? `[[${(instead ?? (words?.trim() || labelOf(target))).replace(/"/g, "'")}]]` : box
     })
+    // A remark is in no picture, so it neither counts nor has to be kept.
+    const text = site.leaks(linked).length === 0 ? linked : sweptText(withoutDiagramRemarks(linked), sweep)
     const drawing = site.diagram?.(text)
     if (!drawing) return text
+    const leftOut = (): Element =>
+      Object.assign(document.createElement('span'), { className: 'left-out', textContent: '(This diagram is not part of this website)' })
+    // Mermaid has ways of its own to write a sign, and only the picture tells what they came to.
+    if (drawing.svg.map((svg) => lookedAtDrawing(svg, sweep)).includes(true) && instead !== null) return leftOut()
     for (const words of drawing.links) {
       if (links.some((one) => one.words === words) || words === instead) continue
       const href = linkTo(words, owner)
       if (href !== null) links.push({ words, href })
       // The name of a private note is in the picture itself.
-      else if (instead !== null) return Object.assign(document.createElement('span'), { className: 'left-out', textContent: '(This diagram is not part of this website)' })
+      else if (instead !== null) return leftOut()
     }
     return figureOf(drawing, links, here, document)
   }
@@ -151,9 +172,10 @@ export function drawNote(site: Site, note: Note): DrawnNote {
       const text = id === null ? undefined : site.texts.get(note!)?.get(id)
       return text === undefined || slugifyHeading(text) === slugifyHeading(typed) ? typed : text
     },
+    sweep: (page) => sweepPage(page, sweep),
   })
   const given = note.parsed.frontmatter.title
-  const title = titleOf(typeof given === 'string' ? given : '', path) || heading || note.name
+  const title = titleOf(typeof given === 'string' ? given : '', path) || heading || sweptText(note.name, sweep)
   const holder = content.ownerDocument.createElement('div')
   holder.appendChild(content)
   return { title, body: (heading === '' ? `<h1>${escapeHtml(title)}</h1>\n` : '') + holder.innerHTML.trim(), anchors, texts }

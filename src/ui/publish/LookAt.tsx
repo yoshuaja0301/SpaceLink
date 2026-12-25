@@ -111,8 +111,8 @@ export function Linked({ plan, folder, words, isFixed, onWords, heading }: Linke
       </summary>
       <p>
         {words === 'keep'
-          ? 'What is in these notes stays private. But the words of each link, often the name of the note, can be read by everybody.'
-          : 'What is in these notes stays private, and each link to one says "not published". A name that is typed without a link stays.'}
+          ? 'What is in these notes stays private. But the words of each link, often the name of the note, can be read by everybody. So can an address that stays as typed.'
+          : 'What is in these notes stays private, and each link to one and each address of one says "not published". A name that is typed without a link stays, and so does an address that is marked so.'}
       </p>
       <fieldset className="website-words" disabled={isFixed}>
         <legend>The words of these links</legend>
@@ -155,7 +155,7 @@ export function Linked({ plan, folder, words, isFixed, onWords, heading }: Linke
                 items={some}
                 label={title}
                 keyOf={({ target, label, isFile }) => target ?? `${isFile ? 'file' : ''} ${label}`}
-                draw={({ target, label, from }) => (
+                draw={({ target, label, from, stays }) => (
                   <>
                     <span className="website-name">{label}</span>
                     {target !== null && (
@@ -164,6 +164,7 @@ export function Linked({ plan, folder, words, isFixed, onWords, heading }: Linke
                         {optedOut.has(target) && ', which says publish: false'}
                       </span>
                     )}
+                    {stays && <span className="website-where">stays as typed: {stays.join(', ')}</span>}
                     <From from={from} folder={folder} />
                   </>
                 )}

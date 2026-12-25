@@ -740,6 +740,29 @@ describe('a link that is no link in the reading view', () => {
     expect(mainOf(hidden.files['a.html'])).toContain('not published')
   })
 
+  it.each([
+    ['brackets in its address', '[y](../Work/Takeover%20(draft).md)'],
+    ['brackets in brackets', '[y](../Work/Takeover%20\\(draft\\).md#a(b(c)))'],
+    ['a title in brackets', '[y](../Work/Takeover%20%28draft%29.md (the plan))'],
+    ['a title with a quote in it', '[y](../Work/Takeover%20%28draft%29.md "a \\" b")'],
+    ['blanks around it', '[y]( ../Work/Takeover%20%28draft%29.md )'],
+    ['a line of its own', '[y](\n../Work/Takeover%20%28draft%29.md\n"the\nplan")'],
+  ])('does not say where a private note lies with %s', async (_what, typed) => {
+    const vault = { 'Work/Takeover (draft).md': 's', 'Garden/A.md': `<div>\n${typed} end</div>` }
+    const shown = await make(vault)
+    expect(mainOf(shown.files['a.html'])).toContain('y end')
+    expect(JSON.stringify(shown.files)).not.toMatch(/Work|Takeover/)
+    expect(shown.plan.private.map(({ target }) => target)).toEqual(['Work/Takeover (draft).md'])
+    const hidden = await make(vault, { words: 'hide' })
+    expect(mainOf(hidden.files['a.html'])).toContain('not published end')
+  })
+
+  it('is soon done with a hostile note', async () => {
+    const start = performance.now()
+    for (const piece of ['](a', '](a(b)', '](((a)', '](a (', '](a "', '](a ', '](a\\', '[](a\n']) await make({ 'Garden/A.md': `<div>\n${piece.repeat(30_000)}</div>` })
+    expect(performance.now() - start).toBeLessThan(15_000)
+  }, 120_000)
+
   it('leaves what only looks like one as it is', async () => {
     const text = '<div>\nf[0](x) [a](https://example.com/b) [c](#d) [[Name]] [[Name</div>'
     expect(await bodyOf(text)).toContain('f[0](x) [a](https://example.com/b) [c](#d) [[Name]] [[Name')
@@ -852,4 +875,331 @@ describe('diagrams, code and tasks on a website', () => {
       }
     }
   })
+})
+
+/** All that the pages say, read in every way: for their text also without the elements in it. */
+function readOut(files: Record<string, string>): string {
+  const signs: Record<string, string> = { amp: '&', sol: '/', period: '.', lt: '<', gt: '>', quot: '"', nbsp: ' ' }
+  const read: string[] = []
+  for (const [name, file] of Object.entries(files)) {
+    if (name === 'site.css') continue
+    for (let text of [`${name}\n${file}`, file.replace(/<[^>]*>/g, '')]) {
+      for (let times = 0; times < 4; times += 1) {
+        read.push(text)
+        text = text
+          .replace(/%[\da-f]{2}/gi, (sign) => String.fromCharCode(parseInt(sign.slice(1), 16)))
+          .replace(/&#(x?)([\da-f]+);/gi, (_, hex: string, code: string) => String.fromCodePoint(parseInt(code, hex ? 16 : 10)))
+          .replace(/&(\w+);/g, (sign, word: string) => signs[word] ?? sign)
+      }
+    }
+  }
+  return read.join('\n').replace(/[\u00ad\u200b]/g, '')
+}
+
+describe('the last look at what is finished', () => {
+  const NOTES: Vault = { 'Work/Zebra.md': 's', 'Work/Mia Gets/Über (alt).md': 's', 'Home.md': 's', 'Garden/Beds.md': 'b', 'Garden/x.png': 'PNG' }
+  /** An address, however it is written, and the note it leads to. */
+  const ADDRESSES: [address: string, note: string][] = [
+    ['../Work/Zebra.md', 'Work/Zebra.md'],
+    ['Work/Zebra.md', 'Work/Zebra.md'],
+    ['/Work/Zebra.md', 'Work/Zebra.md'],
+    ['./../Work/./Zebra.md', 'Work/Zebra.md'],
+    ['../Work//Zebra.md', 'Work/Zebra.md'],
+    ['../Garden/../Work/Zebra.md', 'Work/Zebra.md'],
+    ['Work/Zebra', 'Work/Zebra.md'],
+    ['../Work/Zebra', 'Work/Zebra.md'],
+    ['..\\Work\\Zebra.md', 'Work/Zebra.md'],
+    ['C:\\Notes\\Work\\Zebra.md', 'Work/Zebra.md'],
+    ['Work\\Zebra', 'Work/Zebra.md'],
+    ['wORK/zEBRA.MD', 'Work/Zebra.md'],
+    ['Work%2FZebra.md', 'Work/Zebra.md'],
+    ['Work%2fZebra', 'Work/Zebra.md'],
+    ['%57ork/%5Aebra%2Emd', 'Work/Zebra.md'],
+    ['Work%252FZebra.md', 'Work/Zebra.md'],
+    ['Work%5CZebra.md', 'Work/Zebra.md'],
+    ['Work&#47;Zebra.md', 'Work/Zebra.md'],
+    ['Work&#x2F;Zebra&period;md', 'Work/Zebra.md'],
+    ['Work&sol;Zebra', 'Work/Zebra.md'],
+    ['Work/Zebra.md#the-plan', 'Work/Zebra.md'],
+    ['Work/Zeb\u00adra.md', 'Work/Zebra.md'],
+    ['Work/\u200bZebra.md', 'Work/Zebra.md'],
+    ['Work/Mia%20Gets/%C3%9Cber%20(alt).md', 'Work/Mia Gets/Über (alt).md'],
+    ['Work/Mia Gets/U\u0308ber (alt).md', 'Work/Mia Gets/Über (alt).md'],
+    ['Work/Mia+Gets/%C3%BCber+%28alt%29.md', 'Work/Mia Gets/Über (alt).md'],
+    ['Zebra.md', 'Work/Zebra.md'],
+    ['https://example.org/raw/Work/Zebra.md?x=1', 'Work/Zebra.md'],
+    ['https://example.org/?file=Work%2FZebra.md', 'Work/Zebra.md'],
+    ['Home.md', 'Home.md'],
+  ]
+  /** Where it may stand. Each is a whole note. */
+  const PLACES: [where: string, note: (address: string) => string][] = [
+    ['in a sentence', (address) => `See ${address} for more.`],
+    ['in the middle of a word', (address) => `See Wor**ds** and ${address.slice(0, 3)}<b>${address.slice(3)}</b>.`],
+    ['in a heading', (address) => `# About ${address}\n\n[[#About ${address}]]`],
+    ['in code', (address) => `Type \`cat ${address}\`.`],
+    ['in a block of code', (address) => `\`\`\`\ncat ${address}\n\`\`\``],
+    ['in HTML', (address) => `<div>\n${address}\n</div>`],
+    ['in a definition', (address) => `<div>\n[y][z]\n[z]: ${address}\n</div>`],
+    ['in a definition with angles', (address) => `<div>\n[y][z]\n[z]: <${address}> 'title'\n</div>`],
+    ['in a link typed in HTML', (address) => `<div>\n[y](<${address}>)\n</div>`],
+    ['in a link of HTML', (address) => `<a href="${address}">y</a>`],
+    ['in HTML that is shown', (address) => `\`<a href="${address}">\``],
+    ['in the words of a link', (address) => `[[Beds|${address}]]`],
+    ['in the words for a picture', (address) => `<img src="x.png" alt="${address}">`],
+    ['in the title', (address) => `---\ntitle: '${address}'\n---\nx`],
+    ['in a link in the title', (address) => `---\ntitle: '[y](<${address}>)'\n---\nx`],
+    ['in HTML in the title', (address) => `---\ntitle: '<a href="${address}">y</a>'\n---\nx`],
+    ['in a cell', (address) => `| a |\n| --- |\n| ${address} |`],
+    ['in a footnote', (address) => `a[^1]\n\n[^1]: ${address}`],
+    ['in the head of a callout', (address) => `> [!note] ${address}\n> x`],
+    ['in a formula', (address) => `a $${address}$ b`],
+    ['in a diagram', (address) => `\`\`\`mermaid\nA["${address}"]\n\`\`\``],
+  ]
+
+  it.each(PLACES)('finds the address of a private note, however it is written, %s', async (_where, noteOf) => {
+    // A note for each, and a private one for that, so that one website shows them all.
+    const own = (text: string, one: number): string => text.replace(/ork|eb\u00ad?ra|ets|ome(?=\.)/gi, (part) => `${part}${10 + one}`)
+    const vault: Vault = { ...NOTES }
+    ADDRESSES.forEach(([address, target], one) => {
+      vault[own(target, one)] = 's'
+      vault[`Garden/A${10 + one}.md`] = noteOf(own(address, one))
+    })
+    for (const words of ['keep', 'hide'] as const) {
+      const { plan, files } = await make(vault, { words, list: false })
+      ADDRESSES.forEach(([, target], one) => {
+        const from = `Garden/A${10 + one}.md`
+        const [folder, name] = [own(target, one).split('/')[0]!, own(target, one).split('/').at(-1)!.slice(0, -3)]
+        const page = `a${10 + one}.html`
+        const said = readOut({ page: files[page]!, menu: files['index.html']!.split('<li>').find((line) => line.includes(page))! }).toLowerCase()
+        const text = `${words}: ${vault[from]}`
+        const link = plan.private.find((other) => other.target === own(target, one))
+        const [saysFolder, saysName] = [target.includes('/') && said.includes(`${folder}/`.toLowerCase()), said.includes(name.toLowerCase())]
+        // `<Work/Zebra.md>` in HTML is an element that no browser knows, and `%` a remark in a formula: nothing of it is there.
+        if (link === undefined) expect([saysFolder && !text.includes('$'), saysName], text).toEqual([false, false])
+        else expect(link.from, text).toEqual([from])
+        // Nothing of it is left, or the person was shown what is.
+        if (link && (saysFolder || (words === 'hide' && saysName))) expect(link.stays ?? [], text).not.toEqual([])
+      })
+    }
+  }, 60_000)
+
+  const pageOf = async (text: string, more: Partial<SiteChoices> = {}, vault: Vault = {}) => {
+    const { plan, files } = await make({ ...NOTES, ...vault, 'Garden/A.md': text }, { list: false, ...more })
+    return { html: files['a.html']!, main: mainOf(files['a.html']).replace('<h1>A</h1>\n', ''), files, linked: plan.private }
+  }
+
+  it.each<[what: string, text: string, kept: string, hidden: string]>([
+    ['a definition in HTML', '<div>\n[y][z]\n[z]: ../Work/Zebra.md\n</div>', '<div>\ny\n\n</div>', '<div>\nnot published\n\n</div>'],
+    ['a path in a sentence', 'See ../Work/Zebra.md.', '<p>See Zebra.</p>', '<p>See not published.</p>'],
+    ['a path of a part', 'See Work/Zebra.md#Pay, ok', '<p>See Zebra, ok</p>', '<p>See not published, ok</p>'],
+    ['a name with its ending', 'See Zebra.md, ok', '<p>See Zebra.md, ok</p>', '<p>See not published, ok</p>'],
+    ['code', '`cat Work/Zebra.md`', '<p><code>cat Work/Zebra.md</code></p>', '<p><code>cat not published</code></p>'],
+    ['a link in code', '`[[Home]]`', '<p><code>[[Home]]</code></p>', '<p><code>[[not published]]</code></p>'],
+  ])('puts as much as was agreed to in the place of %s', async (_what, text, kept, hidden) => {
+    expect((await pageOf(text)).main).toBe(kept)
+    expect((await pageOf(text, { words: 'hide' })).main).toBe(hidden)
+  })
+
+  it.each<[what: string, text: string, target: NotePath | null, kept: string, hidden: string]>([
+    // Beside `Work/Plan.md`, which is not the one that is meant.
+    ['a blank typed for a shell', '`cat ~/Notes/Work/My\\ Plan.md`', 'Work/My Plan.md', '<code>cat ~/Notes/Work/My\\ Plan.md</code>', '<code>cat not published</code>'],
+    ['a blank typed for a shell, without .md', '`cd Work/My\\ Plan`', 'Work/My Plan.md', '<code>cd Work/My\\ Plan</code>', '<code>cd not published</code>'],
+    ['the apostrophe that a Mac makes', 'See Mia\u2019s Work/It\u2019s on.md, ok', "Mia's Work/It's on.md", "See It's on, ok", 'See not published, ok'],
+    ['a \\ that Markdown takes for its own', 'See Work\\_Drafts.md, ok', 'Work/_Drafts.md', 'See _Drafts, ok', 'See not published, ok'],
+    ['such a \\ in the middle of a path', 'See Work\\_Old\\Pay, ok', 'Work/_Old/Pay.md', 'See Pay, ok', 'See not published, ok'],
+    ['a sign without the ; after it', '`Work&#47Plan.md`', 'Work/Plan.md', '<code>Work&amp;#47Plan.md</code>', '<code>not published</code>'],
+    ['a + in a name, sent with a form', '`?f=Work%2FC%2B%2B+tips.md`', 'Work/C++ tips.md', '<code>?f=Work%2FC%2B%2B+tips.md</code>', '<code>?f=not published</code>'],
+    ['a note that is not here, called like a published one', 'See ../Closed/Beds.md, ok', null, 'See ../Closed/Beds.md, ok', 'See ../Closed/Beds.md, ok'],
+  ])('knows the address behind %s', async (_what, text, target, kept, hidden) => {
+    const vault = Object.fromEntries(
+      ['Work/My Plan', 'Work/Plan', "Mia's Work/It's on", 'Work/_Drafts', 'Work/_Old/Pay', 'Work/C++ tips'].map((path) => [`${path}.md`, 's']),
+    )
+    for (const [words, says] of [['keep', kept], ['hide', hidden]] as const) {
+      const { main, linked } = await pageOf(text, { words }, vault)
+      expect(main).toBe(`<p>${says}</p>`)
+      expect(linked.map((link) => link.target)).toEqual([target])
+      const stays = /Closed/.test(text) ? '../Closed/Beds.md' : words === 'keep' && text.startsWith('`') ? /[^` ]*Work.*(?=`)/.exec(text)![0].replace('?f=', '') : null
+      expect(linked[0]!.stays).toEqual(stays === null ? undefined : [stays])
+    }
+  })
+
+  it.each<[what: string, text: string, kept: string, hidden: string | null, linked: (NotePath | null)[]]>([
+    // A link, and the number of a footnote, stand for themselves: an address ends there.
+    ['two links', '[[Beds|docs]]/[[Veg/Tomato|README.md]]', '<a href="beds.html">docs</a>/<a href="veg/tomato.html">README.md</a>', '<a href="beds.html">docs</a>/<a href="veg/tomato.html">not published</a>', ['README.md']],
+    ['a link before a name', '[Beds](Beds.md)/README.md', '<a href="beds.html">Beds</a>/README.md', '<a href="beds.html">Beds</a>/not published', ['README.md']],
+    ['two links to published notes', '[[Beds|the beds]]/[Tomato.md](Veg/Tomato.md) [[Beds]]/Beds.md', '<a href="beds.html">the beds</a>/<a href="veg/tomato.html">Tomato.md</a> <a href="beds.html">Beds</a>/Beds.md', null, []],
+    ['what a person wrote as a small number', 'Zebra.md<sup>2</sup>', 'Zebra.md<sup>2</sup>', 'not published<sup>2</sup>', ['Work/Zebra.md']],
+    // Of other websites, typed without `https://`.
+    ['a host', 'See github.com/acme/blob/main/README.md for it.', 'See github.com/acme/blob/main/README.md for it.', null, ['README.md']],
+    ['a host with a port', '`curl localhost:3000/docs/README.md`', '<code>curl localhost:3000/docs/README.md</code>', null, ['README.md']],
+    ['a host with a user', '`git clone git@example.org:acme/README.md`', '<code>git clone git@example.org:acme/README.md</code>', null, ['README.md']],
+    ['a host and no note', '`example.org/acme/CHANGES.md https://example.org/acme/CHANGES.md`', '<code>example.org/acme/CHANGES.md https://example.org/acme/CHANGES.md</code>', null, []],
+    ['a path of this computer', 'file:///home/mia/Closed/Pay.md', 'file:///home/mia/Closed/Pay.md', null, [null]],
+    ['a folder with a dot that is none', '../my.notes/Work/Zebra.md v1.2/Work/Zebra.md', 'Zebra Zebra', 'not published not published', ['Work/Zebra.md']],
+    ['a published note before it', '`Beds.md:Work/Zebra.md`', '<code>Beds.md:Work/Zebra.md</code>', '<code>Beds.md:not published</code>', ['Work/Zebra.md']],
+    // What stands behind a part.
+    ['a part and a comma', 'Work/Zebra.md#one,Garden/Beds.md and Work/Zebra.md#Pay; then README.md#install.', 'Zebra,Garden/Beds.md and Zebra; then README.', 'not published,Garden/Beds.md and not published; then not published.', ['README.md', 'Work/Zebra.md']],
+    ['a published note at the top', '(/Beds.md) and `cp x=/Beds.md`', '(/Beds.md) and <code>cp x=/Beds.md</code>', null, []],
+    // Lines that only look like the address of a link.
+    ['a line for each person', 'Who reads what:\n[Ben]: Beds.md\n[Cy]: ./Veg/Tomato.md\n[Ada]: notes.md', 'Who reads what:\n[Ben]: Beds.md\n[Cy]: ./Veg/Tomato.md\n[Ada]: notes.md', null, []],
+    ['a list of sources', 'Both are good [1].\n[1]: Beds.md\n[2]: ../Work/Zebra.md', 'Both are good [1].\n[1]: Beds.md\n[2]: Zebra', 'Both are good [1].\n[1]: Beds.md\n[2]: not published', ['Work/Zebra.md']],
+  ])('keeps what stands beside an address, or only looks like one: %s', async (_what, text, kept, hidden, linked) => {
+    const vault: Vault = { 'README.md': 's', 'Garden/Veg/Tomato.md': 't' }
+    for (const [words, says] of [['keep', kept], ['hide', hidden ?? kept]] as const) {
+      const made = await pageOf(text, { words }, vault)
+      expect(made.main).toBe(`<p>${says}</p>`)
+      expect(made.linked.map(({ target }) => target)).toEqual(linked)
+    }
+  })
+
+  it('finds an address with the number of a footnote behind it', async () => {
+    for (const address of ['Zebra.md', 'Work/Zebra.md', 'Work/Zebra.md#pay', '`Work/Zebra.md`']) {
+      const { main, linked } = await pageOf(`Set in ${address}[^1].\n\n[^1]: x`, { words: 'hide' })
+      expect(main).toMatch(/^<p>Set in (?:<code>)?not published(?:<\/code>)?<sup class="footnote-ref"><a [^>]*>1<\/a><\/sup>\./)
+      expect(linked.map(({ target, stays }) => [target, stays])).toEqual([['Work/Zebra.md', undefined]])
+    }
+  })
+
+  it('finds a path that Markdown made half a link of by itself', async () => {
+    const vault: Vault = { 'People/ada@acme.org/Pay.md': 's', 'Work Folder/My Pay.md': 's' }
+    for (const [address, target] of [
+      ['People/ada@acme.org/Pay', 'People/ada@acme.org/Pay.md'],
+      ['https://example.org/Work Folder/My Pay', 'Work Folder/My Pay.md'],
+      ['https://example.org/Work Folder/My Pay.md', 'Work Folder/My Pay.md'],
+    ] as const) {
+      const { linked } = await pageOf(`See ${address} for it`, { words: 'hide' }, vault)
+      expect(linked.map((link) => [link.target, link.stays])).toEqual([[target, [address]]])
+    }
+    for (const [words, says] of [['keep', 'Pay'], ['hide', 'not published']] as const) {
+      const { main, linked } = await pageOf('See People/ada@acme.org/Pay.md for it', { words }, vault)
+      expect(main).toBe(`<p>See <a>${says}</a> for it</p>`)
+      expect(linked.map((link) => [link.target, link.stays])).toEqual([['People/ada@acme.org/Pay.md', undefined]])
+    }
+    // One whose words a person wrote stays.
+    const { main } = await pageOf('[ask for Pay.md](mailto:ada@acme.org) ada@acme.org', { words: 'hide' }, vault)
+    expect(main).toMatch(/^<p><a [^>]*href="mailto:ada@acme\.org">ask for not published<\/a> <a [^>]*href="mailto:ada@acme\.org">ada@acme\.org<\/a><\/p>$/)
+  })
+
+  it('takes no folder of the vault for another website', async () => {
+    const { linked } = await pageOf('Acme.org/Closed.md, `acme.org/a/Pay.md`, Work/ada@acme.org/Tax.md and example.org/Closed.md', {}, { 'acme.org/Plan.md': 's' })
+    expect(linked.map((link) => [link.target, link.label, link.stays])).toEqual([
+      [null, 'Closed', ['Acme.org/Closed.md']],
+      [null, 'Pay', ['acme.org/a/Pay.md']],
+      [null, 'Tax', ['Work/ada@acme.org/Tax.md']],
+    ])
+  })
+
+  it('a link in the property title goes into no title, heading or menu', async () => {
+    for (const title of ['[y](../Work/Zebra.md)', '[y](<../Work/Zebra.md> "t")', 'y ../Work/Zebra.md', '[y](Zebra)']) {
+      const kept = await make({ ...NOTES, 'Garden/A.md': `---\ntitle: '${title}'\n---\nx` })
+      expect(kept.files['a.html']).toMatch(/<title>y/)
+      expect(JSON.stringify(kept.files)).not.toMatch(/Work/)
+      expect(kept.plan.private.map(({ target }) => target)).toEqual(['Work/Zebra.md'])
+      const hidden = await make({ ...NOTES, 'Garden/A.md': `---\ntitle: '${title}'\n---\nx` }, { words: 'hide' })
+      expect(JSON.stringify(hidden.files)).not.toMatch(/Work|Zebra/)
+      expect(hidden.files['index.html']).toContain('not published')
+    }
+  })
+
+  it('says what stays as it was typed, where nothing can be put in its place for certain', async () => {
+    const text = 'On Work/Zebra we agree. `cat ../Work/Zebra.md` [w](https://example.org/Work/Zebra.md) ../Closed/Pay.md'
+    for (const words of ['keep', 'hide'] as const) {
+      const { main, linked } = await pageOf(text, { words })
+      expect(main).toContain('On Work/Zebra we agree.')
+      expect(main).toContain('href="https://example.org/Work/Zebra.md"')
+      expect(linked).toEqual([
+        { target: null, from: ['Garden/A.md'], label: 'Pay', isFile: false, stays: ['../Closed/Pay.md'] },
+        {
+          target: 'Work/Zebra.md',
+          from: ['Garden/A.md'],
+          label: 'Zebra',
+          isFile: false,
+          stays: expect.arrayContaining(['Work/Zebra', 'https://example.org/Work/Zebra.md']) as string[],
+        },
+      ])
+    }
+  })
+
+  it('looks at the names of files and folders, into drawings, and at what a picture says', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text><tspan>Work/</tspan><tspan>Zebra.md</tspan></text></svg>'
+    const vault: Vault = {
+      'Garden/A.md': '![[Work%2FZebra.md.png|100]] ![[plan.svg]]',
+      'Garden/Zebra.md/B.md': 'x',
+      'Garden/Work%2FZebra.md.png': 'PNG',
+      'Garden/plan.svg': svg,
+      'Work/Zebra.md': 's',
+    }
+    const kept = await make(vault)
+    expect(kept.plan.private).toMatchObject([{ target: 'Work/Zebra.md', from: ['Garden/A.md', 'Garden/Zebra.md/B.md'] }])
+    expect(kept.plan.private[0]!.stays).toContain('Work/Zebra.md')
+    expect(Object.keys(kept.files)).toContain('files/zebra.png')
+    const hidden = await make(vault, { words: 'hide' })
+    expect(Object.keys(hidden.files)).toContain('files/not-published.png')
+    const drawDiagram = async (): Promise<SiteDiagram> => {
+      const one = { svg, width: 9, height: 9, alt: 'Flowchart', links: [] }
+      return { light: one, dark: one }
+    }
+    // `#47;` is how Mermaid writes a `/`.
+    const drawn: Vault = { 'Garden/A.md': '```mermaid\nA["Work#47;Zebra.md"]\n```', 'Work/Zebra.md': 's' }
+    expect((await make(drawn, {}, { drawDiagram })).plan.private).toMatchObject([{ target: 'Work/Zebra.md', stays: ['Work/Zebra.md'] }])
+    const without = await make(drawn, { words: 'hide' }, { drawDiagram })
+    expect(mainOf(without.files['a.html'])).toContain('(This diagram is not part of this website)')
+  })
+
+  it('leaves honest pages as they are, and gives no false alarm', async () => {
+    const vault: Vault = {
+      'Home.md': '', 'Ada.md': '', '2024.md': '', '2024/05.md': '', 'The.md': '', 'a.md': '', 'Work/Plan.md': '', 'Node.js.md': '', 'C.md': '', 'x.md': '',
+      'Garden/Plan.md': 'p', 'Garden/Deep/Home page.md': 'h', '计划.md': '',
+    }
+    for (const text of [
+      'Home is where Ada was in 2024. The Plan, a plan (Home), "Ada" and [Ada] or [1]. He/she and 24/7, on 2024/05/17.',
+      '<div>\n[Ada]: Home\nThe [Home](https://example.org/) of Ada, f[0](1), a = b, C: x &amp; Home; 100% Ada\n</div>',
+      '`const Home = "Ada"; import C from "./C"; x[a] = a/x`',
+      '```js\nconst path = x + "/" + a\nif (a / x > 2024) Home(Ada)\n```',
+      '```js\nconst c = types["byte"](x) + list[0](Home) + (get)[1](a)\n```',
+      '[[Plan]] [p](Plan.md) and Plan.md, Garden/Plan.md, ../Garden/Plan.md and [[Home page]] at Deep/Home page.md',
+      '$\\frac{a}{x} + a/x$ and https://example.org/home/2024/index.html?a=Home&x=Ada',
+      '我的计划 home.html a.mdx x.m Homes.md.txt node.js',
+      '#Work/Plan and #2024/05 are tags, also in `#Work/Plan`',
+      '# Home\n\n## 2024\n\n[[#2024]] [Home](#Home)',
+      '`~/Notes/Garden/Plan.md`, C:\\Notes\\Garden\\Plan.md, ./Plan.md, ~/Plan.md; it\u2019s Ada\u2019s, `cd My\\ Home`, AT&#38T, 1+1',
+    ]) {
+      const kept = await make({ ...vault, 'Garden/A.md': text })
+      expect(kept.plan.private, text).toEqual([])
+      const hidden = await make({ ...vault, 'Garden/A.md': text }, { words: 'hide' })
+      expect(hidden.files, text).toEqual(kept.files)
+      // The same without any private note at all.
+      const alone = await make({ 'Garden/Plan.md': 'p', 'Garden/Deep/Home page.md': 'h', 'Garden/A.md': text })
+      expect(kept.files, text).toEqual(alone.files)
+    }
+  })
+
+  it('looks at what a note embeds, for each page that shows it', async () => {
+    const vault = { ...NOTES, 'Garden/A.md': '`Work/Zebra.md`', 'Garden/B.md': '![[A]]' }
+    const { plan } = await make(vault)
+    expect(plan.private).toMatchObject([{ target: 'Work/Zebra.md', from: ['Garden/A.md', 'Garden/B.md'], stays: ['Work/Zebra.md'] }])
+  })
+
+  it('knows a path in a script that puts no blank between words', async () => {
+    const { linked } = await pageOf('请看工作/计划.md。', {}, { '工作/计划.md': '' })
+    expect(linked.map(({ target }) => target)).toEqual(['工作/计划.md'])
+  })
+
+  it('is soon done with many notes, and with a hostile one', async () => {
+    const vault: Vault = {}
+    for (let one = 0; one < 1000; one += 1) {
+      vault[`Garden/${one % 20}/Note ${one}.md`] = `# Note ${one}\n\n${'Some words and/or a [link](https://example.org/a/b) here. '.repeat(20)}[[Note ${one + 1}]]`
+      vault[`Work/${one % 30}/Secret ${one}.md`] = 's'
+    }
+    let start = performance.now()
+    const source = sourceOf(vault)
+    await planSite(source, choices())
+    expect(performance.now() - start).toBeLessThan(20_000)
+    for (const piece of ['Work/1/Secret 1.md', '/Secret 1', '.md', '/a.md', '../', '\\', '%2F', '%', '&sol;', '&a1;', '](', ']:', '[[Secret 1', 'href=', '[a]: b "', '[a]: b    ', '\u00ad/', 'é/']) {
+      start = performance.now()
+      const hostile = sourceOf({ ...Object.fromEntries(Object.entries(vault).slice(0, 100)), 'Garden/A.md': `<div>\n${piece.repeat(Math.ceil(1_000_000 / piece.length))}</div>` })
+      await planSite(hostile, choices())
+      expect(performance.now() - start, piece).toBeLessThan(15_000)
+    }
+  }, 240_000)
 })

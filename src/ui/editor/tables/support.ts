@@ -5,7 +5,7 @@
  * key, a click, undo, a command or a hit of the search. This follows it, and
  * keeps what is written beside a table, or by a command into it, from breaking it.
  */
-import type { Extension, TransactionSpec } from '@codemirror/state'
+import type { Extension, Line, Text, TransactionSpec } from '@codemirror/state'
 import { EditorState, Prec, StateEffect, Transaction } from '@codemirror/state'
 import type { PluginValue, ViewUpdate } from '@codemirror/view'
 import { EditorView, ViewPlugin, keymap } from '@codemirror/view'
@@ -288,6 +288,16 @@ const guard = EditorState.transactionFilter.of((tr) => {
   return gaps.length === 0 ? first : [first, { changes: gaps.map((from) => ({ from, insert: '\n' })), sequential: true }]
 })
 
+/** A list, a quote, a footnote, HTML and another table go on until a blank line. */
+const TAKES_TABLE = /(?:^|\n)(?:[ \t]*(?:[-*+>]|\d+[.)]|\[\^|<)|[ \t]{2})|\|/
+
+/** The lines right above a place, up to a blank one. */
+function linesAbove(doc: Text, at: Line): string {
+  let first = at
+  while (first.number > 1 && doc.line(first.number - 1).text.trim() !== '') first = doc.line(first.number - 1)
+  return doc.sliceString(first.from, at.from)
+}
+
 /** Alt and an arrow beside a table: the lines go past all of it, and not between its rows. */
 const movePast = (isDown: boolean) => (view: EditorView): boolean => {
   const { state } = view
@@ -302,14 +312,15 @@ const movePast = (isDown: boolean) => (view: EditorView): boolean => {
   )
   if (!table) return false
   const lines = doc.sliceString(first.from, last.to)
-  const start = isDown ? table.to - (table.from - first.from) + 2 : table.from
-  // A list, a quote, a footnote and HTML go on until a blank line.
-  const gap = /(?:^|\n)[ \t]*(?:[-*+>]|\d+[.)]|\[\^|<)/.test(lines) ? '\n\n' : '\n'
+  const gap = TAKES_TABLE.test(isDown ? linesAbove(doc, first) : lines) ? '\n' : ''
+  // Another table right below them would go on with the rows of this one.
+  const rest = !isDown && last.number < doc.lines && doc.line(last.number + 1).text.trim() !== '' ? '\n' : ''
+  const start = isDown ? table.to - (table.from - first.from) + gap.length + 2 : table.from
   const place = (offset: number): number => start + Math.min(offset - first.from, lines.length)
   view.dispatch({
     changes: isDown
-      ? [{ from: first.from, to: table.from }, { from: table.to, insert: `\n\n${lines}` }]
-      : [{ from: table.from, insert: lines + gap }, { from: table.to, to: last.to }],
+      ? [{ from: first.from, to: table.from, insert: gap }, { from: table.to, insert: `\n\n${lines}` }]
+      : [{ from: table.from, insert: `${lines}\n${gap}` }, { from: table.to, to: last.to, insert: rest }],
     selection: { anchor: place(main.anchor), head: place(main.head) },
     scrollIntoView: true,
     userEvent: 'move.line',

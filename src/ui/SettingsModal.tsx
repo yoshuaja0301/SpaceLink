@@ -22,7 +22,7 @@ import { usePackSettings } from './packs'
 import { Row, Section } from './settings/parts'
 
 /** Kept in step with `package.json` by hand — importing JSON would bloat the bundle. */
-const APP_VERSION = '0.4.0'
+const APP_VERSION = '0.5.0'
 
 /**
  * Where "View the source" goes. It has to name the repository this app is

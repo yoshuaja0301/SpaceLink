@@ -405,7 +405,7 @@ fn quit_on_signal(app: &AppHandle) {
 
 /// Quits, once everything in the windows is saved.
 fn quit(app: &AppHandle) {
-    leave::after_saving(app, app_windows(app), "quit", |app| app.exit(0));
+    leave::after_saving(app, app_windows, "quit", |app| app.exit(0));
 }
 
 /// Quitting: stop sharing, then the server, within a bound.
@@ -738,8 +738,8 @@ fn when_closed(app: &AppHandle, window: &WebviewWindow) {
         match on_close(label == MAIN, others_shown, in_background) {
             Closing::Close => {
                 api.prevent_close();
-                let window: Vec<_> = app.get_webview_window(&label).into_iter().collect();
-                let label = label.clone();
+                let (this, label) = (label.clone(), label.clone());
+                let window = move |app: &AppHandle| app.get_webview_window(&this).into_iter().collect();
                 leave::after_saving(&app, window, "close this window", move |app| {
                     let Some(window) = app.get_webview_window(&label) else { return };
                     // The others may have been closed while this one was saved: the

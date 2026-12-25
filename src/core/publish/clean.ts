@@ -40,6 +40,8 @@ export interface Places {
   title(text: string, owner: NotePath): string
   /** The words for a part of the published note `target`: a heading that names a private note says less on its page than in the note. */
   heading(typed: string, target: string, owner: NotePath): string
+  /** The last look at all that the page says, before the ids are made of it. */
+  sweep(content: DocumentFragment): void
 }
 
 export interface CleanPage {
@@ -93,8 +95,21 @@ const MATH_TEXT = set('mi mn mo ms mtext')
 const isElsewhere = (address: string): boolean => /^\s*(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(address)
 
 const TYPED_LINK = /!?\[\[([^[\]|]+)(?:\|[^[\]]*)?\]\]/g
-/** `[words](address)`, or its second half: a `|` in it ends the cell of a table. */
-const TYPED_ADDRESS = /(?:!?\[([^[\]\n]*))?\]\((?:<([^<>\n]+)>|([^\s<>()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g
+/** An address with brackets in it, `inside` each other so many times: `Plan_(old).md`. */
+const bracketed = (inside: number): string => {
+  const signs = String.raw`(?:[^\s()\\]|\\\S)*`
+  return inside === 0 ? signs : String.raw`${signs}(?:\(${bracketed(inside - 1)}\)${signs})*`
+}
+/** `[words](address "title")`, or its second half: a `|` in it ends the cell of a table. */
+const TYPED_ADDRESS = new RegExp(
+  String.raw`(?:!?\[([^[\]\n]*))?\]\(\s*(?:<([^<>\n]+)>|(?!<)(?=[^\s)])(${bracketed(3)}))` +
+    String.raw`(?:\s+(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?\s*\)`,
+  'g',
+)
+/** `[label]: address "title"` on a line of its own, and where one of them is used: `[words][label]`, `[label][]`. Only `[1]` can be a number of a list. */
+const DEFINITION =
+  /(^|\n)[ \t>]*\[((?:[^[\]\\\n]|\\[^\n])+)\]:[ \t]*(?:\n[ \t]*)?(?:<([^<>\n]+)>|([^\s<]\S*))(?:[ \t]*(?:\n[ \t]*)?(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*(?=\n|$)/g
+const LABELLED = /!?\[([^[\]\n]*)\]\[([^[\]\n]*)\](?![(:])/g
 /** The first half of a link, in such a cell or before a tag. */
 const HALF_LINK = /!?\[\[([^[\]|\n]+)$/
 
@@ -113,6 +128,46 @@ export function withoutLinks(text: string, instead?: (target: string) => string 
     )
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+/** What has to be known of a link to say what becomes of its words. */
+export interface LinkPlaces {
+  /** Whether it leads to a part of the website. One that does not is counted. */
+  isPart(target: string): boolean
+  isThere(target: string): boolean
+  instead: string | null
+}
+
+const unescaped = (address: string): string => address.replace(/\\([!-/:-@[-`{-~])/g, '$1')
+
+/** Text with links in it as Markdown writes them: each becomes its words, unless it leads to another website. */
+export function withoutAddresses(text: string, { isPart, isThere, instead }: LinkPlaces): string {
+  const wordsOf = (target: string, words: string): string => (isPart(target) ? words : (instead ?? words))
+  const said = text.replace(TYPED_ADDRESS, (typed, words: string | undefined, quoted: string | undefined, bare: string | undefined) => {
+    const address = unescaped(quoted ?? bare ?? '')
+    if (address.startsWith('#') || isElsewhere(address)) return typed
+    const target = decoded(address)
+    // `f[0](x)` is no link when there is no `x`.
+    return /[/\\]/.test(target) || isThere(target) ? wordsOf(target, words ?? '') : typed
+  })
+  if (!said.includes(']:')) return said
+  const labels = new Map<string, string>()
+  const key = (label: string): string => label.trim().replace(/\s+/g, ' ').toLowerCase()
+  const used = new Set(Array.from(said.matchAll(LABELLED), ([, words, label]) => key(label || words!)))
+  const left = said.replace(DEFINITION, (typed, before: string, label: string, quoted?: string, bare?: string) => {
+    const address = unescaped(quoted ?? bare ?? '')
+    if (label.startsWith('^') || address.startsWith('#') || isElsewhere(address)) return typed
+    const target = decoded(address)
+    // `[Ada]: Home.md` can be a list of who reads what. A label that a link has leaves no doubt.
+    if (!used.has(key(label)) || !(/\.md(?:[#?]|$)|^\.{1,2}[/\\]/i.test(target) || isThere(target))) return typed
+    if (!labels.has(key(label))) labels.set(key(label), target)
+    return before
+  })
+  if (labels.size === 0) return said
+  return left.replace(LABELLED, (typed, words: string, label: string) => {
+    const target = labels.get(key(label || words))
+    return target === undefined ? typed : wordsOf(target, words)
+  })
 }
 
 interface Step {
@@ -146,7 +201,7 @@ export function cleanPage(source: Document, places: Places): CleanPage {
       if (part) into.appendChild(page.createTextNode(part))
     })
   }
-  /** A link inside HTML stays as it was typed in the reading view, and says where the note lies. */
+  /** A link inside HTML stays as it was typed in the reading view, and says where the note lies. `words`: only half of it is there. */
   const typedLink = (typed: string, target: string, owner: NotePath, words?: string): string => {
     const isPublished = places.link(target, owner) !== null
     // Perhaps about how links are typed: `[[Name]]`.
@@ -155,13 +210,14 @@ export function cleanPage(source: Document, places: Places): CleanPage {
     return withoutLinks(typed, () => (isPublished ? null : places.instead)) || target
   }
   const typedLinks = (text: string, owner: NotePath): string =>
-    text
-      .replace(TYPED_LINK, (typed, target: string) => typedLink(typed, target.replace(/\\$/, '').trim(), owner))
-      .replace(TYPED_ADDRESS, (typed, words: string | undefined, quoted: string | undefined, bare: string | undefined) => {
-        const address = quoted ?? bare ?? ''
-        return address.startsWith('#') || isElsewhere(address) ? typed : typedLink(typed, decoded(address), owner, words ?? '')
-      })
-      .replace(HALF_LINK, (typed, target: string) => typedLink(typed, target.trim(), owner, lastPart(target.replace(/#.*/, '').trim())))
+    withoutAddresses(
+      text.replace(TYPED_LINK, (typed, target: string) => typedLink(typed, target.replace(/\\$/, '').trim(), owner)),
+      {
+        isPart: (target) => places.link(target, owner) !== null,
+        isThere: (target) => places.isThere(target, owner),
+        instead: places.instead,
+      },
+    ).replace(HALF_LINK, (typed, target: string) => typedLink(typed, target.trim(), owner, lastPart(target.replace(/#.*/, '').trim())))
   /** `![[Garden/Beds#Soil]]` is called `Garden/Beds > Soil`. `shown` is the note it shows. */
   const embedTitle = (words: string, target: string, shown: NotePath): string => {
     const short = words.startsWith(target) ? lastPart(target) + words.slice(target.length) : words
@@ -387,6 +443,8 @@ export function cleanPage(source: Document, places: Places): CleanPage {
     return address === null ? page.createTextNode(words) : elsewhereLink(make('a', '', words), address)
   }
 
+  places.sweep(content)
+
   const anchors = new Map<string, string>()
   // `text` is the id of the part of the page that all of this stands in.
   const free = freeNames('text')
@@ -481,4 +539,4 @@ export function decoded(address: string): string {
 const withoutTexRemarks = (tex: string): string => tex.replace(/(?<!\\)((?:\\\\)*)%[^\n]*/g, '$1').trim()
 
 /** A line that begins with `%%` is a remark in a diagram. `%%{init: …}%%` is about its looks. */
-const withoutDiagramRemarks = (text: string): string => text.replace(/^[ \t]*%%(?!\{).*\n?/gm, '')
+export const withoutDiagramRemarks = (text: string): string => text.replace(/^[ \t]*%%(?!\{).*\n?/gm, '')

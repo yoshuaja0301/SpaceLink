@@ -45,7 +45,7 @@ type Run = [aFrom: number, aTo: number, bFrom: number, bTo: number]
  * The shortest way from `a` to `b` (Myers), as runs in order, or `null` when it
  * takes more than `MOST_EDITS` tokens put in or taken out.
  */
-function runs(a: readonly string[], b: readonly string[]): Run[] | null {
+export function runs(a: readonly string[], b: readonly string[]): Run[] | null {
   let head = 0
   while (head < a.length && head < b.length && a[head] === b[head]) head += 1
   let tail = 0

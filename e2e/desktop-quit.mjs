@@ -148,6 +148,8 @@ const SAID = 'Typed just before the end.'
 const must = (isTrue, what) => {
   if (!isTrue) throw new Error(what)
 }
+/** The processes of the pages, the oldest first. */
+const pages = (pc) => pc.processes().filter(({ name }) => name.startsWith('WebKitWebProces')).map(({ id }) => id).sort((a, b) => a - b)
 const isSaved = (pc) => must(pc.read('One').includes(SAID), `on the disk is ${JSON.stringify(pc.read('One'))}`)
 
 const cases = {
@@ -204,9 +206,9 @@ const cases = {
   async 'a page that does not answer is asked about, and does not hold the app for ever'({ pc, one }) {
     await pc.intoText(one)
     pc.type(SAID)
-    const pages = pc.processes().filter(({ name }) => name.startsWith('WebKitWebProces'))
-    must(pages.length > 0, 'there is no web process')
-    for (const { id } of pages) process.kill(id, 'SIGSTOP')
+    const held = pages(pc)
+    must(held.length > 0, 'there is no web process')
+    for (const id of held) process.kill(id, 'SIGSTOP')
     const before = pc.windows()
     pc.close(one)
     const question = await until(() => pc.windows().find((id) => !before.includes(id)), 'the question')
@@ -215,11 +217,57 @@ const cases = {
     await pc.focus(question)
     pc.key('Escape')
     await until(() => !pc.windows().includes(question), 'the end of the question')
-    for (const { id } of pages) process.kill(id, 'SIGCONT')
+    for (const id of held) process.kill(id, 'SIGCONT')
     await sleep(500)
     pc.close(one)
     await pc.over()
     isSaved(pc)
+  },
+  async 'typed in a window that had nothing to save, while the quit waits for another one'({ pc, one }) {
+    const other = await second(pc, one)
+    await pc.focus(other)
+    await pc.intoText(other)
+    // The first window's page is the older one.
+    const [page] = pages(pc)
+    process.kill(page, 'SIGSTOP')
+    pc.key('ctrl+q')
+    await sleep(400)
+    pc.type(SAID)
+    await sleep(100)
+    process.kill(page, 'SIGCONT')
+    await pc.over()
+    isSaved(pc)
+  },
+  async 'the cross of a second window is pressed twice, and nothing is asked once it is gone'({ pc, one }) {
+    const other = await second(pc, one)
+    await pc.focus(other)
+    await pc.intoText(other)
+    pc.type(SAID)
+    pc.close(other)
+    await sleep(60)
+    pc.close(other)
+    await until(() => !pc.windows().includes(other), 'the end of the window')
+    await sleep(4500)
+    must(pc.windows().join() === one, 'it asked about a window that is gone')
+    isSaved(pc)
+  },
+  async 'Enter in the question loses nothing, and "Quit anyway" quits'({ pc, one }) {
+    await pc.intoText(one)
+    pc.type(SAID)
+    for (const id of pages(pc)) process.kill(id, 'SIGSTOP')
+    const before = pc.windows()
+    const asked = () => pc.windows().find((id) => !before.includes(id))
+    pc.close(one)
+    const question = await until(asked, 'the question')
+    await pc.focus(question)
+    pc.key('Return')
+    // It tries again, and asks again.
+    await until(() => !pc.windows().includes(question), 'the end of the question')
+    const again = await until(() => pc.isOver() || asked(), 'the second question')
+    must(!pc.isOver(), 'Enter quit without saving')
+    await pc.focus(again)
+    pc.key('Tab', 'Return')
+    await pc.over()
   },
 }
 

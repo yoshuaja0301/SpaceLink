@@ -351,6 +351,76 @@ describe('typing goes on in the cell it began in', () => {
     }
   })
 
+  const DAY = '| Day | Done |\n| --- | --- |\n| Mon | no |'
+  it.each([
+    ['with other words', '| Tue | yes |'],
+    ['with the same words in that cell', '| Tue | no |'],
+    ['with as many rows, one of them new', '| Tue | no x |'],
+  ])('another table with the same heads right above it, %s', async (_what, row) => {
+    const view = await open(`# Log\n\n${DAY}\n\nEnd`)
+    await go(view, 'no')
+    const inner = field(view)
+    inner.dispatch({ selection: { anchor: 2 } })
+    type(view, ' x')
+    const above = DAY.replace('| Mon | no |', row)
+    fromOutside(view, (now) => now.replace('| Day', `${above}\n\n| Day`))
+    await settled()
+    expect(field(view)).toBe(inner)
+    type(view, 'yz')
+    await reread()
+    expect(text(view)).toBe(`# Log\n\n${above}\n\n${DAY.replace('no', 'no xyz')}\n\nEnd`)
+  })
+
+  it('another table with the same heads above it, while a row is added to it too', async () => {
+    const view = await open(`# Log\n\n${DAY}\n\nEnd`)
+    await go(view, 'no')
+    const above = DAY.replace('Mon', 'Tue')
+    fromOutside(view, (now) => now.replace('| Day', `${above}\n\n| Day`).replace('| Mon | no |', '| Mon | no |\n| Wed | no |'))
+    await settled()
+    type(view, 'x')
+    expect(text(view)).toBe(`# Log\n\n${above}\n\n${DAY.replace('no', 'xno')}\n| Wed | no |\n\nEnd`)
+  })
+
+  it('its row is deleted and the next one gets a new name: the words go below the table', async () => {
+    const people = '| Who | State | Prio |\n| --- | --- | --- |\n| Ada | todo | high |\n| Bo | todo | high |\n| Cy | done | low |'
+    const view = await open(people)
+    await go(view, 'Ada')
+    type(view, 'x')
+    fromOutside(view, (now) => now.replace(/\| xAda.*\n/, '').replace('| Bo |', '| Bob |'))
+    const now = text(view)
+    await settled()
+    expect(at(view)).toBeNull()
+    view.dispatch(view.state.replaceSelection('y'), { userEvent: 'input.type' })
+    expect(text(view)).toBe(`${now}\n\ny`)
+  })
+
+  const PLAN = '| Task | When | State | Note |\n| --- | --- | --- | --- |\n| Paint | 3 May | todo |  |\n| Sand | 9 May |  |  |\n|  |  |  |  |'
+  it.each<[string, number, (now: string) => string, string]>([
+    ['the date in its row', 2, (now) => now.replace('9 May', '8 May'), '| Sand | 8 May |  | hi |'],
+    ['another cell of its empty row', 3, (now) => now.replace('|  |  |  |  |', '| Oil |  |  |  |'), '| Oil |  |  | hi |'],
+    ['its state and its place', 1, (now) => now.replace(/(\| Paint.*)todo(.*)\n([^]*)$/, '$3\n$1done$2'), '| Paint | 3 May | done | hi |'],
+  ])('an empty cell stays in use while others change %s', async (_what, row, change, wanted) => {
+    const view = await open(PLAN)
+    view.focus()
+    view.dispatch({ selection: { anchor: placeOf(tableAt(view.state, 0)!.table, row, 3) } })
+    await settled()
+    fromOutside(view, change)
+    await settled()
+    type(view, 'hi')
+    expect(text(view)).toBe(change(PLAN).replace(wanted.replace(' hi ', '  '), wanted))
+  })
+
+  it('its row is changed and sorted up while a new one has the same cell: the words go with the row', async () => {
+    const head = '| Task | When | State | Note |\n| --- | --- | --- | --- |\n'
+    const paint = '| Paint | 9 May |  | ask Bo |'
+    const view = await open(`${head}${paint}\n| Buy the milk | 8 May | todo | urgent |`)
+    await go(view, 'todo')
+    fromOutside(view, () => `${head}| Buy the milk | 8 May | todo |  |\n${paint}\n| Sand | 8 May | todo | ask Bo |`)
+    await settled()
+    type(view, 'x')
+    expect(text(view)).toBe(`${head}| Buy the milk | 8 May | xtodo |  |\n${paint}\n| Sand | 8 May | todo | ask Bo |`)
+  })
+
   it('a title above keeps the field, and a blank in it that the note does not have yet', async () => {
     const view = await open(ALL)
     await go(view, 'Ada')
@@ -488,6 +558,77 @@ describe('what is written beside a table, or by a command into it', () => {
     expect(view.dom.querySelector('table')).not.toBeNull()
   })
 
+  const alt = (view: EditorView, key: string): boolean => runScopeHandlers(view, new KeyboardEvent('keydown', { key, altKey: true }), 'editor')
+  const tablesIn = (view: EditorView): number => view.dom.querySelectorAll('table').length
+
+  it('another table that goes above it stays one of its own', async () => {
+    const other = '| x | y |\n| --- | --- |\n| 1 | 2 |'
+    const start = `${TABLE}\n\nfoo\n${other}\n\nEnd`
+    const view = await open(start)
+    view.focus()
+    view.dispatch({ selection: { anchor: start.indexOf('foo'), head: start.indexOf('\n\nEnd') } })
+    expect(alt(view, 'ArrowUp')).toBe(true)
+    await reread()
+    expect(text(view)).toBe(`foo\n${other}\n\n${TABLE}\n\nEnd`)
+    expect(tablesIn(view)).toBe(2)
+    undo(view)
+    expect(text(view)).toBe(start)
+  })
+
+  it.each(['', 'Costs:', 'Costs:\nof May'])('the lines between two tables go past the upper one, and the two stay apart: %j', async (lines) => {
+    const other = '| x | y |\n| --- | --- |\n| 1 | 2 |'
+    const start = `${TABLE}\n${lines && `\n${lines}`}\n${other}\n\nEnd`
+    const view = await open(start)
+    view.focus()
+    const from = start.indexOf(`${lines}\n${other}`)
+    view.dispatch({ selection: { anchor: from, head: from + lines.length } })
+    expect(alt(view, 'ArrowUp')).toBe(true)
+    await reread()
+    expect(text(view)).toBe(`${lines}\n${TABLE}\n\n${other}\n\nEnd`)
+    expect(tablesIn(view)).toBe(2)
+    undo(view)
+    expect(text(view)).toBe(start)
+  })
+
+  it.each(['- item', '1. item', '> quote', '[^1]: note', '- item\n\n  more'])('the line between it and one that would take it into itself goes past it, and a blank one stays: %s', async (above) => {
+    for (const line of ['', 'foo']) {
+      const start = `${above}\n${line && `\n${line}`}\n${TABLE}\n\nEnd`
+      const view = await open(start)
+      view.focus()
+      view.dispatch({ selection: { anchor: start.indexOf(TABLE) - 1 } })
+      expect(alt(view, 'ArrowDown')).toBe(true)
+      await reread()
+      expect(text(view)).toBe(`${above}\n\n${TABLE}\n\n${line}\n\nEnd`)
+      expect(view.state.selection.main.head).toBe(text(view).indexOf(TABLE) + TABLE.length + 2 + line.length)
+      expect(tablesIn(view)).toBe(1)
+      undo(view)
+      expect(text(view)).toBe(start)
+    }
+  })
+
+  it('a file that is put in behind a %% without its pair goes where the cursor is', async () => {
+    const view = await open(NOTE.replace('After', 'After %%c%%'))
+    await go(view, 'Ada')
+    field(view).dispatch({ selection: { anchor: 3 } })
+    type(view, ' %% ok')
+    const written = 'Ada %\\% ok'
+    expect(text(view)).toContain(`| ${written} |`)
+    const start = text(view).indexOf(written)
+    expect(view.state.selection.main.head).toBe(start + written.length)
+    for (const offset of [0, 4, 6, 7, 9]) {
+      field(view).dispatch({ selection: { anchor: offset } })
+      expect(view.state.selection.main.head - start, String(offset)).toBe(offset < 6 ? offset : offset + 1)
+    }
+    // And the other way: what is selected in the note is selected in the field.
+    view.dispatch({ selection: { anchor: start + 8, head: start + 10 } })
+    await settled()
+    expect(field(view).state.sliceDoc(field(view).state.selection.main.from, field(view).state.selection.main.to)).toBe('ok')
+    view.dispatch({ changes: { from: start + 10, insert: '![[a.png]]' }, selection: { anchor: start + 20 } })
+    await settled()
+    expect(text(view)).toContain(`| ${written}![[a.png]] |`)
+    expect(at(view)).toEqual({ row: 1, column: 1 })
+  })
+
   it('taking away the blank line below does not pull words into it', async () => {
     const view = await open()
     const after = NOTE.indexOf('After')
@@ -563,11 +704,15 @@ describe('a menu that is open, and a grip that is held, while others change the 
     expect(text(view)).toBe(wanted(now))
   })
 
-  it('its row is gone: nothing is deleted, and it says so', async () => {
+  it.each<[string, (now: string) => string]>([
+    ['its row is gone', (now) => now.replace('| Oil | Cy |\n', '')],
+    ['its row is gone, and the next one has another name', (now) => now.replace('| Oil | Cy |\n| Sand | Bo |', '| Sands | Bo |')],
+    ['its row has other words now', (now) => now.replace('| Oil |', '| Oil the door |')],
+  ])('%s: nothing is deleted, and it says so', async (_what, change) => {
     const said = vi.spyOn(useAppStore.getState(), 'pushToast').mockImplementation(() => 'x' as never)
     const view = await open(OIL)
     const choose = await menuOn(view, 2, 0)
-    fromOutside(view, (now) => now.replace('| Oil | Cy |\n', ''))
+    fromOutside(view, change)
     const now = text(view)
     choose('Delete the row')
     await settled()

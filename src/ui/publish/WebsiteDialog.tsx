@@ -357,8 +357,8 @@ export function WebsiteDialog({ detail, onClose }: OverlayProps): JSX.Element | 
                 )}
                 <Rest plan={plan} choices={seen!.choices} aside={aside} />
                 <p>
-                  What you typed goes along as it stands. A name or the path of a private note that is written as plain words, in a table, a formula or
-                  in code is not a link, and is not on these lists. Properties and comments stay out.
+                  What you typed goes along as it stands. The name of a private note that is written as plain words, in a table, a formula or
+                  in code is not a link, and is not on these lists. Its address, such as Work/Plan.md, is. Properties and comments stay out.
                 </p>
               </section>
             )}

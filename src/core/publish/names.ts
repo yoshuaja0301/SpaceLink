@@ -86,13 +86,13 @@ export function pageNames(paths: readonly NotePath[], folder: string, first: Not
   return names
 }
 
-/** The address of every file. They all lie in one folder, so that none tells where it lay before. */
-export function fileNames(paths: readonly NotePath[]): Map<NotePath, string> {
+/** The address of every file. They all lie in one folder, so that none tells where it lay before. `nameOf`: what it may be called. */
+export function fileNames(paths: readonly NotePath[], nameOf: (path: NotePath) => string = baseName): Map<NotePath, string> {
   const free = freeNames()
   return new Map(
     [...paths].sort(comparePaths).map((path) => {
       const extension = extensionOf(path).replace(/[^a-z0-9]/g, '')
-      return [path, `files/${free(siteName(stemOf(baseName(path))), extension && `.${extension}`)}`]
+      return [path, `files/${free(siteName(stemOf(nameOf(path))), extension && `.${extension}`)}`]
     }),
   )
 }

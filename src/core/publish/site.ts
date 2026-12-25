@@ -3,6 +3,7 @@
  */
 import type { NotePath } from '../../types'
 import { beginsLikePage, isDrawing, isStillDrawing, isUnknown, PAGE_START } from './inspect'
+import { leakFinder } from './leaks'
 import type { MathDrawer } from './math'
 import { drawNote, indexHtml, listOfPages, pageHtml } from './page'
 import { breather, isOptedOut, textOf, tooLarge } from './plan'
@@ -32,10 +33,12 @@ export async function* siteFiles(
   const problem = tooLarge(plan)
   if (problem !== null) throw new Error(problem)
   const files = new Map(plan.files.map(({ from, to }) => [from, to]))
+  const names = new Map(plan.pages.map(({ from, to }) => [from, to]))
   const site: Site = {
     source,
     choices,
-    names: new Map(plan.pages.map(({ from, to }) => [from, to])),
+    names,
+    leaks: leakFinder(source.notes, (path) => names.has(path)),
     anchors: plan.anchors,
     texts: plan.texts,
     file: (path) => files.get(path) ?? null,

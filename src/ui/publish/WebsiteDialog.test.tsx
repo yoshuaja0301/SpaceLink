@@ -70,6 +70,14 @@ describe('before anything is written', () => {
     expect(saved).not.toHaveBeenCalled()
   })
 
+  it('shows an address that stays as it was typed', async () => {
+    await open({ 'Garden/Start.md': '`cat ../Work/Salaries.md`', 'Work/Salaries.md': '' })
+    show()
+    await ready('Make the zip anyway')
+    const list = screen.getByRole('list', { name: 'In your vault, but not on this website' })
+    expect(list.textContent).toBe('SalariesWork/Salariesstays as typed: ../Work/Salaries.mdlinked from "Start"')
+  })
+
   it('does not call a picture that is not there a note', async () => {
     await open({ 'Garden/Start.md': '<img src="gone.png"> ![[plan.pdf]] [[Nobody knows]]' })
     show()
