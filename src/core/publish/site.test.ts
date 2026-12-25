@@ -6,6 +6,7 @@ import type { Note, NotePath, VaultFile } from '../../types'
 import { makeNote, resolveFileTarget } from '../../state/store'
 import { buildIndex } from '../graph'
 import { toVaultFile } from '../vault/paths'
+import { leakFinder, lookedAt } from './leaks'
 import { loadMathDrawer } from './math'
 import type { MathDrawer } from './math'
 import type { SiteDiagram } from '../diagram'
@@ -1194,7 +1195,12 @@ describe('the last look at what is finished', () => {
     let start = performance.now()
     const source = sourceOf(vault)
     await planSite(source, choices())
-    expect(performance.now() - start).toBeLessThan(20_000)
+    // Nearly all of that is the document of the tests, which is slow. What the look itself takes is measured by itself.
+    expect(performance.now() - start).toBeLessThan(90_000)
+    start = performance.now()
+    const find = leakFinder(source.notes, (path) => path.startsWith('Garden/'))
+    for (const { content } of source.notes.values()) lookedAt(content, { find, instead: null, found: () => {} })
+    expect(performance.now() - start).toBeLessThan(3_000)
     for (const piece of ['Work/1/Secret 1.md', '/Secret 1', '.md', '/a.md', '../', '\\', '%2F', '%', '&sol;', '&a1;', '](', ']:', '[[Secret 1', 'href=', '[a]: b "', '[a]: b    ', '\u00ad/', 'é/']) {
       start = performance.now()
       const hostile = sourceOf({ ...Object.fromEntries(Object.entries(vault).slice(0, 100)), 'Garden/A.md': `<div>\n${piece.repeat(Math.ceil(1_000_000 / piece.length))}</div>` })
