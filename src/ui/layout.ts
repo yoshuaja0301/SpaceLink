@@ -1,30 +1,32 @@
 /**
  * SpaceLink — what is open and where, taken down and brought back.
  *
- * The panes, their tabs and the sidebars are in the store; the widths of the
+ * The panes, their tabs and the sidebars are in the store; the sizes of the
  * panes and the tab of the right sidebar are with the parts that show them.
  */
+import { MAX_COLUMNS, columnsOf } from '../core/panes'
 import { unsavedDocuments } from '../state/documents'
 import { atMost, newId, useAppStore } from '../state/store'
 import type { NotePath, Pane, Tab, WorkspaceLayout } from '../types'
 import { loadRightSidebarTab, openRightSidebarTab } from './RightSidebar'
 import { isNarrowViewport } from './useNarrowLayout'
-import { loadPaneSizes, setPaneSizes } from './Workspace'
+import { loadPaneHeights, loadPaneSizes, setPaneSizes } from './Workspace'
 
 /** How long opening one waits for a vault that does not answer, in ms. What is not saved by then stays open. */
 const SAVE_MS = 5_000
-/** As many as `splitPane` makes. */
-const MAX_PANES = 3
 
 export function currentLayout(): WorkspaceLayout {
   const state = useAppStore.getState()
+  const heights = loadPaneHeights(state.panes.length)
   return {
-    panes: state.panes.map(({ tabs, activeTabId }) => ({
+    panes: state.panes.map(({ tabs, activeTabId, under }) => ({
       tabs: tabs.map(({ id: _, ...tab }) => tab),
       active: Math.max(0, tabs.findIndex((tab) => tab.id === activeTabId)),
+      ...(under && { under }),
     })),
     activePane: Math.max(0, state.panes.findIndex((pane) => pane.id === state.activePaneId)),
     widths: loadPaneSizes(state.panes.length),
+    ...(heights.length > 0 && state.panes.some(({ under }) => under) && { heights }),
     sidebar: { panel: state.sidebarPanel, width: state.sidebarWidth },
     rightSidebar: { open: state.rightSidebarOpen, width: state.rightSidebarWidth, tab: loadRightSidebarTab() },
   }
@@ -47,7 +49,7 @@ export async function openLayout(layout: WorkspaceLayout): Promise<number> {
 
   const there = new Set([...state.notes.keys(), ...state.attachments.map((file) => file.path)])
   const gone = new Set<NotePath>()
-  const panes: Pane[] = layout.panes.slice(0, MAX_PANES).map((pane) => {
+  const panes: Pane[] = columnsOf(layout.panes).slice(0, MAX_COLUMNS).flat().map((pane) => {
     const tabs: Tab[] = []
     let front: string | null = null
     pane.tabs.forEach((entry, index) => {
@@ -58,7 +60,7 @@ export async function openLayout(layout: WorkspaceLayout): Promise<number> {
       if (index === pane.active) front = tab.id
     })
     if (tabs.length === 0) tabs.push({ id: newId('tab'), kind: 'note', path: null, mode: 'edit', pinned: false })
-    return { id: newId('pane'), tabs, activeTabId: front ?? tabs[0]!.id }
+    return { id: newId('pane'), tabs, activeTabId: front ?? tabs[0]!.id, ...(pane.under && { under: true }) }
   })
   if (panes.length === 0) return 0
 
@@ -72,7 +74,8 @@ export async function openLayout(layout: WorkspaceLayout): Promise<number> {
   }
 
   useAppStore.setState({ panes, activePaneId: (panes[layout.activePane] ?? panes[0]!).id })
-  setPaneSizes(layout.widths.length === panes.length ? layout.widths : [])
+  const fits = (sizes: number[] = []): number[] => (sizes.length === panes.length ? sizes : [])
+  setPaneSizes(fits(layout.widths), fits(layout.heights))
   // On a narrow screen the sidebars lie over the note.
   if (!isNarrowViewport()) {
     const { sidebar, rightSidebar } = layout

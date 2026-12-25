@@ -293,22 +293,14 @@ ul, ol { margin: 0; padding: 0; }
 
 /* Right sidebar tablist.
  *
- * Four tabs (Backlinks / Outline / Local graph / Info) do not fit a narrow
- * sidebar, so the strip scrolls horizontally rather than wrapping onto a
- * second line. The active tab is marked by weight and an underline as well as
- * colour, so the state does not depend on hue alone. */
+ * Its tabs do not all fit a narrow sidebar: `RightSidebar.tsx` keeps those that
+ * do, and has the others in a menu at the end of the strip. The active tab is
+ * marked by weight and an underline as well as colour, so the state does not
+ * depend on hue alone. */
 .right-sidebar-header { gap: var(--space-2); }
 
-.right-sidebar-tabs {
-  display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  gap: var(--space-1);
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-.right-sidebar-tabs::-webkit-scrollbar { display: none; }
+.right-sidebar-strip { position: relative; display: flex; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.right-sidebar-tabs { display: flex; min-width: 0; }
 
 .right-sidebar-tab {
   flex: 0 0 auto;
@@ -543,7 +535,8 @@ ul, ol { margin: 0; padding: 0; }
   align-items: center;
   gap: var(--space-2);
   flex: 0 1 190px;
-  min-width: 44px;
+  /* The first letters of the name, whatever the room: the strip scrolls. */
+  min-width: 90px;
   max-width: 220px;
   padding: 0 var(--space-2) 0 var(--space-3);
   border-right: 1px solid var(--border);
@@ -556,7 +549,7 @@ ul, ol { margin: 0; padding: 0; }
   transition: background 0.1s ease, color 0.1s ease;
 }
 .tab:hover { background: var(--bg-hover); color: var(--text-muted); }
-.tab.is-active { background: var(--bg-primary); color: var(--text-normal); }
+.tab.is-active { min-width: 120px; background: var(--bg-primary); color: var(--text-normal); }
 .tab.is-pinned { flex-basis: auto; max-width: 160px; }
 .tab-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tab-close {
@@ -889,7 +882,8 @@ ul, ol { margin: 0; padding: 0; }
 .editor-host .cm-line { padding: 0 2px; }
 .editor-host .cm-cursor, .editor-host .cm-dropCursor { border-left: 2px solid var(--accent); }
 .editor-host .cm-selectionBackground,
-.editor-host .cm-editor.cm-focused .cm-selectionBackground,
+/* As long as CodeMirror's own, which is a pale colour the light letters of a dark page cannot be read on. */
+.editor-host .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
 .editor-host .cm-content ::selection { background: var(--selection); }
 .editor-host .cm-gutters {
   border-right: 1px solid var(--divider);
@@ -1646,6 +1640,9 @@ kbd {
   z-index: 130;
   min-width: 190px;
   max-width: 280px;
+  /* That of a tab is longer than some screens are high. */
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   padding: var(--space-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -1777,12 +1774,31 @@ kbd {
     cursor: default;
   }
   .tab { flex-basis: 150px; }
+  /* With its line. */
+  .tab-bar { height: 41px; }
+  .tab-actions { gap: 0; }
+  .tab-actions button { width: 40px; height: 100%; }
+  .tab-nav { gap: 0; }
+  .tab-nav button { width: 40px; }
+  /* A tap on a tab brings it to the front, and only then can it close it. */
+  .tab:not(.is-active) .tab-close { display: none; }
+  .tab-close { width: 40px; height: 40px; margin-right: calc(-1 * var(--space-2)); }
   .graph-controls { width: 170px; }
   .palette-backdrop { padding-top: 6vh; }
   .editor-host .cm-content, .preview-host { padding-left: var(--space-4); padding-right: var(--space-4); }
   /* The bar cannot hold seven items at this width, and the one that gets
      pushed off the end is the save state — the only one that matters. */
   .statusbar-item.is-secondary { display: none; }
+  .right-sidebar-tab, .sidebar-actions button { min-height: 40px; }
+  .right-sidebar .sidebar-actions button { min-width: 40px; }
+  .vault-picker :is(.btn, .input, .segmented button) { min-height: 40px; }
+  /* Beside a list, a field or several buttons there was room for one word a line. */
+  .settings-row:has(> .settings-row-control > :is(.select, .input), > [role='group']) { flex-direction: column; align-items: stretch; gap: var(--space-2); }
+  .settings-row:has(> .settings-row-control > :is(.select, .input)) > .settings-row-control { display: grid; }
+  .settings-row-control > :is(.select, .input) { min-height: 40px; }
+}
+@media (max-width: 800px), (pointer: coarse) {
+  .context-menu-item { min-height: 40px; }
 }
 
 /* ======================================================================= *
@@ -1805,6 +1821,9 @@ kbd {
 /* Prompt field inside a DialogHost modal. */
 .dialog-field { display: flex; flex-direction: column; gap: var(--space-2); }
 .dialog-field > span { color: var(--text-muted); font-size: var(--font-size-ui); }
+
+/* First visit to a server: the way to the other choices, under the form. */
+.vault-picker-ways { align-self: center; }
 
 /* Connect-to-a-server form inside the vault picker. */
 .vault-connect {

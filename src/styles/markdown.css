@@ -17,6 +17,23 @@
 .markdown-preview > :first-child { margin-top: 0; }
 .markdown-preview > :last-child { margin-bottom: 0; }
 
+/*
+ * HTML in a note may ask for any place on the screen, by its style or with a class
+ * of the app, and gets none outside of the note: what scrolls cuts it off. Only
+ * while a base in the note has a menu or a question open, which has its place on
+ * the screen, it is each block around it. No HTML of a note can have the classes
+ * this looks for (`OWN_CLASSES` in `render.ts`); `.has-live` is set by `fillPage`.
+ */
+@media screen {
+  .markdown-preview:not(.cm-table) { contain: layout; }
+  .cm-drawn-body:not(.cm-table), .cm-table-cell { contain: layout paint; overflow-clip-margin: 8px; }
+  .has-live:has(.live-embed-body :is(.context-menu, .modal-backdrop)) { contain: none; }
+  .has-live:has(.live-embed-body :is(.context-menu, .modal-backdrop)) > *,
+  .has-live:has(.live-embed-body :is(.context-menu, .modal-backdrop)) :has(.live-embed):not(.live-embed-body *) > * { position: static !important; }
+  .has-live:has(.live-embed-body :is(.context-menu, .modal-backdrop)) > :not(.live-embed, :has(.live-embed)),
+  .has-live:has(.live-embed-body :is(.context-menu, .modal-backdrop)) :has(.live-embed):not(.live-embed-body *) > :not(.live-embed, :has(.live-embed)) { contain: layout !important; }
+}
+
 /* ---- headings --------------------------------------------------------- */
 
 .markdown-preview :is(h1, h2, h3, h4, h5, h6) {
@@ -42,15 +59,20 @@
 /* ---- block flow ------------------------------------------------------- */
 
 .markdown-preview p { margin: 0 0 1em; }
-.markdown-preview :is(ul, ol) { margin: 0 0 1em; padding-left: 1.6em; }
+.markdown-preview :is(ul, ol) { margin: 0 0 1em; padding-inline-start: 1.6em; }
 .markdown-preview li { margin: 0.25em 0; }
 .markdown-preview li > :is(ul, ol) { margin: 0.25em 0 0.35em; }
 .markdown-preview li::marker { color: var(--text-faint); }
+/* One item from right to left in a list that goes the other way has its bullet on its own side. */
+.markdown-preview :is([dir='rtl'] > li[dir='ltr'], [dir='ltr'] > li[dir='rtl']) { margin-inline: 1.6em -1.6em; }
+/* Whatever is around them, code and formulas go from left to right. */
+.markdown-preview :is(pre, .katex, .diagram) { direction: ltr; }
+.markdown-preview :is(code, .katex) { unicode-bidi: isolate; }
 .markdown-preview hr { height: 1px; margin: var(--space-7) 0; border: 0; background: var(--divider); }
 .markdown-preview blockquote {
   margin: 0 0 1em;
   padding: var(--space-1) var(--space-4);
-  border-left: 3px solid var(--border-strong);
+  border-inline-start: 3px solid var(--border-strong);
   color: var(--text-muted);
   font-style: italic;
 }
@@ -155,9 +177,67 @@ mark { padding: 0 0.15em; border-radius: 2px; background: var(--highlight); colo
   pointer-events: none;
 }
 
+/* The words of code: here and on a website, and in the editor. */
+.tok-comment { color: var(--code-comment); font-style: italic; }
+.tok-keyword { color: var(--code-keyword); }
+.tok-string { color: var(--code-string); }
+.tok-number { color: var(--code-number); }
+.tok-function { color: var(--code-function); }
+.tok-type { color: var(--code-type); }
+.tok-property { color: var(--code-property); }
+.tok-tag { color: var(--code-tag); }
+.tok-operator { color: var(--code-operator); }
+.tok-meta { color: var(--code-meta); }
+.tok-inserted { color: var(--text-success); }
+.tok-deleted { color: var(--text-error); }
+
+/* ---- diagrams ---------------------------------------------------------- */
+
+.markdown-preview .diagram { margin: 0 0 1.1em; }
+.diagram-frame { overflow-x: auto; }
+.markdown-preview .diagram-picture { display: block; margin-inline: auto; border-radius: 0; background: none; }
+/* On a phone the words of a wide one would be too small to read, so it is moved with a finger instead. */
+.is-wide > .diagram-picture { min-width: 26rem; }
+.is-very-wide > .diagram-picture { min-width: 44rem; }
+/* A finger that moves sideways goes to the next slide. */
+.slides .diagram-picture { min-width: 0; }
+.diagram-problem { margin: 0 0 var(--space-2); color: var(--text-error); font-size: 0.9em; font-variant-ligatures: none; }
+.markdown-preview .diagram-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9em;
+}
+.markdown-preview .diagram-links li { margin: 0; }
+.diagram-links a { display: inline-block; padding-block: 2px; }
+.diagram-source > summary {
+  width: fit-content;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 0.8em;
+  cursor: pointer;
+}
+.diagram-source > summary:hover { color: var(--text-normal); }
+.diagram-source > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.diagram-source[open] > summary { margin-bottom: var(--space-1); }
+.markdown-preview .diagram pre { margin-bottom: 0; }
+@media (pointer: coarse) {
+  .diagram-links a,
+  .diagram-source > summary { min-height: 40px; line-height: 40px; padding: 0; }
+}
+@media print {
+  .diagram-source:not([open]) { display: none; }
+  .markdown-preview .diagram { break-inside: avoid; }
+  .diagram-frame > .diagram-picture { min-width: 0; }
+}
+
 /* ---- task list items --------------------------------------------------- */
 
-.markdown-preview ul:has(> .task-item) { padding-left: 1.1em; }
+.markdown-preview ul:has(> .task-item) { padding-inline-start: 1.1em; }
 .task-item { position: relative; display: flex; align-items: flex-start; gap: var(--space-2); list-style: none; }
 .task-item > input[type='checkbox'] {
   flex: none;
@@ -184,6 +264,30 @@ mark { padding: 0 0.15em; border-radius: 2px; background: var(--highlight); colo
   border-width: 0 2px 2px 0;
   transform: rotate(43deg);
 }
+/* The other signs: seen by their form, and not by their colour alone. */
+.task-item > input[type='checkbox'][data-task] { background: none; border-color: var(--text-faint); }
+.task-item > input[type='checkbox'][data-task]::after {
+  content: attr(data-task);
+  display: block;
+  width: auto;
+  height: auto;
+  margin: 0;
+  border: 0;
+  color: var(--text-muted);
+  font: 700 10px/12px var(--font-ui);
+  text-align: center;
+  transform: none;
+}
+.task-item > input[type='checkbox'][data-task='/'] { background: linear-gradient(135deg, var(--accent) 50%, transparent 50%); border-color: var(--accent); }
+.task-item > input[type='checkbox'][data-task='/']::after { content: none; }
+.task-item > input[type='checkbox'][data-task='-']::after { content: '–'; }
+.task-item > input[type='checkbox'][data-task='>']::after { content: '→'; }
+.task-item > input[type='checkbox'][data-task='<']::after { content: '←'; }
+.task-item > input[type='checkbox'][data-task='*']::after { content: '★'; font-size: 9px; }
+.task-item > input[type='checkbox'][data-task='!'] { border-color: var(--callout-warning); }
+.task-item > input[type='checkbox'][data-task='!']::after { color: var(--callout-warning); }
+.task-item > input[type='checkbox'][data-task='?'] { border-color: var(--callout-info); }
+.task-item > input[type='checkbox'][data-task='?']::after { color: var(--callout-info); }
 .task-item > input[type='checkbox']:checked ~ * {
   color: var(--text-muted);
   text-decoration: line-through;
@@ -204,7 +308,7 @@ mark { padding: 0 0.15em; border-radius: 2px; background: var(--highlight); colo
 .markdown-preview :is(th, td) {
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--divider);
-  text-align: left;
+  text-align: start;
   vertical-align: top;
 }
 .markdown-preview th { background: var(--bg-tertiary); font-weight: 600; white-space: nowrap; }
@@ -241,7 +345,7 @@ mark { padding: 0 0.15em; border-radius: 2px; background: var(--highlight); colo
   margin: 0 0 1.2em;
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--callout-color);
+  border-inline-start: 3px solid var(--callout-color);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--callout-color) 9%, transparent);
 }

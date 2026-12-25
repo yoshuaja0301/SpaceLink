@@ -63,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var webView: WKWebView!
     /// Where the download in flight is being written, so it can be revealed.
     private var lastDownload: URL?
+    /// Waits for the page to save, while the app is on its way out.
+    private var leaving: DispatchWorkItem?
     private let server = SyncServer()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -72,6 +74,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// The web app saves a moment after the last key. A browser tells a page that
+    /// is closed, and the page then begins to save and asks for a moment. Here
+    /// nobody tells it, so we do, and wait for the answer. As in src-tauri/src/leave.rs.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let page = webView, page.url != nil else { return .terminateNow }
+        // A page that says nothing is asked about as well.
+        let limit = DispatchWorkItem { [weak self] in
+            // The answer is the person's from here on, also when the page is done meanwhile.
+            self?.leaving?.cancel()
+            self?.askToQuit()
+        }
+        leaving = limit
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: limit)
+        leave(page, before: limit)
+        return .terminateLater
+    }
+
+    private func leave(_ page: WKWebView, before limit: DispatchWorkItem) {
+        page.evaluateJavaScript("dispatchEvent(new Event('beforeunload', { cancelable: true }))") { [weak self] said, _ in
+            if limit.isCancelled { return }
+            if (said as? Bool) != false {
+                limit.cancel()
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                if !limit.isCancelled { self?.leave(page, before: limit) }
+            }
+        }
+    }
+
+    private func askToQuit() {
+        window.makeKeyAndOrderFront(nil)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "SpaceLink could not save everything yet."
+        alert.informativeText = "If you quit now, what you changed last may be lost."
+        alert.addButton(withTitle: "Keep It Open")
+        alert.addButton(withTitle: "Quit Anyway")
+        NSApp.reply(toApplicationShouldTerminate: alert.runModal() == .alertSecondButtonReturn)
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         server.stop()

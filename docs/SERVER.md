@@ -37,11 +37,19 @@ It prints something like:
   this Mac       http://localhost:4899/
   (bound to loopback — pass --host 0.0.0.0 to reach it from other devices)
 
-  Connect a device: open the address above, choose "Connect to a server",
-  and paste this token:
+  Connect a device: open the address above, choose "Access token",
+  and paste this:
 
     9f3c1a…
 ```
+
+Open the address in a browser that has never been there and it asks at once for the way
+in, with the address already filled in: choose **Access token**, paste the token and
+press **Connect**. **Look at the demo** shows sample notes instead, and nothing you
+write in them is kept. **Other ways to open notes** offers a folder of this computer or
+notes that stay in this browser. After that the browser opens what was open last. To
+connect one that has shown the demo or other notes, click the vault name in the
+bottom-left corner and choose **Connect to a server**.
 
 That token is one way in. An account — an email and a password that work from
 every device you own — is the other, and is what
@@ -141,9 +149,10 @@ Now the banner also lists the addresses your Mac answers on:
   same network   http://192.168.1.20:4899/
 ```
 
-Open that on the other device. It shows some sample notes first. Click the vault
-name in the bottom-left corner, choose **Connect to a server**, check that the
-address is there, and either sign in with an account or paste the token. macOS may ask
+Open that on the other device. At the first visit it shows the form to connect, with
+the address in it: either sign in with an account, or choose **Access token** and paste
+the token. If the device was there before and shows other notes, click the vault name in
+the bottom-left corner and choose **Connect to a server**. macOS may ask
 you to allow incoming connections the first time — say yes.
 
 ---
@@ -177,8 +186,9 @@ Then start the server as usual — accounts need no flag to switch on:
 npm run server -- --vault ~/Notes --host 0.0.0.0
 ```
 
-On each device, open the server's address, click the vault name in the
-bottom-left corner, choose **Connect to a server**, leave it on **Sign in**, and enter that email and password. The Mac, the Windows
+On each device, open the server's address, leave the form on **Sign in**, and enter that
+email and password. A device that was there before and shows other notes has the form
+behind the vault name in the bottom-left corner, under **Connect to a server**. The Mac, the Windows
 laptop and the iPhone end up looking at the same folder, live.
 
 Each device gets its own session, good for 30 days. **Sign out** in the same
@@ -892,6 +902,19 @@ addresses are at the top of `server/meaning.mjs`. The next request finds and che
 - **There is no way to create an account or a key over HTTP**, or to change a
   rule. Accounts come from `--add-account` on the host, keys from `--add-person`
   and `--add-ai`, and nothing else. They are changed and removed there too.
+- **The page runs no scripts but its own.** Every page the server sends carries this
+  header, so that a note holding a script could not run it even if a fault in the app let
+  it through:
+
+  ```
+  Content-Security-Policy: frame-ancestors 'self'; script-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'
+  ```
+
+  No other website can show the app inside itself, either. It does not limit where
+  pictures come from, nor styles, which the editor and a [look of your own](OWN-LOOK.md)
+  need. A proxy that adds a script of its own to the page, for statistics say, finds it
+  blocked. When a note holds HTML with something like `onerror=`, the console of the
+  browser says that it was stopped: that is the header at work.
 - **Plain HTTP on a local network is readable by anything else on that network.**
   For a home Wi-Fi that is usually acceptable; on a café or office network it is
   not. Both tunnel options above give you HTTPS.
@@ -1134,6 +1157,14 @@ anew. The ordinary search is not touched by any of this.
 **"The model is in use by another program."** On Windows a file that is open
 cannot be deleted, and an AI app that works while SpaceLink is closed opens it too. Close
 the AI app and turn it off again.
+
+**A first visit shows sample notes and not the form.** The app asks the server whether it
+is one and waits a second and a half for the answer; after that it shows the demo. Click
+the vault name in the bottom-left corner and choose **Connect to a server**. The form also
+stays away in a browser that has opened something at this address before.
+
+**"Open in new window" does nothing.** The browser held the window back. Allow pop-up
+windows for the address of the server, and try again.
 
 **The app will not load at all.** The server serves the build in `dist/`. Run
 `npm run build` and start it again.

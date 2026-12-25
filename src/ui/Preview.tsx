@@ -18,7 +18,7 @@ import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { NotePath } from '../types'
 import { headingElementId, slugOfHeadingId, slugifyHeading } from '../core/markdown/parse'
 import type { RenderContext } from '../core/markdown/render'
-import { renderMarkdown } from '../core/markdown/render'
+import { clickTask, renderMarkdown } from '../core/markdown/render'
 import { whyNot } from '../core/vault/access'
 import { fileName, useAppStore } from '../state/store'
 import { openAppLink, searchFor } from './appLinks'
@@ -43,13 +43,6 @@ const scrollPositions = new Map<string, number>()
 function scrollKey(paneId: string, path: NotePath): string {
   return `${paneId}\u0000${path}`
 }
-
-/**
- * The checkbox marker of a task line: an optional blockquote prefix, the list
- * bullet, then `[ ]` / `[x]`. Captured in three parts so a toggle can rewrite
- * the single marker character and nothing else on the line.
- */
-const TASK_MARKER = /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\])/
 
 function escapeHtml(text: string): string {
   return text
@@ -127,30 +120,60 @@ function sourceOf(block: Element): string {
   return copy.outerHTML
 }
 
+/** A block as it came: its boxes can be ticked since, or say why not. */
+function asDrawn(block: Node): Node {
+  if (!(block instanceof Element) || block.querySelector('.task-checkbox') === null) return block
+  const copy = block.cloneNode(true) as Element
+  for (const box of copy.querySelectorAll('.task-checkbox')) {
+    box.setAttribute('disabled', '')
+    box.removeAttribute('title')
+  }
+  return copy
+}
+
 /**
- * Put `html` in `page`. A block with something live in it that has not changed
- * stays where it is, and only what is around it is replaced: a PDF that is taken
- * out of the page and put back begins anew at its first page, and in split view
- * that would be at every key.
+ * Put `html` in `page`. What is the same before and behind a change stays: in
+ * split view the page is drawn at every key, and to put it all in anew takes a
+ * second when there is much code in colours. A block with something live in it
+ * that has not changed stays too, and only what is around it is replaced: a PDF
+ * that is taken out of the page and put back begins anew at its first page.
  */
 function fillPage(page: HTMLElement, html: string): void {
-  const liveBlocks = (root: ParentNode): Element[] =>
-    [...root.children].filter((block) => block.matches(LIVE) || block.querySelector(LIVE) !== null)
+  const isLive = (block: Node): block is Element => block instanceof Element && (block.matches(LIVE) || block.querySelector(LIVE) !== null)
   const remember = (blocks: Element[]): void => blocks.forEach((block) => void sources.set(block, sourceOf(block)))
 
-  if (page.querySelector(LIVE) === null) {
+  const hasLive = html.includes(LIVE_CLASS)
+  page.classList.toggle('has-live', hasLive)
+  if (page.firstChild === null) {
     page.innerHTML = html
-    if (html.includes(LIVE_CLASS)) remember(liveBlocks(page))
+    if (hasLive) remember([...page.children].filter(isLive))
     return
   }
   const next = document.createElement('template')
   next.innerHTML = html
-  const fresh = liveBlocks(next.content)
-  remember(fresh)
+  if (hasLive) remember([...next.content.children].filter(isLive))
+
+  const [now, then] = [[...page.childNodes], [...next.content.childNodes]]
+  const isSame = (one: Node | undefined, other: Node | undefined): boolean => {
+    if (!one || !other) return false
+    const source = sources.get(other as Element)
+    // What was drawn into a live one is no change.
+    return source === undefined ? !sources.has(one as Element) && asDrawn(one).isEqualNode(other) : sources.get(one as Element) === source
+  }
+  let end: ChildNode | null = null
+  while (isSame(now[0], then[0])) {
+    now.shift()
+    then.shift()
+  }
+  while (isSame(now.at(-1), then.at(-1))) {
+    end = now.pop()!
+    then.pop()
+  }
+  const fresh = then.filter(isLive)
 
   /** The new block, and the old one that stays in its stead. */
   const stays = new Map<Node, Element>()
-  let old = liveBlocks(page)
+  let old = now.filter(isLive)
   for (const block of fresh) {
     const at = old.findIndex((one) => sources.get(one) === sources.get(block))
     if (at === -1) continue
@@ -159,9 +182,9 @@ function fillPage(page: HTMLElement, html: string): void {
     old = old.slice(at + 1)
   }
   const kept = new Set<Node>(stays.values())
-  for (const block of [...page.childNodes]) if (!kept.has(block)) block.remove()
-  let here = page.firstChild
-  for (const block of [...next.content.childNodes]) {
+  let here = now.find((block) => kept.has(block)) ?? end
+  for (const block of now) if (!kept.has(block)) block.remove()
+  for (const block of then) {
     const same = stays.get(block)
     if (same) here = same.nextSibling
     else page.insertBefore(block, here)
@@ -175,6 +198,9 @@ function Page({ html, pageRef }: { html: string; pageRef: RefObject<HTMLDivEleme
   }, [html, pageRef])
   return <div className="markdown-preview" ref={pageRef} />
 }
+
+/** What the sign in a box means, for who has not seen it before. An empty box and a tick need no words. */
+export const stateName = (box: HTMLInputElement): string => (box.dataset.task && box.getAttribute('aria-label')) || ''
 
 /** The HTML of a note, or a line that says why there is none. */
 export function noteHtml(content: string, ctx: RenderContext): string {
@@ -253,7 +279,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
     boxes.forEach((box) => {
       const refusal = whyNot(adapter, ownerOf(box))
       box.disabled = refusal !== null
-      box.title = refusal ?? ''
+      box.title = refusal ?? stateName(box)
     })
   }, [html, ownerOf, adapter, accessEpoch])
 
@@ -394,7 +420,7 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
 
   /* ---- interaction -------------------------------------------------- */
 
-  /** Flip `[ ]` <-> `[x]` on exactly the source line the checkbox came from. */
+  /** Tick or untick exactly the source line the checkbox came from. */
   const toggleTask = useCallback(
     (checkbox: HTMLInputElement) => {
       const store = useAppStore.getState()
@@ -408,17 +434,9 @@ export function Preview({ path, paneId, scrollSync = false }: PreviewProps): JSX
       const line = Number(checkbox.dataset.line)
       if (!Number.isInteger(line) || line < 0) return
 
-      const lines = current.content.split('\n')
-      const source = lines[line]
-      if (source === undefined) return
-      const rewritten = source.replace(
-        TASK_MARKER,
-        (_match, prefix: string, mark: string, suffix: string) =>
-          `${prefix}${mark === ' ' ? 'x' : ' '}${suffix}`,
-      )
-      if (rewritten === source) return // not a task line after all — leave it alone
-      lines[line] = rewritten
-      store.setNoteContent(owner, lines.join('\n'))
+      const rewritten = clickTask(current.content, line)
+      if (rewritten === current.content) return // not a task line after all — leave it alone
+      store.setNoteContent(owner, rewritten)
     },
     [ownerOf],
   )

@@ -11,11 +11,10 @@
  */
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { markdown } from '@codemirror/lang-markdown'
 import { foldGutter, foldKeymap } from '@codemirror/language'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import type { Extension } from '@codemirror/state'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, Prec } from '@codemirror/state'
 import {
   EditorView,
   drawSelection,
@@ -27,12 +26,22 @@ import {
   rectangularSelection,
 } from '@codemirror/view'
 
+import { renderMarkdown } from '../../core/markdown/render'
 import type { NotePath } from '../../types'
+import '../../styles/editing.css'
 import { blockDrag } from './blockDrag'
+import { codeBlocks } from './blocks/codeBlocks'
+import { comments } from './blocks/comments'
+import type { BlockSetup } from './blocks/drawnBlocks'
+import { blocks } from './blocks/drawnBlocks'
+import { drawnBlocks } from './blocks/frame'
+import { drawnKinds } from './blocks/kinds'
 import { editorAppearance, editorHighlighting, editorTheme } from './editorTheme'
+import { noteLanguage } from './language'
 import { linkHover } from './linkHover'
 import { flashLineHighlight, markdownDecorations } from './markdownDecorations'
 import { slashCompletion } from './slashMenu'
+import { tableBlocks, tableKeys, tableSupport } from './tables/index'
 import { wikilinkCompletion } from './wikilinkComplete'
 
 /** Wraps the gutter extensions, toggled by the `showLineNumbers` setting. */
@@ -51,7 +60,9 @@ export interface EditorSetupOptions {
   resolveLink: (target: string) => NotePath | null
   /** The address to show the picture `target` from, or null (see `MarkdownDecorationsConfig`). */
   picture?: (target: string) => string | null
-  /** Live read of the `liveSyntaxHiding` setting. */
+  /** The note as the reading view has it, for what is drawn in the editor. Without it all of it stays text. */
+  blocks?: Pick<BlockSetup, 'path' | 'render' | 'onClick'> & { isNote: (target: string) => boolean }
+  /** Live read of the `liveSyntaxHiding` setting: false shows the source of everything. */
   liveSyntaxHiding: () => boolean
   /** Initial value of the `showLineNumbers` setting. */
   showLineNumbers: boolean
@@ -76,6 +87,28 @@ export interface EditorSetupOptions {
 export function lineNumbersExtension(show: boolean): Extension {
   return show ? [lineNumbers(), highlightActiveLineGutter()] : []
 }
+
+/** A formula in a line of text. It holds nothing of the vault, so it needs nothing of it. */
+function inlineMath(source: string): string {
+  const html = renderMarkdown(source, { currentPath: '', resolveLink: () => null })
+  return html.replace(/^\s*<p[^>]*>|<\/p>\s*$/g, '')
+}
+
+/** Everything that draws blocks: which they are, their frame, and what a table needs beside it. */
+function drawing({ blocks: shown, liveSyntaxHiding }: EditorSetupOptions): Extension {
+  if (!shown) return []
+  const { isNote, ...reading } = shown
+  return [
+    drawnBlocks({ ...reading, kinds: [...tableBlocks, ...drawnKinds(isNote)], draws: liveSyntaxHiding }),
+    codeBlocks,
+    comments,
+    tableSupport,
+  ]
+}
+
+/** Lines that are a formula or a diagram: a `_` in them is no sign of Markdown. */
+const notMarkdown = (state: EditorState) =>
+  state.field(blocks, false)?.drawn.filter(({ kind }) => kind.name === 'math' || kind.name === 'diagram') ?? []
 
 /** Content attributes for the `spellcheck` setting. */
 export function spellcheckExtension(enabled: boolean): Extension {
@@ -120,10 +153,10 @@ export function createEditorExtensions(opts: EditorSetupOptions): Extension[] {
       replace: 'Replace',
       'replace all': 'Replace all',
     }),
-    // `codeLanguages` is deliberately omitted: no per-language parsers means no
-    // extra bundle weight, and fenced code renders as plain monospace.
-    markdown(),
-    // Folding, which `markdown()` already knows how to do and nothing here had
+    // Before those of Markdown, which has a meaning for Enter and Backspace too.
+    Prec.high(keymap.of([...tableKeys])),
+    noteLanguage,
+    // Folding, which Markdown already knows how to do and nothing here had
     // ever switched on: a heading folds the section under it, up to the next
     // heading of the same rank or higher, and a `#` inside a fenced block is
     // correctly not one. The gutter arrow only appears on a line that can
@@ -138,9 +171,18 @@ export function createEditorExtensions(opts: EditorSetupOptions): Extension[] {
     // gutter so the arrows stay where they always were, nearest the text.
     blockDrag(),
     EditorView.lineWrapping,
+    // Each line by its own first letter: see `dir` in `markdownDecorations`.
+    EditorView.perLineTextDirection.of(true),
     EditorState.allowMultipleSelections.of(true),
     EditorState.tabSize.of(2),
-    markdownDecorations({ resolve: opts.resolveLink, hideSyntax: opts.liveSyntaxHiding, ...(opts.picture && { picture: opts.picture }) }),
+    markdownDecorations({
+      resolve: opts.resolveLink,
+      hideSyntax: opts.liveSyntaxHiding,
+      math: inlineMath,
+      regions: notMarkdown,
+      ...(opts.picture && { picture: opts.picture }),
+    }),
+    drawing(opts),
     linkHover(),
     flashLineHighlight,
     editorTheme,

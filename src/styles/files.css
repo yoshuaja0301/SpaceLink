@@ -1,0 +1,37 @@
+/* SpaceLink — files: the dialogs that move and convert them. */
+
+.files-barred { color: var(--text-faint); cursor: default; }
+.files-move .files-barred .palette-item-subtitle { overflow: visible; white-space: normal; }
+
+.files-convert { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.files-convert p { margin: 0; }
+.files-last { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-md, 6px); background: var(--bg-secondary); }
+.files-last .btn { flex: none; }
+.files-work { display: flex; flex-direction: column; gap: var(--space-2); }
+.files-work progress { width: 100%; }
+
+.files-kind { padding-top: var(--space-3); border-top: 1px solid var(--divider); }
+.files-kind-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.files-kind-head .btn { flex: none; }
+.files-tick { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 28px; cursor: pointer; overflow-wrap: anywhere; }
+.files-tick input { flex: none; width: 16px; height: 16px; margin: 0; }
+.files-kind-head .files-tick { font-weight: 600; }
+.files-hint, .files-where, .files-line { color: var(--text-muted); font-size: 12px; }
+.files-hint { padding-left: calc(16px + var(--space-2)); }
+
+.files-notes, .files-changes { margin: 0; padding: 0; list-style: none; }
+.files-notes { padding: var(--space-2) 0 0 calc(16px + var(--space-2)); }
+.files-note + .files-note { margin-top: var(--space-3); }
+.files-note > div { padding-left: calc(16px + var(--space-2)); }
+.files-changes { font-size: 13px; overflow-wrap: anywhere; }
+.files-changes li { margin-top: var(--space-1); }
+.files-changes del, .files-changes ins { padding: 0 2px; border-radius: 3px; font-family: var(--font-mono); font-size: 12px; text-decoration: none; }
+.files-changes del { color: var(--text-muted); text-decoration: line-through; }
+.files-changes ins { background: var(--accent-soft, var(--bg-hover)); }
+
+@media (max-width: 800px) {
+  .files-move .files-barred { flex-wrap: wrap; }
+  .files-move .files-barred .palette-item-title { flex: 0 0 auto; max-width: 100%; }
+  .modal:has(.files-convert) .btn, .files-tick { min-width: 44px; min-height: 44px; }
+  .files-notes, .files-note > div { padding-left: 0; }
+}

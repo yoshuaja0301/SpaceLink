@@ -22,7 +22,8 @@ import { accountKey, connectionOf } from './vault/remoteVault'
  * for, and the week last written up. An entry of `workspaces` is a layout as
  * JSON, and one of `canvasLocked` a canvas this browser does not change. `clips`
  * holds one entry, the folder pages of the web are saved in, and an entry of
- * `websites` is what was chosen for the website of one folder, as JSON.
+ * `websites` is what was chosen for the website of one folder, as JSON. One of
+ * `moves` is a folder on its way to another place, as JSON (`ui/files/unfinished.ts`).
  */
 export type VaultList =
   | 'starred'
@@ -36,6 +37,7 @@ export type VaultList =
   | 'canvasLocked'
   | 'clips'
   | 'websites'
+  | 'moves'
 
 /** The lists every vault once shared; the later ones never were. */
 const SHARED_LISTS: readonly VaultList[] = ['starred', 'starredOrder', 'recentSearches', 'explorer.open']

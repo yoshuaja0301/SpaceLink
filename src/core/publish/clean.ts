@@ -8,6 +8,7 @@
  */
 import type { NotePath } from '../../types'
 import { slugifyHeading } from '../markdown/parse'
+import { taskStateOf } from '../markdown/taskStates'
 import { isFileName } from './inspect'
 import { freeNames } from './names'
 import { MATHML } from './math'
@@ -29,6 +30,8 @@ export interface Places {
   inApp: RegExp
   /** The formula drawn without a script or a font, or null when it cannot be. */
   math(tex: string, isDisplay: boolean, document: Document): Element | null
+  /** The diagram as a picture, or when it cannot be one its text, without what names a private note. */
+  diagram(text: string, owner: NotePath, document: Document): Element | string
   /** Said once for each place where something was left out. */
   leftOut(what: 'table' | 'canvas'): void
   /** Stands for the words of a link that leads nowhere on this website; null keeps them. */
@@ -73,6 +76,10 @@ const CLASSES = set(
   'callout callout-title callout-body embed embed-title embed-body tag footnote-ref footnotes footnotes-list ' +
     'footnotes-sep footnote-item footnote-backref code-block task-list task-item task-checkbox math-block',
 )
+/** The words of code. By name: a class of another could say what nobody sees. */
+const CODE_CLASSES = set(
+  'tok-comment tok-keyword tok-string tok-number tok-function tok-type tok-property tok-tag tok-operator tok-meta tok-inserted tok-deleted',
+)
 
 /** Goes with all that is in it: nobody saw it in the note either, or it only makes sense there. */
 const UNSEEN = set(
@@ -86,6 +93,10 @@ const MATH_TEXT = set('mi mn mo ms mtext')
 const isElsewhere = (address: string): boolean => /^\s*(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(address)
 
 const TYPED_LINK = /!?\[\[([^[\]|]+)(?:\|[^[\]]*)?\]\]/g
+/** `[words](address)`, or its second half: a `|` in it ends the cell of a table. */
+const TYPED_ADDRESS = /(?:!?\[([^[\]\n]*))?\]\((?:<([^<>\n]+)>|([^\s<>()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g
+/** The first half of a link, in such a cell or before a tag. */
+const HALF_LINK = /!?\[\[([^[\]|\n]+)$/
 
 /** `[[Work\\Plan]]` leads to the same note as with a `/`. */
 const lastPart = (path: string): string => path.replace(/^.*[/\\]/s, '').replace(/\.md$/i, '')
@@ -136,12 +147,21 @@ export function cleanPage(source: Document, places: Places): CleanPage {
     })
   }
   /** A link inside HTML stays as it was typed in the reading view, and says where the note lies. */
-  const typedLink = (typed: string, target: string, owner: NotePath): string => {
+  const typedLink = (typed: string, target: string, owner: NotePath, words?: string): string => {
     const isPublished = places.link(target, owner) !== null
     // Perhaps about how links are typed: `[[Name]]`.
     if (!isPublished && !/[/\\]/.test(target) && !places.isThere(target, owner)) return typed
+    if (words !== undefined) return isPublished ? words : (places.instead ?? words)
     return withoutLinks(typed, () => (isPublished ? null : places.instead)) || target
   }
+  const typedLinks = (text: string, owner: NotePath): string =>
+    text
+      .replace(TYPED_LINK, (typed, target: string) => typedLink(typed, target.replace(/\\$/, '').trim(), owner))
+      .replace(TYPED_ADDRESS, (typed, words: string | undefined, quoted: string | undefined, bare: string | undefined) => {
+        const address = quoted ?? bare ?? ''
+        return address.startsWith('#') || isElsewhere(address) ? typed : typedLink(typed, decoded(address), owner, words ?? '')
+      })
+      .replace(HALF_LINK, (typed, target: string) => typedLink(typed, target.trim(), owner, lastPart(target.replace(/#.*/, '').trim())))
   /** `![[Garden/Beds#Soil]]` is called `Garden/Beds > Soil`. `shown` is the note it shows. */
   const embedTitle = (words: string, target: string, shown: NotePath): string => {
     const short = words.startsWith(target) ? lastPart(target) + words.slice(target.length) : words
@@ -166,7 +186,7 @@ export function cleanPage(source: Document, places: Places): CleanPage {
       const { parentElement: around } = node
       if (around?.namespaceURI === MATHML && !MATH_TEXT.has(around.localName)) continue
       if (around?.closest('code')) into.appendChild(page.createTextNode(text))
-      else say(into, text.replace(TYPED_LINK, (typed, target: string) => typedLink(typed, target.replace(/\\$/, '').trim(), owner)))
+      else say(into, typedLinks(text, owner))
       continue
     }
     if (node.nodeType !== 1) continue
@@ -245,11 +265,28 @@ export function cleanPage(source: Document, places: Places): CleanPage {
       }
     } else if (name === 'input') {
       if (element.getAttribute('type')?.toLowerCase() !== 'checkbox') continue
+      // One of the other states: its sign, and what it means for who hears it.
+      const sign = element.getAttribute('data-task')
+      const state = sign === null ? null : taskStateOf(sign)
+      if (state) {
+        const shown = make('span', 'task-sign', state.sign)
+        shown.setAttribute('role', 'img')
+        shown.setAttribute('aria-label', state.name)
+        into.appendChild(shown)
+        continue
+      }
       const box = make('input', 'task-checkbox')
       box.setAttribute('type', 'checkbox')
       box.setAttribute('disabled', '')
       if (element.hasAttribute('checked')) box.setAttribute('checked', '')
+      box.setAttribute('aria-label', taskStateOf(element.hasAttribute('checked') ? 'x' : ' ')!.name)
       into.appendChild(box)
+    } else if (name === 'pre' && element.getAttribute('data-lang') === 'mermaid') {
+      const drawn = places.diagram(element.textContent ?? '', owner, page)
+      const made = typeof drawn === 'string' ? make('pre', 'code-block') : drawn
+      if (typeof drawn === 'string') made.appendChild(make('code', '', withoutDiagramRemarks(drawn)))
+      into.appendChild(made)
+      if (element.id) ids.push([element.id, made])
     } else {
       const tag = Object.hasOwn(RENAMED, name) ? RENAMED[name]! : name
       if (!ELEMENTS.has(tag)) {
@@ -262,12 +299,14 @@ export function cleanPage(source: Document, places: Places): CleanPage {
         headings.push(made)
         if (tag === 'h1' && !step.inEmbed) first ??= made
       }
-      const classes = [...element.classList].filter((one) => CLASSES.has(one))
+      const classes = [...element.classList].filter((one) => CLASSES.has(one) || (tag === 'span' && CODE_CLASSES.has(one)))
       if (classes.length > 0) made.className = classes.join(' ')
       for (const attribute of ATTRIBUTES[tag] ?? []) {
         const value = element.getAttribute(attribute)
         if (value !== null && PLAIN_VALUE.test(value)) made.setAttribute(attribute, value)
       }
+      const direction = element.getAttribute('dir') ?? ''
+      if (/^(?:ltr|rtl|auto)$/.test(direction)) made.setAttribute('dir', direction)
       // How Markdown says which side a column keeps to. The policy of a page allows no `style`.
       const side = tag === 'td' || tag === 'th' ? /^text-align:(left|right|center)$/.exec(element.getAttribute('style') ?? '') : null
       if (side) made.setAttribute('align', side[1]!)
@@ -440,3 +479,6 @@ export function decoded(address: string): string {
 
 /** `%` begins a remark in TeX, which nobody sees when the formula is drawn. */
 const withoutTexRemarks = (tex: string): string => tex.replace(/(?<!\\)((?:\\\\)*)%[^\n]*/g, '$1').trim()
+
+/** A line that begins with `%%` is a remark in a diagram. `%%{init: …}%%` is about its looks. */
+const withoutDiagramRemarks = (text: string): string => text.replace(/^[ \t]*%%(?!\{).*\n?/gm, '')

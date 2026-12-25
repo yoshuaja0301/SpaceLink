@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { downloadBlob } from '../../core/download'
+import type { SiteDiagram } from '../../core/diagram'
+import type { PlanOptions } from '../../core/publish/plan'
 import { loadMathDrawer } from '../../core/publish/math'
 import type { MathDrawer } from '../../core/publish/math'
 import { notesOf, planSite, tooLarge } from '../../core/publish/plan'
@@ -89,13 +91,36 @@ async function drawerFor(texts: Iterable<string>): Promise<MathDrawer | null> {
   return null
 }
 
+const FENCE = /^[ \t>*+-]*(?:`{3,}|~{3,})[ \t]*([^\s`{]+)/gm
+
+/** What draws a page beside the notes themselves, each part fetched only when a note needs it. */
+async function drawersFor(texts: readonly string[]): Promise<Drawers> {
+  const languages = new Set(texts.flatMap((text) => [...text.matchAll(FENCE)].map(([, name]) => name!.toLowerCase())))
+  const math = await drawerFor(texts)
+  const diagram = languages.delete('mermaid') ? { drawDiagram } : {}
+  if (languages.size === 0) return { math, ...diagram }
+  // Without one of them its code is plain, which is no reason to stop.
+  const code = await import('../../core/code/colour').catch(() => null)
+  await code?.loadLanguages(languages)
+  return { math, ...diagram, ...(code && { colour: code.coloured }) }
+}
+type Drawers = Pick<PlanOptions, 'math' | 'colour' | 'drawDiagram'>
+
+async function drawDiagram(text: string): Promise<SiteDiagram | null> {
+  try {
+    return await (await import('../../core/diagram')).drawForSite(text)
+  } catch {
+    throw new Error('The part that draws diagrams could not be loaded. Check the connection and try again.')
+  }
+}
+
 export function useWebsite(chosen: Chosen): Website {
   const { folder, first, list, outside, words } = chosen
   const notes = useAppStore((state) => state.notes)
   const attachments = useAppStore((state) => state.attachments)
   const [reader] = useState(makeReader)
   const [round, setRound] = useState(0)
-  const [seen, setSeen] = useState<(Seen & { math: MathDrawer | null }) | null>(null)
+  const [seen, setSeen] = useState<(Seen & { drawers: Drawers }) | null>(null)
   const [looking, setLooking] = useState<Progress | null>({ what: 'notes', done: 0, all: 0 })
   const [settled, setSettled] = useState(false)
   const [making, setMaking] = useState<Progress | null>(null)
@@ -120,19 +145,20 @@ export function useWebsite(chosen: Chosen): Website {
         aside: asideNow(),
         unsaved: new Set(store().dirty),
         app: appAddress(),
+        breaks: store().settings.strictLineBreaks === false,
       }
       const { pages } = notesOf(source, choices)
       show({ what: 'notes', done: 0, all: pages.length })
       // Counted before each is drawn: that would take minutes only to say no.
       const tooMany = tooLarge({ pages: pages.map(({ path, name }) => ({ from: path, to: '', title: name })), files: [], size: 0 })
       if (tooMany !== null) throw new TooLarge(tooMany)
-      const math = await drawerFor(pages.map(({ content }) => content))
+      const drawers = await drawersFor(pages.map(({ content }) => content))
       const plan = await planSite(source, choices, {
-        math,
+        ...drawers,
         signal,
         onNote: (done, all) => show({ what: done === all ? 'files' : 'notes', done, all }),
       })
-      if (!signal.aborted) setSeen({ source, choices, plan, math })
+      if (!signal.aborted) setSeen({ source, choices, plan, drawers })
     }
     setFailed(null)
     setSettled(false)
@@ -197,7 +223,7 @@ export function useWebsite(chosen: Chosen): Website {
   const make = (): void => {
     if (!ready || work.current) return
     if (isOutdated(seen, store())) return setOutdated(true)
-    const { source, plan, math } = seen
+    const { source, plan, drawers } = seen
     const { name, lang } = latest.current
     const vault = store().vaultEpoch
     const now = new AbortController()
@@ -211,7 +237,7 @@ export function useWebsite(chosen: Chosen): Website {
     const inOrder = async function* () {
       let files = 0
       const each = siteFiles(source, { ...seen.choices, name: name.trim(), lang }, plan, {
-        math,
+        ...drawers,
         signal,
         onPage: (done, all) =>
           show(done === all && plan.files.length > 0 ? { what: 'files', done: 0, all: plan.files.length } : { what: 'pages', done, all }),

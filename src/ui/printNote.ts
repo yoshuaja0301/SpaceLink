@@ -19,7 +19,7 @@ const COMING = '.view-loading, .file-message, .base-empty, .base-notice'
 function isDrawn(): boolean {
   // An empty note has no `.markdown-preview` in it.
   const page = document.querySelector('.pane.is-active .preview-host')
-  if (page === null || isReadingPictures() || document.fonts?.status === 'loading' || page.querySelector('.math-pending')) return false
+  if (page === null || isReadingPictures() || document.fonts?.status === 'loading' || page.querySelector('.math-pending, .is-coming')) return false
   const pictures = [...page.querySelectorAll('img')]
   // A browser fetches these only near the screen.
   for (const picture of pictures) if (picture.getAttribute('loading') === 'lazy') picture.setAttribute('loading', 'eager')

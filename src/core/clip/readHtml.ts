@@ -35,7 +35,8 @@ const set = (names: string): ReadonlySet<string> => new Set(names.split(' '))
 /** The attributes anybody asks for. Of a hostile page the rest is only weight. */
 const KEPT = set(
   'href src alt title start colspan rowspan class style role hidden aria-hidden width height srcset data-src data-original ' +
-    'data-lazy-src data-srcset data-lazy-srcset',
+    'data-lazy-src data-srcset data-lazy-srcset type checked aria-checked encoding display linethickness ' +
+    'data-href data-tex data-task data-callout data-callout-fold data-source',
 )
 const VOID = set('area base br col embed hr img input link meta param source track wbr')
 /** What stands in these is no HTML, and nothing to read either. */
@@ -84,6 +85,8 @@ export function readHtml(
   html: string,
   leaveOut: ReadonlySet<string>,
   limits: HtmlLimits,
+  /** Keep what is only kept from who listens, and menus. */
+  isAllSeen = false,
 ): { root: HtmlElement; cut: boolean } {
   const decode = entityReader()
   const root: HtmlElement = { tag: '', attributes: NO_ATTRIBUTES, children: [] }
@@ -170,7 +173,7 @@ export function readHtml(
     const parent = open[open.length - 1]!
     const foreign = parent.foreign || tag === 'svg' || tag === 'math'
     const isVoid = VOID.has(tag) || (foreign && closed)
-    const isHidden = isUnseen(attributes)
+    const isHidden = isUnseen(attributes, isAllSeen)
     let into: HtmlElement | null = null
     let depth = parent.depth
     if (parent.into && !leaveOut.has(tag) && !RAW.has(tag) && !isHidden) {
@@ -207,10 +210,9 @@ export function readHtml(
 }
 
 /** Nobody sees it, or it is a menu by another name. Mails begin with words that only a list of mails shows. */
-const isUnseen = (attributes: ReadonlyMap<string, string>): boolean =>
+const isUnseen = (attributes: ReadonlyMap<string, string>, isAllSeen: boolean): boolean =>
   attributes.has('hidden') ||
-  attributes.get('aria-hidden')?.toLowerCase() === 'true' ||
-  attributes.get('role')?.toLowerCase() === 'navigation' ||
+  (!isAllSeen && (attributes.get('aria-hidden')?.toLowerCase() === 'true' || attributes.get('role')?.toLowerCase() === 'navigation')) ||
   /(?:^|;)\s*display\s*:\s*none\s*(?:!|;|$)/i.test(attributes.get('style') ?? '')
 
 const NOTHING: ReadonlySet<string> = new Set()

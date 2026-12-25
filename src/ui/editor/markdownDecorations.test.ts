@@ -187,7 +187,7 @@ describe('task markers', () => {
     const text = '- [ ] todo\n2. [x] done\n- [X] also done'
     const tasks = of(run(text), 'task')
     expect(slices(text, tasks)).toEqual(['[ ]', '[x]', '[X]'])
-    expect(tasks.map((t) => t.checked)).toEqual([false, true, true])
+    expect(tasks.map((t) => t.sign)).toEqual([' ', 'x', 'X'])
   })
 
   it('ignores a checkbox that is not preceded by a list bullet', () => {
@@ -314,6 +314,40 @@ describe('output shape', () => {
 /* ------------------------------------------------------------------ *
  * The plugin, in a live (jsdom) view
  * ------------------------------------------------------------------ */
+
+describe('a formula in a line', () => {
+  const formulas = (text: string, selection: SelectionSpan[] = []) => of(run(text, { hideSyntax: true, selection }), 'math')
+
+  it.each([
+    ['a $x^2$ b', ['$x^2$']],
+    ['it costs $5 and $10', []],
+    ['`$x$` is code', []],
+    ['\\$x$ is not one', []],
+    ['$a$ and $b$', ['$a$', '$b$']],
+    // What looks like emphasis in it is none.
+    ['$a*b*c$', ['$a*b*c$']],
+  ])('%j', (text, values) => expect(formulas(text).map(({ value }) => value)).toEqual(values))
+
+  it('shows its signs to the cursor', () => {
+    expect(formulas('a $x$ b')[0]!.hidden).toBe(true)
+    expect(formulas('a $x$ b', [{ from: 3, to: 3 }])[0]!.hidden).toBe(false)
+  })
+})
+
+describe('a line that is read from the right', () => {
+  it('is one line only, and its first letter decides', () => {
+    const doc = 'left\n- [ ] \u0645\u0631\u062d\u0628\u0627 there\nto \u05e9\u05dc\u05d5\u05dd\n## \u05e9\u05dc\u05d5\u05dd'
+    const view = new EditorView({
+      state: EditorState.create({ doc, extensions: [markdownDecorations({ resolve: nothingExists, hideSyntax: () => false })] }),
+      parent: document.body,
+    })
+    try {
+      expect([...view.contentDOM.querySelectorAll('.cm-line')].map((line) => line.getAttribute('dir'))).toEqual([null, 'rtl', null, 'rtl'])
+    } finally {
+      view.destroy()
+    }
+  })
+})
 
 describe('markdownDecorations plugin', () => {
   const doc = [

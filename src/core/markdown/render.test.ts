@@ -1,8 +1,10 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { loadMath, readAppLink, readBlocks, renderInline, renderMarkdown } from './render'
+import { blocksOf, clickTask, loadMath, readAppLink, readBlocks, renderInline, renderMarkdown } from './render'
 import type { RenderContext } from './render'
-import { extractHeadings, headingElementId, parseNote, slugOfHeadingId, slugifyHeading } from './parse'
+import { blockElementId, extractHeadings, headingElementId, parseNote, slugOfHeadingId, slugifyHeading } from './parse'
+import taskCases from './task-cases.json'
+import { readTaskLine, taskStateOf } from './taskStates'
 
 /* ------------------------------------------------------------------ *
  * Helpers
@@ -454,6 +456,96 @@ describe('task lists', () => {
   })
 })
 
+describe('the states of a task', () => {
+  it('are drawn for the lines of task-cases.json, and for no other', () => {
+    for (const { line, sign, open, text } of taskCases as { line: string; sign: string | null; open?: boolean; text?: string }[]) {
+      // One in a quote is drawn and can be ticked, though it is not in the list of tasks.
+      if (line.startsWith('>')) continue
+      // Four spaces in front make it code for the page, wherever it stands in a real list.
+      const box = render(line.replace(/^[ \t]+/, '')).querySelector<HTMLInputElement>('input.task-checkbox')
+      if (sign === null) {
+        expect(box, line).toBeNull()
+        continue
+      }
+      expect(box && [box.checked, box.getAttribute('aria-label')], line).toEqual([!open, taskStateOf(sign)!.name])
+      if (!text!.includes('[')) expect(box!.closest('li')!.textContent!.trim(), line).toBe(text)
+      // Only the plain two go without: a look of somebody's own may know those alone.
+      expect(box!.dataset.task, line).toBe(' xX'.includes(sign) ? undefined : sign)
+    }
+  })
+
+  it('keep what comes after a sign that means something else in a text', () => {
+    const el = render('- [*] a *b* c*\n- [x] first\n- [<] a > b\n- [!] [[Target]]\n\n[x]: https://example.com')
+    const [starred, done, planned, link] = [...el.querySelectorAll('li')]
+    expect(starred!.innerHTML).toContain('a <em>b</em> c*')
+    expect(done!.querySelector('a')).toBeNull()
+    expect(done!.textContent!.trim()).toBe('first')
+    expect(planned!.textContent!.trim()).toBe('a > b')
+    expect(link!.querySelector('a.internal-link')).not.toBeNull()
+  })
+})
+
+describe('clickTask', () => {
+  it('writes what taskStates says, in that line and nowhere else', () => {
+    for (const { line, click } of taskCases as { line: string; click?: string }[]) {
+      const note = `- [ ] before\n${line}\n- [/] after`
+      const [before, clicked, after] = clickTask(note, 1).split('\n')
+      expect([before, after]).toEqual(['- [ ] before', '- [/] after'])
+      if (line.startsWith('>')) continue
+      const read = readTaskLine(clicked!)
+      if (click === undefined) expect(clicked).toBe(line)
+      else expect([read?.sign, clicked!.length], line).toEqual([click, line.length])
+    }
+  })
+
+  it('knows one in a quote, and a line that is not there', () => {
+    expect(clickTask('> - [-] a', 0)).toBe('> - [ ] a')
+    expect(clickTask('> > 1. [?] a', 0)).toBe('> > 1. [x] a')
+    expect(clickTask('- [ ] a', 5)).toBe('- [ ] a')
+  })
+})
+
+describe('line breaks', () => {
+  const source = 'one\ntwo\n\n- a\n  b\n\n> [!note] T\n> c\n> d'
+
+  it('make no new line on the page, unless the context says so', () => {
+    expect(render(source).querySelector('br')).toBeNull()
+    const el = render(source, { breaks: true })
+    expect(el.querySelectorAll('br')).toHaveLength(3)
+    expect(el.querySelector('p')!.innerHTML).toBe('one<br>\ntwo')
+  })
+
+  it('do so in a note that is shown in another as well', () => {
+    const el = render('![[Two]]', { ...vaultCtx, breaks: true, resolveLink: () => 'Two.md', getEmbedContent: () => 'x\ny' })
+    expect(el.querySelector('.embed-body br')).not.toBeNull()
+  })
+})
+
+describe('writing from right to left', () => {
+  const HEBREW = '\u05e9\u05dc\u05d5\u05dd'
+
+  it('leaves a page without such letters as it was', () => {
+    expect(renderMarkdown('# A\n\n- b\n\n> c', ctx())).not.toContain('dir=')
+  })
+
+  it('goes by the first letters of each line', () => {
+    const el = render(`# ${HEBREW}\n\nplain ${HEBREW}\n\n- 10 ${HEBREW} a\n- b\n\n> **${HEBREW}**\n\n| ${HEBREW} | x |\n| - | - |\n| a | b |`)
+    expect(el.querySelector('h1')!.getAttribute('dir')).toBe('auto')
+    expect(el.querySelector('p')!.getAttribute('dir')).toBe('auto')
+    expect(el.querySelector('ul')!.getAttribute('dir')).toBe('rtl')
+    expect([...el.querySelectorAll('li')].map((li) => li.getAttribute('dir'))).toEqual(['rtl', 'ltr'])
+    expect(el.querySelector('blockquote')!.getAttribute('dir')).toBe('rtl')
+    expect(el.querySelector('table')!.getAttribute('dir')).toBe('rtl')
+    expect(el.querySelector('td')!.getAttribute('dir')).toBe('auto')
+  })
+
+  it('knows the first letters of a task and of a callout', () => {
+    const el = render(`- [x] ${HEBREW}\n\n> [!note] ${HEBREW}\n> text`)
+    expect(el.querySelector('li')!.getAttribute('dir')).toBe('rtl')
+    expect(el.querySelector('.callout')!.getAttribute('dir')).toBe('rtl')
+  })
+})
+
 /* ------------------------------------------------------------------ *
  * Task ownership: which file does a checkbox write to?
  * ------------------------------------------------------------------ */
@@ -578,9 +670,9 @@ describe('math before KaTeX has been fetched', () => {
 
   it('tells the preview when to render again', async () => {
     vi.resetModules()
-    const fresh = await import('./render')
+    const [fresh, { onPartReady }] = await Promise.all([import('./render'), import('./ready')])
     const told: number[] = []
-    const stop = fresh.onMathReady(() => told.push(1))
+    const stop = onPartReady(() => told.push(1))
 
     fresh.renderMarkdown(SOURCE, ctx()) // this is what starts the fetch
     await fresh.loadMath()
@@ -1680,6 +1772,119 @@ describe('readBlocks', () => {
   })
 })
 
+describe('blocksOf', () => {
+  /** `type from-to`, with the depth and the info where there are any. */
+  const read = (...lines: string[]): string[] =>
+    blocksOf(lines.join('\n')).map(
+      ({ type, from, to, depth, info }) => `${'  '.repeat(depth)}${type} ${from}-${to}${info === undefined ? '' : ` "${info}"`}`,
+    )
+
+  it('names every kind of block, by the lines of the note', () => {
+    const note = [
+      '---',
+      'a: 1',
+      '---',
+      '# Head',
+      'one',
+      'two',
+      '',
+      '```ts title',
+      'x',
+      '```',
+      '$$',
+      'x',
+      '$$',
+      '<div>',
+      '</div>',
+      '',
+      '| a |',
+      '| - |',
+      '| 1 |',
+      '',
+      '---',
+      '',
+      '    indented',
+      '',
+      '[^1]: foot',
+      '',
+      '[a]: https://example.org',
+      '',
+      '![[Plan#Costs|costs]]',
+    ]
+    expect(read(...note)).toEqual([
+      'properties 0-3',
+      'heading 3-4',
+      'paragraph 4-6',
+      'code 7-10 "ts"',
+      'math 10-13',
+      'html 13-15',
+      'table 16-19',
+      'rule 20-21',
+      'code 22-23',
+      'footnote 24-25',
+      'definition 26-27',
+      'embed 28-29 "Plan"',
+    ])
+  })
+
+  it('has what stands in a list, a quote or a callout behind it, and one deeper', () => {
+    expect(read('> [!Tip]- Title', '> - one', '>   > deep', '> ```mermaid', '> pie', '> ```', '', '> only', '> a quote', '', '')).toEqual([
+      'callout 0-6 "tip"',
+      '  paragraph 0-1',
+      '  list 1-3',
+      '    paragraph 1-2',
+      '    quote 2-3',
+      '      paragraph 2-3',
+      '  code 3-6 "mermaid"',
+      'quote 7-9',
+      '  paragraph 7-9',
+    ])
+  })
+
+  it('leaves the blank lines behind a list out, and those in a fence without an end in', () => {
+    expect(read('- a', '- b', '', '', 'text')).toEqual(['list 0-2', '  paragraph 0-1', '  paragraph 1-2', 'paragraph 4-5'])
+    expect(read('```', 'x', '', '')).toEqual(['code 0-3 ""'])
+  })
+
+  it('takes only a paragraph of embeds for one, and pictures for text', () => {
+    expect(read('![[Plan]] ^id', '', '![[a.png]]', '', 'See ![[Plan]]', '', '![[a.png]] ![[Song.mp3]]', '', '![[#Below]]')).toEqual([
+      'embed 0-1 "Plan"',
+      'paragraph 2-3',
+      'paragraph 4-5',
+      'embed 6-7 "Song.mp3"',
+      'embed 8-9 ""',
+    ])
+  })
+
+  it('finds the comments that stand alone, over blank lines and beside each other too', () => {
+    expect(read('text %%in it%%', '', '%%one%% %%two%%', '', '%%', 'long', '', '# no head', '%%', 'text', '```', '%%code%%', '```')).toEqual([
+      'paragraph 0-1',
+      'comment 2-3',
+      'comment 4-9',
+      'paragraph 9-10',
+      'code 10-13 ""',
+    ])
+  })
+
+  it('counts the lines the same with Windows endings, and a note of nothing but properties', () => {
+    expect(blocksOf('a\r\n\r\n> [!note]\r\n> b\r\n').map(({ from, to }) => [from, to])).toEqual([[0, 1], [2, 4], [2, 4]])
+    expect(read('---', 'a: 1', '---')).toEqual(['properties 0-3'])
+    expect(blocksOf('')).toEqual([])
+  })
+
+  it('agrees with what is drawn', () => {
+    const note = '> [!note] A\n> b\n\n> c\n\n![[Plan]]\n\n![[a.png]]\n\n- d\n\n```\ne\n```\n'
+    const page = render(note, { resolveLink: () => 'Plan.md', getEmbedContent: () => 'x' })
+    const count = (type: string): number => blocksOf(note).filter((block) => block.type === type).length
+    expect([count('callout'), count('quote'), count('embed'), count('code')]).toEqual([
+      page.querySelectorAll('.callout').length,
+      page.querySelectorAll('blockquote').length - page.querySelectorAll('blockquote.callout').length,
+      page.querySelectorAll('.embed').length,
+      page.querySelectorAll('pre').length,
+    ])
+  })
+})
+
 describe('a footnote before a colon', () => {
   it('is a mark behind a word', () => {
     expect(render('As said[^1]: yes.\n\n[^1]: There.').querySelector('p')?.textContent).toBe('As said1: yes.')
@@ -1714,5 +1919,141 @@ describe('a note that may ask no website for anything', () => {
   it('is asked for: any other note shows them', () => {
     render(WEB, { web: false })
     expect(render(WEB).querySelector('img')?.getAttribute('src')).toBe('https://example.org/cat.png')
+  })
+})
+
+describe('code in colours', () => {
+  const fence = '```js\nconst a = "<b>"\n```\n\n```nosuch\nconst a\n```\n\n```\nplain\n```'
+  const codes = (html: string): string[] => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('pre > code')].map((code) => code.innerHTML)
+
+  it('is plain until the language is there, and has classes and the same letters then', async () => {
+    expect(codes(renderMarkdown(fence, ctx()))[0]).toBe('const a = "&lt;b&gt;"\n')
+    await vi.waitFor(() => expect(codes(renderMarkdown(fence, ctx()))[0]).toContain('<span class="tok-keyword">const</span>'))
+    const [js, unknown, plain] = codes(renderMarkdown(fence, ctx()))
+    expect(js!.replace(/<[^>]*>/g, '')).toBe('const a = "&lt;b&gt;"\n')
+    expect(js).toContain('<span class="tok-string">"&lt;b&gt;"</span>')
+    expect(unknown).toBe('const a\n')
+    expect(plain).toBe('plain\n')
+  })
+
+  it('is plain for one who reads the source of a note, unless they bring the colours', () => {
+    expect(codes(renderMarkdown(fence, ctx({ math: 'source' })))[0]).toBe('const a = "&lt;b&gt;"\n')
+    const colour = (info: string, code: string): string => `<span class="tok-${info}">${code.length}</span>`
+    expect(codes(renderMarkdown(fence, ctx({ math: 'source', colour })))[0]).toBe('<span class="tok-js">16</span>')
+    const html = renderMarkdown('![[b]]', ctx({ math: 'source', colour, resolveLink: () => 'b.md', getEmbedContent: () => fence }))
+    expect(codes(html)[0]).toBe('<span class="tok-js">16</span>')
+  })
+})
+
+describe('a diagram', () => {
+  const note = 'Before\n\n```mermaid\nflowchart LR\n A["[[b|<the b>]]"]-->B["[[none]]"]\n```\n^flow'
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><script>alert(1)</script><text>Hello</text></svg>'
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('is a picture with links under it, or its source for one who reads that', async () => {
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage?: (event: { data: unknown }) => void
+        postMessage(): void {
+          setTimeout(() => this.onmessage?.({ data: { svg, kind: 'Flowchart' } }))
+        }
+      },
+    )
+    const asked = ctx({ resolveLink: (target) => (target === 'b' ? 'b.md' : null) })
+    const draw = (): Document => new DOMParser().parseFromString(renderMarkdown(note, asked), 'text/html')
+    // Whatever stands there, a link to the block finds it.
+    expect(draw().getElementById(blockElementId('flow'))!.textContent).toContain('flowchart LR')
+    expect(draw().querySelector('pre.is-coming')).not.toBeNull()
+    await vi.waitFor(() => expect(draw().querySelector('figure.diagram')).not.toBeNull())
+    const page = draw()
+    expect(page.querySelector('svg, script')).toBeNull()
+    expect(page.querySelector('figure')!.id).toBe(blockElementId('flow'))
+    const image = page.querySelector('img')!
+    expect(image.alt).toBe('Flowchart: Hello')
+    expect(atob(image.src.split(',')[1]!)).not.toContain('script')
+    const links = [...page.querySelectorAll('.diagram-links a')]
+    expect(links.map((a) => [a.getAttribute('data-href'), a.textContent, a.className])).toEqual([
+      ['b', '<the b>', 'internal-link'],
+      ['none', 'none', 'internal-link is-unresolved'],
+    ])
+    expect(page.querySelector('details pre')!.textContent).toBe('flowchart LR\n A["[[b|<the b>]]"]-->B["[[none]]"]\n')
+    expect(renderMarkdown(note, { ...asked, math: 'source' })).toMatch(/<pre class="code-block" data-lang="mermaid" id="[^"]+"><code/)
+  })
+})
+
+describe('HTML in a note that is made like that of the app', () => {
+  const vault: Partial<RenderContext> = { resolveLink: (target) => `${target}.md`, getEmbedContent: () => '- [ ] of another note' }
+  const box = '<input class="task-checkbox" type="checkbox" data-src="Other.md" data-line="0">'
+
+  it.each([
+    `<div class="embed" data-src="Other.md" data-href="Other"><ul><li class="task-item">${box}</li></ul></div>`,
+    `> [!note]\n> <span class="task-item">${box}</span>`,
+    '<div class="live-embed" data-kind="base" data-path="Other.base" data-from="Other.md">x</div>',
+    '<div data-own="own-0" class="embed" data-src="Other.md">\n\n- [ ] a\n\n</div>',
+  ])('has no say in where a click writes: %s', (source) => {
+    const page = render(source)
+    expect(page.querySelector('.embed, .live-embed, [data-src="Other.md"], [data-kind], [data-path], [data-own]')).toBeNull()
+    for (const one of page.querySelectorAll('.task-checkbox')) expect(one.getAttribute('data-src')).toBe('Note.md')
+  })
+
+  it('has none of the classes that say where the app itself is in a note', () => {
+    const page = render('<div class="live-embed-body mine"><i class="context-menu"></i><b class="modal-backdrop"></b></div>')
+    expect(page.querySelector('.live-embed-body, .context-menu, .modal-backdrop')).toBeNull()
+    expect(page.querySelector('.mine')).not.toBeNull()
+  })
+
+  // The number of the element behind it lands in the tag that was left open.
+  it.each(['<div class="embed" data-src="Bad.md"', '<div class="embed" data-src="Bad.md" title=', '<div class="embed" data-src="Bad.md" title="', "<div class='embed' data-line='7' data-src='Bad.md' title='"])(
+    'nor with a tag that never ends: %s',
+    (tag) => {
+      for (const next of ['![[Other]]', '- [ ] mine', '```base\nx\n```']) {
+        const html = renderMarkdown(`${tag}\n\n${next}\n\n' " >`, ctx({ ...vault, resolveFile: () => null }))
+        expect(dom(html).querySelector('[data-src="Bad.md"], [data-line="7"]')).toBeNull()
+        expect(html).not.toMatch(/own[a-z0-9]{20}/)
+      }
+    },
+  )
+
+  it('has no field to write in, and its links leave the app where it is', () => {
+    const page = render('<input type="password" placeholder="Password"><input><input type="checkbox"> <a href="https://example.com">x</a> <a href="#b">y</a>')
+    expect([...page.querySelectorAll('input')].map(({ type }) => type)).toEqual(['hidden', 'hidden', 'checkbox'])
+    expect([...page.querySelectorAll('a')].map(({ target, rel }) => `${target} ${rel}`)).toEqual(['_blank noopener noreferrer', ' '])
+  })
+})
+
+describe('notes that show each other', () => {
+  it('are drawn up to a number, and each one beyond it has its title and its link', () => {
+    const names = Array.from({ length: 20 }, (_, at) => `N${at}`)
+    const every = names.map((name) => `![[${name}]]`).join('\n\n')
+    const page = render(every, { resolveLink: (target) => `${target}.md`, getEmbedContent: () => every })
+    expect(page.querySelectorAll('.embed').length).toBeGreaterThanOrEqual(300)
+    expect(page.querySelectorAll('.embed').length).toBeLessThan(400)
+    const last = [...page.children].at(-1)!
+    expect(last.getAttribute('data-href')).toBe('N19')
+    expect(last.textContent).toBe('N19Not shown here: there are too many notes in this one.')
+  })
+
+  it('counts the letters too, and begins anew with the next drawing', () => {
+    const vault: Partial<RenderContext> = { resolveLink: (target) => `${target}.md`, getEmbedContent: () => 'word '.repeat(120_000) }
+    for (const _ of [1, 2]) expect(render('![[a]]\n\n![[b]]\n\n![[c]]', vault).querySelectorAll('.embed-cycle')).toHaveLength(1)
+  })
+})
+
+describe('code in colours', () => {
+  const colour = (_info: string, code: string): string => `<span class="tok-string">${code.replace(/</g, '&lt;')}</span>`
+
+  it('is in the page as it was drawn, in each place its own', () => {
+    const page = render('```js\n"a<b"\n```\n\n<div title="\n\n```js\nx\n```\n\n"></div>\n\n```js\nlast\n```', { colour })
+    expect(page.querySelector('pre code')!.innerHTML).toBe('<span class="tok-string">"a&lt;b"\n</span>')
+    expect([...page.querySelectorAll('pre')].at(-1)!.textContent).toBe('last\n')
+  })
+
+  it('stays out of an attribute that was left open before it', () => {
+    for (const quote of ['"', "'", '']) {
+      const html = renderMarkdown(`<div title=${quote}\n\n\`\`\`js\n" onmouseover=alert(1) x='\n\`\`\`\n\n${quote}></div>`, ctx({ colour: (_info, code) => code }))
+      for (const element of dom(html).querySelectorAll('*')) expect(element.getAttributeNames().filter((name) => name.startsWith('on'))).toEqual([])
+      expect(html).not.toMatch(/own[a-z0-9]{20}/)
+    }
   })
 })

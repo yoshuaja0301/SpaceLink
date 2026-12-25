@@ -8,6 +8,7 @@ import type { JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode, SyntheticEven
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { isTab } from '../focus'
 import { Icon } from '../Icon'
 
 const STOPS = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]'
@@ -90,7 +91,7 @@ export function Panel({ title, anchor, narrow, onClose, children }: PanelProps):
     if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
       event.preventDefault()
       close.current()
-    } else if (event.key === 'Tab') {
+    } else if (isTab(event)) {
       const stops = [...(box.current?.querySelectorAll<HTMLElement>(STOPS) ?? [])]
       const edge = event.shiftKey ? stops[0] : stops[stops.length - 1]
       if (stops.length > 0 && (document.activeElement === edge || document.activeElement === box.current)) {

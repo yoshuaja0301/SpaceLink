@@ -100,7 +100,7 @@ function open({ path, heading, block }: Extract<AppAddress, { action: 'open' }>)
 
 function follow(address: Followed): void {
   if (address.action === 'open') open(address)
-  else if (address.action === 'search') searchFromLink(address.q)
+  else if (address.action === 'search') void searchFromLink(address.q)
   // It is there, so this opens it.
   else void store().openDailyNote()
 }

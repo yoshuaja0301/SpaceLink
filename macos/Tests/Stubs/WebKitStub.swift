@@ -120,6 +120,10 @@ open class WKWebView: NSView {
     }
     /// webkit/wkwebview/load(_:)-5siv6
     @discardableResult open func load(_ request: URLRequest) -> WKNavigation? { nil }
+    /// webkit/wkwebview/url
+    open var url: URL? { nil }
+    /// webkit/wkwebview/evaluatejavascript(_:completionhandler:)
+    open func evaluateJavaScript(_ javaScriptString: String, completionHandler: ((Any?, Error?) -> Void)? = nil) {}
     /// webkit/wkwebview/reload()
     @discardableResult open func reload() -> WKNavigation? { nil }
 }

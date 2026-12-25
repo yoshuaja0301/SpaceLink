@@ -931,4 +931,40 @@ describe('Preview — rendered markup is not rebuilt on every render', () => {
     expect(container.querySelector('.markdown-preview .internal-link')).toBe(link)
     expect(link!.isConnected).toBe(true)
   })
+
+  it('puts in only what changed, and ends up with the same page as a new one', async () => {
+    const pieces = ['# Head', 'words', '- [ ] a task', '```js\nx\n```', '![[talk.mp3]]', '![[board.canvas]]', '> [!note] T\n> text', '| a |\n| - |\n| b |']
+    let seed_ = 11
+    const random = (below: number): number => (seed_ = (seed_ * 48271) % 2147483647) % below
+    seed({ 'a.md': '# A' }, { attachments: ['talk.mp3', 'board.canvas'].map((path) => ({ path, kind: 'binary' as const, size: 1, mtime: 1 })) as unknown as VaultFile[] })
+    const { container } = render(<Preview path="a.md" paneId={PANE_ID} />)
+    const page = (): Element => container.querySelector('.markdown-preview')!
+    let blocks = [...pieces]
+    const write = (): Promise<void> =>
+      act(async () => {
+        const note = makeNote('a.md', blocks.join('\n\n'), 1)
+        useAppStore.setState({ notes: new Map([['a.md', note]]) })
+      })
+    await write()
+    /** Without what `LiveEmbeds` draws in it. */
+    const plain = (root: Element): string => {
+      const copy = root.cloneNode(true) as Element
+      copy.querySelectorAll('.live-embed').forEach((one) => one.replaceWith(one.getAttribute('data-path')!))
+      return copy.innerHTML
+    }
+    for (let round = 0; round < 60; round += 1) {
+      const before = [...page().children]
+      const at = random(blocks.length + 1)
+      const kind = random(3)
+      blocks = blocks.toSpliced(at, kind === 0 ? 0 : 1, ...(kind === 1 ? [] : [`${pieces[random(pieces.length)]}${random(9)}`]))
+      if (blocks.length === 0) blocks = [...pieces]
+      await write()
+      const fresh = render(<Preview path="a.md" paneId="other" />)
+      expect(plain(page())).toBe(plain(fresh.container.querySelector('.markdown-preview')!))
+      fresh.unmount()
+      // Below a change the line of a task is another one.
+      const first = [...page().children].slice(0, Math.min(at, before.length))
+      if (kind !== 0 && at < before.length) expect(first).toEqual(before.slice(0, first.length))
+    }
+  }, 30_000)
 })

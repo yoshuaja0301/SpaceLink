@@ -585,6 +585,11 @@ export interface Pane {
   id: string
   tabs: Tab[]
   activeTabId: string | null
+  /**
+   * It stands below the pane before it in the list, and not to the right of it.
+   * The first pane of a column never has it.
+   */
+  under?: boolean
 }
 
 export type ThemeName = 'dark' | 'light' | 'system'
@@ -616,8 +621,15 @@ export interface Settings {
   readableLineLength: boolean
   /** Folder new notes land in. Empty string = vault root. */
   newNoteFolder: string
+  /** New notes go into `newNoteFolder`, or beside the file that is in front (`core/places.ts`). */
+  newNotePlace: 'folder' | 'beside'
   /** Folder pasted and dropped files go into. Empty means the vault root. */
   attachmentFolder: string
+  /**
+   * They go into `attachmentFolder`, beside the note they are put into, or into
+   * a folder with the name of `attachmentFolder` under the folder of the note.
+   */
+  attachmentPlace: 'folder' | 'beside' | 'under'
   /** Folder for daily notes. */
   dailyNoteFolder: string
   /** `YYYY-MM-DD` style tokens. */
@@ -656,6 +668,14 @@ export interface Settings {
   hoverPreview: 'always' | 'ctrl' | 'never'
   /** A button in the ribbon that records sound. The command is always there. */
   recordButton: boolean
+  /** How a note opens: always so, or `last`, the way the tab in front or one beside it shows its note. */
+  defaultView: 'last' | ViewMode
+  /** As Markdown has it: a single line break is a space when reading. Off, it stays a line break. */
+  strictLineBreaks: boolean
+  /** What is copied from a page is pasted with its headings, links and lists as Markdown. */
+  pasteAsMarkdown: boolean
+  /** The keys of Vim in the editor. */
+  vimKeys: boolean
 }
 
 /** What is open and where, to come back to later. It belongs to a screen, and is kept in this browser. */
@@ -664,11 +684,15 @@ export interface WorkspaceLayout {
     tabs: Omit<Tab, 'id'>[]
     /** Which of `tabs` is in front. */
     active: number
+    /** As in `Pane`. */
+    under?: boolean
   }[]
   /** Which of `panes` is used. */
   activePane: number
   /** Widths of the panes in px; empty when they share the room equally. */
   widths: number[]
+  /** Heights of the panes in px, one for each of `panes`; left out when no pane stands below another. */
+  heights?: number[]
   sidebar: { panel: SidebarPanel; width: number }
   rightSidebar: { open: boolean; width: number; tab: string }
 }

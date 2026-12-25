@@ -34,17 +34,22 @@ import { useShallow } from 'zustand/react/shallow'
 
 import type { Note, NotePath } from '../types'
 import type { AppState } from '../state/store'
+import { paneBeside } from '../core/panes'
 import { loadVaultList, saveVaultList } from '../core/vaultLists'
-import { isDenied, mayMakeIn, whyNot, whyNotMake } from '../core/vault/access'
+import { mayMakeIn, whyNotMake } from '../core/vault/access'
 import { extensionOf, isMarkdown, mimeTypeOf } from '../core/vault/paths'
 import { useDirtyDocuments } from '../state/documents'
-import { basename, dirname, joinPath, useAppStore } from '../state/store'
+import { basename, dirname, folderOfNewNotes, joinPath, useAppStore } from '../state/store'
 import { askForPreview } from './ask'
 import { ContextMenu } from './ContextMenu'
 import type { ContextMenuItem } from './useContextMenu'
 import { useContextMenu } from './useContextMenu'
 import { Icon } from './Icon'
 import type { IconName } from './Icon'
+import { whenFolderMoved } from './files/afterMoves'
+import { ANY_NOTE, canGoInto, isInside, movedPath, moveFolder, moveInto, sayUnsayable, useEmptyFolders, whyFixed as reasonFixed } from './files/folders'
+import { isUnfinished } from './files/unfinished'
+import { useHeldDown } from './files/heldDown'
 import { fromPacks } from './packs'
 import { isFileTab } from './TabBar'
 import { sizeOf, undoSentence } from './useHistory'
@@ -233,21 +238,6 @@ function ancestorsOf(path: string): string[] {
   return out
 }
 
-function isInside(path: string, folder: string): boolean {
-  return folder === '' ? path.includes('/') : path.startsWith(`${folder}/`)
-}
-
-/** Rewrite folder paths after a folder moved or was renamed. */
-function remapFolders(folders: ReadonlySet<string>, from: string, to: string): Set<string> {
-  const next = new Set<string>()
-  for (const folder of folders) {
-    if (folder === from) next.add(to)
-    else if (isInside(folder, from)) next.add(to + folder.slice(from.length))
-    else next.add(folder)
-  }
-  return next
-}
-
 function loadSort(): ExplorerSort {
   try {
     const raw = localStorage.getItem(SORT_STORAGE_KEY)
@@ -341,9 +331,6 @@ interface CreateFolderState {
   error: string | null
 }
 
-/** Stands for whatever a folder may get: a name nobody makes a rule for. */
-const ANY_NOTE = '\u2026.md'
-
 /** A row of a menu that can do nothing, and why. */
 function barred(item: ContextMenuItem, reason: string | null): ContextMenuItem {
   if (reason === null) return item
@@ -372,7 +359,6 @@ export function FileExplorer(): JSX.Element {
   const renameNote = useAppStore((s) => s.renameNote)
   const deleteFile = useAppStore((s) => s.deleteFile)
   const renameFile = useAppStore((s) => s.renameFile)
-  const moveTogether = useAppStore((s) => s.moveTogether)
   const toggleStar = useAppStore((s) => s.toggleStar)
   const setHoveredPath = useAppStore((s) => s.setHoveredPath)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -380,22 +366,20 @@ export function FileExplorer(): JSX.Element {
   const adapter = useAppStore((s) => s.adapter)
   const accessEpoch = useAppStore((s) => s.accessEpoch)
   /** Why no note can be made where new ones go, if so. */
-  const noNewNote = useAppStore((s) => whyNotMake(s.adapter, joinPath(s.settings.newNoteFolder, 'Untitled.md')))
+  const noNewNote = useAppStore((s) => whyNotMake(s.adapter, joinPath(folderOfNewNotes(s), 'Untitled.md')))
   const noNewFolder = mayMakeIn(adapter, '') ? null : whyNotMake(adapter, ANY_NOTE)
 
   const [sort, setSort] = useState<ExplorerSort>(loadSort)
   const listsOf = useAppStore((s) => s.listsOf)
   const [openFolders, setOpenFolders] = useState<Set<string>>(() => new Set(loadVaultList('explorer.open', listsOf)))
   /** Folders created from the UI that hold no file yet. */
-  const [pendingFolders, setPendingFolders] = useState<string[]>([])
-  // Another vault was opened: the folders left open in that one, and none of
-  // the empty ones made here, which are only in this window.
+  const pendingFolders = useEmptyFolders((s) => s.folders)
+  // Another vault was opened: the folders left open in that one.
   const [foldersOf, setFoldersOf] = useState(listsOf)
   if (foldersOf !== listsOf) {
     setFoldersOf(listsOf)
     if (foldersOf[0] !== listsOf[0]) {
       setOpenFolders(new Set(loadVaultList('explorer.open', listsOf)))
-      setPendingFolders([])
     }
   }
   const [focused, setFocused] = useState<string | null>(null)
@@ -414,6 +398,7 @@ export function FileExplorer(): JSX.Element {
   const noteRows = useAppStore(useShallow((s: AppState) => noteKeys(s.notes, sort)))
 
   const { menu, open: openMenu, close: closeMenu } = useContextMenu()
+  const heldDown = useHeldDown()
 
   const rowRefs = useRef(new Map<string, HTMLDivElement>())
   const rowCallbacks = useRef(new Map<string, (element: HTMLDivElement | null) => void>())
@@ -650,8 +635,7 @@ export function FileExplorer(): JSX.Element {
 
   const openToTheRight = useCallback(
     (path: NotePath): void => {
-      const index = panes.findIndex((pane) => pane.id === activePaneId)
-      const right = panes[index + 1]
+      const right = paneBeside(panes, activePaneId, 'right')
       if (right) {
         openInTab(path, { paneId: right.id, newTab: true })
         return
@@ -694,6 +678,8 @@ export function FileExplorer(): JSX.Element {
         }
       } else {
         const target = joinPath(parent, name).toLowerCase()
+        // Some of it is there already, and the rest may follow.
+        if (selfPath !== null && isUnfinished(selfPath, joinPath(parent, name))) return null
         for (const existing of folderIndex.keys()) {
           if (existing !== selfPath && existing.toLowerCase() === target) {
             return 'A folder with that name already exists'
@@ -707,27 +693,9 @@ export function FileExplorer(): JSX.Element {
 
   /** Why this row cannot be renamed, moved or deleted, if so. A folder is all that is in it. */
   const whyFixed = useCallback(
-    (path: string): string | null => {
-      if (!folderIndex.has(path)) return whyNot(adapter, path)
-      if (!mayMakeIn(adapter, path)) return 'You can read this folder but not change it.'
-      const fixed = entries.some((entry) => isInside(entry.path, path) && isDenied(adapter, entry.path))
-      return fixed ? 'You are not allowed to change everything in this folder.' : null
-    },
+    (path: string): string | null => reasonFixed(path, folderIndex.has(path)),
     // The answers of the same vault are others when its rules change.
     [adapter, accessEpoch, folderIndex, entries],
-  )
-
-  /** A name may have any sign, but whoever chooses it should know what a link makes of some. */
-  const sayUnsayable = useCallback(
-    (name: string, isFolder: boolean): void => {
-      const [sign] = /[#^[\]|]/.exec(name) ?? []
-      if (sign === undefined) return
-      const message = isFolder
-        ? `[[Links]] cannot name the folder "${name}" because of the "${sign}" in it. They find its notes by their names alone.`
-        : `[[Links]] cannot point to "${name}" because of the "${sign}" in its name.`
-      pushToast(message, 'info')
-    },
-    [pushToast],
   )
 
   const beginRename = useCallback((node: ExplorerNode): void => {
@@ -736,31 +704,8 @@ export function FileExplorer(): JSX.Element {
     setRenaming({ path: node.path, kind: node.kind, value: node.name, original: node.name, error: null })
   }, [])
 
-  /**
-   * Rename a folder by renaming every file beneath it, one at a time; the links
-   * follow once. Whether the folder has its new name now.
-   */
-  const renameFolder = useCallback(
-    async (from: string, to: string): Promise<boolean> => {
-      // Once for the folder, and before the first of its files has gone.
-      const refusal = whyFixed(from) ?? whyNotMake(adapter, joinPath(to, ANY_NOTE))
-      if (refusal !== null) {
-        pushToast(refusal, 'error')
-        return false
-      }
-      const moving = [...notePaths].filter((path) => isInside(path, from)).sort()
-      const files = attachments.map((file) => file.path).filter((path) => isInside(path, from))
-      let isMoved = moving.length + files.length === 0
-      await moveTogether(async () => {
-        for (const path of moving) isMoved = (await renameNote(path, to + path.slice(from.length))) || isMoved
-        for (const path of files) isMoved = (await renameFile(path, to + path.slice(from.length))) || isMoved
-      })
-      setOpenFolders((prev) => remapFolders(prev, from, to))
-      setPendingFolders((prev) => [...remapFolders(new Set(prev), from, to)])
-      return isMoved
-    },
-    [notePaths, attachments, moveTogether, renameNote, renameFile, whyFixed, adapter, pushToast],
-  )
+  // Also when it was moved somewhere else than here.
+  useEffect(() => whenFolderMoved((from, to) => setOpenFolders((prev) => new Set([...prev].map((folder) => movedPath(folder, from, to))))), [])
 
   const commitRename = useCallback((): void => {
     if (!renaming) return
@@ -792,9 +737,10 @@ export function FileExplorer(): JSX.Element {
       return
     }
     void (async () => {
-      if (await (isFolder ? renameFolder : renameNote)(renaming.path, target)) sayUnsayable(name, isFolder)
+      if (isFolder) await moveFolder(renaming.path, target)
+      else if (await renameNote(renaming.path, target)) sayUnsayable(target, renaming.path)
     })()
-  }, [renaming, validateName, renameNote, renameFile, renameFolder, focusRow, sayUnsayable])
+  }, [renaming, validateName, renameNote, renameFile, focusRow])
 
   /* -- create ------------------------------------------------------- */
 
@@ -835,11 +781,11 @@ export function FileExplorer(): JSX.Element {
     }
     const path = joinPath(creating.parent, name)
     setCreating(null)
-    setPendingFolders((prev) => (prev.includes(path) ? prev : [...prev, path]))
+    useEmptyFolders.setState(({ folders }) => (folders.includes(path) ? {} : { folders: [...folders, path] }))
     setFolderOpen(path, true)
     setFocused(path)
-    sayUnsayable(name, true)
-  }, [creating, validateName, setFolderOpen, sayUnsayable])
+    sayUnsayable(joinPath(path, ANY_NOTE), joinPath(creating.parent, ANY_NOTE))
+  }, [creating, validateName, setFolderOpen])
 
   /* -- delete ------------------------------------------------------- */
 
@@ -851,8 +797,13 @@ export function FileExplorer(): JSX.Element {
         return
       }
       const doomed = entries.filter((entry) => isInside(entry.path, node.path)).sort((a, b) => compareNames(a.path, b.path))
-      for (const entry of doomed) await (entry.isMarkdown ? deleteNote(entry.path) : deleteFile(entry.path))
-      setPendingFolders((prev) => prev.filter((folder) => folder !== node.path && !isInside(folder, node.path)))
+      // Another vault may be opened meanwhile, and have a folder of that name.
+      const { vaultEpoch } = useAppStore.getState()
+      for (const entry of doomed) {
+        if (useAppStore.getState().vaultEpoch !== vaultEpoch) return
+        await (entry.isMarkdown ? deleteNote(entry.path) : deleteFile(entry.path))
+      }
+      useEmptyFolders.setState(({ folders }) => ({ folders: folders.filter((folder) => folder !== node.path && !isInside(folder, node.path)) }))
       setOpenFolders((prev) => {
         const next = new Set([...prev].filter((folder) => folder !== node.path && !isInside(folder, node.path)))
         return next.size === prev.size ? prev : next
@@ -865,43 +816,10 @@ export function FileExplorer(): JSX.Element {
 
   const canDrop = useCallback(
     (source: string | null, targetFolder: string): boolean => {
-      if (!source) return false
-      if (source === targetFolder) return false
-      // A folder cannot become its own descendant.
-      if (folderIndex.has(source) && isInside(targetFolder, source)) return false
-      // Already there: nothing to do, so do not offer a drop.
-      if (dirname(source) === targetFolder) return false
+      if (!source || !canGoInto(source, targetFolder, folderIndex.has(source))) return false
       return whyFixed(source) === null && mayMakeIn(adapter, targetFolder)
     },
     [folderIndex, whyFixed, adapter],
-  )
-
-  const moveInto = useCallback(
-    async (source: string, targetFolder: string): Promise<void> => {
-      if (!canDrop(source, targetFolder)) return
-      if (folderIndex.has(source)) {
-        const name = source.slice(source.lastIndexOf('/') + 1)
-        const target = joinPath(targetFolder, name)
-        if (folderIndex.has(target)) {
-          pushToast(`A folder named ${name} already exists there`, 'error')
-          return
-        }
-        await renameFolder(source, target)
-        return
-      }
-      if (!notePaths.has(source)) {
-        // Says itself what is in the way, if anything is.
-        await renameFile(source, joinPath(targetFolder, basename(source)))
-        return
-      }
-      const target = joinPath(targetFolder, `${basename(source)}.md`)
-      if (notePaths.has(target)) {
-        pushToast(`A note named ${target.slice(target.lastIndexOf('/') + 1)} already exists there`, 'error')
-        return
-      }
-      await renameNote(source, target)
-    },
-    [canDrop, folderIndex, notePaths, renameNote, renameFile, renameFolder, pushToast],
   )
 
   const handleDragEnd = useCallback((): void => {
@@ -954,9 +872,9 @@ export function FileExplorer(): JSX.Element {
       const source = dragPath ?? event.dataTransfer?.getData('text/plain') ?? null
       setDropTarget(null)
       setDragPath(null)
-      if (source) void moveInto(source, folder)
+      if (source && canDrop(source, folder)) void moveInto(source, folder, folderIndex.has(source))
     },
-    [dragPath, moveInto],
+    [dragPath, canDrop, folderIndex],
   )
 
   /* -- context menus ------------------------------------------------- */
@@ -1514,6 +1432,7 @@ export function FileExplorer(): JSX.Element {
             aria-label="Vault files"
             aria-multiselectable={false}
             onKeyDown={handleTreeKeyDown}
+            {...heldDown}
           >
             {creating?.parent === '' ? createFolderInput(0) : null}
             {windowed ? (

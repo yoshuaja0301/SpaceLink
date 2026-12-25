@@ -9,9 +9,10 @@
  * reimplement: a focus trap, Escape / backdrop dismissal, focus restoration,
  * `role="dialog"` wiring and a body scroll lock.
  */
-import { useCallback, useEffect, useId, useInsertionEffect, useRef } from 'react'
+import { useCallback, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef } from 'react'
 import type { JSX, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
+import { isTab } from './focus'
 import { Icon } from './Icon'
 
 export interface ModalProps {
@@ -45,6 +46,8 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
+const FIELD_IN_USE = 'input:focus, textarea:focus, select:focus'
+
 /** Tab stops inside `root`, in document order, skipping anything hidden. */
 function focusableWithin(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
@@ -59,7 +62,7 @@ export function Modal({ open, title, onClose, children, footer, width, described
   const dialogRef = useRef<HTMLDivElement | null>(null)
   /** Whatever had focus when the modal opened, so it can be handed back. */
   const restoreRef = useRef<HTMLElement | null>(null)
-  /** The field with `autoFocus`. Kept, as a check of the development build runs the effect below twice. */
+  /** The field with `autoFocus`. Kept, as it may have lost the focus again by the time of the last effect below. */
   const fieldRef = useRef<HTMLElement | null>(null)
   /** What had the focus, noted before anything in the modal could take it. */
   const beforeRef = useRef<Element | null>(null)
@@ -79,6 +82,16 @@ export function Modal({ open, title, onClose, children, footer, width, described
     if (open) beforeRef.current = document.activeElement
   }, [open])
 
+  // It has it now. The palette that closed as this opened gives the focus back
+  // only after this, to the note behind.
+  // Without a field the dialog takes it now, or a key pressed before that effect
+  // would be written in the note.
+  useLayoutEffect(() => {
+    if (!open) return
+    fieldRef.current = dialogRef.current?.querySelector<HTMLElement>(FIELD_IN_USE) ?? fieldRef.current
+    if (!fieldRef.current) dialogRef.current?.focus()
+  }, [open])
+
   // Open lifecycle: remember focus, move it inside, lock scrolling, and undo
   // all three on close. Keyed on `open` so re-renders do not re-run it.
   useEffect(() => {
@@ -92,7 +105,7 @@ export function Modal({ open, title, onClose, children, footer, width, described
     // A field that asked for the focus keeps it, so that one can type at once.
     // A button does not: with Enter still down from the menu that opened this,
     // it would answer the question before it was read.
-    const field = fieldRef.current ?? dialogRef.current?.querySelector<HTMLElement>('input:focus, textarea:focus, select:focus')
+    const field = fieldRef.current ?? dialogRef.current?.querySelector<HTMLElement>(FIELD_IN_USE)
     fieldRef.current = field ?? null
     // The dialog container carries `tabIndex={-1}`, so focusing it parks the
     // caret at the top of the dialog rather than on an arbitrary control.
@@ -133,7 +146,7 @@ export function Modal({ open, title, onClose, children, footer, width, described
         onClose()
         return
       }
-      if (event.key !== 'Tab') return
+      if (!isTab(event)) return
 
       const stops = focusableWithin(dialog)
       if (stops.length === 0) {

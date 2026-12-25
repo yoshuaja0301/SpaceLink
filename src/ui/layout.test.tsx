@@ -48,6 +48,27 @@ describe('a layout', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
+  it('comes back with the panes below each other, and their heights', async () => {
+    arrange()
+    store().splitPane('under')
+    setPaneSizes([500, 300, 300], [0, 200, 400])
+    const layout = JSON.parse(JSON.stringify(currentLayout())) as WorkspaceLayout
+    expect(layout.panes.map(({ under }) => under)).toEqual([undefined, undefined, true])
+    expect(layout.heights).toEqual([0, 200, 400])
+    store().closePane(store().activePaneId)
+    store().closePane(store().activePaneId)
+    setPaneSizes([])
+    await openLayout(layout)
+    expect(currentLayout()).toEqual(layout)
+  })
+
+  it('opens no more than three columns of two', async () => {
+    const layout = arrange()
+    const [pane] = layout.panes
+    await openLayout({ ...layout, panes: Array.from({ length: 8 }, (_, at) => ({ ...pane!, ...(at % 2 === 1 && { under: true }) })) })
+    expect(store().panes.map(({ under }) => under === true)).toEqual([false, true, false, true, false, true])
+  })
+
   it('leaves out what is gone, and says how many', async () => {
     const layout = arrange()
     await store().deleteNote('B.md')
@@ -79,7 +100,7 @@ describe('a layout', () => {
     arrange()
     const { container } = render(<Workspace />)
     const widths = (): string[] =>
-      [...container.querySelectorAll<HTMLElement>('[data-pane-id]')].map((pane) => pane.getAttribute('style') ?? '')
+      [...container.querySelectorAll<HTMLElement>('.pane-column')].map((pane) => pane.getAttribute('style') ?? '')
     const before = widths()
     act(() => setPaneSizes([300, 500]))
     expect(widths()).not.toEqual(before)

@@ -1,0 +1,129 @@
+/* SpaceLink — the editor: blocks that are drawn while you write, folding, and the
+ * places between them. What a block looks like is in `markdown.css`, as when reading. */
+
+/* ---- the frame of a drawn block ------------------------------------------ */
+
+/* No margin anywhere at its edges: the editor measures what it draws without them,
+ * and a click would then find the wrong line. */
+.cm-drawn { position: relative; display: flow-root; padding: var(--space-1) 2px; }
+.cm-drawn-body { white-space: normal; cursor: text; }
+.cm-drawn-body.markdown-preview { font: inherit; }
+.cm-drawn-body > * { margin-block: 0; }
+.is-readable-width .cm-drawn .markdown-preview { max-width: none; margin-inline: 0; }
+.cm-drawn-body .embed { max-height: 400px; overflow: auto; overscroll-behavior: contain; }
+.cm-drawn-body .embed-title { position: sticky; top: 0; cursor: pointer; }
+.cm-drawn-body .embed-title:hover { color: var(--text-normal); }
+.cm-drawn-body .embed-body > :first-child { margin-top: 0; }
+/* "Edit source" shows it already, and beside its lines it would be there twice. */
+.cm-drawn-body .diagram-source, .cm-drawn.is-beside .code-block, .cm-drawn.is-beside .cm-drawn-source, .cm-drawn.is-beside:not(:has(.diagram)) { display: none; }
+.cm-drawn-body .math-block { overflow-x: auto; overflow-y: hidden; }
+
+/* Never over the words of the block: it comes with the pointer or the keyboard. */
+.cm-drawn-source {
+  position: absolute;
+  top: calc(var(--space-1) + 3px);
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+.cm-drawn:hover > .cm-drawn-source, .cm-drawn-source:focus-visible { opacity: 1; }
+.cm-drawn-source:hover { color: var(--text-normal); }
+.cm-drawn-source:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: none) {
+  .cm-drawn-source { width: 40px; height: 40px; border-color: transparent; background: transparent; color: var(--text-faint); opacity: 1; }
+  .cm-drawn-callout .callout-title, .cm-drawn-embed .embed-title { padding-right: 44px; }
+}
+
+/* Dragged by its grip, and where a drop would put it: as `.cm-line` has it in app.css. */
+.cm-drawn.cm-blockDragging { opacity: 0.45; }
+.cm-drawn.cm-blockDropBefore { box-shadow: inset 0 2px 0 var(--accent); }
+.cm-drawn.cm-blockDropAfter { box-shadow: inset 0 -2px 0 var(--accent); }
+
+/* The editor's own rule for gutters says !important too. A finger cannot drag, and the text needs the room. */
+@media (hover: none) {
+  .editor-host .cm-blockDragGutter { display: none !important; }
+}
+
+/* ---- formulas in a line -------------------------------------------------- */
+
+.cm-math { cursor: text; }
+.cm-math-source { color: var(--code-text); font-family: var(--font-mono); font-size: 0.9em; }
+
+/* ---- code ---------------------------------------------------------------- */
+
+.editor-host .cm-line.cm-codeBlock {
+  position: relative;
+  padding-inline: var(--space-3);
+  border-inline: 1px solid var(--border);
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+}
+.editor-host .cm-line.cm-codeBlock-first { border-top: 1px solid var(--border); border-radius: var(--radius-md) var(--radius-md) 0 0; }
+.editor-host .cm-line.cm-codeBlock-last { border-bottom: 1px solid var(--border); border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.editor-host .cm-line.cm-codeBlock-first.cm-codeBlock-last { border-radius: var(--radius-md); }
+.cm-codeSign {
+  position: absolute;
+  inset-block: 0;
+  right: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  user-select: none;
+}
+.cm-codeSign button {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cm-codeSign button:hover { color: var(--text-normal); }
+.cm-codeSign button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A finger needs more room than the sign has: it reaches past it on every side. */
+@media (hover: none) {
+  .cm-codeSign button { position: relative; }
+  .cm-codeSign button::after { content: ''; position: absolute; inset: -11px -6px; }
+}
+
+/* ---- what readers do not see ---------------------------------------------- */
+
+.cm-comment { color: var(--text-muted); font-style: italic; }
+.cm-comment-sign { display: inline-block; margin-right: 3px; color: var(--text-muted); vertical-align: -2px; }
+
+/* ---- the states of a task -------------------------------------------------- */
+
+/* As `.task-item` in markdown.css has them. */
+.editor-host .cm-task-checkbox[data-sign] {
+  position: relative;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1.5px solid var(--text-faint);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-normal);
+}
+/* Out of the flow, or its foot would stand lower than that of a box without a sign. */
+.cm-task-checkbox[data-sign]::before { content: attr(data-sign); position: absolute; inset: 0; display: grid; place-items: center; font: 700 11px/1 var(--font-ui); }
+.editor-host .cm-task-checkbox[data-sign='/'] { background: linear-gradient(135deg, var(--accent) 50%, transparent 50%); border-color: var(--accent); }
+.cm-task-checkbox[data-sign='/']::before { content: none; }
+.cm-task-checkbox[data-sign='-']::before { content: '–'; }
+.cm-task-checkbox[data-sign='>']::before { content: '→'; }
+.cm-task-checkbox[data-sign='<']::before { content: '←'; }
+.cm-task-checkbox[data-sign='*']::before { content: '★'; font-size: 9px; }
+.editor-host .cm-task-checkbox[data-sign='!'] { border-color: var(--callout-warning); }
+.cm-task-checkbox:disabled { cursor: default; }

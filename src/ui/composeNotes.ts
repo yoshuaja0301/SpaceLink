@@ -18,6 +18,7 @@ import { needsWithoutItself, renameInTask } from '../core/tasks'
 import { isDenied, whyNotMake } from '../core/vault/access'
 import {
   basename,
+  folderOfNewNotes,
   followRename,
   joinPath,
   linkResolver,
@@ -37,9 +38,9 @@ export type Target = { path: NotePath } | { title: string }
 /** Where the text goes: for a new note the first name that is free. */
 export function pathOfTarget(target: Target): NotePath {
   if ('path' in target) return target.path
-  const { notes, settings } = store()
+  const { notes } = store()
   const names = new Set([...notes.keys()].map((path) => path.toLowerCase()))
-  const wanted = joinPath(settings.newNoteFolder, sanitizeFileName(target.title))
+  const wanted = joinPath(folderOfNewNotes(store()), sanitizeFileName(target.title))
   let path = `${wanted}.md`
   for (let n = 1; names.has(path.toLowerCase()); n += 1) path = `${wanted} ${n}.md`
   return path

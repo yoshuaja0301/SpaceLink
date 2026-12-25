@@ -74,13 +74,13 @@ for f in "$set"/*; do echo "iconutil $(basename "$f")" >> "${log}"; done
   chmodSync(join(bin, 'iconutil'), 0o755)
 
   const repo = join(scratch, 'repo')
-  for (const folder of ['macos', 'server', 'public', 'node_modules']) mkdirSync(join(repo, folder), { recursive: true })
-  for (const file of ['macos/copy-resources.sh', 'macos/node-path.sh', 'server/index.mjs', 'server/server.test.mjs', 'public/icon-512.png']) {
+  for (const folder of ['macos', 'build', 'server', 'public', 'node_modules']) mkdirSync(join(repo, folder), { recursive: true })
+  for (const file of ['macos/copy-resources.sh', 'macos/node-path.sh', 'build/installer-dist.mjs', 'server/index.mjs', 'server/server.test.mjs', 'public/icon-512.png']) {
     copyFileSync(join(HERE, '..', file), join(repo, file))
   }
 
   // Leaves an app where Vite would.
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { build: 'mkdir dist && echo built > dist/index.html' } }))
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { build: 'mkdir dist && echo built > dist/index.html && echo {} > dist/app.js.map' } }))
 
   const resources = join(scratch, 'Resources')
   execFileSync('bash', [join(repo, 'macos', 'copy-resources.sh'), resources], {
@@ -110,6 +110,8 @@ describe('the iconset copy-resources.sh builds', () => {
 
   it('comes with the app it built and the server, without its tests', () => {
     expect(readFileSync(join(resources, 'dist', 'index.html'), 'utf8')).toBe('built\n')
+    // Without the source maps, which the build itself keeps.
+    expect(readdirSync(join(resources, 'dist'))).toEqual(['index.html'])
     expect(readdirSync(join(resources, 'server'))).toEqual(['index.mjs'])
   })
 

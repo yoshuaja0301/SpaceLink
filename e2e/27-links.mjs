@@ -290,6 +290,7 @@ async function walk(browser, size) {
 
     await step(at('in the demo it waits for a vault, and the text comes along'), async () => {
       await page.goto(`${app}#/new?folder=Work&name=Idea&text=Half%20an%20idea`)
+      await page.getByRole('button', { name: 'Look at the demo' }).click({ timeout: 40_000 })
       const { dialog, text, button } = on(page)
       await dialog.getByText('Open your own vault first. The text stays here until you close this window.').waitFor({ timeout: 40_000 })
       await text.fill('A whole idea')

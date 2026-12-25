@@ -13,6 +13,8 @@ export default defineConfig({
     // markdown-it brings a table of all names like `&copy;`, which the browser knows as well (`entities.ts`).
     alias: [{ find: /^entities$/, replacement: fileURLToPath(new URL('./src/core/markdown/entities.ts', import.meta.url)) }],
   },
+  // A worker that imports, as the one that draws diagrams does, can only be a module.
+  worker: { format: 'es' },
   build: {
     target: 'es2022',
     sourcemap: true,
@@ -24,7 +26,7 @@ export default defineConfig({
           groups: [
             {
               name: 'shared',
-              test: /src\/(ui\/(Guard|Icon|lazy|ask|openAtLine|editor\/activeEditor|bases\/baseEvents)|core\/(mediaKinds|search\/(fuzzy|engine)|vault\/access|markdown\/parse))\.tsx?$/,
+              test: /src\/(ui\/(Guard|Icon|lazy|ask|openAtLine|editor\/activeEditor|bases\/baseEvents)|core\/(mediaKinds|vault\/access|markdown\/parse))\.tsx?$/,
             },
           ],
         },

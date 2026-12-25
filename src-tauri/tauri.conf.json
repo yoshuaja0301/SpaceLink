@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "identifier": "md.spacelink.desktop",
   "build": {
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && node build/installer-dist.mjs dist",
     "beforeDevCommand": { "script": "npm run build", "wait": true },
     "frontendDist": "ui"
   },

@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { focusIsInsideModal, mayTakeFocusOnMount } from './focus'
+import { focusIsInsideModal, isTab, mayTakeFocusOnMount } from './focus'
 
 /** Build a focused element, optionally inside a modal, and return it. */
 function focusInside(markup: string): HTMLElement {
@@ -59,6 +59,16 @@ describe('focusIsInsideModal', () => {
     expect(focusIsInsideModal()).toBe(true)
     document.body.innerHTML = ''
     expect(focusIsInsideModal()).toBe(false)
+  })
+})
+
+describe('isTab', () => {
+  it('goes by the place of the key only where it has no name', () => {
+    expect(isTab({ key: 'Tab', code: 'Tab' })).toBe(true)
+    expect(isTab({ key: 'Unidentified', code: 'Tab' })).toBe(true)
+    // The key at that place may be another one, and a word that is being composed is none.
+    expect(isTab({ key: 'Process', code: 'Tab' })).toBe(false)
+    expect(isTab({ key: 'Unidentified', code: 'KeyQ' })).toBe(false)
   })
 })
 

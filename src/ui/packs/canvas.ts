@@ -6,16 +6,13 @@
 import { lazy, useEffect } from 'react'
 
 import { mayMakeIn, whyNotMake } from '../../core/vault/access'
-import { joinPath, plainName, useAppStore, whenMoved } from '../../state/store'
-import type { NotePath } from '../../types'
+import { folderOfNewNotes, joinPath, plainName, useAppStore } from '../../state/store'
 import { askCanvas } from '../canvas/canvasEvents'
 import type { CommandSpec } from '../commands'
+import { followInRounds } from '../files/afterMoves'
 import type { Pack } from './types'
 
 const store = () => useAppStore.getState()
-
-/** A folder is moved a file at a time; this long after the last one the canvases are looked through. */
-const REST_MS = 300
 
 async function newCanvasIn(folder: string): Promise<void> {
   // An empty file is an empty canvas, in every app that knows the format.
@@ -33,42 +30,23 @@ const commands = (): CommandSpec[] => [
     id: 'canvas:new',
     title: 'New canvas',
     section: 'File',
-    enabled: () => store().adapter?.writable === true && mayMakeIn(store().adapter, store().settings.newNoteFolder),
-    run: () => newCanvasIn(store().settings.newNoteFolder),
+    enabled: () => store().adapter?.writable === true && mayMakeIn(store().adapter, folderOfNewNotes(store())),
+    run: () => newCanvasIn(folderOfNewNotes(store())),
   },
   { id: 'canvas:picture', title: 'Save this canvas as a picture', section: 'File', enabled: canvasHere, run: () => askCanvas('picture') },
 ]
 
 /** Lets the cards of every canvas follow a file that gets another name. */
 function Background(): null {
-  useEffect(() => {
-    let moves: { from: NotePath; to: NotePath; joined: boolean }[] = []
-    let timer: ReturnType<typeof setTimeout> | undefined
-    // One round at a time, or two would change the same canvas at once.
-    let round = Promise.resolve()
-    const start = (): void => {
-      const [these, vault] = [moves, store().vaultEpoch]
-      moves = []
-      if (!store().attachments.some(({ path }) => /\.canvas$/i.test(path))) return
-      round = round.then(async () => {
-        try {
-          const { followMoves } = await import('../canvas/followMoves')
-          if (store().vaultEpoch === vault) await followMoves(these)
-        } catch {
-          store().pushToast('Could not update the links in your canvases. Check the connection, and move the file once more.', 'error')
-        }
-      })
-    }
-    const off = whenMoved((from, to, joined) => {
-      moves.push({ from, to, joined })
-      clearTimeout(timer)
-      timer = setTimeout(start, REST_MS)
-    })
-    return () => {
-      off()
-      clearTimeout(timer)
-    }
-  }, [])
+  useEffect(
+    () =>
+      followInRounds(
+        () => store().attachments.some(({ path }) => /\.canvas$/i.test(path)),
+        async () => (await import('../canvas/followMoves')).followMoves,
+        'Could not update the links in your canvases. Check the connection, and move the file once more.',
+      ),
+    [],
+  )
   return null
 }
 

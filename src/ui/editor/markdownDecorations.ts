@@ -22,6 +22,8 @@ import { StateEffect, StateField } from '@codemirror/state'
 import type { DecorationSet, ViewUpdate } from '@codemirror/view'
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view'
 
+import type { TaskSign } from '../../core/markdown/taskStates'
+import { TASK_SIGN, clickedSign, taskStateOf } from '../../core/markdown/taskStates'
 import { frontmatterEnd } from './blockRange'
 
 /* ------------------------------------------------------------------ *
@@ -44,6 +46,8 @@ export type DecorationKind =
   | 'link'
   /** `![[picture.png|300]]` or `![](picture.png)`: shown where it stands. */
   | 'picture'
+  /** `$x^2$` in a line of text. */
+  | 'math'
   /** A delimiter (`**`, `[[`, `#`, …). Rendered dimmed, or collapsed when `hidden`. */
   | 'syntax'
 
@@ -55,15 +59,15 @@ export interface DecorationRange {
   to: number
   /** 1–6, only for `kind === 'heading'`. */
   level?: number
-  /** Wiki-link target / tag name / address — becomes `data-target` / `data-tag` / `data-url`. */
+  /** Wiki-link target / tag name / address — becomes `data-target` / `data-tag` / `data-url`. Of `math` all of it, with its `$`. */
   value?: string
   /** How large it was asked to be, `300` or `300x200` (`kind === 'picture'`). */
   size?: string
   /** True when `resolve(target)` returned null (`kind === 'wikilink'`). */
   unresolved?: boolean
-  /** Current state of a `[ ]` / `[x]` marker (`kind === 'task'`). */
-  checked?: boolean
-  /** True when this delimiter should collapse to zero width, or only the picture be seen (`syntax`, `picture`). */
+  /** What stands between the brackets (`kind === 'task'`). */
+  sign?: TaskSign
+  /** True when this delimiter should collapse to zero width, or only the drawing be seen (`syntax`, `picture`, `math`). */
   hidden?: boolean
 }
 
@@ -84,8 +88,8 @@ const HEADING = /^ {0,3}(#{1,6})(\s|$)/
 const QUOTE = /^(\s*)((?:>\s?)+)/
 /** `- `, `* `, `+ `, `1. `, `1) ` — a list bullet, with its trailing space. */
 const BULLET = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)/
-/** `[ ]`, `[x]` or `[X]` immediately after a bullet. */
-const TASK = /^\[([ xX])\]/
+/** `[ ]`, `[x]` or another state immediately after a bullet. With a letter behind it, it is a word or a link. */
+const TASK = new RegExp(`^\\[(${TASK_SIGN})\\](?=[ \\t]|$)`)
 /** `[[Target]]`, `[[Target|Alias]]`, `![[Embed]]`. */
 const WIKILINK = /^(!?)\[\[([^[\]\n]*)\]\]/
 /**
@@ -133,6 +137,25 @@ function pushSyntax(ctx: ScanContext, from: number, to: number, spans: Array<[nu
 function pushPicture(ctx: ScanContext, from: number, to: number, value: string, size: string): void {
   const hidden = ctx.hideSyntax && !ctx.frozen && !ctx.touches(from, to)
   ctx.out.push({ kind: 'picture', from, to, value, size: SIZE.test(size) ? size.trim() : '', hidden })
+}
+
+/**
+ * Where the formula that begins with the `$` at `i` ends, or -1. The rule is the
+ * one of the reading view: the `$` have no space on their inner side, and none
+ * is followed by a digit, so `$5 and $10` is text.
+ */
+function mathEnd(line: string, i: number, end: number): number {
+  const mark = line[i + 1] === '$' ? '$$' : '$'
+  const isGap = (at: number): boolean => at >= end || line[at] === ' ' || line[at] === '\t'
+  if (mark === '$' && isGap(i + 1)) return -1
+  for (let j = i + mark.length; j + mark.length <= end; j += 1) {
+    if (line[j] === '\\') j += 1
+    else if (line[j] === '$') {
+      const closes = mark === '$$' ? line[j + 1] === '$' : !isGap(j - 1) && !/\d/.test(line[j + 1] ?? '')
+      if (closes) return line.slice(i + mark.length, j).trim() === '' ? -1 : j + mark.length
+    }
+  }
+  return -1
 }
 
 /** Length of the run of `ch` starting at `i`. */
@@ -229,6 +252,19 @@ function scanInline(line: string, base: number, start: number, end: number, ctx:
         continue
       }
       i += ticks
+      continue
+    }
+
+    /* ---- $formulas$ ------------------------------------------------------ */
+    if (ch === '$') {
+      const to = mathEnd(line, i, end)
+      if (to !== -1) {
+        const hidden = ctx.hideSyntax && !ctx.frozen && !ctx.touches(base + i, base + to)
+        ctx.out.push({ kind: 'math', from: base + i, to: base + to, value: line.slice(i, to), hidden })
+        i = to
+        continue
+      }
+      i += line[i + 1] === '$' ? 2 : 1
       continue
     }
 
@@ -535,7 +571,7 @@ function scanLine(
         kind: 'task',
         from: base + cursor,
         to: base + cursor + 3,
-        checked: task[1] !== ' ',
+        sign: task[1] as TaskSign,
       })
       cursor += 3
     }
@@ -597,6 +633,10 @@ export interface MarkdownDecorationsConfig {
    * picture, or it is still being read, and `refreshDecorations` follows.
    */
   picture?: (target: string) => string | null
+  /** Clean HTML of a formula in the text. Without this it stays as it is written. */
+  math?: (source: string) => string
+  /** Lines in which nothing is Markdown, though they stand in no fence. */
+  regions?: (state: EditorState) => readonly SelectionSpan[]
 }
 
 /** A picture where it stands in the text. It is only looked at: a click puts the cursor beside it. */
@@ -632,26 +672,65 @@ class PictureWidget extends WidgetType {
   }
 }
 
+/** A formula where it stands in the text. A click puts the cursor in it, and what is written shows. */
+class MathWidget extends WidgetType {
+  constructor(
+    readonly source: string,
+    readonly html: string,
+  ) {
+    super()
+  }
+
+  eq(other: MathWidget): boolean {
+    return other.source === this.source && other.html === this.html
+  }
+
+  toDOM(): HTMLElement {
+    const formula = document.createElement('span')
+    formula.className = 'cm-math'
+    formula.setAttribute('role', 'img')
+    formula.setAttribute('aria-label', `Formula: ${this.source.replace(/^\$+|\$+$/g, '')}`)
+    formula.innerHTML = this.html
+    return formula
+  }
+
+  ignoreEvent(): boolean {
+    return false
+  }
+}
+
 // Inside a blockquote too: `> - [ ] quoted` is a task to the scanner and the
 // reading view, so the widget must find its box.
-const TASK_LINE = /^(\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+)\[([ xX])\]/
+const TASK_LINE = new RegExp(`^(\\s*(?:>\\s*)*(?:[-*+]|\\d{1,9}[.)])\\s+)\\[(${TASK_SIGN})\\]`)
 
-/** The rendered `[ ]` / `[x]` marker: a real checkbox that writes back to the doc. */
+/** The state between the brackets of a task: a real checkbox that writes back to the doc. */
 class TaskWidget extends WidgetType {
-  constructor(readonly checked: boolean) {
+  constructor(
+    readonly sign: TaskSign,
+    readonly mayWrite: boolean,
+  ) {
     super()
   }
 
   eq(other: TaskWidget): boolean {
-    return other.checked === this.checked
+    return other.sign === this.sign && other.mayWrite === this.mayWrite
   }
 
   toDOM(view: EditorView): HTMLElement {
     const box = document.createElement('input')
+    const state = taskStateOf(this.sign)
     box.type = 'checkbox'
     box.className = 'cm-task-checkbox'
-    box.checked = this.checked
-    box.setAttribute('aria-label', this.checked ? 'Completed task' : 'Incomplete task')
+    box.checked = state?.isOpen === false
+    box.disabled = !this.mayWrite
+    // The two that a plain box shows need no sign in it.
+    if (state && state.sign !== ' ' && state.sign !== 'x') {
+      box.dataset.sign = state.sign
+      box.title = state.name
+      box.setAttribute('aria-label', `Task: ${state.name}`)
+    } else {
+      box.setAttribute('aria-label', box.checked ? 'Completed task' : 'Incomplete task')
+    }
     // mousedown, not click: preventDefault keeps CodeMirror from moving the
     // caret into the replaced range before we rewrite it.
     box.addEventListener('mousedown', (event) => {
@@ -666,8 +745,9 @@ class TaskWidget extends WidgetType {
   }
 }
 
-/** Flip the `[ ]` / `[x]` marker the widget stands for, through a transaction. */
+/** What a click does to the state the widget stands for, through a transaction. */
 function toggleTaskAtWidget(view: EditorView, dom: HTMLElement): void {
+  if (view.state.readOnly) return
   let pos: number
   try {
     pos = view.posAtDOM(dom)
@@ -676,12 +756,10 @@ function toggleTaskAtWidget(view: EditorView, dom: HTMLElement): void {
   }
   const line = view.state.doc.lineAt(pos)
   const match = TASK_LINE.exec(line.text)
-  if (!match) return
+  const insert = match && clickedSign(match[2]!)
+  if (!match || !insert) return
   const at = line.from + match[1]!.length + 1
-  view.dispatch({
-    changes: { from: at, to: at + 1, insert: match[2] === ' ' ? 'x' : ' ' },
-    userEvent: 'input.toggleTask',
-  })
+  view.dispatch({ changes: { from: at, to: at + 1, insert }, userEvent: 'input.toggleTask' })
 }
 
 const MARK_CLASSES: Partial<Record<DecorationKind, string>> = {
@@ -694,12 +772,21 @@ const MARK_CLASSES: Partial<Record<DecorationKind, string>> = {
   'list-marker': 'cm-list-marker',
 }
 
+/** The first letter that has a direction decides, for each line on its own, as `dir="auto"` does for a paragraph. */
+const RIGHT_TO_LEFT = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u
+const FROM_THE_RIGHT = Decoration.line({ attributes: { dir: 'rtl' } })
+
 const PROPERTIES = Decoration.line({ class: 'cm-properties' })
 const HIDDEN_SYNTAX = Decoration.mark({ class: 'cm-hidden-syntax' })
 const VISIBLE_SYNTAX = Decoration.mark({ class: 'cm-syntax-marker' })
 
 /** Translate scanner output into a CodeMirror `DecorationSet`. */
-function toDecorations(ranges: readonly DecorationRange[], pictureAt: (target: string) => string | null): Range<Decoration>[] {
+function toDecorations(
+  ranges: readonly DecorationRange[],
+  pictureAt: (target: string) => string | null,
+  math: MarkdownDecorationsConfig['math'],
+  mayWrite: boolean,
+): Range<Decoration>[] {
   const out: Range<Decoration>[] = []
   for (const range of ranges) {
     if (range.kind === 'heading') {
@@ -709,7 +796,7 @@ function toDecorations(ranges: readonly DecorationRange[], pictureAt: (target: s
     if (range.to <= range.from) continue
     switch (range.kind) {
       case 'task':
-        out.push(Decoration.replace({ widget: new TaskWidget(range.checked === true) }).range(range.from, range.to))
+        out.push(Decoration.replace({ widget: new TaskWidget(range.sign ?? ' ', mayWrite) }).range(range.from, range.to))
         break
       case 'wikilink':
         out.push(
@@ -741,6 +828,13 @@ function toDecorations(ranges: readonly DecorationRange[], pictureAt: (target: s
         )
         break
       }
+      case 'math':
+        out.push(
+          range.hidden === true && math
+            ? Decoration.replace({ widget: new MathWidget(range.value ?? '', math(range.value ?? '')) }).range(range.from, range.to)
+            : Decoration.mark({ class: 'cm-math-source' }).range(range.from, range.to),
+        )
+        break
       case 'syntax':
         out.push((range.hidden === true ? HIDDEN_SYNTAX : VISIBLE_SYNTAX).range(range.from, range.to))
         break
@@ -783,7 +877,7 @@ function buildDecorations(view: EditorView, config: MarkdownDecorationsConfig): 
   const selection = state.selection.ranges.map((r) => ({ from: r.from, to: r.to }))
   const hideSyntax = config.hideSyntax()
   const ranges: DecorationRange[] = []
-  const properties: Range<Decoration>[] = []
+  const lines: Range<Decoration>[] = []
   const propertiesEnd = frontmatterEnd(state)
 
   // Only the visible ranges are scanned — the cost of a keystroke stays
@@ -795,14 +889,19 @@ function buildDecorations(view: EditorView, config: MarkdownDecorationsConfig): 
     ranges.push(
       ...computeDecorationRanges(text, first.from, selection, config.resolve, hideSyntax, fenceStateAt(state.doc, first.number)),
     )
-    for (let n = first.number; n <= last.number && state.doc.line(n).from < propertiesEnd; n += 1) {
-      properties.push(PROPERTIES.range(state.doc.line(n).from))
+    for (let n = first.number; n <= last.number; n += 1) {
+      const line = state.doc.line(n)
+      if (line.from < propertiesEnd) lines.push(PROPERTIES.range(line.from))
+      else if (RIGHT_TO_LEFT.test(line.text)) lines.push(FROM_THE_RIGHT.range(line.from))
     }
   }
 
   // Whoever wants to see the signs of Markdown sees the text and nothing else.
   const pictureAt = hideSyntax && config.picture ? config.picture : () => null
-  return Decoration.set([...properties, ...toDecorations(ranges, pictureAt)], true)
+  // A formula or a diagram that shows its lines is no Markdown.
+  const regions = config.regions?.(state) ?? []
+  const text = regions.length > 0 ? ranges.filter(({ from }) => !regions.some((one) => one.from <= from && from <= one.to)) : ranges
+  return Decoration.set([...lines, ...toDecorations(text, pictureAt, config.math, !state.readOnly)], true)
 }
 
 /** The live markdown decoration plugin. */

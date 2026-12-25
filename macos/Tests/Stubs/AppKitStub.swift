@@ -106,6 +106,15 @@ open class NSApplication: NSObject {
         public static var OK: ModalResponse { ModalResponse(rawValue: 1) }
         /// appkit/nsapplication/modalresponse/alertfirstbuttonreturn
         public static var alertFirstButtonReturn: ModalResponse { ModalResponse(rawValue: 1000) }
+        /// appkit/nsapplication/modalresponse/alertsecondbuttonreturn
+        public static var alertSecondButtonReturn: ModalResponse { ModalResponse(rawValue: 1001) }
+    }
+
+    /// appkit/nsapplication/terminatereply
+    public enum TerminateReply {
+        case terminateCancel
+        case terminateNow
+        case terminateLater
     }
 
     /// appkit/nsapplication/activationpolicy-swift.enum
@@ -125,6 +134,8 @@ open class NSApplication: NSObject {
     open func run() {}
     /// appkit/nsapplication/terminate(_:)
     open func terminate(_ sender: Any?) {}
+    /// appkit/nsapplication/reply(toapplicationshouldterminate:)
+    open func reply(toApplicationShouldTerminate shouldTerminate: Bool) {}
     /// appkit/nsapplication/hide(_:)
     open func hide(_ sender: Any?) {}
     /// appkit/nsapplication/orderfrontstandardaboutpanel(_:)
@@ -144,6 +155,8 @@ public protocol NSApplicationDelegate: AnyObject {}
 extension NSApplicationDelegate {
     /// appkit/nsapplicationdelegate/applicationdidfinishlaunching(_:)
     public func applicationDidFinishLaunching(_ notification: Notification) {}
+    /// appkit/nsapplicationdelegate/applicationshouldterminate(_:)
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { .terminateNow }
     /// appkit/nsapplicationdelegate/applicationwillterminate(_:)
     public func applicationWillTerminate(_ notification: Notification) {}
     /// appkit/nsapplicationdelegate/applicationshouldterminateafterlastwindowclosed(_:)

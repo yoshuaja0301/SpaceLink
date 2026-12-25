@@ -5,6 +5,7 @@
  */
 import type { Note, NotePath } from '../../types'
 import { withoutCommentCallouts } from '../comments'
+import { withNames } from '../diagram/names'
 import { cleanTarget, leadOf, resolveLinkTarget } from '../graph'
 import { renderMarkdown, withoutComments } from '../markdown/render'
 import type { RenderContext } from '../markdown/render'
@@ -14,7 +15,7 @@ import { cleanPage, decoded, withoutLinks } from './clean'
 import { isFileName, isOutOfSight } from './inspect'
 import { mathElement } from './math'
 import { relativeAddress } from './names'
-import type { Site, SiteChoices, SitePage, SiteSource } from './plan'
+import type { Site, SiteChoices, SiteDrawing, SitePage, SiteSource } from './plan'
 
 export interface DrawnNote {
   title: string
@@ -61,6 +62,8 @@ export function drawNote(site: Site, note: Note): DrawnNote {
     getEmbedContent: (of) => (names.has(of) ? textOf(source.notes.get(of)) : null),
     showProperties: false,
     math: 'source',
+    ...(site.colour && { colour: site.colour }),
+    ...(choices.breaks && { breaks: true }),
   }
   const html = renderMarkdown(textOf(note) ?? '', context)
 
@@ -88,18 +91,44 @@ export function drawNote(site: Site, note: Note): DrawnNote {
       away(target, to?.note)
       return instead
     })
+  /** What an address says in a page, for a note that is a part of the website; null for all others, and those are counted. */
+  const linkTo = (target: string, owner: NotePath): string | null => {
+    const to = cleanTarget(target) === '' ? { note: owner } : whereTo(source, target, owner)
+    if (to?.file !== undefined) return addressOf(to.file)
+    if (to?.note === undefined || !names.has(to.note)) {
+      away(target, to?.note)
+      return null
+    }
+    const at = anchorOf(target, site.anchors.get(to.note))
+    return relativeAddress(here, names.get(to.note)!) + (at === null ? '' : `#${encodeURIComponent(at)}`)
+  }
+  /** The picture, with links to the notes it names under it; or the text of the diagram. */
+  const diagramOf = (typed: string, owner: NotePath, document: Document): Element | string => {
+    const links: { words: string; href: string }[] = []
+    const named = withNames(typed.replace(inApp, ''), ({ target, words }) => {
+      const href = linkTo(target, owner)
+      if (href !== null) links.push({ words, href })
+      return href === null ? (instead ?? words) : words
+    })
+    // Without quotes it is a box with two edges, and may be meant as a link all the same.
+    const text = named.text.replace(BOXED, (box, target: string, words?: string) => {
+      if (!/[/\\]/.test(target) && whereTo(source, target.trim(), owner) === null) return box
+      return linkTo(target.trim(), owner) === null ? `[[${(instead ?? (words?.trim() || labelOf(target))).replace(/"/g, "'")}]]` : box
+    })
+    const drawing = site.diagram?.(text)
+    if (!drawing) return text
+    for (const words of drawing.links) {
+      if (links.some((one) => one.words === words) || words === instead) continue
+      const href = linkTo(words, owner)
+      if (href !== null) links.push({ words, href })
+      // The name of a private note is in the picture itself.
+      else if (instead !== null) return Object.assign(document.createElement('span'), { className: 'left-out', textContent: '(This diagram is not part of this website)' })
+    }
+    return figureOf(drawing, links, here, document)
+  }
   const { content, heading, anchors, texts } = cleanPage(new DOMParser().parseFromString(html, 'text/html'), {
     path,
-    link(target, owner) {
-      const to = cleanTarget(target) === '' ? { note: owner } : whereTo(source, target, owner)
-      if (to?.file !== undefined) return addressOf(to.file)
-      if (to?.note === undefined || !names.has(to.note)) {
-        away(target, to?.note)
-        return null
-      }
-      const at = anchorOf(target, site.anchors.get(to.note))
-      return relativeAddress(here, names.get(to.note)!) + (at === null ? '' : `#${encodeURIComponent(at)}`)
-    },
+    link: linkTo,
     isThere: (target, owner) => whereTo(source, target, owner) !== null,
     file(target, owner) {
       const file = fileAt(source, target, owner)
@@ -112,6 +141,7 @@ export function drawNote(site: Site, note: Note): DrawnNote {
     web: (address) => webAddress(address, inApp),
     inApp,
     math: (tex, isDisplay, page) => site.math && mathElement(site.math, tex, isDisplay, page),
+    diagram: diagramOf,
     leftOut: (what) => seen?.leftOut(what, path),
     instead,
     title: titleOf,
@@ -127,6 +157,24 @@ export function drawNote(site: Site, note: Note): DrawnNote {
   const holder = content.ownerDocument.createElement('div')
   holder.appendChild(content)
   return { title, body: (heading === '' ? `<h1>${escapeHtml(title)}</h1>\n` : '') + holder.innerHTML.trim(), anchors, texts }
+}
+
+const BOXED = /\[\[([^[\]|\n]+)(?:\|([^[\]\n]*))?\]\]/g
+
+function figureOf(drawing: SiteDrawing, links: readonly { words: string; href: string }[], here: string, document: Document): Element {
+  const make = (tag: string, attributes: Record<string, string>, ...inside: (Node | string)[]): Element => {
+    const element = document.createElement(tag)
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value)
+    element.append(...inside)
+    return element
+  }
+  const { to, dark, alt, width, height } = drawing
+  const image = make('img', { src: relativeAddress(here, to), alt, width: String(width), height: String(height) })
+  const picture = make('picture', {}, make('source', { srcset: relativeAddress(here, dark), media: '(prefers-color-scheme: dark)' }), image)
+  const list = links.map(({ words, href }) => make('li', {}, make('a', { href }, words)))
+  // The words of a wide one stay large enough to read on a phone.
+  const wide = width > 800 ? ' is-very-wide' : width > 560 ? ' is-wide' : ''
+  return make('figure', { class: `diagram${wide}` }, picture, ...(list.length > 0 ? [make('ul', { class: 'diagram-links' }, ...list)] : []))
 }
 
 /** Where `target`, typed in `from`, leads: in the whole vault, so that a private note never gives way to another one of its name. */

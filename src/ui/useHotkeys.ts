@@ -15,6 +15,7 @@ import { useEffect, useRef } from 'react'
 import type { Command } from '../types'
 import type { AppState } from '../state/store'
 import { useAppStore } from '../state/store'
+import { isTab } from './focus'
 
 export interface ParsedShortcut {
   /** ⌘ on a Mac, Ctrl everywhere else. */
@@ -210,6 +211,7 @@ function cachedParse(spec: string): ParsedShortcut {
 export function eventKey(event: KeyboardEvent): string {
   const key = event.key
   const code = event.code || ''
+  if (isTab(event)) return 'tab'
   // With Option held, macOS reports the Option-layer character — `∫` for
   // ⌥B — so no Alt+letter binding could ever match by `key`. The physical
   // key is what the binding names. A plain letter is the one that is written on
@@ -328,9 +330,10 @@ const PALETTE_BINDINGS: ReadonlyArray<{ spec: string; run: () => boolean }> = [
  * Bind every command that has a shortcut, plus the palette's own keys.
  *
  * `preventDefault` is called only when something actually matched, so
- * unclaimed keystrokes keep their browser behaviour.
+ * unclaimed keystrokes keep their browser behaviour. Nothing is claimed while
+ * `isOn` is false: without a vault there is nothing a command could be for.
  */
-export function useHotkeys(commands: Command[]): void {
+export function useHotkeys(commands: Command[], isOn = true): void {
   // The listener is installed once; the ref keeps it looking at the current
   // command list instead of re-subscribing on every render.
   const commandsRef = useRef(commands)
@@ -339,6 +342,7 @@ export function useHotkeys(commands: Command[]): void {
   })
 
   useEffect(() => {
+    if (!isOn) return undefined
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.isComposing) return
       // This hears a key before the element does that it is meant for: a dialog
@@ -390,5 +394,5 @@ export function useHotkeys(commands: Command[]): void {
     // editor untouched, and the `typing` guard below keeps plain keystrokes out.
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [])
+  }, [isOn])
 }

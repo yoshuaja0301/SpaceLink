@@ -44,6 +44,8 @@ pub(crate) struct Query {
     pub(crate) words: String,
     tags: Vec<String>,
     paths: Vec<String>,
+    /// Whole paths from the top, without a `/` at either end.
+    folders: Vec<String>,
     files: Vec<String>,
     wanted: Vec<Property>,
     unwanted: Vec<Property>,
@@ -61,7 +63,7 @@ pub(crate) struct Query {
     /// The first word such as `status:open`, by name and value. Only in brackets
     /// is it a property.
     pub(crate) bare: Option<(String, String)>,
-    /// The first of `-tag:x`, `-path:x` and `-file:x`, without the `-`. It leaves
+    /// The first of `-tag:x`, `-path:x`, `-folder:x` and `-file:x`, without the `-`. It leaves
     /// out notes that say so, not notes with the tag.
     pub(crate) bare_out: Option<String>,
 }
@@ -248,7 +250,7 @@ pub(crate) fn read(query: &str, follow: bool) -> Query {
         }
         let field = token.text.split_once(':').filter(|_| !token.starts_quoted);
         if let Some((name, value)) = field.filter(|(name, value)| !name.is_empty() && !value.is_empty()) {
-            let is_filter = ["tag", "path", "file"].contains(&name.to_lowercase().as_str());
+            let is_filter = ["tag", "path", "folder", "file"].contains(&name.to_lowercase().as_str());
             if is_filter && negated {
                 out.bare_out.get_or_insert_with(|| token.text.clone());
             } else if !is_filter {
@@ -271,6 +273,10 @@ pub(crate) fn read(query: &str, follow: bool) -> Query {
             }
             Some(("tag", value)) => out.tags.extend(Some(tag_of(value)).filter(|tag| !tag.is_empty())),
             Some(("path", value)) => out.paths.extend(Some(value.to_lowercase()).filter(|path| !path.is_empty())),
+            Some(("folder", value)) => {
+                let folder = value.to_lowercase().trim_matches('/').to_string();
+                out.folders.extend(Some(folder).filter(|folder| !folder.is_empty()));
+            }
             Some(("file", value)) => out.files.extend(Some(value.to_lowercase()).filter(|file| !file.is_empty())),
             Some(("meaning", value)) => match value.trim() {
                 "" => {}
@@ -358,6 +364,7 @@ impl Query {
         self.words = format!("{} {}", self.words, other.words).trim().to_string();
         self.tags.extend(other.tags);
         self.paths.extend(other.paths);
+        self.folders.extend(other.folders);
         self.files.extend(other.files);
         self.wanted.extend(other.wanted);
         self.unwanted.extend(other.unwanted);
@@ -377,7 +384,7 @@ impl Query {
 
     /// Whether it takes or leaves out notes by more than the words it looks for.
     pub(crate) fn filters(&self) -> bool {
-        let lists = [&self.tags, &self.paths, &self.files, &self.excluded, &self.needed];
+        let lists = [&self.tags, &self.paths, &self.folders, &self.files, &self.excluded, &self.needed];
         lists.iter().any(|list| !list.is_empty()) || !(self.wanted.is_empty() && self.unwanted.is_empty())
     }
 
@@ -390,6 +397,10 @@ impl Query {
         let path = note.path.to_lowercase();
         let file = path.rsplit('/').next().unwrap_or(&path);
         self.paths.iter().all(|part| path.contains(part))
+            && self
+                .folders
+                .iter()
+                .all(|folder| path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/')))
             && self.files.iter().all(|part| file.contains(part))
             && self.tags.iter().all(|wanted| {
                 note.own().tags.iter().any(|tag| {

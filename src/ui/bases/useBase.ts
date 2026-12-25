@@ -25,9 +25,10 @@ import type {
 import { textOf } from '../../core/bases/values'
 import { editProperty, hasProperty, lockedProperties, readProperties } from '../../core/markdown/frontmatter'
 import type { PropertyValue } from '../../core/markdown/frontmatter'
+import { paneBeside, whyNotSplit } from '../../core/panes'
 import { whyNot, whyNotMake } from '../../core/vault/access'
 import { documentAt, openDocument, setDocumentText, useDocument } from '../../state/documents'
-import { basename, dirname, joinPath, plainName, sanitizeFileName, useAppStore } from '../../state/store'
+import { basename, dirname, folderOfNewNotes, joinPath, plainName, sanitizeFileName, useAppStore } from '../../state/store'
 import type { AppState } from '../../state/store'
 import type { Note, NotePath, ParsedNote } from '../../types'
 import { valueToText } from '../PageHeader'
@@ -297,10 +298,10 @@ export interface UseBase extends BaseSource {
 /** Open what was just made in the pane beside this one, as "Open to the right" does. */
 function openBeside(path: NotePath, paneId: string | undefined, narrow: boolean): void {
   const store = useAppStore.getState()
-  const at = store.panes.findIndex((pane) => pane.id === (paneId ?? store.activePaneId))
-  const next = store.panes[at + 1]
+  const at = paneId ?? store.activePaneId
+  const next = paneBeside(store.panes, at, 'right')
   if (next) store.openPath(path, { paneId: next.id, mode: 'edit' })
-  else if (narrow || store.panes.length >= 3) store.openPath(path, { newTab: true, mode: 'edit' })
+  else if (narrow || whyNotSplit(store.panes, at, 'right') !== null) store.openPath(path, { newTab: true, mode: 'edit' })
   else {
     store.splitPane()
     useAppStore.getState().openPath(path, { mode: 'edit' })
@@ -514,7 +515,7 @@ export function useBase(options: UseBase): Base {
         // One that has no spelling is left out; the note is made all the same.
         text = editProperty(text, key, value).source
       }
-      const folder = wantedOf.folder ?? store.settings.newNoteFolder
+      const folder = wantedOf.folder ?? folderOfNewNotes(store)
       const made = await store.createNote(joinPath(folder, 'Untitled.md'), text)
       if (made === null) return
       openBeside(made, paneId, isNarrowViewport())
@@ -542,7 +543,7 @@ export function useBase(options: UseBase): Base {
     [paneId],
   )
   const locked = useCallback((row: BaseRow, property: PropertyId) => whyLocked(vault, row.path, property), [vault, accessEpoch])
-  const newNoteFolder = useAppStore((state) => state.settings.newNoteFolder)
+  const newNoteFolder = useAppStore(folderOfNewNotes)
   const noNew = useCallback(
     (group?: BaseGroup) => {
       const folder = newRowProperties(model, view, group).folder ?? newNoteFolder

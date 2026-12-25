@@ -10,9 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useAppStore } from '../state/store'
 import { FileExplorer } from './FileExplorer'
-import { SearchPanel } from './SearchPanel'
-import { StarredPanel } from './StarredPanel'
-import { TagPanel } from './TagPanel'
+import { SearchPanel, StarredPanel, TagPanel } from './lazy'
 
 /** Matches the clamp in `setSidebarWidth`, so the handle reports honest bounds. */
 const MIN_WIDTH = 180

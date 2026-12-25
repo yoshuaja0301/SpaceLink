@@ -68,7 +68,7 @@ export function renameInFormula(source: string, from: string, to: string): strin
 }
 
 /** `text` in place of a scalar, written as that was as far as it can be. Null for one it cannot take the place of. */
-function spelled(text: string, old: Scalar, source: string): string | null {
+export function spelled(text: string, old: Scalar, source: string): string | null {
   const [start, end] = old.range!
   const before = source.slice(start, end)
   if (old.type === 'QUOTE_SINGLE' && !text.includes('\n')) return `'${text.replace(/'/g, "''")}'`

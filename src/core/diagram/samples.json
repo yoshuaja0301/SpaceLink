@@ -1,0 +1,16 @@
+{
+  "flowchart": "flowchart LR\n  A[Start] -->|yes| B{Ready?}\n  B --> C[[Plan]]\n  B --> D([\"[[Work/Plan 2|the plan]]\"])\n  subgraph one [Group]\n  C\n  end\n  class A internal-link",
+  "sequence": "sequenceDiagram\n  participant A as Alice\n  A->>Bob: Hello\n  Bob-->>A: Hi\n  Note over A,Bob: talk\n  loop Every day\n  A->>Bob: again\n  end",
+  "class": "classDiagram\n  Animal <|-- Duck\n  Animal : +int age\n  class Duck{ +swim() }",
+  "state": "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving : push\n  Moving --> [*]",
+  "er": "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER { int id PK\n string name }",
+  "gantt": "gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section One\n  First :a1, 2026-01-01, 10d\n  Second :after a1, 5d",
+  "pie": "pie title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85",
+  "mindmap": "mindmap\n  root((Centre))\n    One\n      Two\n    Three",
+  "timeline": "timeline\n  title History\n  2002 : A\n  2004 : B : C",
+  "gitgraph": "gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev",
+  "journey": "journey\n  title My day\n  section Work\n    Tea: 5: Me\n    Code: 3: Me, Cat",
+  "quadrant": "quadrantChart\n  title Reach\n  x-axis Low --> High\n  y-axis Bad --> Good\n  quadrant-1 Yes\n  A: [0.3, 0.6]",
+  "xychart": "xychart-beta\n  title \"Sales\"\n  x-axis [jan, feb, mar]\n  y-axis \"Money\" 0 --> 100\n  bar [50, 60, 75]\n  line [50, 60, 75]",
+  "kanban": "kanban\n  Todo\n    [Do it]\n  Done\n    [Did it]"
+}

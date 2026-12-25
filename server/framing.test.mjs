@@ -71,7 +71,9 @@ const headersOf = ({ headers }) => ({
   kept: headers.get('cache-control'),
 })
 
-const THE_PAGE = { policy: "frame-ancestors 'self'", frame: 'SAMEORIGIN', opener: 'same-origin', type: HTML, kept: 'no-cache' }
+/** The page may run its own files and nothing else: no script inside a page, no plug-in, no other base for its addresses. */
+const POLICY = "frame-ancestors 'self'; script-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'"
+const THE_PAGE = { policy: POLICY, frame: 'SAMEORIGIN', opener: 'same-origin', type: HTML, kept: 'no-cache' }
 
 /** Every file below `directory`, with what is in it. @returns {Promise<Map<string, string>>} */
 async function filesIn(/** @type {string} */ directory) {

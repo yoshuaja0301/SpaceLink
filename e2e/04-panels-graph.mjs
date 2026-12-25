@@ -2,7 +2,18 @@ import { boot, step, report, open, mode, must } from './lib.mjs'
 const { browser, page, problems } = await boot()
 console.log('== 4. side panels, graph ==')
 
-const rsTab = async (name) => { await page.locator('.right-sidebar-tab').filter({ hasText: name }).first().click(); await page.waitForTimeout(600) }
+/** A tab there is no room for is in the menu behind "2 more". */
+const rsTab = async (name) => {
+  const menu = page.locator('.right-sidebar').getByRole('button', { name: /more panels?$/ })
+  if ((await menu.count()) > 0) {
+    await menu.click()
+    const item = page.getByRole('menuitem', { name, exact: true })
+    if ((await item.count()) > 0) { await item.click(); return page.waitForTimeout(600) }
+    await page.keyboard.press('Escape')
+  }
+  await page.locator('.right-sidebar-tab').filter({ hasText: name }).first().click()
+  await page.waitForTimeout(600)
+}
 
 await open(page, 'Zettelkasten'); await mode(page, 'Preview')
 

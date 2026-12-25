@@ -46,6 +46,7 @@ import type {
   TaskRef,
   WikiLink,
 } from '../../types'
+import { TASK_SIGN, taskStateOf } from './taskStates'
 
 /* ------------------------------------------------------------------ *
  * Masking
@@ -332,7 +333,7 @@ function fenceEnd(body: string, from: number, fence: PlacedFence): number {
  * an end is ordinary text. In doubt it is a comment: `$a %%b%% c$` too, since a
  * `%` begins a comment in TeX as well.
  */
-function findComments(body: string): Array<[number, number]> {
+export function findComments(body: string): Array<[number, number]> {
   const found: Array<[number, number]> = []
   if (!body.includes('%%')) return found
 
@@ -1158,7 +1159,7 @@ export function extractHeadings(body: string, bodyOffset: number): HeadingRef[] 
  * Tasks
  * ------------------------------------------------------------------ */
 
-const TASK = /^([ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)\[([ xX])\](?=[ \t]|$)(.*)$/
+const TASK = new RegExp(`^([ \\t]*(?:[-+*]|\\d{1,9}[.)])[ \\t]+)\\[(${TASK_SIGN})\\](?=[ \\t]|$)`)
 
 export function extractTasks(body: string, bodyOffset: number): TaskRef[] {
   const { shown, mask, lineStarts } = getContext(body)
@@ -1172,7 +1173,7 @@ export function extractTasks(body: string, bodyOffset: number): TaskRef[] {
     if (!m) continue
     const markerStart = lineStart + m[1]!.length
     out.push({
-      checked: m[2] !== ' ',
+      checked: !taskStateOf(m[2]!)!.isOpen,
       // Not from the mask, which has blanked any inline code inside the task.
       text: dropGaps(shown.slice(markerStart + 3, lineStart + line.length)).trim(),
       line: li + 1,
@@ -1597,6 +1598,8 @@ function wikiDisplay(inner: string): string {
   return target || fragment
 }
 
+/** The mark of an item, and its box; what a comment is about begins behind the mark. */
+const LIST_START = new RegExp(`^([ \\t]*)(?:(?:[-+*]|\\d{1,9}[.)])[ \\t]+)?(?:\\[${TASK_SIGN}\\](?=[ \\t]|$)[ \\t]*)?`)
 const THEMATIC_OR_SETEXT = /^ {0,3}(?:=+|-+)[ \t]*$/
 const TABLE_LINE = /^[ \t]*\|/
 const TABLE_DIVIDER = /^[\s|:-]+$/
@@ -1653,8 +1656,7 @@ function stripToProse(text: string): string {
     let l = line
     l = l.replace(/^ {0,3}#{1,6}(?:[ \t]+|$)/, '')
     l = l.replace(/^ {0,3}(?:>[ \t]?)+/, '')
-    l = l.replace(/^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+/, '$1')
-    l = l.replace(/^([ \t]*)\[[ xX]\][ \t]*/, '$1')
+    l = l.replace(LIST_START, '$1')
     return l
   })
 
@@ -1701,6 +1703,10 @@ export function toPlainText(markdown: string): string {
  * ------------------------------------------------------------------ */
 
 const WORD = /[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu
+
+/** The words of a piece of a note, counted as those of the whole one are (`wordCount`). */
+export const countWords = (markdown: string): number => stripToProse(markdown).match(WORD)?.length ?? 0
+
 const EXCERPT_LENGTH = 200
 
 function countNewlines(text: string, end: number): number {

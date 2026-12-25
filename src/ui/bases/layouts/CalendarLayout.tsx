@@ -22,6 +22,7 @@ import type { ContextMenuItem } from '../../useContextMenu'
 import type { LayoutProps } from '../layoutProps'
 import {
   addMonths,
+  dayFrom,
   dayName,
   dayOf,
   dayText,
@@ -29,6 +30,7 @@ import {
   monthName,
   monthWeeks,
   moveOnto,
+  nearestTo,
   partsOf,
   placeWeek,
   readEntries,
@@ -131,7 +133,12 @@ function Calendar(props: LayoutProps & { date: PropertyId }): JSX.Element {
   const last = weeks.at(-1)![6]!
   /** The day the Tab key stops at. */
   const active = day >= first && day <= last ? day : page
-  const { month } = partsOf(page)
+  const { year, month } = partsOf(page)
+  // Of a month, its own days: those of the months beside it are in the grid as well.
+  const from = span === 'month' ? dayFrom(year, month, 1) : first
+  const to = span === 'month' ? dayFrom(year, month + 1, 0) : last
+  const isEmpty = !entries.some((entry) => entry.start <= to && entry.end >= from)
+  const near = isEmpty ? nearestTo(entries, from, to) : null
   const name = span === 'month' ? monthName(page) : `${shortDayName(first)} to ${shortDayName(last)}`
 
   /** The list: a day, or the files without a date. On a phone the chosen day is always there. */
@@ -338,6 +345,26 @@ function Calendar(props: LayoutProps & { date: PropertyId }): JSX.Element {
           </button>
         )}
         <Settings {...props} end={end} weekStart={weekStart} />
+      </div>
+      <div aria-live="polite">
+        {isEmpty && (
+          <p className="base-nothing">
+            {span === 'month' ? `Nothing in ${name}.` : `Nothing from ${name}.`}
+            {near && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setPage(near.day)
+                  setDay(near.day)
+                  setFocus({ day: near.day })
+                }}
+              >
+                {near.later ? 'Next' : 'Last'} with something: {shortDayName(near.day)}
+              </button>
+            )}
+          </p>
+        )}
       </div>
       {!movable && <p className="base-note">These dates are worked out, so files cannot be moved.</p>}
       <div className="base-calendar-body">

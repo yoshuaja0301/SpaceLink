@@ -12,6 +12,7 @@ import type { ViewMode } from '../types'
 import { isDenied } from '../core/vault/access'
 import { useDocument } from '../state/documents'
 import { useAppStore } from '../state/store'
+import { useSelected } from './editor/selected'
 import { Icon } from './Icon'
 import { Guard } from './Guard'
 import { packs } from './packs'
@@ -62,6 +63,7 @@ export function StatusBar(): JSX.Element {
   const tab = pane?.tabs.find((candidate) => candidate.id === pane.activeTabId) ?? null
   const path = tab && tab.kind === 'note' ? tab.path : null
   const note = path ? (notes.get(path) ?? null) : null
+  const selected = useSelected(pane?.id ?? '')
 
   // Backlinks are derived, not stored: recompute only when the note or the
   // link index changes (every edit anywhere rebuilds the index).
@@ -79,12 +81,13 @@ export function StatusBar(): JSX.Element {
 
   const isSaving = isText ? doc.saving : path !== null && saving.has(path)
   const isDirty = isText ? doc.dirty : path !== null && dirty.has(path)
+  const isAway = useAppStore((s) => s.adapter === null)
   // One that may only be read is shown as a preview, whatever its tab says (`Workspace.tsx`).
   const denied = useAppStore((s) => path !== null && isDenied(s.adapter, path))
   const saveLabel = isSaving ? 'Saving…' : isDirty ? 'Unsaved changes' : 'Saved'
 
   return (
-    <footer className="statusbar">
+    <footer className="statusbar" inert={isAway}>
       <button
         type="button"
         className="statusbar-item"
@@ -113,7 +116,14 @@ export function StatusBar(): JSX.Element {
           <span className="statusbar-item is-secondary" title="Current view mode">
             {MODE_LABELS[denied && !isDirty ? 'preview' : tab.mode]}
           </span>
-          <span className="statusbar-item is-secondary">{plural(note.parsed.wordCount, 'word')}</span>
+          {selected ? (
+            // On a phone too: it is what was asked for a moment ago.
+            <span className="statusbar-item" title={selected.pieces > 1 ? `Selected in ${selected.pieces} places` : undefined}>
+              {selected.words.toLocaleString()} of {plural(note.parsed.wordCount, 'word')}
+            </span>
+          ) : (
+            <span className="statusbar-item is-secondary">{plural(note.parsed.wordCount, 'word')}</span>
+          )}
           <span className="statusbar-item is-secondary">{plural(note.content.length, 'character')}</span>
           <span className="statusbar-item is-secondary" title="Links pointing at this note">
             {plural(backlinks, 'backlink')}

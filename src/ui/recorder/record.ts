@@ -12,11 +12,10 @@
 import { create } from 'zustand'
 
 import { whyNot, whyNotMake } from '../../core/vault/access'
-import { DEFAULT_ATTACHMENT_FOLDER } from '../../core/vault/attachments'
 import { accountKey, asOneChange, connectionOf, serverSays, signedOutHere } from '../../core/vault/remoteVault'
 import { namesOf } from '../../core/vaultLists'
 import { downloadBlob } from '../../core/download'
-import { basename, fileName, joinPath, resolveFileTarget, useAppStore, whenMoved } from '../../state/store'
+import { basename, fileName, folderOfAttachments, joinPath, resolveFileTarget, useAppStore, whenMoved } from '../../state/store'
 import type { NotePath, VaultAdapter } from '../../types'
 import { copyText } from '../copyText'
 import { editorOfNote } from '../editorOfNote'
@@ -183,8 +182,6 @@ export const isAnothers = (adapter: VaultAdapter | null): boolean => isSomebodyE
 /** Whether it goes to another vault than the one that is open. */
 export const isElsewhere = (names: readonly string[], adapter: VaultAdapter | null): boolean => !isOf(names, adapter)
 
-const attachmentFolder = (): string => store().settings.attachmentFolder ?? DEFAULT_ATTACHMENT_FOLDER
-
 /** Why this browser gives no sound at all, or null. */
 function whyNoRecording(): string | null {
   const isWebKitOnLinux = /Linux/.test(navigator.userAgent) && !/Android|Chrom|Firefox/.test(navigator.userAgent)
@@ -197,10 +194,10 @@ function whyNoRecording(): string | null {
 }
 
 /** Said before the microphone is asked for, and not after an hour of recording. */
-function whyNotHere(adapter: VaultAdapter | null): string | null {
+function whyNotHere(adapter: VaultAdapter | null, note: NotePath | null): string | null {
   if (!adapter?.writable) return 'This vault is read-only.'
   if (signedOutHere(adapter)) return 'This device was signed out. Sign in again to record.'
-  return whyNotMake(adapter, joinPath(attachmentFolder(), recordingName(new Date(), 'audio/webm')), 'files') ?? whyNoRecording()
+  return whyNotMake(adapter, joinPath(folderOfAttachments(store(), note), recordingName(new Date(), 'audio/webm')), 'files') ?? whyNoRecording()
 }
 
 function whyNoSound(error: unknown): string {
@@ -220,10 +217,10 @@ export async function record(): Promise<void> {
   }
   if (asking) return
   const { adapter, vaultEpoch, pushToast } = store()
-  const refusal = whyNotHere(adapter)
-  if (refusal !== null || !adapter) return pushToast(refusal!, 'error')
   const tab = store().activeTab()
   const note = tab?.kind === 'note' ? (tab.path ?? null) : null
+  const refusal = whyNotHere(adapter, note)
+  if (refusal !== null || !adapter) return pushToast(refusal!, 'error')
 
   asking = true
   let stream: MediaStream
@@ -618,7 +615,7 @@ async function bringIn(id: string, adapter: VaultAdapter | null): Promise<void> 
   if (most !== null && take.bytes > most) {
     return cannot(`It is larger than the ${most / (1024 * 1024)} MB the server takes. Download it to keep it.`)
   }
-  const refusal = whyNotMake(adapter, joinPath(attachmentFolder(), take.name), 'files')
+  const refusal = whyNotMake(adapter, joinPath(folderOfAttachments(store(), take.note), take.name), 'files')
   if (refusal !== null) return cannot(refusal)
 
   const sound = await soundOf(take)
@@ -629,7 +626,7 @@ async function bringIn(id: string, adapter: VaultAdapter | null): Promise<void> 
   if (isOver()) return
   if (path === null) {
     // It says itself what went wrong.
-    path = (await store().attachFile(new File([sound], take.name, { type: take.type })))?.path ?? null
+    path = (await store().attachFile(new File([sound], take.name, { type: take.type }), take.note))?.path ?? null
     if (isOver()) return
     if (path === null) return cannot()
   }

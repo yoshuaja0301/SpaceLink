@@ -281,7 +281,7 @@ export function useSheet(path: NotePath, paneId: string, viewport: Viewport, roo
     const addFiles: Sheet['addFiles'] = async (files, at) => {
       const paths: NotePath[] = []
       for (const file of files) {
-        const put = await store().attachFile(file)
+        const put = await store().attachFile(file, path)
         if (put) paths.push(put.path)
       }
       addPaths(paths, at)

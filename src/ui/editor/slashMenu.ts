@@ -28,8 +28,9 @@ import type { Command } from '@codemirror/view'
 import type { EditorView } from '@codemirror/view'
 
 import { fuzzyMatch } from '../../core/search/fuzzy'
+import { TASK_SIGN, TASK_STATES } from '../../core/markdown/taskStates'
 import { insertBase, insertCanvas, insertFootnote, mayMakeFilesHere, pickTemplate } from './insertions'
-import { insertCodeBlock, insertTable } from './markdownCommands'
+import { insertCodeBlock, insertTable, setTaskState } from './markdownCommands'
 
 /** The `/` and the word typed after it. No spaces: a space ends the menu. */
 const SLASH_CONTEXT = /\/[\p{L}\p{N}-]*$/u
@@ -41,7 +42,7 @@ const SLASH_CONTEXT = /\/[\p{L}\p{N}-]*$/u
  * been typed the person is composing, and a menu over what they are reading is
  * an interruption.
  */
-const BLOCK_LEAD = /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?$/
+const BLOCK_LEAD = new RegExp(`^[\\s>]*(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]+(?:\\[${TASK_SIGN}\\][ \\t]+)?)?$`)
 
 /**
  * One entry in the menu.
@@ -65,6 +66,17 @@ interface Block {
   shown?: (view: EditorView | undefined) => boolean
 }
 
+/** The states a click does not give: a task that is there changes, and an empty line becomes one. */
+const taskStates: Block[] = TASK_STATES.filter(({ sign }) => sign !== ' ' && sign !== 'x').map(({ sign, name }) => ({
+  label: `Task: ${name.toLowerCase()}`,
+  detail: `- [${sign}]`,
+  command: (view) => {
+    if (!setTaskState(sign)(view)) view.dispatch(view.state.replaceSelection(`- [${sign}] `))
+    view.dispatch({ selection: { anchor: view.state.doc.lineAt(view.state.selection.main.head).to } })
+    return true
+  },
+}))
+
 const BLOCKS: readonly Block[] = [
   { label: 'Heading 1', detail: '#', prefix: '# ', also: ['h1', 'title'] },
   { label: 'Heading 2', detail: '##', prefix: '## ', also: ['h2'] },
@@ -72,6 +84,7 @@ const BLOCKS: readonly Block[] = [
   { label: 'Bulleted list', detail: '-', prefix: '- ', also: ['bullet', 'ul', 'unordered'] },
   { label: 'Numbered list', detail: '1.', prefix: '1. ', also: ['ol', 'ordered'] },
   { label: 'To-do list', detail: '- [ ]', prefix: '- [ ] ', also: ['todo', 'task', 'checkbox'] },
+  ...taskStates,
   { label: 'Quote', detail: '>', prefix: '> ', also: ['blockquote'] },
   { label: 'Callout', detail: '> [!note]', prefix: '> [!note] ', also: ['note', 'admonition', 'aside'] },
   { label: 'Toggle callout', detail: '> [!note]-', prefix: '> [!note]- ', also: ['fold', 'collapse', 'details'] },

@@ -12,6 +12,7 @@ import type { ZipFile } from './zip'
 
 export interface MakeOptions {
   math?: MathDrawer | null
+  colour?: Site['colour']
   /** Called before each page: `Page 12 of 41`. */
   onPage?(page: number, all: number): void
   signal?: AbortSignal
@@ -26,7 +27,7 @@ export async function* siteFiles(
   source: SiteSource,
   choices: SiteChoices,
   plan: SitePlan,
-  { math = null, onPage, signal }: MakeOptions = {},
+  { math = null, colour, onPage, signal }: MakeOptions = {},
 ): AsyncGenerator<ZipFile> {
   const problem = tooLarge(plan)
   if (problem !== null) throw new Error(problem)
@@ -39,6 +40,8 @@ export async function* siteFiles(
     texts: plan.texts,
     file: (path) => files.get(path) ?? null,
     math,
+    colour,
+    diagram: (text) => plan.diagrams.get(text) ?? null,
   }
   const text = (name: string, content: string, type: string): ZipFile => ({ name, data: new Blob([content], { type }) })
 
@@ -55,6 +58,15 @@ export async function* siteFiles(
     const { title, body } = drawNote(site, note)
     const list = choices.list ? listOfPages(plan.pages, choices.folder, to) : ''
     yield text(to, pageHtml({ choices, title, body, to, list }), 'text/html')
+  }
+
+  for (const drawing of plan.diagrams.values()) {
+    if (!drawing) continue
+    await pause()
+    for (const [name, svg] of [[drawing.to, drawing.svg[0]], [drawing.dark, drawing.svg[1]]] as const) {
+      if (!isStillDrawing(svg)) throw new Error('A diagram holds more than a drawing. Look through the notes once more.')
+      yield text(name, svg, 'image/svg+xml')
+    }
   }
 
   const failed: NotePath[] = []

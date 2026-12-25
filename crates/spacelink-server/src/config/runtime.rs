@@ -126,8 +126,8 @@ pub fn banner(info: &BannerInfo) -> String {
         lines.push("  (bound to loopback — pass --host 0.0.0.0 to reach it from other devices)".to_string());
     }
     lines.push(String::new());
-    lines.push("  Connect a device: open the address above, choose \"Connect to a server\",".to_string());
-    lines.push("  and paste this token:".to_string());
+    lines.push("  Connect a device: open the address above, choose \"Access token\",".to_string());
+    lines.push("  and paste this:".to_string());
     lines.push(String::new());
     lines.push(format!("    {token}"));
     lines.push(String::new());
@@ -265,8 +265,8 @@ mod tests {
             "  this Mac       http://localhost:4899/",
             "  (bound to loopback — pass --host 0.0.0.0 to reach it from other devices)",
             "",
-            "  Connect a device: open the address above, choose \"Connect to a server\",",
-            "  and paste this token:",
+            "  Connect a device: open the address above, choose \"Access token\",",
+            "  and paste this:",
             "",
             "    abc",
             "",

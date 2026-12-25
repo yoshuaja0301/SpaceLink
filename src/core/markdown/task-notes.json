@@ -1,0 +1,16 @@
+[
+  {"about": "a comment that ends on a line with a task", "note": "%%\n* [ ] hidden %% after\n\n- [ ] seen\n", "tasks": [[4,true,"seen"]]},
+  {"about": "a comment over whole lines", "note": "- [ ] one\n\n%%\n- [ ] two\n- [/] three\n%%\n\n- [x] four\n", "tasks": [[1,true,"one"],[8,false,"four"]]},
+  {"about": "a comment in the text of a task", "note": "- [ ] call %%not the bank%% them\n- [!] %%hid [[Secret]]%%\n- [ ] a%%b%%c\n", "tasks": [[1,true,"call them"],[2,true,""],[3,true,"ac"]]},
+  {"about": "a comment right behind the box", "note": "- [ ]%%x%% one\n- %%x%%[ ] two\n%%x%%- [ ] three\n", "tasks": []},
+  {"about": "one that is not closed hides nothing", "note": "- [ ] one %% two\n- [ ] three\n", "tasks": [[1,true,"one %% two"],[2,true,"three"]]},
+  {"about": "a fence that ends with its item", "note": "- ```\n* [ ] word\n", "tasks": [[2,true,"word"]]},
+  {"about": "a fence in an item with its lines", "note": "- ```\n  - [ ] code\n  ```\n- [ ] task\n", "tasks": [[4,true,"task"]]},
+  {"about": "a fence in a quote", "note": "> ```\n> - [ ] code\n\n- [ ] task\n", "tasks": [[4,true,"task"]]},
+  {"about": "a fence that is never closed", "note": "- [ ] one\n\n```\n- [ ] two\n", "tasks": [[1,true,"one"]]},
+  {"about": "percent signs in a fence", "note": "```\n%%\n```\n- [ ] one\n\n```\n%%\n```\n", "tasks": [[4,true,"one"]]},
+  {"about": "a formula and an HTML comment over lines", "note": "$$\n- [ ] one\n$$\n\n<!--\n- [ ] two\n-->\n\n- [ ] three\n", "tasks": [[9,true,"three"]]},
+  {"about": "a bullet behind code that is blank for the app", "note": "`[a]` - [ ] one\n", "tasks": [[1,true,"one"]]},
+  {"about": "code in the text of a task stays", "note": "- [ ] run `npm test` now\n- [ ] `%%no comment%%`\n", "tasks": [[1,true,"run `npm test` now"],[2,true,"`%%no comment%%`"]]},
+  {"about": "lines that end as on Windows", "note": "- [ ] one\r\n%%\r\n- [ ] two\r\n%%\r\n- [ ] three %%x%%\r\n", "tasks": [[1,true,"one"],[5,true,"three"]]}
+]

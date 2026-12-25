@@ -13,6 +13,8 @@ import type { Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 
+import { CODE_WORDS } from '../../core/code/colour'
+
 /** Structural + chrome styling, bound to the app's design tokens. */
 export const editorTheme: Extension = EditorView.theme({
   '&': {
@@ -114,13 +116,9 @@ export const editorTheme: Extension = EditorView.theme({
   },
 })
 
-/**
- * Markdown token colours. The editor loads `@codemirror/lang-markdown` without
- * `codeLanguages`, so embedded code is parsed as plain text — the code-oriented
- * tags below still earn their keep for frontmatter-ish content and keep the
- * style honest if a language is ever wired in.
- */
+/** Token colours: of the code in fences, as the reading view has them, and then of Markdown, which has the last word. */
 export const markdownHighlightStyle: HighlightStyle = HighlightStyle.define([
+  ...CODE_WORDS,
   { tag: tags.heading1, color: 'var(--text-normal)', fontWeight: '650' },
   { tag: tags.heading2, color: 'var(--text-normal)', fontWeight: '650' },
   { tag: tags.heading3, color: 'var(--text-normal)', fontWeight: '650' },
@@ -138,12 +136,6 @@ export const markdownHighlightStyle: HighlightStyle = HighlightStyle.define([
   // `processingInstruction` is what lezer-markdown calls the `#`, `*`, `>` and
   // fence characters — dim them so the prose leads.
   { tag: tags.processingInstruction, color: 'var(--text-faint)' },
-  { tag: tags.meta, color: 'var(--text-faint)' },
-  { tag: tags.comment, color: 'var(--text-faint)', fontStyle: 'italic' },
-  { tag: tags.keyword, color: 'var(--accent)' },
-  { tag: tags.string, color: 'var(--text-success)' },
-  { tag: tags.number, color: 'var(--code-text)' },
-  { tag: tags.bool, color: 'var(--accent)' },
   { tag: tags.invalid, color: 'var(--text-error)' },
 ])
 

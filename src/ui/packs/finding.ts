@@ -8,6 +8,7 @@ import { isMarkdown } from '../../core/vault/paths'
 import { whyNot, whyNotMake } from '../../core/vault/access'
 import { useAppStore, whenMoved } from '../../state/store'
 import type { NotePath, Tab } from '../../types'
+import { dialogComing } from '../ask'
 import type { CommandSpec } from '../commands'
 import { editorOf } from '../editor/activeEditor'
 import type { ContextMenuItem } from '../useContextMenu'
@@ -95,7 +96,10 @@ const commands = (): CommandSpec[] => [
     title: 'Rename a tag everywhere…',
     section: 'File',
     enabled: () => store().adapter?.writable === true,
-    run: () => parts((module) => module.askForTagToRename()),
+    run: () => {
+      dialogComing(import('../findingParts'))
+      return parts((module) => module.askForTagToRename())
+    },
   },
 ]
 

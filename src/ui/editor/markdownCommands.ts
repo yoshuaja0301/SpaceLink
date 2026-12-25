@@ -18,6 +18,8 @@ import { EditorSelection } from '@codemirror/state'
 import { copyLineDown, moveLineDown as cmMoveLineDown, moveLineUp as cmMoveLineUp } from '@codemirror/commands'
 import type { Command, EditorView } from '@codemirror/view'
 
+import type { TaskSign } from '../../core/markdown/taskStates'
+import { TASK_SIGN, clickedSign } from '../../core/markdown/taskStates'
 import { blockAt, reorderSiblings, siblingsOf } from './blockRange'
 
 /* ------------------------------------------------------------------ *
@@ -217,6 +219,9 @@ export const toggleItalic: Command = wrapCommand('*', 'input.toggleItalic')
 export const toggleStrikethrough: Command = wrapCommand('~~', 'input.toggleStrikethrough')
 export const toggleInlineCode: Command = wrapCommand('`', 'input.toggleInlineCode')
 export const toggleHighlight: Command = wrapCommand('==', 'input.toggleHighlight')
+export const toggleInlineMath: Command = wrapCommand('$', 'input.toggleMath')
+/** What stands between `%%` is not shown to readers. */
+export const toggleComment: Command = wrapCommand('%%', 'input.toggleComment')
 
 /* ------------------------------------------------------------------ *
  * Block formatting
@@ -247,38 +252,79 @@ export const toggleBlockquote: Command = (view) =>
 
 // A task can sit inside a blockquote: `> - [ ] quoted`. The reading view and
 // the editor's own scanner both treat it as a task, so the command must too.
-const TASK_MARKER = /^(\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+)\[([ xX])\]/
+const TASK_MARKER = new RegExp(`^(\\s*(?:>\\s*)*(?:[-*+]|\\d{1,9}[.)])\\s+)\\[(${TASK_SIGN})\\](?=[ \\t]|$)`)
 const LIST_MARKER = /^(\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+)/
 const LINE_LEAD = /^\s*(?:>\s*)*/
 
-/**
- * Flip `[ ]` <-> `[x]` on the selected lines. A list item without a checkbox
- * gains one; a plain line becomes an unchecked task.
- */
-export const toggleTaskCheckbox: Command = (view) =>
+/** Give the tasks in the selected lines another sign. Lines that are none become tasks with `added`. */
+const editTasks = (signFor: (sign: string) => string, added: TaskSign): Command => (view) =>
   editLines(view, 'input.toggleTask', (lines) => {
     const changes: ChangeSpec[] = []
     for (const line of lines) {
       const task = TASK_MARKER.exec(line.text)
       if (task) {
         const at = line.from + task[1]!.length + 1
-        changes.push({ from: at, to: at + 1, insert: task[2] === ' ' ? 'x' : ' ' })
+        changes.push({ from: at, to: at + 1, insert: signFor(task[2]!) })
         continue
       }
       const list = LIST_MARKER.exec(line.text)
       if (list) {
-        changes.push({ from: line.from + list[1]!.length, insert: '[ ] ' })
+        changes.push({ from: line.from + list[1]!.length, insert: `[${added}] ` })
         continue
       }
       if (line.text.trim() === '') continue
       // After the indent and any quote markers, so `> text` stays quoted.
       const lead = LINE_LEAD.exec(line.text)?.[0] ?? ''
-      changes.push({ from: line.from + lead.length, insert: '- [ ] ' })
+      changes.push({ from: line.from + lead.length, insert: `- [${added}] ` })
     }
     return changes
   })
 
+/**
+ * Close the open tasks of the selected lines and open the closed ones, as a
+ * click does. A list item without a checkbox gains one; a plain line becomes an
+ * unchecked task.
+ */
+export const toggleTaskCheckbox: Command = editTasks((sign) => clickedSign(sign) ?? ' ', ' ')
+
+/** One of the states that a click does not give. */
+export const setTaskState = (sign: TaskSign): Command => editTasks(() => sign, sign)
+
+/** Bullets or numbers for the selected lines; a second time takes them away. */
+const toggleList = (isNumbered: boolean): Command => (view) =>
+  editLines(view, 'input.toggleList', (lines) => {
+    const written = lines.filter((line) => line.text.trim() !== '')
+    const isSuch = (text: string): boolean => (isNumbered ? /^\d/ : /^[-*+]/).test(text.slice(LINE_LEAD.exec(text)![0].length)) && LIST_MARKER.test(text)
+    const isAll = written.length > 0 && written.every((line) => isSuch(line.text))
+    let number = 0
+    return (written.length > 0 ? written : lines).map((line) => {
+      const lead = LINE_LEAD.exec(line.text)![0]
+      const marker = LIST_MARKER.exec(line.text)?.[0] ?? lead
+      number += 1
+      return {
+        from: line.from + lead.length,
+        to: line.from + marker.length,
+        insert: isAll ? '' : isNumbered ? `${number}. ` : '- ',
+      }
+    })
+  })
+
+export const toggleBulletList: Command = toggleList(false)
+export const toggleNumberedList: Command = toggleList(true)
+
 const HEADING_MARKER = /^(\s*)(#{1,6})\s+/
+
+/** Make headings of the selected lines, or text with 0. */
+export const setHeading = (level: number): Command => (view) =>
+  editLines(view, 'input.setHeading', (lines) =>
+    lines
+      .filter((line) => lines.length === 1 || line.text.trim() !== '')
+      .map((line) => {
+        const mark = HEADING_MARKER.exec(line.text)
+        const indent = /^\s*/.exec(line.text)![0].length
+        return { from: line.from + indent, to: line.from + (mark?.[0].length ?? indent), insert: level === 0 ? '' : `${'#'.repeat(level)} ` }
+      }),
+  )
 
 /**
  * Cycle the selected lines through `#` … `######` and back to plain text.

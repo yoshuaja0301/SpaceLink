@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createMemoryVault } from '../core/vault/memoryVault'
@@ -222,7 +222,7 @@ describe('spacelink: links in a note', () => {
     edit('[s](spacelink:search?q=tag%3Aidea) [f](spacelink:folder?path=Books) [g](spacelink:graph)')
     render(<Preview path="Home.md" paneId={PANE} />)
     for (const name of ['s', 'f', 'g']) fireEvent.click(screen.getByText(name))
-    expect(useAppStore.getState()).toMatchObject({ sidebarPanel: 'search', searchQuery: 'tag:idea' })
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({ sidebarPanel: 'search', searchQuery: 'tag:idea' }))
     expect(openTable).toHaveBeenCalledExactlyOnceWith('Books')
     expect(openView).toHaveBeenCalledExactlyOnceWith('graph')
   })

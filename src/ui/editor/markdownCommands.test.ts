@@ -24,11 +24,17 @@ import {
   moveLineDown,
   moveLineUp,
   registerEditor,
+  setHeading,
+  setTaskState,
   toggleBlockquote,
   toggleBold,
+  toggleBulletList,
+  toggleComment,
   toggleHighlight,
   toggleInlineCode,
+  toggleInlineMath,
   toggleItalic,
+  toggleNumberedList,
   toggleStrikethrough,
   toggleTaskCheckbox,
 } from './markdownCommands'
@@ -520,5 +526,69 @@ describe('moving a block', () => {
     h.run(moveBlockUp)
     expect(h.transactions).toHaveLength(1)
     expect(h.transactions[0]!.isUserEvent('move')).toBe(true)
+  })
+})
+
+describe('the states of a task', () => {
+  it.each([
+    ['- [/] half', '- [x] half'],
+    ['- [-] dropped', '- [ ] dropped'],
+    ['> 1. [!] now', '> 1. [x] now'],
+  ])('%s is toggled to %s, as a click does', (before, after) => {
+    const h = harness(before)
+    h.run(toggleTaskCheckbox)
+    expect(h.doc()).toBe(after)
+  })
+
+  it('leaves what only looks like one, and gives it a box', () => {
+    const h = harness('- [x](page)')
+    h.run(toggleTaskCheckbox)
+    expect(h.doc()).toBe('- [ ] [x](page)')
+  })
+
+  it('sets one state on every selected line', () => {
+    const h = harness('- [ ] a\n- b\nc', 0, 13)
+    h.run(setTaskState('/'))
+    expect(h.doc()).toBe('- [/] a\n- [/] b\n- [/] c')
+  })
+})
+
+describe('lists and headings', () => {
+  it('makes bullets and takes them away again', () => {
+    const h = harness('one\n\n  two', 0, 10)
+    h.run(toggleBulletList)
+    expect(h.doc()).toBe('- one\n\n  - two')
+    h.run(toggleBulletList)
+    expect(h.doc()).toBe('one\n\n  two')
+  })
+
+  it('numbers lines, and turns bullets into numbers', () => {
+    const h = harness('- one\n> two\nthree', 0, 17)
+    h.run(toggleNumberedList)
+    expect(h.doc()).toBe('1. one\n> 2. two\n3. three')
+  })
+
+  it('sets a heading, changes its level, and makes text of it', () => {
+    const h = harness('# Title')
+    h.run(setHeading(3))
+    expect(h.doc()).toBe('### Title')
+    h.run(setHeading(0))
+    expect(h.doc()).toBe('Title')
+    const empty = harness('')
+    empty.run(setHeading(2))
+    expect(empty.doc()).toBe('## ')
+  })
+})
+
+describe('formulas and comments', () => {
+  it.each([
+    [toggleInlineMath, 'a x b', 'a $x$ b'],
+    [toggleComment, 'a x b', 'a %%x%% b'],
+  ])('wrap the selection and take it out again', (command, before, after) => {
+    const h = harness(before, 2, 3)
+    h.run(command)
+    expect(h.doc()).toBe(after)
+    h.run(command)
+    expect(h.doc()).toBe(before)
   })
 })

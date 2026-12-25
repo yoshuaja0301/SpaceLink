@@ -154,6 +154,14 @@ describe('theme tokens', () => {
     )
   })
 
+  // Step 12: colours in code. Each part has to read as well as the text around it.
+  it.each(THEMES)('every colour of code clears AA on --code-bg (%s)', (theme) => {
+    const names = Object.keys(theme === 'dark' ? darkMediaTokens : lightTokens).filter((name) => /^--code-(?!bg|text)/.test(name))
+    expect(names).toHaveLength(10)
+    for (const name of names) expect({ name, pass: contrast(opaque(name, theme), opaque('--code-bg', theme)) >= 4.5 }).toEqual({ name, pass: true })
+    expect(new Set(names.map((name) => opaque(name, theme).join())).size).toBe(10)
+  })
+
   it('defines every dark token on :root as well, so no colour lives only in a media query', () => {
     for (const name of Object.keys(darkMediaTokens)) {
       if (!name.startsWith('--')) continue
@@ -204,7 +212,7 @@ describe('stylesheets', () => {
     for (const [name, css] of [
       ['app.css', appCss],
       ['markdown.css', markdownCss],
-      ...['outside.css', 'publish.css', 'look.css', 'look-question.css', 'recorder.css', 'comments.css'].map((name) => [name, read(`./${name}`)] as const),
+      ...['outside.css', 'publish.css', 'look.css', 'look-question.css', 'recorder.css', 'comments.css', 'editing.css', 'tables.css', 'panes.css', 'files.css'].map((name) => [name, read(`./${name}`)] as const),
     ] as const) {
       expect({ name, literals: stripComments(css).match(/#[0-9a-f]{3,8}\b|\brgba?\(/gi) }).toEqual({
         name,

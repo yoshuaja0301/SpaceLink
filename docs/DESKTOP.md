@@ -364,9 +364,34 @@ Two settings help a PC that is always the one sharing:
   SpaceLink window keeps the app running in the tray, so the other PCs stay
   connected. Quit from the tray menu (or **File → Quit**, `Ctrl+Q`; on macOS
   **SpaceLink → Quit SpaceLink**, `Cmd+Q`). Without sharing, or without a tray,
-  closing the window quits.
+  closing the window quits. If a file is still open in a window of its own, the
+  app goes on until you close that one too.
 
 Quitting stops sharing first; the other PCs then see the sharing PC as off.
+
+**What you typed last is saved.** Before a window closes, SpaceLink saves what is
+still unsaved in it, and in every other window when it quits. When that does not
+work within three seconds, it says so and asks whether you want to quit all the
+same. Two ways to end it cannot wait for that: *Quit* in the menu of the icon in
+the Dock of macOS, and shutting down or signing out on macOS and Windows. The app
+saves about a second after your last key, so only what you typed in that second is
+at risk there.
+
+---
+
+## Files on this PC
+
+**Show in file manager.** Click a file or a folder in the list with the right mouse
+button and choose *Show in file manager*. Explorer, Finder or the file manager of
+your Linux desktop opens with it selected. The file itself is not opened, so nothing
+in it can run. The command *Show this file in the file manager* does it for the note
+in front of you. It is there on the PC that keeps the notes. A PC that uses another
+PC's notes has no such files, so it has no such item; nor has a browser.
+
+**Open in new window.** The menu of a tab puts its file in a window of its own, for
+example on a second screen. Both windows show the same notes. The new one is only for
+SpaceLink's own page: a link to a website opens in your browser, as it does from the
+first window.
 
 ---
 
@@ -805,6 +830,13 @@ for the system you are on, into `target/release/bundle/`:
 | macOS | `macos/SpaceLink.app`, `dmg/….dmg` |
 | Linux | `deb/….deb`, `rpm/….rpm`, `appimage/….AppImage` |
 
+The source maps, which only help to find a fault in the web app, are left out of the
+installers. The build says how large the web app in them is:
+
+```
+The web app in the installer: 331 files, 5.9 MB. Left out: 254 source maps, 17.8 MB.
+```
+
 One kind only: `npx tauri build --bundles deb`. A universal Mac build:
 `rustup target add aarch64-apple-darwin x86_64-apple-darwin`, then
 `npx tauri build --target universal-apple-darwin`; it lands in
@@ -1026,6 +1058,15 @@ server atau token.
 Di **Windows** tautan langsung bisa dipakai setelah pemasangan. Di **macOS**,
 SpaceLink harus ada di folder Applications. Di **Linux**, pasang lewat `.deb` atau
 `.rpm`; AppImage tidak mendaftarkan tautan ini.
+
+### Berkas di PC ini
+
+Klik kanan sebuah berkas atau folder di daftar, lalu pilih **Show in file manager**.
+Explorer, Finder, atau pengelola berkas di Linux terbuka dengan berkas itu terpilih;
+berkasnya sendiri tidak dibuka. Pilihan ini hanya ada di PC yang menyimpan catatan.
+
+Menu sebuah tab punya **Open in new window**, yang membuka berkasnya di jendela
+sendiri, misalnya di layar kedua.
 
 ### Merekam suara
 

@@ -20,6 +20,7 @@ import './styles/canvas.css'
 import './styles/writing.css'
 import './styles/finding.css'
 import './styles/tools.css'
+import './styles/panes.css'
 
 // Before anything else reads the address: a link into the app is not for the
 // functions that look for a token there.

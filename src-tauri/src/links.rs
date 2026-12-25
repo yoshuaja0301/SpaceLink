@@ -1,9 +1,10 @@
-//! The main window's address, what it may navigate to, the `spacelink://` links
-//! that lead into it, and where downloads go.
+//! The windows' address, what they may navigate to and open, the `spacelink://`
+//! links that lead into them, which file may be shown in the file manager, and
+//! where downloads go.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use url::Url;
 
 use crate::config::Role;
@@ -75,6 +76,59 @@ pub fn app_fragment(link: &str) -> Option<String> {
     // Whatever else stands before the `?` makes it another word than these.
     let action = asked.split('?').next()?;
     ACTIONS.contains(&action).then(|| format!("#/{asked}"))
+}
+
+/// In bytes, before `%41` and the like are read. Longer than any path a system takes.
+const LONGEST_PATH: usize = 4_096;
+
+/// What a new window of the app is for: `#/open?path=…` of this app's own page and
+/// nothing else, so not its bare address, no other action, and no other port. The
+/// window is made with an address of its own ([`main_url`]) and is told this one.
+pub fn window_fragment(url: &Url, port: u16) -> Option<String> {
+    let own = format!("{}/#", origin(port));
+    let asked = url.as_str().strip_prefix(&own)?;
+    let query = asked.strip_prefix("/open?")?;
+    let (name, path) = url::form_urlencoded::parse(query.as_bytes()).next()?;
+    let is_path = name == "path" && !path.trim().is_empty() && path.len() <= LONGEST_PATH;
+    is_path.then(|| app_fragment(&format!("{SCHEME}{}", &asked[1..])))?
+}
+
+/// The web app's way to ask for a file in the file manager. It is no scheme of any
+/// program, and a note cannot hold it: the web app leaves such a link out
+/// (src/core/markdown/render.ts).
+const REVEAL: &str = "spacelink-reveal:";
+
+/// Whether this asks for a file in the file manager, whichever one it names.
+pub fn asks_to_reveal(url: &Url) -> bool {
+    url.as_str().starts_with(REVEAL)
+}
+
+/// The file or folder of the notes in `vault` that `url` names, as it is on the
+/// disk. `None` for one that is not there, that is the whole folder, that is
+/// hidden, or that is outside: by its name, or by a link that leads out.
+pub fn revealed(vault: &Path, url: &Url) -> Option<PathBuf> {
+    let asked = url.as_str().strip_prefix(REVEAL)?;
+    let path = percent_decode_str(asked).decode_utf8().ok()?;
+    if path.len() > LONGEST_PATH
+        || path.contains(|c: char| c == '\\' || c.is_control())
+        || !path.split('/').all(is_plain_name)
+    {
+        return None;
+    }
+    let vault = vault.canonicalize().ok()?;
+    let found = vault.join(&*path).canonicalize().ok()?;
+    let inside = found.strip_prefix(&vault).ok()?;
+    // Once more, now that links are followed.
+    let is_shown = inside.components().next().is_some()
+        && inside.components().all(|part| part.as_os_str().to_str().is_none_or(is_plain_name));
+    is_shown.then_some(found)
+}
+
+/// One name of a path, and not a hidden one: no `..`, no root, no `C:`.
+fn is_plain_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(part)), None) if part == name)
+        && !name.starts_with('.')
 }
 
 /// The script that hands `fragment` to the web app (src/core/startAddress.ts
@@ -302,6 +356,138 @@ mod tests {
         assert_eq!(main_url(Role::Host, 1, "tok"), "http://127.0.0.1:1/#token=tok");
         assert_eq!(app_fragment("spacelink://token=x"), None);
         assert_eq!(app_fragment("spacelink://client"), None);
+    }
+
+    #[test]
+    fn a_new_window_is_for_one_file_of_the_own_page() {
+        let port = 48100;
+        let of = |address: &str| window_fragment(&url(address), port);
+        assert_eq!(
+            of("http://127.0.0.1:48100/#/open?path=Work%2FPlan.md").as_deref(),
+            Some("#/open?path=Work%2FPlan.md")
+        );
+        assert_eq!(
+            of("http://127.0.0.1:48100/#/open?path=A&vault=Home&heading=B").as_deref(),
+            Some("#/open?path=A&vault=Home&heading=B")
+        );
+        for other in [
+            "http://127.0.0.1:48100/",
+            "http://127.0.0.1:48100/#",
+            "http://127.0.0.1:48100/#token=a",
+            "http://127.0.0.1:48100/#/open",
+            "http://127.0.0.1:48100/#/open?path=",
+            "http://127.0.0.1:48100/#/open?path=%20",
+            "http://127.0.0.1:48100/#/open?token=a&path=b",
+            "http://127.0.0.1:48100/#/opened?path=a",
+            "http://127.0.0.1:48100/#/new?path=a",
+            "http://127.0.0.1:48100/#/open?path=a#b",
+            "http://127.0.0.1:48100/x#/open?path=a",
+            "http://127.0.0.1:48100/?x=1#/open?path=a",
+            "http://127.0.0.1:48101/#/open?path=a",
+            "http://127.0.0.1/#/open?path=a",
+            "http://localhost:48100/#/open?path=a",
+            "http://me@127.0.0.1:48100/#/open?path=a",
+            "https://127.0.0.1:48100/#/open?path=a",
+            "http://127.0.0.1.example.com:48100/#/open?path=a",
+            "http://192.168.1.20:48100/#/open?path=a",
+            "https://example.com/#/open?path=a",
+            "spacelink://open?path=a",
+            "about:blank",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(of(other), None, "{other}");
+        }
+        assert_eq!(of(&format!("http://127.0.0.1:48100/#/open?path={}", "a".repeat(10_000))), None);
+    }
+
+    /// As the web app writes it: `encodeURIComponent`.
+    fn reveal(path: &str) -> Url {
+        url(&format!("{REVEAL}{}", utf8_percent_encode(path, FRAGMENT_VALUE)))
+    }
+
+    #[test]
+    fn a_file_of_the_notes_is_shown_in_its_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let vault = folder.path().join("My notes");
+        std::fs::create_dir_all(vault.join("Work/2026")).unwrap();
+        for name in ["Plan.md", "Work/50% off? #1 + ü值.md", "Work/2026/a..b.md"] {
+            std::fs::write(vault.join(name), "x").unwrap();
+            assert_eq!(revealed(&vault, &reveal(name)), Some(vault.canonicalize().unwrap().join(name)), "{name}");
+        }
+        assert_eq!(revealed(&vault, &reveal("Work")), Some(vault.canonicalize().unwrap().join("Work")));
+        assert!(asks_to_reveal(&reveal("Plan.md")) && !asks_to_reveal(&url("https://example.com/")));
+    }
+
+    #[test]
+    fn nothing_outside_the_notes_is_shown() {
+        let folder = tempfile::tempdir().unwrap();
+        let vault = folder.path().join("Notes");
+        std::fs::create_dir_all(vault.join(".git")).unwrap();
+        std::fs::create_dir_all(vault.join("Work")).unwrap();
+        for name in ["secret.md", "Notes/.git/config", "Notes/.hidden.md", "Notes/Plan.md"] {
+            std::fs::write(folder.path().join(name), "x").unwrap();
+        }
+        let outside = folder.path().join("secret.md").display().to_string();
+        let long = "a".repeat(10_000);
+        for path in [
+            "",
+            ".",
+            "/",
+            "..",
+            "../secret.md",
+            "Work/../../secret.md",
+            "Work/../Plan.md",
+            "./Plan.md",
+            "Work//",
+            "Work/",
+            &outside,
+            "/etc/passwd",
+            ".git",
+            ".git/config",
+            ".hidden.md",
+            "Gone.md",
+            "Plan.md/x",
+            "Work\\..\\Plan.md",
+            "Plan.md\0",
+            "Plan\n.md",
+            "C:/Windows",
+            "C:secret.md",
+            "//server/share",
+            &long,
+        ] {
+            assert_eq!(revealed(&vault, &reveal(path)), None, "{path:?}");
+        }
+        // Not text, and written another way than the app writes it.
+        for raw in
+            ["spacelink-reveal:%FF.md", "spacelink-reveal://Plan.md", "spacelink-reveal:Plan.md?x#y", "file:Plan.md"]
+        {
+            assert_eq!(revealed(&vault, &url(raw)), None, "{raw}");
+        }
+        assert_eq!(revealed(&folder.path().join("Gone"), &reveal("Plan.md")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_out_of_the_notes_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let folder = tempfile::tempdir().unwrap();
+        let vault = folder.path().join("Notes");
+        std::fs::create_dir_all(vault.join(".trash")).unwrap();
+        std::fs::create_dir_all(folder.path().join("Other")).unwrap();
+        for name in ["Other/a.md", "Notes/b.md", "Notes/.trash/c.md"] {
+            std::fs::write(folder.path().join(name), "x").unwrap();
+        }
+        for (to, name) in [("Other", "Out"), ("Other/a.md", "a.md"), ("Notes/.trash/c.md", "c.md"), ("Notes", "Self")] {
+            symlink(folder.path().join(to), vault.join(name)).unwrap();
+        }
+        for path in ["Out", "Out/a.md", "a.md", "c.md", "Self"] {
+            assert_eq!(revealed(&vault, &reveal(path)), None, "{path}");
+        }
+        // The folder of the notes may itself be a link, and so may one that stays inside.
+        symlink(&vault, folder.path().join("Linked")).unwrap();
+        symlink(vault.join("b.md"), vault.join("d.md")).unwrap();
+        let real = vault.canonicalize().unwrap().join("b.md");
+        assert_eq!(revealed(&folder.path().join("Linked"), &reveal("d.md")), Some(real));
     }
 
     #[test]

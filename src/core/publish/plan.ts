@@ -6,6 +6,8 @@
  * leaves out, also in the notes it embeds. The person sees that first.
  */
 import type { Note, NotePath, VaultFile, VaultIndex } from '../../types'
+import type { SiteDiagram } from '../diagram'
+import type { RenderContext } from '../markdown/render'
 import { baseName, comparePaths } from '../vault/paths'
 import {
   beginsLikePage,
@@ -22,6 +24,7 @@ import {
 import type { MathDrawer } from './math'
 import { fileNames, pageNames } from './names'
 import { drawNote, listOfPages, pageHtml } from './page'
+import type { DrawnNote } from './page'
 import { SITE_CSS } from './siteCss'
 
 /** The vault, as the app knows it. */
@@ -58,6 +61,8 @@ export interface SiteChoices {
   aside?: readonly string[]
   /** Notes with text that is not saved yet. They go along as they are in `notes`. */
   unsaved?: ReadonlySet<NotePath>
+  /** A single line break is one on the page too. */
+  breaks?: boolean
   /** The address of this app. A link that leads there loses its address. */
   app?: string
 }
@@ -72,6 +77,18 @@ export interface SiteFile {
   to: string
   size: number
 }
+/** A diagram as two files, and what the page around it says. */
+export interface SiteDrawing {
+  to: string
+  /** The one for who has a dark screen. */
+  dark: string
+  svg: readonly [light: string, dark: string]
+  width: number
+  height: number
+  alt: string
+  /** Names of notes in it. */
+  links: readonly string[]
+}
 export interface PrivateLink {
   /** Null for one that leads nowhere: it is not in the vault, or not this reader's to see. */
   target: NotePath | null
@@ -84,6 +101,8 @@ export interface PrivateLink {
 export interface SitePlan {
   pages: SitePage[]
   files: SiteFile[]
+  /** By their text; null for one that cannot be drawn and is shown as its text. */
+  diagrams: ReadonlyMap<string, SiteDrawing | null>
   /** Linked or shown by a published note, and not published. */
   private: PrivateLink[]
   /** Files that pages show and that lie outside the folder, taken along or not. */
@@ -115,10 +134,11 @@ export const MAX_SITE_FILE = 200 * 1024 * 1024
 const MB = 1024 * 1024
 
 /** Why no website can be made of this, or null. */
-export function tooLarge(plan: Pick<SitePlan, 'pages' | 'files' | 'size'>): string | null {
+export function tooLarge(plan: Pick<SitePlan, 'pages' | 'files' | 'size'> & Partial<Pick<SitePlan, 'diagrams'>>): string | null {
   const say = (what: string): string => `This is too large for one website: ${what}.`
   if (plan.pages.length > MAX_PAGES) return say(`${plan.pages.length} of ${MAX_PAGES} pages`)
-  if (plan.files.length > MAX_FILES) return say(`${plan.files.length} of ${MAX_FILES} files`)
+  const files = plan.files.length + 2 * (plan.diagrams?.size ?? 0)
+  if (files > MAX_FILES) return say(`${files} of ${MAX_FILES} files`)
   const large = plan.files.find(({ size }) => size > MAX_SITE_FILE)
   if (large) return say(`"${baseName(large.from)}" has ${Math.ceil(large.size / MB)} MB of ${MAX_SITE_FILE / MB} MB`)
   return plan.size > MAX_SITE ? say(`${Math.ceil(plan.size / MB)} MB of ${MAX_SITE / MB} MB`) : null
@@ -170,6 +190,10 @@ export interface Site {
   /** The address of a file, or null when it is no part of the website. */
   file(path: NotePath): string | null
   math: MathDrawer | null
+  /** Code as HTML with its words in colours, or null. */
+  colour?: RenderContext['colour']
+  /** A diagram by its text, or null when it is to be shown as that. */
+  diagram?(text: string): SiteDrawing | null
   /** Told of everything a page has to do with. */
   seen?: {
     file(path: NotePath, from: NotePath): void
@@ -180,6 +204,9 @@ export interface Site {
 
 export interface PlanOptions {
   math?: MathDrawer | null
+  colour?: RenderContext['colour']
+  /** Draws a diagram; null for one with a mistake. Without it all of them are shown as their text. */
+  drawDiagram?(text: string): Promise<SiteDiagram | null>
   /** Called after each note. */
   onNote?(done: number, all: number): void
   signal?: AbortSignal
@@ -210,6 +237,8 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
   const used = new Set<NotePath>()
   const away = new Map<string, PrivateLink>()
   const [tables, canvases] = [new Set<NotePath>(), new Set<NotePath>()]
+  const diagrams = new Map<string, SiteDrawing | null>()
+  const missing = new Set<string>()
   const site: Site = {
     source,
     choices,
@@ -218,6 +247,11 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
     texts: new Map(),
     file: () => 'files/x',
     math: options.math ?? null,
+    colour: options.colour,
+    diagram(text) {
+      if (options.drawDiagram && !diagrams.has(text)) missing.add(text)
+      return diagrams.get(text) ?? null
+    },
     seen: {
       file: (path) => void used.add(path),
       away: (target, label, from, isFile) => {
@@ -235,11 +269,27 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
   const texts = new Map<NotePath, ReadonlyMap<string, string>>()
   const pause = breather(options.signal)
   let size = SITE_CSS.length
+  /** Drawing one takes a worker, so a note is drawn, its diagrams are, and then it is drawn with them. */
+  const withDiagrams = async (note: Note): Promise<DrawnNote> => {
+    for (;;) {
+      const drawn = drawNote(site, note)
+      if (missing.size === 0) return drawn
+      for (const text of missing) {
+        const made = await options.drawDiagram!(text)
+        options.signal?.throwIfAborted()
+        const number = [...diagrams.values()].filter(Boolean).length + 1
+        const names = { to: `diagrams/${number}.svg`, dark: `diagrams/${number}-dark.svg` }
+        if (made) size += made.light.svg.length + made.dark.svg.length
+        diagrams.set(text, made && { ...made.light, ...names, svg: [made.light.svg, made.dark.svg] })
+      }
+      missing.clear()
+    }
+  }
   for (const note of notes) {
     await pause()
     // More than fit are only counted.
     if (pages.length <= MAX_PAGES) {
-      const drawn = drawNote(site, note)
+      const drawn = await withDiagrams(note)
       anchors.set(note.path, drawn.anchors)
       texts.set(note.path, drawn.texts)
       size += pageHtml({ choices, title: drawn.title, body: drawn.body, to: names.get(note.path)!, list: '' }).length
@@ -280,6 +330,7 @@ export async function planSite(source: SiteSource, choices: SiteChoices, options
   return {
     pages,
     files,
+    diagrams,
     private: [...away.values()].sort(
       (a, b) => a.label.localeCompare(b.label, 'en') || comparePaths(a.target ?? '', b.target ?? ''),
     ),

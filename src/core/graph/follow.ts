@@ -36,6 +36,8 @@ export interface Followed {
   text: string
   /** Whether a link led to something that is at another place now, though it may say it already. */
   led: boolean
+  /** How many links nothing can write so that they lead there still, and that lead to something else by now. */
+  lost: number
 }
 
 /** What a picture is called, as opposed to what `![[…]]` shows else. */
@@ -136,10 +138,11 @@ function mayName(text: string, names: ReadonlySet<string>): boolean {
 export function follow(text: string, was: NotePath, is: NotePath, how: Follow, skip: readonly string[] = []): Followed {
   const { before, after, ends, names } = how
   const only = was === is ? names : undefined
-  if (!/\[\[|\]\(|\]:|^cover *:/m.test(text) || (only && !mayName(text, only))) return { text, led: false }
+  if (!/\[\[|\]\(|\]:|^cover *:/m.test(text) || (only && !mayName(text, only))) return { text, led: false, lost: 0 }
   const parts: string[] = []
   let at = 0
   let led = false
+  let lost = 0
   /** The value without quotes that has some of these links, from its place in `parts`. */
   let open: { value: NonNullable<LinkPlace['plain']>; from: number } | undefined
   const close = (): void => {
@@ -185,7 +188,10 @@ export function follow(text: string, was: NotePath, is: NotePath, how: Follow, s
       const spelled =
         spellLink(to, path, find, folderOf(is), isNear(path, was, old)) ??
         (isNamed && pathIn(name) === name && !cannotHold(name, place) && now(name) === null ? name : null)
-      if (spelled === null || spelled === path) break
+      if (spelled === null || spelled === path) {
+        if (now(path) !== to && now(path) !== null) lost += 1
+        break
+      }
       const next = place.way === 'url' ? addressFor(spelled, said.slice(from, from + length), place.angled === true) : spelled
       if (open && open.value !== place.plain) close()
       if (place.plain && !open) {
@@ -200,7 +206,7 @@ export function follow(text: string, was: NotePath, is: NotePath, how: Follow, s
     }
   }
   close()
-  return { text: parts.length === 0 ? text : parts.join('') + text.slice(at), led }
+  return { text: parts.length === 0 ? text : parts.join('') + text.slice(at), led, lost }
 }
 
 /** Whether `file` is at the place a relative path in `from` says. */

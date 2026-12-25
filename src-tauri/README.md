@@ -85,6 +85,7 @@ welcome window says what happened.
 ```sh
 npm ci
 npm run desktop:build        # runs npm run build, then bundles (deb, rpm, AppImage / msi, nsis / app, dmg)
+                             # takes the source maps out of dist/ first and prints its size
 npx tauri build --bundles deb
 npm run desktop:dev          # a debug build of the app
 cargo test -p spacelink-desktop

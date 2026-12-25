@@ -46,6 +46,7 @@ npm run build
 mkdir -p "$RESOURCES"
 rm -rf "$RESOURCES/dist" "$RESOURCES/server"
 cp -R "$REPO/dist" "$RESOURCES/dist"
+node "$REPO/build/installer-dist.mjs" "$RESOURCES/dist"
 mkdir -p "$RESOURCES/server"
 cp "$REPO/server/"*.mjs "$RESOURCES/server/"
 # Tests have no business inside a shipped app.

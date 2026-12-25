@@ -8,6 +8,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { saveShortcut, useShortcuts } from '../../core/shortcuts'
 import type { Command } from '../../types'
 import { SECTIONS, useCommandSpecs, withKeys } from '../commands'
+import { isTab } from '../focus'
 import { formatShortcut, isMacPlatform } from '../useHotkeys'
 import type { Problem, Where } from './rules'
 import { isFixed, isSame, pressed, problemWith, remarkOn } from './rules'
@@ -92,7 +93,7 @@ export function ShortcutSettings(): JSX.Element {
     if (event.repeat || event.nativeEvent.isComposing) return event.preventDefault()
     const bare = !event.ctrlKey && !event.metaKey && !event.altKey
     // To the buttons beside it.
-    if (event.key === 'Tab' && bare) return
+    if (isTab(event) && bare) return
     event.preventDefault()
     event.stopPropagation()
     if (event.key === 'Backspace' && bare && !event.shiftKey) return give(command, '')

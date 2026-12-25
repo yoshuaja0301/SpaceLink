@@ -624,7 +624,8 @@ if body is null:
     if still null → 404 JSON ‹The app has not been built yet. Run `npm run build`, then start the server again.›
 content-type  = CONTENT_TYPES[lowercased extname(target)] ?? application/octet-stream
 cache-control = target is under assets/ and no ".html" ? "public, max-age=31536000, immutable" : "no-cache"
-if content-type is text/html:  content-security-policy: frame-ancestors 'self'
+if content-type is text/html:  content-security-policy: frame-ancestors 'self'; script-src 'self'; worker-src 'self';
+                                                        object-src 'none'; base-uri 'none'
                                x-frame-options: SAMEORIGIN
                                cross-origin-opener-policy: same-origin
 200, content-type, content-length, cache-control, the whole file                (IX:1536-1543)

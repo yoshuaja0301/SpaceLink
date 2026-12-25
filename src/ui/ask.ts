@@ -15,6 +15,10 @@ export const SAVE_EVENT = 'spacelink:save-to-notes'
 export const WEBSITE_EVENT = 'spacelink:website'
 export const LOOK_EVENT = 'spacelink:look'
 export const COMMENT_EVENT = 'spacelink:comment'
+export const MOVE_EVENT = 'spacelink:move-to'
+export const CONVERT_EVENT = 'spacelink:convert'
+/** A dialog comes, but what has to ask for it is not here yet. */
+export const COMING_EVENT = 'spacelink:dialog-coming'
 /** Somebody followed `#/safe` in a window that is open: the look of their own goes off in it. */
 export const SAFE_EVENT = 'spacelink:safe'
 
@@ -62,6 +66,16 @@ export type CommentRequest = {
   path: NotePath
 } & ({ paneId: string } | { card: string })
 
+export interface MoveRequest {
+  path: NotePath
+  isFolder: boolean
+}
+
+export interface ConvertRequest {
+  /** Only the notes in it; '' for the whole vault. */
+  folder: NotePath
+}
+
 const say = (event: string, detail?: unknown): void => void window.dispatchEvent(new CustomEvent(event, { detail }))
 
 export const askForTemplate = (request: TemplateRequest): void => say(TEMPLATE_EVENT, request)
@@ -73,6 +87,10 @@ export const lookAtCss = (request: LookRequest): void => say(LOOK_EVENT, request
 export const takeLookOff = (): void => say(SAFE_EVENT)
 export const openWorkspaces = (): void => say(WORKSPACES_EVENT)
 export const askToComment = (request: CommentRequest): void => say(COMMENT_EVENT, request)
+export const askWhereTo = (request: MoveRequest): void => say(MOVE_EVENT, request)
+/** Until `here`, keep what is typed for the dialog that is asked for then. It would go into the note. */
+export const dialogComing = (here: Promise<unknown>): void => say(COMING_EVENT, here)
+export const askToConvert = (request: ConvertRequest): void => say(CONVERT_EVENT, request)
 
 /** What `target`, or what it is in, leads to: an element with `data-preview`. Null when it leads nowhere. */
 export function previewOf(target: EventTarget | null): PreviewRequest | null {

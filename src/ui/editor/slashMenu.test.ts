@@ -176,3 +176,16 @@ describe('the / block menu', () => {
     expect(pick('/|', 'Link to a note').text).toBe('[[')
   })
 })
+
+describe('the states of a task', () => {
+  it('are offered by their names, and make a task of an empty line', () => {
+    expect(offered('/half|')).toContain('Task: half done')
+    expect(pick('/half|', 'Task: half done')).toEqual({ text: '- [/] ', cursor: 6 })
+  })
+
+  it('change the task whose line is still empty, whatever its state', () => {
+    expect(pick('- [ ] /drop|', 'Task: dropped')).toEqual({ text: '- [-] ', cursor: 6 })
+    expect(pick('- [!] /moved|', 'Task: moved')).toEqual({ text: '- [>] ', cursor: 6 })
+    expect(pick('- /star|', 'Task: starred')).toEqual({ text: '- [*] ', cursor: 6 })
+  })
+})

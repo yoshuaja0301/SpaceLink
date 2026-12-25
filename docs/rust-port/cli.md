@@ -406,8 +406,8 @@ if host == "0.0.0.0" or host == "::":
 else:
     "  (bound to loopback — pass --host 0.0.0.0 to reach it from other devices)"
 ""
-"  Connect a device: open the address above, choose \"Connect to a server\","
-"  and paste this token:"
+"  Connect a device: open the address above, choose \"Access token\","
+"  and paste this:"
 ""
 "    " + token
 ""

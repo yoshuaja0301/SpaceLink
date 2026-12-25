@@ -35,10 +35,12 @@
 import { syntaxTree } from '@codemirror/language'
 import type { EditorState, Extension, Range } from '@codemirror/state'
 import { RangeSet, StateEffect, StateField } from '@codemirror/state'
+import type { BlockInfo, WidgetType } from '@codemirror/view'
 import { Decoration, EditorView, GutterMarker, gutter } from '@codemirror/view'
 
 import type { BlockRange } from './blockRange'
 import { blockAt, frontmatterEnd, reorderSiblings, siblingsOf } from './blockRange'
+import { DrawnWidget, isOpen, shownIn } from './blocks/drawnBlocks'
 
 /** What the drag is doing right now. Both null when nothing is being dragged. */
 interface DragState {
@@ -96,8 +98,7 @@ const GRIP = new BlockGrip()
 function grips(view: EditorView): RangeSet<GutterMarker> {
   const marks: Range<GutterMarker>[] = []
   const tree = syntaxTree(view.state)
-  // Nothing in the frontmatter gets a grip: it is the note's properties, not a
-  // block, and the parser reports it as two blocks that could be torn apart.
+  // Nothing in the frontmatter gets a grip: it is the note's properties, not a block.
   const skipTo = frontmatterEnd(view.state)
   let last = -1
   for (const { from, to } of view.visibleRanges) {
@@ -112,6 +113,13 @@ function grips(view: EditorView): RangeSet<GutterMarker> {
   // sorted across two visible ranges.
   marks.sort((a, b) => a.from - b.from)
   return RangeSet.of(marks, true)
+}
+
+/** The grip of a block that is drawn instead of its lines, which has no line for `grips` to stand on. */
+function gripOf(view: EditorView, widget: WidgetType, { from }: BlockInfo): GutterMarker | null {
+  if (!(widget instanceof DrawnWidget) || isOpen(view.state, widget.id)) return null
+  const node = syntaxTree(view.state).topNode.childAfter(from)
+  return node && view.state.doc.lineAt(node.from).from === from ? GRIP : null
 }
 
 /**
@@ -177,6 +185,26 @@ const dragDecorations = EditorView.decorations.compute([dragState], (state) => {
   return Decoration.set(marks, true)
 }) as unknown as Extension
 
+/**
+ * The same signs on the blocks that are drawn: there is no line under them that
+ * a decoration could mark. A class on the frame is nothing the editor looks at.
+ */
+const dragOnDrawings = EditorView.updateListener.of(({ view, startState, state }) => {
+  const { block, target } = state.field(dragState)
+  if (!block && !startState.field(dragState).block) return
+  const siblings = block ? siblingsOf(state, block) : []
+  const isAfter = target !== null && target >= siblings.length
+  const anchor = target === null ? undefined : isAfter ? siblings.at(-1)?.to : siblings[target]!.from
+  for (const frame of view.contentDOM.querySelectorAll('.cm-drawn')) {
+    const range = shownIn(frame)?.place.range()
+    if (!range) continue
+    const isHere = anchor !== undefined && range.from <= anchor && anchor <= range.to
+    frame.classList.toggle('cm-blockDragging', block !== null && range.from >= block.from && range.to <= block.to)
+    frame.classList.toggle('cm-blockDropBefore', isHere && !isAfter)
+    frame.classList.toggle('cm-blockDropAfter', isHere && isAfter)
+  }
+})
+
 /** Read the drag out of an event's own state, so a stale closure cannot. */
 function currentDrag(view: EditorView): DragState {
   return view.state.field(dragState, false) ?? NOTHING
@@ -239,9 +267,11 @@ export function blockDrag(): Extension {
   return [
     dragState,
     dragDecorations,
+    dragOnDrawings,
     gutter({
       class: 'cm-blockDragGutter',
       markers: grips,
+      widgetMarker: gripOf,
       // Every handler here returns false, and that is load-bearing rather than
       // laziness: CodeMirror's gutter calls `event.preventDefault()` on any
       // handler that returns true (`gutter.ts`: `if (config.domEventHandlers

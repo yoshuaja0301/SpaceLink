@@ -22,8 +22,8 @@ const OWNER_SELECTOR = '.task-checkbox[data-src],.embed[data-src]'
  * checkboxes; see the contract in core/markdown/render.ts). For everything
  * else the embed chain is walked outermost-first and re-resolved exactly the
  * way `renderNoteEmbed` resolved it, each level relative to the one above.
- * Only the renderer's own elements are trusted to carry `data-src`: a note may
- * contain raw HTML, and `data-*` attributes survive sanitization.
+ * A `data-src` is always the renderer's own: it takes out one that HTML in a
+ * note was typed with, which would lead a click to another file.
  */
 export function ownerIn(element: Element | null, path: NotePath): NotePath {
   if (!element) return path

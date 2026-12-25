@@ -15,16 +15,17 @@
  * everything inside it.
  */
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 
 import { useAppStore } from '../state/store'
 import { BacklinksPanel } from './BacklinksPanel'
+import { ContextMenu } from './ContextMenu'
 import { Guard } from './Guard'
-import { GraphView } from './lazy'
+import { GraphView, NoteInfo, OutlinePanel } from './lazy'
 import { Icon } from './Icon'
-import { NoteInfo } from './NoteInfo'
-import { OutlinePanel } from './OutlinePanel'
 import { packs, usePackPanels } from './packs'
+import { useContextMenu } from './useContextMenu'
 
 /** Matches the clamp in `setRightSidebarWidth`, so the handle reports honest bounds. */
 const MIN_WIDTH = 220
@@ -56,6 +57,12 @@ export function loadRightSidebarTab(): RightSidebarTab {
   return 'backlinks'
 }
 
+/** Fetches what the sidebar begins with, while the vault opens: it is on the first screen then. */
+export function prefetchRightSidebar(): void {
+  const view = { outline: OutlinePanel, info: NoteInfo, graph: GraphView }[loadRightSidebarTab() as string]
+  if (view && useAppStore.getState().rightSidebarOpen) void view.prefetch()
+}
+
 function saveRightSidebarTab(tab: RightSidebarTab): void {
   try {
     localStorage.setItem(TAB_KEY, tab)
@@ -81,6 +88,28 @@ export function openRightSidebarTab(next: RightSidebarTab): void {
   for (const listener of [...tabListeners]) listener(next)
 }
 
+/** Out of sight and out of the way, but still as wide as it is. */
+const AWAY = { position: 'absolute', visibility: 'hidden' } as const
+
+/** The tabs of a strip of this width that are shown: the first ones, and always the chosen one. */
+function fitting({ room, more, widths }: Sizes, chosen: number): boolean[] {
+  const all = widths.reduce((sum, width) => sum + width, 0)
+  if (all <= room) return widths.map(() => true)
+  let left = room - more - (widths[chosen] ?? 0)
+  return widths.map((width, nth) => {
+    if (nth === chosen) return true
+    left = left >= width ? left - width : -1
+    return left >= 0
+  })
+}
+
+interface Sizes {
+  room: number
+  /** The button for the others. */
+  more: number
+  widths: number[]
+}
+
 interface Drag {
   startX: number
   startWidth: number
@@ -102,6 +131,10 @@ export function RightSidebar(): JSX.Element {
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<Drag | null>(null)
   const tablistRef = useRef<HTMLDivElement | null>(null)
+  const stripRef = useRef<HTMLDivElement | null>(null)
+  const moreRef = useRef<HTMLButtonElement | null>(null)
+  const [sizes, setSizes] = useState<Sizes>({ room: 0, more: 0, widths: [] })
+  const { menu, open: openMenu, close: closeMenu } = useContextMenu()
 
   useEffect(() => {
     const listener = (next: RightSidebarTab): void => setTab(next)
@@ -111,12 +144,26 @@ export function RightSidebar(): JSX.Element {
     }
   }, [])
 
-  // The strip is narrower than its tabs: one chosen by a command may be out of sight.
-  const shown = tabs.length
-  useEffect(() => {
-    const active = tablistRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-    active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }, [tab, shown, width])
+  const names = tabs.map((entry) => entry.id).join(' ')
+  useLayoutEffect(() => {
+    const buttons = [...tablistRef.current!.querySelectorAll<HTMLElement>('[role="tab"]')]
+    const look = (): void => {
+      const now = {
+        room: stripRef.current!.offsetWidth,
+        more: moreRef.current!.offsetWidth,
+        widths: buttons.map((button) => button.offsetWidth),
+      }
+      setSizes((before) => (JSON.stringify(before) === JSON.stringify(now) ? before : now))
+    }
+    look()
+    if (typeof ResizeObserver !== 'function') return undefined
+    // The tabs as well: they grow with the size of the text.
+    const observer = new ResizeObserver(look)
+    for (const one of [stripRef.current!, ...buttons]) observer.observe(one)
+    return () => observer.disconnect()
+  }, [names])
+  const shown = fitting(sizes, tabs.findIndex((entry) => entry.id === tab))
+  const away = tabs.filter((_, nth) => shown[nth] === false)
 
   // The listeners live on the window so the pointer may leave the thin handle
   // (it always does) without the drag stopping.
@@ -187,8 +234,13 @@ export function RightSidebar(): JSX.Element {
               : null
     if (next === null) return
     event.preventDefault()
-    selectTab(tabs[next]!.id)
-    tablistRef.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
+    goTo(tabs[next]!.id)
+  }
+
+  /** Drawn first: a tab from behind "more" cannot have the focus before it is there. */
+  const goTo = (next: RightSidebarTab): void => {
+    flushSync(() => selectTab(next))
+    tablistRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
   }
 
   const pane = panes.find((candidate) => candidate.id === activePaneId) ?? panes[0]
@@ -199,21 +251,40 @@ export function RightSidebar(): JSX.Element {
   return (
     <>
       <div className="sidebar-header right-sidebar-header">
-        <div className="right-sidebar-tabs" role="tablist" aria-label="Note panels" ref={tablistRef}>
-          {tabs.map((entry, position) => (
-            <button
-              type="button"
-              role="tab"
-              key={entry.id}
-              className={entry.id === tab ? 'right-sidebar-tab is-active' : 'right-sidebar-tab'}
-              aria-selected={entry.id === tab}
-              tabIndex={entry.id === tab ? 0 : -1}
-              onClick={() => selectTab(entry.id)}
-              onKeyDown={(event) => onTabKeyDown(event, position)}
-            >
-              {entry.label}
-            </button>
-          ))}
+        <div className="right-sidebar-strip" ref={stripRef}>
+          <div className="right-sidebar-tabs" role="tablist" aria-label="Note panels" ref={tablistRef}>
+            {tabs.map((entry, position) => (
+              <button
+                type="button"
+                role="tab"
+                key={entry.id}
+                className={entry.id === tab ? 'right-sidebar-tab is-active' : 'right-sidebar-tab'}
+                style={shown[position] === false ? AWAY : undefined}
+                aria-selected={entry.id === tab}
+                tabIndex={entry.id === tab ? 0 : -1}
+                onClick={() => selectTab(entry.id)}
+                onKeyDown={(event) => onTabKeyDown(event, position)}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="right-sidebar-tab"
+            style={away.length === 0 ? AWAY : undefined}
+            ref={moreRef}
+            aria-haspopup="menu"
+            aria-expanded={menu !== null}
+            aria-label={`${away.length} more ${away.length === 1 ? 'panel' : 'panels'}`}
+            onClick={(event) => {
+              const box = event.currentTarget.getBoundingClientRect()
+              const items = away.map(({ id, label }) => ({ id, label, onSelect: () => goTo(id) }))
+              openMenu({ clientX: box.left, clientY: box.bottom }, items)
+            }}
+          >
+            {away.length} more
+          </button>
         </div>
         <div className="sidebar-actions">
           <button
@@ -226,6 +297,8 @@ export function RightSidebar(): JSX.Element {
           </button>
         </div>
       </div>
+
+      <ContextMenu menu={menu} onClose={closeMenu} label="More panels" />
 
       <div className="right-sidebar-body sidebar-body" role="tabpanel" aria-label={label}>
         <Guard of={`${tab} ${path}`}>

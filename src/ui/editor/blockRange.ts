@@ -33,6 +33,8 @@ import { foldable, syntaxTree } from '@codemirror/language'
 import type { EditorState } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
 
+import { blocks } from './blocks/drawnBlocks'
+
 /** A whole number of lines. `from` is a line start, `to` a line end. */
 export interface BlockRange {
   from: number
@@ -57,11 +59,9 @@ function isHeading(node: SyntaxNode): boolean {
 /**
  * The end of the note's frontmatter block, or 0 when it has none.
  *
- * Frontmatter is not a block and must never be draggable. CodeMirror's markdown
- * parser has no idea what it is — measured, `---\ntitle: Hi\n---` comes back as
- * a `HorizontalRule` followed by a `SetextHeading2`, which is *two* blocks a
- * grip would happily let somebody tear apart, taking the note's title, tags,
- * icon and cover with it.
+ * Frontmatter is not a block and must never be draggable: it holds the note's
+ * title, tags, icon and cover, and means nothing anywhere but at the top.
+ * `language.ts` asks here too, before it gives a note the parser that knows it.
  *
  * The rule is the one in `core/markdown/parse.ts`: a `---` on the very first
  * line, closed by `---` or `...`. Read here as a line scan rather than by
@@ -113,9 +113,17 @@ export function blockAt(state: EditorState, pos: number): BlockRange | null {
   const node = topBlockAt(state, line.from) ?? topBlockAt(state, line.to)
   if (!node) return null
 
-  const from = state.doc.lineAt(node.from).from
-  const own = state.doc.lineAt(node.to).to
-  if (!isHeading(node)) return { from, to: own }
+  let from = state.doc.lineAt(node.from).from
+  let own = state.doc.lineAt(node.to).to
+  if (!isHeading(node)) {
+    // A formula with an empty line in it is one block, though CodeMirror sees two paragraphs.
+    for (const one of state.field(blocks, false)?.drawn ?? []) {
+      if (one.from > own || one.to < from) continue
+      from = Math.min(from, one.from)
+      own = Math.max(own, one.to)
+    }
+    return { from, to: own }
+  }
 
   // A heading takes its section. `foldable` reports what the fold arrow would
   // collapse — everything up to the next heading of the same rank or higher —

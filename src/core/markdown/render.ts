@@ -56,10 +56,13 @@ import type { Config as PurifyConfig } from 'dompurify'
 import type { NoteFrontmatter, NotePath } from '../../types'
 import { mediaKindOf } from '../mediaKinds'
 import { withoutPiles } from './openTags'
+import { partReady } from './ready'
+import { TASK_SIGN, clickedSign, taskStateOf } from './taskStates'
 import {
   backtickRuns,
   blockElementId,
   dropGaps,
+  findComments,
   GAP,
   headingElementId,
   headingText,
@@ -111,10 +114,20 @@ export interface RenderContext {
   showProperties?: boolean
   /** `source` leaves formulas as they were typed, in `<span class="math">`, for one who draws them another way. */
   math?: 'source'
+  /** Code as HTML with its words in colours, or null. For one who waits for the languages first; everybody else gets them by themselves. */
+  colour?(info: string, code: string): string | null
+  /** A single line break is one on the page too, and not a space. */
+  breaks?: boolean
 }
 
 /** `![[Note]]` transclusions never nest deeper than this. */
 const MAX_EMBED_DEPTH = 3
+/**
+ * And all of them in one drawing are at most so many, with so many letters. Notes
+ * that show each other grow with every level: 20 of them made 25,000 pieces.
+ */
+const MAX_EMBEDS = 300
+const MAX_EMBED_LETTERS = 1_000_000
 
 /* ------------------------------------------------------------------ *
  * Small utilities
@@ -392,6 +405,37 @@ const embedStack: NotePath[] = []
 
 /** The same for parts, `path#part`: a note may show another part of itself, only not the one it is in. */
 const partStack: string[] = []
+/** What is left for embeds in the drawing that is being made. */
+const embedsLeft = { count: 0, letters: 0 }
+
+/* ------------------------------------------------------------------ *
+ * What is the renderer's own
+ * ------------------------------------------------------------------ */
+
+/**
+ * A note may hold HTML, and HTML may be written like that of an embedded note or
+ * of a task, to have a click write in another file. So what a click goes by is
+ * kept here, and the page has only its number, with a word in it that nobody who
+ * writes a note can know. What HTML of a note says of itself is not listened to.
+ */
+const SECRET = `own${[...globalThis.crypto.getRandomValues(new Uint32Array(4))].map((part) => part.toString(36)).join('')}`
+const OWN = 'data-own'
+/** The last three are never in what is drawn here: with them HTML would pass for what the app puts in a note (`markdown.css`). */
+const OWN_CLASSES = ['embed', 'live-embed', 'task-checkbox', 'live-embed-body', 'context-menu', 'modal-backdrop']
+const OWN_NAMES = ['data-src', 'data-line', 'data-kind', 'data-path', 'data-subpath', 'data-from']
+let own: Readonly<Record<string, string>>[] = []
+
+/** These attributes, for an element that is the renderer's own. */
+function ownAttributes(attributes: Readonly<Record<string, string>>): string {
+  own.push(attributes)
+  const written = Object.entries(attributes).map(([name, value]) => `${name}="${escapeHtml(value)}"`)
+  return `${written.join(' ')} ${OWN}="${SECRET}-${own.length - 1}"`
+}
+
+/** Code in colours, which is clean already: with 6,000 words in colours, cleaning it again takes longer than all the rest. */
+let inColour: string[] = []
+const COLOURED = new RegExp(`(<code class="[^"<>]*">)${SECRET}:(\\d+);(?=</code>)`, 'g')
+const LEFT_OVER = new RegExp(`${SECRET}(?:-\\d+|:\\d+;)`, 'g')
 
 function renderEmbed(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
   const token = tokens[idx]!
@@ -435,9 +479,7 @@ function renderLiveEmbed(t: WikiTarget, path: NotePath, sf: SfEnv): string {
   const kind = liveKindOf(path)
   if (kind === null) return link
   return (
-    `<div class="live-embed" data-kind="${kind}" data-path="${escapeHtml(path)}"` +
-    (t.heading ? ` data-subpath="${escapeHtml(t.heading)}"` : '') +
-    ` data-from="${escapeHtml(sf.ctx.currentPath)}"` +
+    `<div ${ownAttributes({ class: 'live-embed', 'data-kind': kind, 'data-path': path, ...(t.heading && { 'data-subpath': t.heading }), 'data-from': sf.ctx.currentPath })}` +
     (sized ? ` data-size="${escapeHtml(t.alias)}"` : '') +
     `>${link}</div>`
   )
@@ -470,15 +512,22 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
   const label = t.target || basenameOf(path)
 
   const part = t.heading ? `${path}#${t.heading}` : t.blockId ? `${path}#^${t.blockId}` : null
-  if (depth >= MAX_EMBED_DEPTH || (part === null ? embedStack.includes(path) : partStack.includes(part))) {
+  const onlyTitle = (why: string): string => {
     const title = t.alias || (t.heading ? `${label} > ${t.heading}` : label)
     return (
-      `<div class="embed embed-cycle" data-href="${escapeHtml(label)}">` +
+      `<div ${ownAttributes({ class: 'embed embed-cycle' })} data-href="${escapeHtml(label)}">` +
       `<div class="embed-title">${escapeHtml(title)}</div>` +
-      `<div class="embed-body">Not shown here: it holds itself, or too many notes are inside one another.</div>` +
+      `<div class="embed-body">Not shown here: ${why}.</div>` +
       `</div>`
     )
   }
+  const isEnough = embedsLeft.count <= 0 || embedsLeft.letters <= 0
+  // Those of which only the title is shown count too: there can be as many of them in each of the others.
+  embedsLeft.count -= 1
+  if (depth >= MAX_EMBED_DEPTH || (part === null ? embedStack.includes(path) : partStack.includes(part))) {
+    return onlyTitle('it holds itself, or too many notes are inside one another')
+  }
+  if (isEnough) return onlyTitle('there are too many notes in this one')
 
   const content = safeEmbedContent(sf.ctx, path)
   if (content === null || content === undefined) return missingEmbed(raw)
@@ -504,6 +553,7 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
       ? extractBlock(body, t.blockId)
       : { text: body, line: 0 }
   const lineOffset = countLines(content.slice(0, parsed.bodyOffset)) + slice.line
+  embedsLeft.letters -= slice.text.length
 
   const parent = sf.ctx
   const childCtx: RenderContext = {
@@ -515,6 +565,8 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
     ...(parent.resolveFile && { resolveFile: (target, fromPath) => parent.resolveFile?.(target, fromPath) ?? null }),
     getEmbedContent: (p) => (parent.getEmbedContent ? parent.getEmbedContent(p) : null),
     ...(parent.math && { math: parent.math }),
+    ...(parent.colour && { colour: parent.colour }),
+    ...(parent.breaks && { breaks: true }),
   }
   if (part !== null) partStack.push(part)
   let inner: string
@@ -525,7 +577,7 @@ function renderNoteEmbed(t: WikiTarget, raw: string, sf: SfEnv): string {
   }
 
   return (
-    `<div class="embed" data-href="${escapeHtml(label)}">` +
+    `<div ${ownAttributes({ class: 'embed' })} data-href="${escapeHtml(label)}">` +
     `<div class="embed-title">${escapeHtml(title)}</div>` +
     `<div class="embed-body">${inner}</div>` +
     `</div>`
@@ -750,22 +802,13 @@ function highlightPairsRule(state: StateInline): void {
  * thing this app could ship — a third of the bundle — and most vaults contain
  * no mathematics at all. So it is not shipped up front: the first `$…$` that
  * anything actually renders fetches it, and until it lands the expression is
- * shown as the TeX its author typed, which is at least readable. `onMathReady`
+ * shown as the TeX its author typed, which is at least readable. `onPartReady`
  * is how the preview learns to render again.
  */
 type KatexRender = (tex: string, options: Record<string, unknown>) => string
 
 let katexRender: KatexRender | null = null
 let katexLoading: Promise<void> | null = null
-const mathListeners = new Set<() => void>()
-
-/** Called once KaTeX has arrived, so anything already rendered can render again. */
-export function onMathReady(listener: () => void): () => void {
-  mathListeners.add(listener)
-  return () => {
-    mathListeners.delete(listener)
-  }
-}
 
 /** True once math renders as mathematics rather than as its source. */
 export function isMathReady(): boolean {
@@ -786,8 +829,7 @@ export function loadMath(): Promise<void> {
     const render = shapes.renderToString ?? shapes.default?.renderToString
     if (!render) throw new Error('KaTeX loaded without a renderer')
     katexRender = render
-    // Copied first: a listener may unsubscribe while we iterate.
-    for (const listener of [...mathListeners]) listener()
+    partReady()
   })().catch(() => {
     // A failed fetch must not poison every later attempt — a reader who comes
     // back online should get their equations.
@@ -943,12 +985,15 @@ function mathBlockRule(
 const mathSource = (tex: string, display: boolean): string =>
   `<span class="math"${display ? ' data-display=""' : ''}>${escapeHtml(tex)}</span>`
 
+/** How it is written, for who copies the page: from the drawing nobody can tell. */
+const texAttribute = (tex: string): string => ` data-tex="${escapeHtml(dropGaps(tex).trim())}"`
+
 function renderMathInline(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
   const token = tokens[idx]!
   const display = Boolean((token.meta as { display?: boolean } | null)?.display)
   if (sfOf(env).ctx.math === 'source') return mathSource(dropGaps(token.content), display)
   const html = katexHtml(dropGaps(token.content), display, token.markup)
-  return `<span class="math ${display ? 'math-display' : 'math-inline'}">${html}</span>`
+  return `<span class="math ${display ? 'math-display' : 'math-inline'}"${texAttribute(token.content)}>${html}</span>`
 }
 
 function renderMathBlock(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
@@ -956,7 +1001,7 @@ function renderMathBlock(tokens: Token[], idx: number, _options: unknown, env: u
   const tex = dropGaps(token.content)
   const html =
     sfOf(env).ctx.math === 'source' ? mathSource(tex, true) : katexHtml(tex, true, `$$${token.content}$$`)
-  return `<div class="math-block"${idAttribute(token)}>${html}</div>\n`
+  return `<div class="math-block"${idAttribute(token)}${sfOf(env).ctx.math === 'source' ? '' : texAttribute(tex)}>${html}</div>\n`
 }
 
 /* ------------------------------------------------------------------ *
@@ -969,23 +1014,59 @@ function idAttribute(token: Token): string {
   return id === null ? '' : ` id="${escapeHtml(String(id))}"`
 }
 
+/** A part of the app that is fetched when a note first needs it: null until then. */
+function fetched<T>(fetch: () => Promise<T>): () => T | null {
+  let part: T | null = null
+  let isOnItsWay = false
+  return () => {
+    if (part === null && !isOnItsWay) {
+      isOnItsWay = true
+      fetch()
+        .then((it) => {
+          part = it
+          partReady()
+        })
+        // The next drawing asks again.
+        .catch(() => (isOnItsWay = false))
+    }
+    return part
+  }
+}
+const colours = fetched(() => import('../code/colour'))
+const diagrams = fetched(() => import('../diagram'))
+
 /** A longer base in a note is shown as its text. */
 const MAX_BASE_BLOCK = 100 * 1024
 
 function renderFence(tokens: Token[], idx: number, _options: unknown, env: unknown): string {
   const token = tokens[idx]!
-  const info = token.info.trim()
-  const lang = info.split(/\s+/, 1)[0] ?? ''
+  const lang = languageOf(token)
   const codeClass = lang ? ` class="language-${escapeHtml(lang)}"` : ''
-  const code = (id: string): string =>
-    `<pre class="code-block" data-lang="${escapeHtml(lang)}"${id}>` +
-    `<code${codeClass}>${escapeHtml(token.content)}</code></pre>`
   const { ctx } = sfOf(env)
+  // Nobody looks at what is drawn without a path: it is asked for an id, or for its words.
+  const isShown = ctx.math !== 'source' && ctx.currentPath !== ''
+  const inColours = lang === '' || lang === 'mermaid' ? undefined : (ctx.colour ?? (isShown ? colours()?.coloured : undefined))
+  const words = (): string => {
+    const drawn = inColours?.(lang, token.content)
+    return typeof drawn === 'string' ? `${SECRET}:${inColour.push(drawn) - 1};` : escapeHtml(token.content)
+  }
+  const code = (id: string, isComing = false): string =>
+    `<pre class="code-block${isComing ? ' is-coming' : ''}" data-lang="${escapeHtml(lang)}"${id}>` +
+    `<code${codeClass}>${words()}</code></pre>`
+  if (lang === 'mermaid' && isShown) {
+    const link = ({ target, words }: { target: string; words: string }): string =>
+      renderWikiLink([{ content: `${target}|${words}` } as Token], 0, null, env)
+    const [id, source] = [idAttribute(token), code('')]
+    const drawn = diagrams()?.diagramHtml({ text: token.content, from: ctx.currentPath, id, source, link })
+    if (drawn) return drawn
+    // Whoever prints the note waits for it.
+    return `${code(id, typeof Worker !== 'undefined')}\n`
+  }
   if (lang === 'base' && ctx.resolveFile && token.content.length <= MAX_BASE_BLOCK) {
     // The text is in the place and not in an attribute: DOMPurify drops an
     // attribute with `]>` in it, as in `scores[0]>3`, and here it can be read.
     return (
-      `<div class="live-embed" data-kind="base" data-from="${escapeHtml(ctx.currentPath)}"${idAttribute(token)}>` +
+      `<div ${ownAttributes({ class: 'live-embed', 'data-kind': 'base', 'data-from': ctx.currentPath })}${idAttribute(token)}>` +
       `${code('')}</div>\n`
     )
   }
@@ -1095,7 +1176,7 @@ function renderImage(
   }
   if (ctx.resolveAsset && src !== '' && isInternalUrl(src)) {
     const url = safeResolveAsset(ctx, src) ?? safeResolveAsset(ctx, src.split('#', 1)[0]!)
-    if (!url) return `<span class="embed-missing" data-src="${escapeHtml(src)}">${escapeHtml(`![${alt}](${src})`)}</span>`
+    if (!url) return `<span ${ownAttributes({ class: 'embed-missing', 'data-src': src })}>${escapeHtml(`![${alt}](${src})`)}</span>`
     token.attrSet('src', url)
   }
   token.attrSet('alt', alt)
@@ -1112,24 +1193,23 @@ function calloutTitleFallback(kind: string): string {
   return kind.charAt(0).toUpperCase() + kind.slice(1)
 }
 
+/** The marker of the callout whose quote opens at `i`: its kind, its fold sign and its title. Null for a plain quote. */
+function calloutMarker(tokens: Token[], i: number): RegExpExecArray | null {
+  const inline = tokens[i + 2]
+  if (tokens[i]!.type !== 'blockquote_open' || tokens[i + 1]?.type !== 'paragraph_open' || inline?.type !== 'inline') return null
+  return CALLOUT_MARKER.exec(inline.content.split('\n', 1)[0]!)
+}
+
 function calloutRule(state: StateCore): void {
   const tokens = state.tokens
   for (let i = 0; i < tokens.length; i += 1) {
-    const open = tokens[i] as Token
-    if (open.type !== 'blockquote_open') continue
-
-    const pOpen = tokens[i + 1]
-    const inline = tokens[i + 2]
-    const pClose = tokens[i + 3]
-    if (!pOpen || !inline || !pClose) continue
-    if (pOpen.type !== 'paragraph_open' || inline.type !== 'inline' || pClose.type !== 'paragraph_close') {
-      continue
-    }
-
-    const newline = inline.content.indexOf('\n')
-    const firstLine = newline === -1 ? inline.content : inline.content.slice(0, newline)
-    const m = CALLOUT_MARKER.exec(firstLine)
+    const m = calloutMarker(tokens, i)
     if (!m) continue
+    const open = tokens[i] as Token
+    const pOpen = tokens[i + 1] as Token
+    const inline = tokens[i + 2] as Token
+    const pClose = tokens[i + 3] as Token
+    const newline = inline.content.indexOf('\n')
 
     let closeIdx = -1
     for (let j = i + 1; j < tokens.length; j += 1) {
@@ -1326,6 +1406,21 @@ function renderBlockAnchor(tokens: Token[], idx: number): string {
  * Core rule: lift standalone note embeds out of their paragraph
  * ------------------------------------------------------------------ */
 
+/** The first `![[…]]` of a paragraph that holds nothing but such and at least one that is no picture. */
+function loneEmbed(children: Token[]): Token | null {
+  let first: Token | null = null
+  for (const child of children) {
+    if (child.type === 'sf_embed') {
+      if (!IMAGE_EXTENSIONS.has(extensionOf(parseWikiTarget(child.content).target))) first ??= child
+      continue
+    }
+    if (child.type === 'softbreak' || child.type === 'hardbreak') continue
+    if ((child.type === 'text' || child.type === 'text_special') && child.content.trim() === '') continue
+    return null
+  }
+  return first
+}
+
 /**
  * `![[Note]]` renders a `<div>`, and a `<div>` inside a `<p>` makes the HTML
  * parser split the paragraph, leaving empty `<p></p>` shards behind. When a
@@ -1342,23 +1437,7 @@ function blockEmbedRule(state: StateCore): void {
     if (open.type !== 'paragraph_open' || close.type !== 'paragraph_close') continue
 
     const children = inline.children ?? []
-    if (children.length === 0) continue
-
-    let noteEmbeds = 0
-    let onlyEmbeds = true
-    for (const child of children) {
-      if (child.type === 'sf_embed') {
-        if (!IMAGE_EXTENSIONS.has(extensionOf(parseWikiTarget(child.content).target))) noteEmbeds += 1
-        continue
-      }
-      if (child.type === 'softbreak' || child.type === 'hardbreak') continue
-      if ((child.type === 'text' || child.type === 'text_special') && child.content.trim() === '') {
-        continue
-      }
-      onlyEmbeds = false
-      break
-    }
-    if (!onlyEmbeds || noteEmbeds === 0) continue
+    if (loneEmbed(children) === null) continue
 
     // A `^block-id` needs an element to stand on.
     if (open.attrGet('id') !== null) {
@@ -1377,9 +1456,10 @@ function blockEmbedRule(state: StateCore): void {
  * Core rule: task lists
  * ------------------------------------------------------------------ */
 
-const TASK_MARKER = /^\[([ xX])\](?:[ \t]+|$)/
+const TASK_MARKER = new RegExp(`^\\[(${TASK_SIGN})\\](?:[ \\t]+|$)`)
 
-function taskListRule(state: StateCore): void {
+/** Before the text is read: in it the `*` of `[*]` would begin something, and `[x]` could be a link. */
+function taskSignRule(state: StateCore): void {
   const tokens = state.tokens
   const sf = sfOf(state.env)
 
@@ -1393,23 +1473,14 @@ function taskListRule(state: StateCore): void {
     const m = TASK_MARKER.exec(inline.content)
     if (!m) continue
 
-    const checked = (m[1] as string) !== ' '
     // `data-line` indexes the ORIGINAL source of `data-src`, frontmatter
     // included: the UI toggles a task by rewriting exactly that line of exactly
     // that note. Inside an embed both belong to the embedded note, so a
     // transcluded task edits the file it came from, not the one on screen.
     const line = (liOpen.map?.[0] ?? inline.map?.[0] ?? 0) + sf.lineOffset
 
-    const markerLen = (m[0] as string).length
-    inline.content = inline.content.slice(markerLen)
-    const first = inline.children?.[0]
-    if (first && (first.type === 'text' || first.type === 'text_special')) {
-      first.content = first.content.slice(markerLen)
-    }
-
-    const checkbox = new state.Token('sf_task_checkbox', 'input', 0)
-    checkbox.meta = { checked, line, src: sf.ctx.currentPath }
-    inline.children = [checkbox, ...(inline.children ?? [])]
+    inline.content = inline.content.slice((m[0] as string).length)
+    inline.meta = { sign: m[1], line, src: sf.ctx.currentPath } satisfies TaskMeta
 
     liOpen.attrJoin('class', 'task-item')
 
@@ -1428,14 +1499,73 @@ function taskListRule(state: StateCore): void {
   }
 }
 
+interface TaskMeta {
+  sign: string
+  line: number
+  src: string
+}
+
+/** At the end, as what other rules look for comes first in a text. */
+function taskBoxRule(state: StateCore): void {
+  for (const token of state.tokens) {
+    const { type, meta } = token as Token & { meta: TaskMeta | null }
+    if (type !== 'inline' || !meta?.sign) continue
+    const checkbox = new state.Token('sf_task_checkbox', 'input', 0)
+    checkbox.meta = meta
+    token.children = [checkbox, ...(token.children ?? [])]
+  }
+}
+
 function renderTaskCheckbox(tokens: Token[], idx: number): string {
-  const meta = (tokens[idx]!.meta ?? {}) as { checked?: boolean; line?: number; src?: string }
-  const checked = meta.checked ? ' checked' : ''
-  const src = meta.src ? ` data-src="${escapeHtml(meta.src)}"` : ''
+  const meta = tokens[idx]!.meta as unknown as TaskMeta
+  const { sign, name, isOpen } = taskStateOf(meta.sign)!
+  // The plain two are seen from `checked`.
+  const task = sign === ' ' || sign === 'x' ? '' : ` data-task="${escapeHtml(sign)}"`
   return (
-    `<input class="task-checkbox" type="checkbox"${src} ` +
-    `data-line="${meta.line ?? 0}"${checked} disabled>`
+    `<input ${ownAttributes({ class: 'task-checkbox', ...(meta.src && { 'data-src': meta.src }), 'data-line': String(meta.line) })} type="checkbox"${task} ` +
+    `aria-label="${name}"${isOpen ? '' : ' checked'} disabled>`
   )
+}
+
+/** Up to the bracket, which may stand in a quote; the sign; and what comes after. */
+const TASK_LINE = new RegExp(`^([ \\t]*(?:>[ \\t]*)*(?:[-*+]|\\d{1,9}[.)])[ \\t]+\\[)(${TASK_SIGN})(?=\\](?:[ \\t]|$))`)
+
+/** `text` as a click on the box in its line, counted from 0, leaves it. Unchanged when there is no box. */
+export function clickTask(text: string, line: number): string {
+  const lines = text.split('\n')
+  if (lines[line] === undefined) return text
+  lines[line] = lines[line].replace(TASK_LINE, (_all, before: string, sign: string) => before + clickedSign(sign))
+  return lines.join('\n')
+}
+
+/* ------------------------------------------------------------------ *
+ * Core rule: text from right to left
+ * ------------------------------------------------------------------ */
+
+/** Hebrew, Arabic and the others that are written so. */
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
+const LINES = /^(?:paragraph|heading|td|th|callout_title)_open$/
+const AROUND_LINES = /^(?:blockquote|bullet_list|ordered_list|list_item|table)_(open|close)$/
+
+/**
+ * Each line goes by its own first letter, which `dir="auto"` does. A list, a
+ * quote and a table go by the first in them: `auto` there does not look into
+ * what has a `dir` of its own. A page without such letters stays as it is.
+ */
+function directionRule(state: StateCore): void {
+  if (!RIGHT_TO_LEFT.test(state.src)) return
+  const around: Token[] = []
+  for (const token of state.tokens as Token[]) {
+    const way = AROUND_LINES.exec(token.type)?.[1]
+    if (way === 'open') around.push(token)
+    else if (way === 'close') around.pop()
+    else if (LINES.test(token.type)) token.attrSet('dir', 'auto')
+    else if (token.type === 'inline') {
+      const first = /\p{L}/u.exec(inlineText(token))?.[0]
+      if (first === undefined) continue
+      for (const one of around) if (one.attrGet('dir') === null) one.attrSet('dir', RIGHT_TO_LEFT.test(first) ? 'rtl' : 'ltr')
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -1841,15 +1971,17 @@ function createMd(): MarkdownItInstance {
   md.inline.ruler.after('strikethrough', 'sf_highlight', highlightRule)
   md.inline.ruler2.after('strikethrough', 'sf_highlight', highlightPairsRule)
 
-  // Core rules run after `inline`, so token children already exist.
+  md.core.ruler.before('inline', 'sf_task_signs', taskSignRule)
+  // The other core rules run after `inline`, so token children already exist.
   // Straight after `inline`: these two read a text again, and what comes after that
   // rule (addresses, escaped signs) has to see the result. At the end, `\*` was `<>`.
   md.core.ruler.after('inline', 'sf_callouts', calloutRule)
   md.core.ruler.after('sf_callouts', 'sf_footnotes', footnoteSectionRule)
   md.core.ruler.push('sf_block_ids', blockIdRule)
   md.core.ruler.push('sf_block_embeds', blockEmbedRule)
-  md.core.ruler.push('sf_tasks', taskListRule)
+  md.core.ruler.push('sf_tasks', taskBoxRule)
   md.core.ruler.push('sf_headings', headingRule)
+  md.core.ruler.push('sf_direction', directionRule)
 
   const rules = md.renderer.rules
   rules.sf_wikilink = renderWikiLink
@@ -1870,6 +2002,7 @@ function createMd(): MarkdownItInstance {
   }
   rules.sf_footnote_close = () => '</li>\n'
   // Not code either, whatever backticks stand in it: see `commentRule`.
+  rules.softbreak = (_tokens, _idx, _options, env) => (sfOf(env).ctx.breaks ? '<br>\n' : '\n')
   rules.html_block = (tokens, idx) => tokens[idx]!.content.replace(/%%[^]*?%%/g, '')
   rules.fence = renderFence
   rules.code_block = renderCodeBlock
@@ -1936,12 +2069,33 @@ const PURIFY_CONFIG: PurifyConfig = {
   ALLOW_DATA_ATTR: true,
 }
 
+let isCleaning = false
 /** True while a note is cleaned that may ask no website for anything (`ctx.web`). */
 let offline = false
 /** What a browser fetches by itself. A link is an address too, but only a click follows it. */
 const FETCHED = new Set(['src', 'srcset', 'poster', 'background', 'href', 'xlink:href'])
 
 if (DOMPurify.isSupported) {
+  DOMPurify.addHook('beforeSanitizeAttributes', (element) => {
+    if (!isCleaning || element.nodeType !== 1) return
+    const [secret, number = ''] = (element.getAttribute(OWN) ?? '').split('-')
+    const attributes = secret === SECRET ? own[Number(number)] : undefined
+    element.removeAttribute(OWN)
+    for (const name of OWN_NAMES) if (!attributes?.[name]) element.removeAttribute(name)
+    if (attributes) for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value)
+    else if (element.hasAttribute('class')) element.classList.remove(...OWN_CLASSES)
+    // A field to write in could ask for a password in the name of the app.
+    if (element.nodeName === 'INPUT' && element.getAttribute('type')?.toLowerCase() !== 'checkbox') element.setAttribute('type', 'hidden')
+  })
+  // Typed as HTML it would open in the place of the app, with what was not saved yet.
+  DOMPurify.addHook('afterSanitizeAttributes', (element) => {
+    if (!isCleaning) return
+    const name = element.nodeName.toLowerCase()
+    if (name !== 'a' && name !== 'area') return
+    if (!isExternalHref(element.getAttribute('href') ?? element.getAttribute('xlink:href') ?? '')) return
+    element.setAttribute('target', '_blank')
+    element.setAttribute('rel', 'noopener noreferrer')
+  })
   DOMPurify.addHook('uponSanitizeAttribute', (element, attribute) => {
     if (!offline) return
     const { attrName: name, attrValue: value } = attribute
@@ -1960,7 +2114,12 @@ function sanitize(html: string): string {
   // No DOM (plain node, no jsdom) means DOMPurify is a no-op — refuse to emit
   // markup we could not clean rather than silently returning it raw.
   if (!DOMPurify.isSupported) return escapeHtml(html)
-  return DOMPurify.sanitize(html, PURIFY_CONFIG)
+  isCleaning = true
+  try {
+    return DOMPurify.sanitize(html, PURIFY_CONFIG)
+  } finally {
+    isCleaning = false
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -1974,8 +2133,12 @@ function sanitize(html: string): string {
  */
 function finish(html: string, web = true): string {
   offline = !web
+  const withoutGaps = (text: string): string => text.replace(/\uFDD0|%EF%B7%90/gi, '')
   try {
-    return sanitize(withoutPiles(html.replace(/\uFDD0|%EF%B7%90/gi, '')))
+    // Only as the text of `<code class="…">`: within an attribute no `"` stands as it is.
+    return sanitize(withoutPiles(withoutGaps(html)))
+      .replace(COLOURED, (_all, start: string, at: string) => start + withoutGaps(inColour[Number(at)] ?? ''))
+      .replace(LEFT_OVER, '')
   } finally {
     offline = false
   }
@@ -2057,6 +2220,121 @@ export function readBlocks(source: string): NoteBlocks {
   return { lines, isText, rules, footnotes }
 }
 
+/** What a block of a note is. `embed` is a paragraph of nothing but `![[…]]`, and not only of pictures. */
+export type BlockType =
+  | 'properties'
+  | 'heading'
+  | 'paragraph'
+  | 'list'
+  | 'quote'
+  | 'callout'
+  | 'code'
+  | 'math'
+  | 'html'
+  | 'table'
+  | 'rule'
+  | 'embed'
+  | 'footnote'
+  | 'definition'
+  | 'comment'
+
+export interface Block {
+  type: BlockType
+  /** Lines of the note from 0, its properties counted; `to` is the first one after it. No blank lines at the end. */
+  from: number
+  to: number
+  /** In how many lists, quotes and callouts it stands. */
+  depth: number
+  /**
+   * Of code the language (`mermaid`, '' where a fence names none, nothing when it is only indented),
+   * of a callout its kind (`note`), of an embed the note or file of the first one (`Plan`, '' for this note).
+   */
+  info?: string
+}
+
+const BLOCK_TYPES: Readonly<Record<string, BlockType>> = {
+  heading_open: 'heading',
+  paragraph_open: 'paragraph',
+  bullet_list_open: 'list',
+  ordered_list_open: 'list',
+  blockquote_open: 'quote',
+  fence: 'code',
+  code_block: 'code',
+  sf_math_block: 'math',
+  html_block: 'html',
+  table_open: 'table',
+  hr: 'rule',
+  reference_definition: 'definition',
+}
+
+/** The language of a fence: the first word behind its marks. */
+const languageOf = (fence: Token): string => fence.info.trim().split(/\s+/, 1)[0] ?? ''
+
+/**
+ * Every block of a note, in the order they begin and an outer one before those
+ * in it: what the reading view makes of each line, for the editor to draw by.
+ * The items of a list are none, and neither are the rows of a table.
+ */
+export function blocksOf(source: string): Block[] {
+  const { body, bodyOffset } = parseFrontmatter(source)
+  const before = countLines(source.slice(0, bodyOffset)) + (bodyOffset > 0 && source[bodyOffset - 1] !== '\n' ? 1 : 0)
+  const env = makeEnv(NEUTRAL_CTX, 0, false)
+  const shown = withoutComments(body)
+  const tokens = parseBlocks(shown, env)
+  const lines = shown.split(/\r\n?|\n/)
+  const blocks: Block[] = before > 0 ? [{ type: 'properties', from: 0, to: before, depth: 0 }] : []
+  const add = (type: BlockType, [from, to]: readonly [number, number], depth = 0, info?: string): void => {
+    let end = to
+    // The empty lines of a fence without an end are its own; a list or a footnote only looked past them.
+    if (type !== 'code' && type !== 'math' && type !== 'comment') while (end > from + 1 && !lines[end - 1]?.trim()) end -= 1
+    blocks.push({ type, from: from + before, to: end + before, depth, ...(info === undefined ? {} : { info }) })
+  }
+
+  let depth = 0
+  tokens.forEach((token, i) => {
+    const holds = /^(?:blockquote|bullet_list|ordered_list)_(open|close)$/.exec(token.type)?.[1]
+    if (holds === 'close') depth -= 1
+    const type = BLOCK_TYPES[token.type]
+    if (type && token.map) {
+      const callout = calloutMarker(tokens, i)
+      const text = type === 'paragraph' ? tokens[i + 1]!.content.trimStart() : ''
+      const embed = text.startsWith('![[') ? loneEmbed(getMd().parseInline(splitBlockId(text).text, makeEnv(NEUTRAL_CTX, 0, false))[0]?.children ?? []) : null
+      if (callout) add('callout', token.map, depth, callout[1]!.toLowerCase())
+      else if (embed) add('embed', token.map, depth, parseWikiTarget(embed.content).target)
+      else add(type, token.map, depth, token.type === 'fence' ? languageOf(token) : undefined)
+    }
+    if (holds === 'open') depth += 1
+  })
+  for (const { from, to } of env.sf.footnotes) add('footnote', [from, to])
+  for (const lines of commentLines(body, shown)) add('comment', lines)
+
+  return blocks.sort((a, b) => a.from - b.from || b.to - a.to || a.depth - b.depth)
+}
+
+/** The lines, from 0, of the comments that have their lines for themselves. */
+function commentLines(body: string, shown: string): [number, number][] {
+  if (shown === body) return []
+  const lines = shown.split('\n')
+  const starts = [0]
+  for (let at = body.indexOf('\n'); at !== -1; at = body.indexOf('\n', at + 1)) starts.push(at + 1)
+  let line = 0
+  const lineAt = (offset: number): number => {
+    while (line + 1 < starts.length && starts[line + 1]! <= offset) line += 1
+    return line
+  }
+  const found: [number, number][] = []
+  for (const [start, end] of findComments(body)) {
+    const from = lineAt(start)
+    const to = lineAt(end - 1) + 1
+    const last = found.at(-1)
+    if (lines.slice(from, to).some((text) => dropGaps(text).trim() !== '')) continue
+    // Two on one line are one block.
+    if (last && from < last[1]) last[1] = Math.max(last[1], to)
+    else found.push([from, to])
+  }
+  return found
+}
+
 /** The part of a note its `#Heading`, `#Heading#Below it` or `#^id` names. */
 function partOf(body: string, part: string): BodySlice | null {
   const name = part.replace(/^#/, '')
@@ -2067,8 +2345,24 @@ function partOf(body: string, part: string): BodySlice | null {
   return null
 }
 
+/** For one drawing its own lists: a piece of a page is drawn while the page is. */
+function drawing(draw: () => string): string {
+  const [before, coloured] = [own, inColour]
+  ;[own, inColour] = [[], []]
+  try {
+    return draw()
+  } finally {
+    ;[own, inColour] = [before, coloured]
+  }
+}
+
 /** Returns sanitized HTML. Never returns untrusted markup. */
 export function renderMarkdown(source: string, ctx: RenderContext): string {
+  Object.assign(embedsLeft, { count: MAX_EMBEDS, letters: MAX_EMBED_LETTERS })
+  return drawing(() => renderNote(source, ctx))
+}
+
+function renderNote(source: string, ctx: RenderContext): string {
   const { frontmatter, body, bodyOffset } = parseFrontmatter(source)
   const lineOffset = countLines(source.slice(0, bodyOffset))
   const shown = withoutComments(body)
@@ -2084,5 +2378,5 @@ export function renderInline(source: string): string {
   // No vault context here, so internal links render neutrally rather than
   // claiming every target is missing.
   const env = makeEnv(NEUTRAL_CTX, 0, false)
-  return finish(getMd().renderInline(withoutComments(source), env))
+  return drawing(() => finish(getMd().renderInline(withoutComments(source), env)))
 }

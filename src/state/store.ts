@@ -35,6 +35,9 @@ import { endsOf, followAll, knownBefore } from '../core/graph/moves'
 import type { Move } from '../core/graph/moves'
 import { buildIndex, cleanTarget, emptyIndex, getBacklinks, leadOf, resolveLinkTarget } from '../core/graph/index'
 import { pathIn, wholePaths } from '../core/graph/paths'
+import { paneToGoTo, withNewPane, withTabSplitOff, withoutPane } from '../core/panes'
+import type { PaneSide } from '../core/panes'
+import { attachmentFolder, newNoteFolder } from '../core/places'
 import { isDenied, whyNot, whyNotMake } from '../core/vault/access'
 import { extensionOf, mimeTypeOf, toVaultFile } from '../core/vault/paths'
 import { downloadFile } from '../core/download'
@@ -110,7 +113,9 @@ export const DEFAULT_SETTINGS: Settings = {
   spellcheck: false,
   readableLineLength: true,
   newNoteFolder: '',
+  newNotePlace: 'folder',
   attachmentFolder: DEFAULT_ATTACHMENT_FOLDER,
+  attachmentPlace: 'folder',
   dailyNoteFolder: 'Daily',
   dailyNoteFormat: 'YYYY-MM-DD',
   autosaveDelay: 800,
@@ -135,6 +140,10 @@ export const DEFAULT_SETTINGS: Settings = {
   bookmarksNote: 'Bookmarks.md',
   hoverPreview: 'always',
   recordButton: false,
+  defaultView: 'last',
+  strictLineBreaks: true,
+  pasteAsMarkdown: false,
+  vimKeys: false,
 }
 
 const SETTINGS_KEY = 'spacelink.settings'
@@ -163,13 +172,18 @@ function loadJSON<T>(key: string, fallback: T): T {
   }
 }
 
-function saveJSON(key: string, value: unknown): void {
+function saveJSON(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value))
+    return true
   } catch {
     /* private mode / quota — settings simply do not persist */
+    return false
   }
 }
+
+/** The settings changed in this window that could not be stored. */
+let unstored: Partial<Settings> = {}
 
 let tabSeq = 0
 export const newId = (prefix: string): string => `${prefix}-${(tabSeq += 1).toString(36)}`
@@ -210,6 +224,20 @@ export function dirname(path: NotePath): string {
 export function joinPath(dir: string, file: string): NotePath {
   return dir ? `${dir.replace(/\/+$/, '')}/${file}` : file
 }
+
+/** The file the tab in front shows; null for a view of the vault or a folder. */
+function fileInFront({ panes, activePaneId }: AppState): NotePath | null {
+  const pane = panes.find((one) => one.id === activePaneId) ?? panes[0]
+  const tab = pane?.tabs.find((one) => one.id === pane.activeTabId)
+  return tab === undefined || tab.kind === 'table' ? null : tab.path
+}
+
+/** Where a new note goes now. Whoever offers to make one asks the rules about this folder. */
+export const folderOfNewNotes = (state: AppState): string => newNoteFolder(state.settings, fileInFront(state))
+
+/** Where a file that is put into `note` goes: the file in front when it is left out, null for none. */
+export const folderOfAttachments = (state: AppState, note: NotePath | null = fileInFront(state)): string =>
+  attachmentFolder(state.settings, note)
 
 /** Turn arbitrary user text into a filesystem-safe note filename (without `.md`). */
 export function sanitizeFileName(name: string): string {
@@ -287,7 +315,7 @@ function placeOfLink(target: string, fromPath: NotePath, state: AppState): { fol
   if (whole === undefined) return null
   const written = whole.split('/')
   const name = sanitizeFileName(written.pop()!.replace(/\.md$/i, ''))
-  if (!path.includes('/')) return { folder: dirname(fromPath) || state.settings.newNoteFolder, name }
+  if (!path.includes('/')) return { folder: dirname(fromPath) || newNoteFolder(state.settings, fromPath), name }
   const wanted = written.join('/').toLowerCase()
   const there = [...state.notes.keys()].find((path) => dirname(path).toLowerCase() === wanted)
   return { folder: there === undefined ? written.map(sanitizeFileName).join('/') : dirname(there), name }
@@ -557,8 +585,12 @@ export interface AppState {
   deleteNote: (path: NotePath, base?: string) => Promise<'deleted' | 'changed' | 'failed'>
   /** Write attachment bytes into the vault; returns how many landed. */
   restoreAttachments: (entries: readonly [NotePath, Blob][]) => Promise<number>
-  /** Put a pasted or dropped file in the vault; returns what to type in the note. */
-  attachFile: (file: File) => Promise<{ path: NotePath; embed: string } | null>
+  /**
+   * Put a pasted or dropped file in the vault; returns what to type in the
+   * note. `note` is the one it is put into, which may decide its folder: the
+   * file in front when it is left out, and null for none.
+   */
+  attachFile: (file: File, note?: NotePath | null) => Promise<{ path: NotePath; embed: string } | null>
   /**
    * `marks` tells a vault with a history what the rename was for. Whether it was
    * renamed. With `base` only that version is, and what the vault says against
@@ -608,8 +640,11 @@ export interface AppState {
   closeOtherTabs: (paneId: string, tabId: string) => void
   setActiveTab: (paneId: string, tabId: string) => void
   moveTab: (fromPaneId: string, tabId: string, toPaneId: string, toIndex: number) => void
+  /** Move a tab into a pane of its own, to the right of or below pane `at`. Nothing where there is no room (`whyNotSplit`). */
+  splitTab: (fromPaneId: string, tabId: string, at: string, side: PaneSide) => void
   togglePinTab: (paneId: string, tabId: string) => void
-  splitPane: () => void
+  /** A new pane beside or below the active one, with a copy of its tab. Nothing where there is no room. */
+  splitPane: (side?: PaneSide) => void
   closePane: (paneId: string) => void
   setActivePane: (paneId: string) => void
   setViewMode: (mode: ViewMode) => void
@@ -1295,6 +1330,13 @@ export function reasonOf(error: unknown, adapter: VaultAdapter, again: string): 
   return error instanceof Error ? error.message : String(error)
 }
 
+/** What is said of links that could not be written so that they still lead there: a `[[link]]` cannot name `C#/Plan`. */
+function ledAstray(lost: ReadonlyMap<NotePath, number>): string {
+  const links = [...lost.values()].reduce((sum, many) => sum + many, 0)
+  if (links === 0) return ''
+  return links === 1 ? '1 link could not follow, and opens something else of that name now.' : `${links} links could not follow, and open something else of that name now.`
+}
+
 /** Where a new task is made. */
 export const taskFolder = (notes: ReadonlyMap<NotePath, Note>): string => joinPath(memoryFolder(notes), 'Tasks')
 
@@ -1386,7 +1428,7 @@ async function makeNewNote(path: NotePath, content: string, typed: boolean): Pro
   const wanted = path.toLowerCase().endsWith('.md') ? path : `${path}.md`
   // Before the vault is asked whether the name is free: what is there is none
   // of this reader's business.
-  const refusal = whyNotMake(adapter, wanted)
+  const refusal = adapter === null ? 'No vault is open, so there is nowhere to keep a note.' : whyNotMake(adapter, wanted)
   if (refusal !== null) {
     get().pushToast(refusal, 'error')
     return null
@@ -1614,8 +1656,15 @@ function owedLinksFollow(from: NotePath, to: NotePath): void {
   for (const owed of owedLinks) if (owed.path === from) owed.path = to
 }
 
-/** The renames made since a `moveTogether` began, whose links are still to follow. */
-let together: Move[] | null = null
+/** The renames made since a `moveTogether` began in the vault of `epoch`, whose links are still to follow. */
+let together: { epoch: number; moves: Move[]; over: Promise<unknown> } | null = null
+/** Where a rename in the vault that is open is put, so that its links follow with those of the others. */
+const movedTogether = (): Move[] | null => (together?.epoch === useAppStore.getState().vaultEpoch ? together.moves : null)
+
+/** Waits until no rename is on its way: whoever tells of one at `whenMoved` has told of it by then. */
+export async function renamesSettled(): Promise<void> {
+  while (together || localRenames.size > 0) await (together?.over ?? Promise.all(localRenames.values()))
+}
 
 const isTaskNote = (note: Note): boolean => /^\s*task\s*$/i.test(String(note.parsed.frontmatter.type ?? ''))
 
@@ -1647,7 +1696,7 @@ async function followInTask(owed: OwedLinks, relinked: (text: string) => string)
 }
 
 /** Have the links in all notes follow these renames, which the vault has made. */
-async function linksFollow(moves: readonly Move[]): Promise<void> {
+export async function linksFollow(moves: readonly Move[]): Promise<void> {
   const { getState: get } = useAppStore
   const ends = endsOf(moves)
   if (ends.size === 0) return
@@ -1661,8 +1710,10 @@ async function linksFollow(moves: readonly Move[]): Promise<void> {
   const cameFrom = new Map([...ends].map(([from, to]) => [to, from]))
   const names = new Set([...ends].flatMap(([from, to]) => [...namesFor(from, settled.get(to)?.parsed.frontmatter.aliases), lastName(to)]))
   const how: Follow = { ...followAll(ends, before, after), names }
+  const lost = new Map<NotePath, number>()
   const relinked = (note: Note, old: NotePath): string => {
-    const text = follow(note.content, old, note.path, how, isTaskNote(note) ? LINKS_OF_TASK : []).text
+    const { text, lost: many } = follow(note.content, old, note.path, how, isTaskNote(note) ? LINKS_OF_TASK : [])
+    lost.set(old, many)
     return isTaskNote(note) ? moveInTask(text, old, how.ends, was, is) : text
   }
 
@@ -1687,7 +1738,8 @@ async function linksFollow(moves: readonly Move[]): Promise<void> {
   const count = (many: number): string => `${many} note${many === 1 ? '' : 's'}`
   const done = edits.size + tasks.length
   const [first] = moves
-  const undone = left === 0 ? '' : moves.length === 1 ? stillLinking(left, first!.from, first!.to) : `${count(left)} you are not allowed to change still link${left === 1 ? 's' : ''} to the old names.`
+  const denied = left === 0 ? '' : moves.length === 1 ? stillLinking(left, first!.from, first!.to) : `${count(left)} you are not allowed to change still link${left === 1 ? 's' : ''} to the old names.`
+  const undone = [denied, ledAstray(lost)].filter(Boolean).join(' ')
   if (undone !== '') get().pushToast([done > 0 && `Updated the links in ${count(done)}.`, undone].filter(Boolean).join(' '), 'info')
   else if (done > 0) get().pushToast(`Updated the links in ${count(done)}`, 'success')
 }
@@ -2009,9 +2061,62 @@ function makeTab(kind: TabKind, path: NotePath | null, mode: ViewMode, subpath?:
   return { id: newId('tab'), kind, path, ...(subpath === undefined ? {} : { subpath }), mode, pinned: false }
 }
 
-function firstPane(): Pane {
-  const tab = makeTab('note', null, 'edit')
+function paneOf(tab: Tab): Pane {
   return { id: newId('pane'), tabs: [tab], activeTabId: tab.id }
+}
+
+const firstPane = (): Pane => paneOf(makeTab('note', null, 'edit'))
+
+/** Without `tabId`, and with the tab after it in front if it was. */
+function withoutTab(pane: Pane, tabId: string): Pane {
+  const index = pane.tabs.findIndex((tab) => tab.id === tabId)
+  const tabs = pane.tabs.filter((tab) => tab.id !== tabId)
+  return { ...pane, tabs, activeTabId: pane.activeTabId === tabId ? (tabs[Math.min(index, tabs.length - 1)]?.id ?? null) : pane.activeTabId }
+}
+
+/** The panes without `paneId`, and the one to go on in. */
+function closing(state: Pick<AppState, 'panes' | 'activePaneId'>, paneId: string): Pick<AppState, 'panes' | 'activePaneId'> {
+  const activePaneId = state.activePaneId === paneId ? (paneToGoTo(state.panes, paneId)?.id ?? '') : state.activePaneId
+  return { panes: withoutPane(state.panes, paneId), activePaneId }
+}
+
+/* ---- what is open, over a reload of the page --------------------------- */
+
+export const OPEN_PANES_KEY = 'spacelink.openPanes'
+
+/** Keep what is open for as long as this window lasts. */
+export function keepPanes(): void {
+  const { adapter, listsOf, panes, activePaneId } = useAppStore.getState()
+  if (!adapter) return
+  const kept = panes.map(({ tabs, activeTabId, under }) => ({ tabs, active: tabs.findIndex(({ id }) => id === activeTabId), under }))
+  try {
+    // A vault that only stands in for the reader's own, whose server is away,
+    // does not take the place of what was open there.
+    const isStandIn = loadJSON<{ kind?: unknown }>(LAST_VAULT_KEY, { kind: adapter.kind }).kind !== adapter.kind
+    const before = isStandIn && sessionStorage.getItem(OPEN_PANES_KEY)
+    if (before && (JSON.parse(before) as { of: unknown }).of !== listsOf[0]) return
+    sessionStorage.setItem(OPEN_PANES_KEY, JSON.stringify({ of: listsOf[0], panes: kept, activePane: panes.findIndex(({ id }) => id === activePaneId) }))
+  } catch {
+    /* a reload then starts as a new window does */
+  }
+}
+
+/** What was open when this page was loaded again: not in a window that begins with a copy of what another one kept. */
+async function keptPanes(): Promise<(Pick<AppState, 'panes' | 'activePaneId'> & { of: unknown }) | null> {
+  try {
+    const [entry] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
+    const raw = entry?.type === 'reload' && sessionStorage.getItem(OPEN_PANES_KEY)
+    if (!raw) return null
+    const kept = JSON.parse(raw) as { of: unknown; panes: unknown; activePane: number }
+    const { readPanes } = await import('../core/workspaces')
+    const panes = readPanes(kept.panes)?.map(({ tabs, active, ...place }): Pane => {
+      const made = tabs.map((tab) => ({ ...tab, id: newId('tab') }))
+      return { ...place, id: newId('pane'), tabs: made, activeTabId: (made[active] ?? made[0])?.id ?? null }
+    })
+    return panes ? { of: kept.of, panes, activePaneId: (panes[kept.activePane] ?? panes[0]!).id } : null
+  } catch {
+    return null
+  }
 }
 
 const initialPane = firstPane()
@@ -2147,6 +2252,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       attachments.sort((a, b) => a.path.localeCompare(b.path))
 
       // Asked before the store is looked at, so nothing below waits.
+      const opened = get().adapter === null ? await keptPanes() : null
       const outgoing = get().adapter
       const same = !reloading && outgoing !== null && (await adapter.sameVault?.(outgoing).catch(() => false)) === true
 
@@ -2279,6 +2385,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // must not cost the reader their vault for good.
       const lists = reloading ? get().listsOf : listsFor(adapter, options.remember !== false)
       const sameLists = lists[0] === get().listsOf[0]
+      const isAsLeft = opened !== null && opened.of === lists[0]
       if (options.remember !== false) saveJSON(LAST_VAULT_KEY, { kind: adapter.kind })
       const left = get().adapter
       if (left && left !== adapter) letGo(left)
@@ -2307,10 +2414,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         // previous vault's text and silently swallows every keystroke, so it
         // goes back to being an empty tab. So does one on a file that is not
         // here, unless there is unsaved text in it that belongs to this vault.
-        panes: s.panes.map((pane) => ({
+        ...(isAsLeft && { activePaneId: opened.activePaneId }),
+        panes: (isAsLeft ? opened : s).panes.map((pane) => ({
           ...pane,
           tabs: pane.tabs.map((tab) => {
-            if (tab.path === null || tab.kind === 'table') return tab
+            if (tab.path === null) return tab
+            // The name of a folder this reader has nothing in is not theirs to see.
+            if (tab.kind === 'table' && isFolder(tab.path, [...notes.keys(), ...there])) return tab
             if (tab.kind === 'note') return notes.has(tab.path) ? tab : { ...tab, path: null }
             return there.has(tab.path) ? tab : retarget(tab, 'note', null, 'edit')
           }),
@@ -2546,26 +2656,32 @@ export const useAppStore = create<AppState>((set, get) => ({
         // An attachment is only an entry in the listing. Its tabs go, but not
         // one with unsaved text in it: that is in no other place.
         const unsaved = unsavedDocuments().some((document) => document.path === path)
-        set((s) => ({
-          attachments: s.attachments.some((file) => file.path === path)
-            ? s.attachments.filter((file) => file.path !== path)
-            : s.attachments,
-          panes: unsaved ? s.panes : s.panes.map((pane) => closeTabsFor(pane, path)),
-        }))
+        set((s) => {
+          const wasHere = s.attachments.some((file) => file.path === path)
+          const attachments = wasHere ? s.attachments.filter((file) => file.path !== path) : s.attachments
+          const left = wasHere ? [...s.notes.keys(), ...attachments.map((file) => file.path)] : [path]
+          return {
+            attachments,
+            panes: unsaved ? s.panes : s.panes.map((pane) => closeTablesFor(closeTabsFor(pane, path), path, left)),
+          }
+        })
         await documentChanged(change)
         return
       }
       set((s) => {
         const notes = new Map(s.notes)
         notes.delete(path)
+        const attachments = s.attachments.filter((file) => file.path !== path)
+        const left = [...notes.keys(), ...attachments.map((file) => file.path)]
         return {
           notes,
           index: buildIndex(notes),
-          attachments: s.attachments.filter((file) => file.path !== path),
+          attachments,
           // A tab left on a note that no longer exists keeps rendering it and
           // swallows every keystroke — there is no note to put them in. Blank
-          // it, as deleteNote and openVault do.
-          panes: s.panes.map((pane) => closeTabsFor(pane, path)),
+          // it, as deleteNote and openVault do. The table of its folder goes with
+          // the last one: this may be how a folder is taken away from this reader.
+          panes: s.panes.map((pane) => closeTablesFor(closeTabsFor(pane, path), path, left)),
           recent: s.recent.filter((p) => p !== path),
           revision: s.revision + 1,
         }
@@ -2964,7 +3080,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   async createNoteFromTitle(title, folder) {
     const { vaultEpoch, settings } = get()
     const name = sanitizeFileName(title)
-    const dir = folder ?? settings.newNoteFolder
+    const dir = folder ?? folderOfNewNotes(get())
     const path = await get().createNote(joinPath(dir, `${name}.md`), textOfNewNote(settings.defaultTemplate, name))
     if (path === null && get().vaultEpoch !== vaultEpoch) sayNotMade(name)
     // Made, and then another vault opened while it was saved: nothing to open.
@@ -3009,8 +3125,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     return written.length
   },
 
-  async attachFile(file) {
+  async attachFile(file, note) {
     const state = get()
+    const folder = folderOfAttachments(state, note)
     if (!state.adapter?.writable) {
       state.pushToast(`The ${state.vaultName || 'current'} vault is read-only, so it cannot hold attachments`, 'error')
       return null
@@ -3028,10 +3145,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // one the backend would now let this device replace.
       const taken = [...get().notes.keys(), ...get().attachments.map((entry) => entry.path), ...refused]
       const path = uniqueAttachmentPath(
-        // `??`, not `||`: an empty folder is a real choice — the vault root —
-        // and the settings field says as much in its placeholder. Only a
-        // settings object saved before this existed has no answer at all.
-        state.settings.attachmentFolder ?? DEFAULT_ATTACHMENT_FOLDER,
+        folder,
         attachmentName(file),
         taken,
       )
@@ -3188,7 +3302,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     /** Where the links wait for the names of others too. */
-    const later = together
+    const later = movedTogether()
     // Every note's `parsed` must describe its `content` before a single link
     // offset is trusted. A big note mid-edit has its reparse deferred, and
     // rewriting at offsets from the previous text splices the new name into
@@ -3210,11 +3324,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     const moveLinks = followRename(from, target, before, after, state.attachments, names)
     /** The notes that lead to this one, and not only to another whose name it takes. */
     const leading = new Set<NotePath>()
+    const lost = new Map<NotePath, number>()
     /** The text of a note as it stood before, with its links following the rename. */
     const relinked = (current: Note): string => {
       if (later) return current.content
-      const { text, led } = moveLinks(current, current.path === from ? target : current.path)
+      const { text, led, lost: many } = moveLinks(current, current.path === from ? target : current.path)
       if (led) leading.add(current.path)
+      lost.set(current.path, many)
       return isTaskNote(current) ? renameInTask(text, current.path, from, target, was, is) : text
     }
     const linksHere = (current: Note): boolean => isTaskNote(current) || leading.has(current.path)
@@ -3321,7 +3437,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         await moveFile(adapter, from, target, marks, base)
         settle()
         sayMoved(from, target, vaultEpoch)
-        if (get().adapter === adapter) later?.push({ from, to: target, joined: false })
+        if (get().vaultEpoch === vaultEpoch) later?.push({ from, to: target, joined: false })
         if (get().adapter !== adapter) {
           await tasksFollow()
           return true
@@ -3358,7 +3474,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       await tasksFollow()
     } else later?.push({ from, to: target, joined: false })
     // That work was over before the vault had answered.
-    if (later && later !== together) await linksFollow([{ from, to: target, joined: false }])
+    if (later && later !== movedTogether() && get().vaultEpoch === vaultEpoch) await linksFollow([{ from, to: target, joined: false }])
     const updated = rewritten.length + tasks.filter(({ was }) => was !== from).length
     const many = (one: string): string => `${updated} ${one}${updated === 1 ? '' : 's'}`
     const done = updated === 0 ? '' : isAllHere ? `Updated ${many('link')} to ${newName}` : `Updated the links in ${many('note')}`
@@ -3366,6 +3482,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const undone = [
       left > 0 && stillLinking(left, from, target),
       misled > 0 && `${others} you are not allowed to change link${misled === 1 ? 's' : ''} to ${newName} now, and meant another note of that name.`,
+      ledAstray(lost),
     ].filter(Boolean)
     if (undone.length > 0) get().pushToast([done && `${done}.`, ...undone].filter(Boolean).join(' '), 'info')
     else if (updated > 0) get().pushToast(done, 'success')
@@ -3421,8 +3538,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     documentRenamed(from, to)
     settle()
     sayMoved(from, to, vaultEpoch)
-    if (together) {
-      together.push({ from, to, joined: false })
+    const later = movedTogether()
+    if (later) {
+      later.push({ from, to, joined: false })
       return true
     }
 
@@ -3447,14 +3565,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async moveTogether(work) {
-    if (together) return work()
+    if (movedTogether()) return work()
     const { vaultEpoch } = get()
     const moves: Move[] = []
-    together = moves
+    let isOver = (): void => {}
+    const mine = { epoch: vaultEpoch, moves, over: new Promise<void>((resolve) => (isOver = resolve)) }
+    together = mine
     try {
       await work()
     } finally {
-      together = null
+      // Another vault may have begun one of its own meanwhile.
+      if (together === mine) together = null
+      isOver()
       if (get().vaultEpoch === vaultEpoch) await linksFollow(moves)
     }
   },
@@ -3585,7 +3707,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Take the mode from a real note tab instead, and fall back to editing.
         const inherited =
           active?.kind === 'note' ? active.mode : pane.tabs.find((tab) => tab.kind === 'note')?.mode
-        const mode = options.mode ?? inherited ?? 'edit'
+        const { defaultView } = state.settings
+        const mode = options.mode ?? (defaultView === 'last' ? inherited : defaultView) ?? 'edit'
         if (!options.newTab && active && !active.pinned) {
           return {
             ...pane,
@@ -3698,33 +3821,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   closeTab(paneId, tabId) {
     set((state) => {
-      const panes: Pane[] = []
-      for (const pane of state.panes) {
-        if (pane.id !== paneId) {
-          panes.push(pane)
-          continue
-        }
-        const index = pane.tabs.findIndex((tab) => tab.id === tabId)
-        // A pinned tab is pinned against every way of closing it, not only
-        // "close others": Ctrl+W, the tab's own button, a middle click.
-        if (index === -1 || pane.tabs[index]?.pinned) {
-          panes.push(pane)
-          continue
-        }
-        const tabs = pane.tabs.filter((tab) => tab.id !== tabId)
-        if (tabs.length === 0) {
-          if (state.panes.length === 1) {
-            const blank = makeTab('note', null, 'edit')
-            panes.push({ ...pane, tabs: [blank], activeTabId: blank.id })
-          }
-          continue
-        }
-        const activeTabId =
-          pane.activeTabId === tabId ? (tabs[Math.min(index, tabs.length - 1)]?.id ?? null) : pane.activeTabId
-        panes.push({ ...pane, tabs, activeTabId })
+      const pane = state.panes.find(({ id }) => id === paneId)
+      const tab = pane?.tabs.find(({ id }) => id === tabId)
+      // A pinned tab is pinned against every way of closing it, not only
+      // "close others": Ctrl+W, the tab's own button, a middle click.
+      if (!pane || !tab || tab.pinned) return {}
+      if (pane.tabs.length === 1 && state.panes.length > 1) return closing(state, paneId)
+      let left = withoutTab(pane, tabId)
+      if (left.tabs.length === 0) {
+        const blank = makeTab('note', null, 'edit')
+        left = { ...left, tabs: [blank], activeTabId: blank.id }
       }
-      const activePaneId = panes.some((p) => p.id === state.activePaneId) ? state.activePaneId : (panes[0]?.id ?? '')
-      return { panes, activePaneId }
+      return { panes: state.panes.map((one) => (one === pane ? left : one)) }
     })
   },
 
@@ -3747,26 +3855,29 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   moveTab(fromPaneId, tabId, toPaneId, toIndex) {
     set((state) => {
+      const tab = state.panes.find((p) => p.id === fromPaneId)?.tabs.find((t) => t.id === tabId)
+      if (!tab || !state.panes.some((p) => p.id === toPaneId)) return {}
+      const panes = state.panes.map((pane) => {
+        const left = pane.id === fromPaneId ? withoutTab(pane, tabId) : pane
+        if (pane.id !== toPaneId) return left
+        const tabs = [...left.tabs]
+        tabs.splice(Math.max(0, Math.min(toIndex, tabs.length)), 0, tab)
+        return { ...left, tabs, activeTabId: tab.id }
+      })
+      const isEmpty = panes.some((pane) => pane.id === fromPaneId && pane.tabs.length === 0)
+      return { panes: isEmpty ? withoutPane(panes, fromPaneId) : panes, activePaneId: toPaneId }
+    })
+  },
+
+  splitTab(fromPaneId, tabId, at, side) {
+    set((state) => {
       const source = state.panes.find((p) => p.id === fromPaneId)
       const tab = source?.tabs.find((t) => t.id === tabId)
       if (!source || !tab) return {}
-      let panes = state.panes.map((pane) =>
-        pane.id === fromPaneId
-          ? {
-              ...pane,
-              tabs: pane.tabs.filter((t) => t.id !== tabId),
-              activeTabId: pane.activeTabId === tabId ? (pane.tabs.find((t) => t.id !== tabId)?.id ?? null) : pane.activeTabId,
-            }
-          : pane,
-      )
-      panes = panes.map((pane) => {
-        if (pane.id !== toPaneId) return pane
-        const tabs = [...pane.tabs]
-        tabs.splice(Math.max(0, Math.min(toIndex, tabs.length)), 0, tab)
-        return { ...pane, tabs, activeTabId: tab.id }
-      })
-      panes = panes.filter((pane) => pane.tabs.length > 0 || panes.length === 1)
-      return { panes, activePaneId: toPaneId }
+      const pane = paneOf(tab)
+      const panes = withTabSplitOff(state.panes, fromPaneId, source.tabs.length === 1, at, side, pane)
+      if (!panes) return {}
+      return { panes: panes.map((one) => (one.id === fromPaneId ? withoutTab(one, tabId) : one)), activePaneId: pane.id }
     })
   },
 
@@ -3780,23 +3891,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     }))
   },
 
-  splitPane() {
+  splitPane(side = 'right') {
     set((state) => {
-      if (state.panes.length >= 3) return {}
       const active = state.panes.find((p) => p.id === state.activePaneId)
       const activeTab = active?.tabs.find((t) => t.id === active.activeTabId)
-      const tab = makeTab(activeTab?.kind ?? 'note', activeTab?.path ?? null, activeTab?.mode ?? 'edit', activeTab?.subpath)
-      const pane: Pane = { id: newId('pane'), tabs: [tab], activeTabId: tab.id }
-      return { panes: [...state.panes, pane], activePaneId: pane.id }
+      const pane = paneOf(makeTab(activeTab?.kind ?? 'note', activeTab?.path ?? null, activeTab?.mode ?? 'edit', activeTab?.subpath))
+      const panes = withNewPane(state.panes, state.activePaneId, side, pane)
+      return panes ? { panes, activePaneId: pane.id } : {}
     })
   },
 
   closePane(paneId) {
-    set((state) => {
-      if (state.panes.length <= 1) return {}
-      const panes = state.panes.filter((p) => p.id !== paneId)
-      return { panes, activePaneId: panes.some((p) => p.id === state.activePaneId) ? state.activePaneId : panes[0]!.id }
-    })
+    set((state) => (state.panes.length > 1 ? closing(state, paneId) : {}))
   },
 
   setActivePane(paneId) {
@@ -3843,8 +3949,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateSettings(patch) {
     set((state) => {
-      const settings = { ...state.settings, ...patch }
-      saveJSON(SETTINGS_KEY, settings)
+      // Another window may have changed some that this one has not heard of.
+      const settings = { ...loadJSON(SETTINGS_KEY, state.settings), ...unstored, ...patch }
+      unstored = saveJSON(SETTINGS_KEY, settings) ? {} : { ...unstored, ...patch }
       return { settings }
     })
   },
@@ -3969,6 +4076,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     return [...groups.values()]
   },
 }))
+
+// Another window of this browser changed the settings, or what was starred or searched for in the vault that is open here.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', ({ key }) => {
+    const { settings, listsOf } = useAppStore.getState()
+    if (key === SETTINGS_KEY) useAppStore.setState({ settings: { ...loadJSON(SETTINGS_KEY, settings), ...unstored } })
+    else if (/^spacelink\.(starred|recentSearches)@/.test(key ?? '')) useAppStore.setState({ listsOf: [...listsOf], starred: loadVaultList('starred', listsOf) })
+  })
+}
+
+/** Whether one of `paths` is in `folder`; the top folder is always there. */
+const isFolder = (folder: string, paths: Iterable<NotePath>): boolean =>
+  folder === '' || [...paths].some((path) => path.startsWith(`${folder}/`))
+
+/** The tables of a folder that went elsewhere, with the last file in it: `path`, of which only `left` is there now. */
+function closeTablesFor(pane: Pane, path: NotePath, left: Iterable<NotePath>): Pane {
+  const isGone = ({ kind, path: folder }: Tab): boolean =>
+    kind === 'table' && folder !== null && isFolder(folder, [path]) && !isFolder(folder, left)
+  if (!pane.tabs.some(isGone)) return pane
+  return { ...pane, tabs: pane.tabs.map((tab) => (isGone(tab) ? retarget(tab, 'note', null, 'edit') : tab)) }
+}
 
 function closeTabsFor(pane: Pane, path: NotePath): Pane {
   const tabs = pane.tabs.map((tab) => {

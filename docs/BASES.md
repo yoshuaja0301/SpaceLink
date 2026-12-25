@@ -249,6 +249,14 @@ Klik **Properties**, lalu **Add formula**. Contoh:
 Tulis `![[Library.base#Board]]` pada baris tersendiri. Setelah `#` adalah nama
 tampilannya. Base terlihat saat catatan dibaca, bukan saat diedit.
 
+### Kalau catatan berganti nama atau folder
+
+Ganti nama atau pindahkan catatan atau folder di SpaceLink, dan filter serta rumus
+yang menyebutnya ikut berubah: `link("...")`, `file("...")`, `image("...")`,
+`file.hasLink("...")`, dan `file.inFolder("...")`. Yang tidak ikut: folder yang
+dibandingkan sebagai teks, seperti `file.folder == "Books"`, dan berkas yang diganti
+namanya di luar SpaceLink.
+
 ### Jika dua perangkat dipakai bersamaan
 
 Nilai yang diubah di satu perangkat muncul di perangkat lain dalam satu atau dua
@@ -475,6 +483,22 @@ not find them.
   ```
   ````
 - Rename a base in SpaceLink and the notes that show it follow.
+
+### When a note gets another name or folder
+
+Rename or move a note or a folder in SpaceLink, and the filters and formulas that
+name it follow, in `.base` files and in bases written in a note:
+
+| Written in a base | Follows |
+|---|---|
+| `link("Books/Plan.md")`, `file("Books/Plan.md")`, `image("Books/cover.png")` | A new name or folder of that file |
+| `file.hasLink("Books/Plan.md")`, `linksTo(...)` | The same |
+| `file.inFolder("Books")` | A new name or place of the folder itself, not one note that leaves it |
+
+Nothing else in the base changes. What does not follow: a name that a formula puts
+together, a folder that is compared as text, such as `file.folder == "Books"`, and a
+base that SpaceLink cannot read. Files that are renamed outside SpaceLink are not
+followed.
 
 ### By keyboard
 

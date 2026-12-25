@@ -394,6 +394,9 @@ only if Option B is rejected.
   with `.menu(&menu)`, `.on_menu_event(|app, event| match event.id().as_ref() {...})` and
   `.on_tray_icon_event(...)` [S9]. Quit with `app.exit(0)` [S9]. That raises
   `RunEvent::ExitRequested`/`Exit`, which is where the server shutdown in §3.3 happens.
+- `app.exit(0)` ends the web views without a word to their pages, and closing a window does
+  too: no `beforeunload`. So every way out first goes through `src-tauri/src/leave.rs`,
+  which sends the pages that event and waits until none asks for a moment more.
 - Suggested menu: "Open SpaceLink", "Be the sync server" (check item), "Copy address for
   other PCs" (each LAN IP, from the `localAddresses()` equivalent, server/index.mjs:268-279, 1888-1890),
   "Copy token", "Start at login" (check item), "Quit".

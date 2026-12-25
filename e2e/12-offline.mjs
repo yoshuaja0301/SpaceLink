@@ -141,5 +141,9 @@ if (!(await hasEngine('chromium'))) {
     await browser.close()
   }
 
+  // Nobody has chosen a vault here, so the app asked once more whether this page comes from a server of SpaceLink, and Chromium writes down that it got no answer.
+  const asked = problems.indexOf('CONSOLE: Failed to load resource: net::ERR_INTERNET_DISCONNECTED')
+  if (offlineDocument && asked >= 0) problems.splice(asked, 1)
+
   process.exitCode = report(problems, 'offline') > 0 ? 1 : 0
 }

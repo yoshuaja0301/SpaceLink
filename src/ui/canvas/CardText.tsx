@@ -8,26 +8,19 @@
 import type { JSX, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { renderMarkdown } from '../../core/markdown/render'
+import { clickTask, renderMarkdown } from '../../core/markdown/render'
 import { isDenied, whyNot } from '../../core/vault/access'
 import { useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
 import { openAppLink, searchFor } from '../appLinks'
 import { quiet } from '../bases/webPictures'
 import { Guard } from '../Guard'
+import { stateName } from '../Preview'
 import { useCardHost } from './host'
 
 const LiveEmbeds = lazy(() => import('../LiveEmbeds'))
 
-const TASK_MARKER = /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\])/
-
-/** `text` with the box in its line ticked, or not any more. */
-export function toggled(text: string, line: number): string {
-  const lines = text.split('\n')
-  if (lines[line] === undefined) return text
-  lines[line] = lines[line].replace(TASK_MARKER, (_all, before: string, mark: string, after: string) => `${before}${mark === ' ' ? 'x' : ' '}${after}`)
-  return lines.join('\n')
-}
+export { clickTask as toggled }
 
 /** The cards whose web pictures were asked for, by what they say. In memory only: gone when the app is closed. */
 const allowed = new Set<string>()
@@ -87,7 +80,7 @@ function Markdown({ text, from, part, web, onTask }: MarkdownProps): JSX.Element
     page.current?.querySelectorAll<HTMLInputElement>(BOXES).forEach((box) => {
       const refusal = whyNot(adapter, sourceOf(box) ?? from)
       box.disabled = !canTick || refusal !== null
-      box.title = refusal ?? ''
+      box.title = refusal ?? stateName(box)
     })
   }, [html, shown, canTick, from, adapter, accessEpoch])
 
@@ -102,7 +95,7 @@ function Markdown({ text, from, part, web, onTask }: MarkdownProps): JSX.Element
     }
     const tick = onTask && ((line: number): void => {
       // With a box ticked it is still the text that was said yes to.
-      if (allowed.has(text)) allowed.add(toggled(text, line))
+      if (allowed.has(text)) allowed.add(clickTask(text, line))
       onTask(line)
     })
     followClick(event, target, from, tick)
@@ -168,7 +161,7 @@ export function tickInNote(path: NotePath, line: number): void {
   const { notes, adapter, setNoteContent } = useAppStore.getState()
   const note = notes.get(path)
   if (!note || !adapter?.writable || isDenied(adapter, path)) return
-  const next = toggled(note.content, line)
+  const next = clickTask(note.content, line)
   if (next !== note.content) setNoteContent(path, next)
 }
 

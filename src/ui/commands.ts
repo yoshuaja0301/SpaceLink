@@ -22,10 +22,9 @@
  */
 import { useEffect, useMemo } from 'react'
 
-import type { Command, NotePath, ThemeName } from '../types'
+import type { Command, NotePath, Tab, ThemeName } from '../types'
 import type { AppState } from '../state/store'
 import { isDenied, mayMakeIn } from '../core/vault/access'
-import { buildExport } from '../core/vault/transfer'
 import { downloadFile } from '../core/download'
 import type { OwnShortcuts } from '../core/shortcuts'
 import { shortcutOf, useShortcuts } from '../core/shortcuts'
@@ -33,8 +32,9 @@ import { documentAt, saveDocument, unsavedDocuments } from '../state/documents'
 import { basename, dirname, joinPath, sanitizeFileName, useAppStore } from '../state/store'
 import { filePathNamed } from './FileExplorer'
 import { fromPacks, packTab } from './packs'
+import { focusPane, leavePane, nextPane, whyNoSplit } from './packs/panes'
 import { openRightSidebarTab } from './RightSidebar'
-import { isFileTab, isReopenable, reopenClosedTab } from './TabBar'
+import { closeTabs, isFileTab, isReopenable, openBlankTab, reopenClosedTab } from './TabBar'
 import {
   back,
   canBack,
@@ -42,7 +42,6 @@ import {
   canReopen,
   forward,
   push as pushHistory,
-  pushClosed,
   reset as resetHistory,
   rename as renameHistory,
 } from './paneHistory'
@@ -274,6 +273,23 @@ function cycleTab(delta: number): void {
   const next = pane.tabs[(index + delta + pane.tabs.length) % pane.tabs.length]
   if (next) state.setActiveTab(pane.id, next.id)
 }
+
+/** Show a tab of the active pane by its place; -1 is the last. */
+function showTab(at: number): void {
+  const { id, tabs } = store().activePane()
+  const tab = tabs.at(at)
+  if (tab) store().setActiveTab(id, tab.id)
+}
+
+/** What there is to close beside the tab in front, or only behind it. */
+function otherTabs(behind = false): Tab[] {
+  const { tabs, activeTabId } = store().activePane()
+  const at = tabs.findIndex((tab) => tab.id === activeTabId)
+  return tabs.filter((tab, index) => !tab.pinned && (behind ? index > at : index !== at))
+}
+
+/** A browser keeps these keys for itself and never asks a page. The desktop app has them to give. */
+const inDesktop = (keys: string): string | undefined => ('isTauri' in window ? keys : undefined)
 
 function adjustFontSize(delta: number): void {
   const state = store()
@@ -516,6 +532,7 @@ export function commandSpecs(context: CommandContext): CommandSpec[] {
         // Shared with the Settings button on purpose: these were two copies of
         // the same object literal, and only one of them would ever have been
         // remembered when the shape changed.
+        const { buildExport } = await import('../core/vault/transfer')
         const { payload, skipped } = await buildExport(state)
         const name = `${sanitizeFileName(state.vaultName || 'spacelink-vault')}.json`
         if (!downloadFile(name, JSON.stringify(payload, null, 2), 'application/json')) {
@@ -601,18 +618,50 @@ export function commandSpecs(context: CommandContext): CommandSpec[] {
       section: 'Navigation',
       shortcut: 'Mod+W',
       run: () => {
-        const state = store()
-        const pane = state.activePane()
-        const tab = pane.tabs.find((t) => t.id === pane.activeTabId)
-        if (!tab || tab.pinned) return
+        const tab = store().activeTab()
+        if (!tab) return
         // Closures are recorded where they happen, never inferred from a diff:
         // `deleteNote` blanks a tab's path without closing it, and a diff reads
-        // that as a closed tab and offers to reopen a note that is gone. The
-        // blank placeholder itself is not worth remembering: reopening it
-        // would hand back nothing, in front of the note that was closed.
-        if (tab.kind !== 'note' || tab.path) pushClosed(tab)
-        state.closeTab(pane.id, tab.id)
+        // that as a closed tab and offers to reopen a note that is gone.
+        closeTabs(store().activePaneId, [tab])
       },
+    },
+    {
+      id: 'nav:close-others',
+      title: 'Close other tabs',
+      section: 'Navigation',
+      enabled: () => otherTabs().length > 0,
+      run: () => closeTabs(store().activePaneId, otherTabs()),
+    },
+    {
+      id: 'nav:close-right',
+      title: 'Close tabs to the right',
+      section: 'Navigation',
+      enabled: () => otherTabs(true).length > 0,
+      run: () => closeTabs(store().activePaneId, otherTabs(true)),
+    },
+    {
+      id: 'nav:new-tab',
+      title: 'New tab',
+      section: 'Navigation',
+      shortcut: inDesktop('Mod+T'),
+      run: () => openBlankTab(store().activePaneId),
+    },
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((number): CommandSpec => ({
+      id: `nav:tab-${number}`,
+      title: `Go to tab ${number}`,
+      section: 'Navigation',
+      shortcut: inDesktop(`Mod+${number}`),
+      enabled: () => store().activePane().tabs.length >= number,
+      run: () => showTab(number - 1),
+    })),
+    {
+      id: 'nav:last-tab',
+      title: 'Go to the last tab',
+      section: 'Navigation',
+      shortcut: inDesktop('Mod+9'),
+      enabled: () => store().activePane().tabs.length > 1,
+      run: () => showTab(-1),
     },
     {
       id: 'nav:reopen-tab',
@@ -627,12 +676,7 @@ export function commandSpecs(context: CommandContext): CommandSpec[] {
       title: 'Focus next pane',
       section: 'Navigation',
       enabled: () => store().panes.length > 1,
-      run: () => {
-        const state = store()
-        const index = state.panes.findIndex((p) => p.id === state.activePaneId)
-        const next = state.panes[(index + 1) % state.panes.length]
-        if (next) state.setActivePane(next.id)
-      },
+      run: () => focusPane(nextPane(store().activePaneId)),
     },
     {
       id: 'nav:go-to-heading',
@@ -690,18 +734,22 @@ export function commandSpecs(context: CommandContext): CommandSpec[] {
       title: 'Split right',
       section: 'View',
       shortcut: 'Mod+\\',
-      enabled: () => store().panes.length < 3,
+      enabled: () => whyNoSplit(store().activePaneId, 'right') === null,
       run: () => store().splitPane(),
+    },
+    {
+      id: 'view:split-down',
+      title: 'Split down',
+      section: 'View',
+      enabled: () => whyNoSplit(store().activePaneId, 'under') === null,
+      run: () => store().splitPane('under'),
     },
     {
       id: 'view:close-pane',
       title: 'Close pane',
       section: 'View',
       enabled: () => store().panes.length > 1,
-      run: () => {
-        const state = store()
-        state.closePane(state.activePaneId)
-      },
+      run: () => leavePane(store().activePaneId),
     },
     {
       id: 'view:toggle-left-sidebar',

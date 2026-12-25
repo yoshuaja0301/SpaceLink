@@ -1,0 +1,68 @@
+/* SpaceLink — tables in the editor: the cell in use, the grips, and the bar on a phone. */
+
+.cm-table { position: relative; }
+/* However wide the table and its bar are, the note is no wider for it. */
+.cm-table { width: 0; min-width: 100%; }
+
+/* The table scrolls sideways, and never the page. */
+.cm-table-scroll { overflow-x: auto; overscroll-behavior-x: contain; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.cm-table.markdown-preview table { width: 100%; margin: 0; border: 0; border-radius: 0; overflow: visible; }
+.cm-table.markdown-preview :is(th, td) { position: relative; min-width: 72px; max-width: 32em; border-inline-end: 1px solid var(--divider); word-break: normal; overflow-wrap: break-word; cursor: text; }
+.cm-table.markdown-preview :is(th, td):last-child { border-inline-end: 0; }
+.cm-table.markdown-preview th { white-space: normal; }
+.cm-table-cell { min-height: 1.6em; }
+.cm-table-cell > p { margin: 0; }
+.cm-table-comment { color: var(--text-faint); font-style: italic; }
+.cm-table.markdown-preview .is-in-use { box-shadow: inset 0 0 0 2px var(--accent); background: var(--bg-primary); }
+
+/* A hit of the search, while the field to find is in use. */
+.cm-table.markdown-preview .is-marked { box-shadow: inset 0 0 0 2px var(--accent); background: var(--highlight); }
+
+/* An editor in the editor: the rules for the one around it reach it too. */
+.editor-host .cm-table .cm-editor { height: auto; background: none; font: inherit; line-height: inherit; }
+.editor-host .cm-table .cm-editor .cm-scroller { padding: 0; font: inherit; line-height: inherit; overflow: visible; }
+.editor-host .cm-table .cm-editor .cm-content { min-height: 1.6em; padding: 0; text-align: inherit; font: inherit; }
+.editor-host .cm-table .cm-editor .cm-line { padding: 0; }
+/* The library gives what is marked in a field inside a note the colour of the system, whatever the text on it. */
+.editor-host .cm-table .cm-editor .cm-content:focus::selection, .editor-host .cm-table .cm-editor .cm-content:focus ::selection { background-color: var(--selection) !important; }
+
+/* It holds the suggestions and takes no room from the note. */
+.cm-table-tips { position: absolute; height: 0; }
+
+/* ---- with a mouse: grips at the row and the column, signs at the end ------ */
+
+.cm-table-edges > button { position: absolute; z-index: 2; display: grid; place-items: center; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-muted); cursor: pointer; opacity: 0; pointer-events: none; }
+.cm-table-edges > button[hidden] { display: none; }
+.cm-table-edges > button:hover { border-color: var(--accent); color: var(--accent-text); }
+.cm-table-grip { touch-action: none; }
+.cm-table-edges > .cm-table-grip { cursor: grab; }
+.cm-table-grip.is-row { left: 0; width: 16px; height: 26px; transform: translate(-50%, -50%); }
+.cm-table-grip.is-column { width: 26px; height: 16px; transform: translate(-50%, -50%); }
+.cm-table-grip.is-column svg { rotate: 90deg; }
+.cm-table-add.is-row { left: 50%; bottom: 0; width: 34px; height: 18px; transform: translate(-50%, 50%); }
+.cm-table-add.is-column { right: 0; top: 50%; width: 18px; height: 34px; transform: translate(50%, -50%); }
+.cm-table.is-hovered .cm-table-edges > button { opacity: 1; pointer-events: auto; }
+.cm-table.is-dragging .cm-table-edges > button { opacity: 0; }
+.cm-table.is-dragging, .cm-table.is-dragging * { cursor: grabbing; user-select: none; }
+.cm-table-drop { position: absolute; z-index: 3; display: none; background: var(--accent); pointer-events: none; }
+.cm-table.is-dragging .cm-table-drop { display: block; }
+
+/* ---- without one: a bar in the room above the table, where no keyboard lies */
+
+.cm-table-bar { display: none; }
+@media (hover: none) {
+  .cm-table-edges { display: none; }
+  .cm-table.markdown-preview :is(th, td) { min-width: 96px; max-width: 70vw; scroll-margin-top: 48px; }
+  /* The room is there before the bar is: nothing moves when a cell is touched. */
+  .cm-table-bar { position: sticky; top: calc(-1 * var(--space-6)); z-index: 2; display: flex; width: calc(100% - 44px); margin-bottom: var(--space-1); overflow-x: auto; overscroll-behavior-x: contain; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
+  .cm-table:not(.is-in-use) .cm-table-bar { visibility: hidden; }
+}
+.cm-table-tool { flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; background: none; color: var(--text-normal); }
+.cm-table-tool svg { width: 20px; height: 20px; }
+.cm-table-tool[aria-disabled='true'] { color: var(--text-faint); opacity: 0.45; }
+
+/* "Edit source" would lie on the name of the last column. */
+.cm-drawn-table > .cm-drawn-source { top: -24px; }
+@media (hover: none) {
+  .cm-drawn-table > .cm-drawn-source { top: 0; right: 0; }
+}

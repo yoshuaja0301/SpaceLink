@@ -3,6 +3,7 @@ import { StrictMode, act } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { useAppStore } from '../state/store'
+import { CommandPalette } from './CommandPalette'
 import { DialogHost } from './DialogHost'
 
 const PRISTINE = useAppStore.getState()
@@ -11,6 +12,10 @@ beforeEach(() => {
   useAppStore.setState({ ...PRISTINE, dialog: null }, true)
 })
 afterEach(cleanup)
+
+function Palette(): React.JSX.Element | null {
+  return useAppStore((state) => state.palette !== null) ? <CommandPalette /> : null
+}
 
 describe('DialogHost', () => {
   it('renders nothing until something asks a question', () => {
@@ -109,6 +114,41 @@ describe('DialogHost', () => {
     expect(document.activeElement).toBe(screen.getByLabelText('New name'))
     await act(async () => void askConfirm('Delete "B"?'))
     expect(document.activeElement).toBe(screen.getByRole('dialog'))
+  })
+
+  it('has the caret in the field when the palette asked for it, with the name to type over', async () => {
+    render(
+      <>
+        <textarea aria-label="Note" />
+        <Palette />
+        <DialogHost />
+      </>,
+    )
+    const note = screen.getByLabelText('Note')
+    note.focus()
+    const { askText, resolveDialog, setPalette } = useAppStore.getState()
+    await act(async () => setPalette('commands'))
+    expect(document.activeElement).toBe(screen.getByRole('combobox'))
+    // As the palette runs a command: it closes, and the question comes with that.
+    await act(async () => {
+      setPalette(null)
+      void askText('Rename note', 'Old name', { inputLabel: 'New name' })
+    })
+    const field = screen.getByLabelText<HTMLInputElement>('New name')
+    expect(document.activeElement).toBe(field)
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 'Old name'.length])
+    await act(async () => resolveDialog(null))
+    expect(document.activeElement).toBe(note)
+  })
+
+  it('keeps Tab in the dialog where the browser has no name for Shift+Tab', async () => {
+    render(<DialogHost />)
+    await act(async () => void useAppStore.getState().askText('Rename note', 'Old name'))
+    const close = screen.getByRole('button', { name: 'Close' })
+    close.focus()
+    // What WebKit on Linux sends.
+    fireEvent.keyDown(close, { key: 'Unidentified', code: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Rename' }))
   })
 
   it('settles a pending question when a second one opens', async () => {

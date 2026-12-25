@@ -9,7 +9,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import type { VaultAdapter, VaultKind } from './types'
 
-import { LAST_VAULT_KEY, useAppStore, wouldLoseText } from './state/store'
+import { LAST_VAULT_KEY, atMost, useAppStore, wouldLoseText } from './state/store'
 import { createBrowserVault } from './core/vault/browserVault'
 import { createDemoVault } from './core/vault/demoVault'
 import { createDirectoryVault, restoreVaultHandle } from './core/vault/directoryVault'
@@ -27,26 +27,28 @@ import {
 } from './core/vault/remoteConnection'
 import type { RemoteConnection } from './core/vault/remoteConnection'
 import { createRemoteVault, letGo } from './core/vault/remoteVault'
-import { CommandPalette } from './ui/CommandPalette'
 import { DialogHost } from './ui/DialogHost'
 import { Guard } from './ui/Guard'
 import { Overlays } from './ui/Overlays'
 import { Ribbon } from './ui/Ribbon'
-import { RightSidebar } from './ui/RightSidebar'
+import { RightSidebar, prefetchRightSidebar } from './ui/RightSidebar'
 import { Sidebar } from './ui/Sidebar'
 import { StatusBar } from './ui/StatusBar'
 import { Toasts } from './ui/Toasts'
-import { VaultPicker } from './ui/VaultPicker'
 import { Workspace } from './ui/Workspace'
 import { useCommands } from './ui/commands'
 import { packs } from './ui/packs'
 import { useHotkeys } from './ui/useHotkeys'
 import { useTheme } from './ui/useTheme'
-import { SettingsModal, usePrefetchHeavyViews } from './ui/lazy'
+import { CommandPalette, SettingsModal, VaultPicker, usePrefetchHeavyViews } from './ui/lazy'
+import { ownServer } from './ui/ownServer'
 import { useNarrowLayout } from './ui/useNarrowLayout'
 
 /** What runs behind the app for as long as a vault is open in it. */
 const BACKGROUND = packs.flatMap((pack) => pack.background ?? [])
+
+/** How long a first visit waits to hear whether a SpaceLink server gave the page. */
+const ANSWER_MS = 1_500
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -59,18 +61,22 @@ export function App(): React.JSX.Element {
   const rightSidebarWidth = useAppStore((s) => s.rightSidebarWidth)
   const fontSize = useAppStore((s) => s.settings.fontSize)
   const openVault = useAppStore((s) => s.openVault)
+  const paletteOpen = useAppStore((s) => s.palette !== null)
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   /** Open the picker on "Connect to a server": this PC uses another PC's notes. */
   const [connectFirst, setConnectFirst] = useState(false)
+  /** The address of the server that gave this page, on a first visit to it. */
+  const [firstServer, setFirstServer] = useState<string>()
   const [booting, setBooting] = useState(true)
 
   useTheme()
+  useEffect(prefetchRightSidebar, [])
   usePrefetchHeavyViews()
   useNarrowLayout()
   const commands = useCommands()
-  useHotkeys(commands)
+  useHotkeys(commands, adapter !== null)
 
   // Startup: reopen whichever vault was open last. A reader who picked the
   // browser vault or a folder and then reloaded used to land back in the demo
@@ -218,6 +224,21 @@ export function App(): React.JSX.Element {
       }
 
       if (cancelled) return
+      // Nothing was ever opened here, or this device was signed out. At
+      // somebody's own server their notes are what they came for, and the demo
+      // in their place looked like them.
+      if ((lastKind === null || lastKind === 'remote') && !handoff && lost.length === 0 && !loadRemoteConnection()) {
+        const asked = ownServer()
+        const isAnswered = await atMost(ANSWER_MS, asked)
+        const address = isAnswered ? await asked : null
+        // Fetched first, so that there is no empty app before it.
+        if (address !== null) await VaultPicker.prefetch()
+        if (cancelled) return
+        if (address !== null) {
+          setFirstServer(address)
+          return
+        }
+      }
       // `remember: false`: this is a fallback, not a choice. The remembered
       // vault stays remembered, so restoring the grant is enough to get it back.
       // The demo is only a choice when the reader left the handoff for it.
@@ -263,6 +284,7 @@ export function App(): React.JSX.Element {
   const closePicker = useCallback(() => {
     setPickerOpen(false)
     setConnectFirst(false)
+    setFirstServer(undefined)
   }, [])
 
   if (booting && !adapter) {
@@ -291,6 +313,9 @@ export function App(): React.JSX.Element {
     )
   }
 
+  // Only the form to choose a vault is of use then, and nothing behind it.
+  const isAway = adapter === null
+
   return (
     <div className="app" style={{ fontSize: `${fontSize}px` }}>
       <Guard quiet>
@@ -298,21 +323,21 @@ export function App(): React.JSX.Element {
       </Guard>
 
       {sidebarPanel !== null && (
-        <div className="sidebar" style={{ width: `${sidebarWidth}px` }}>
+        <div className="sidebar" inert={isAway} style={{ width: `${sidebarWidth}px` }}>
           <Guard of={sidebarPanel}>
             <Sidebar />
           </Guard>
         </div>
       )}
 
-      <main className="workspace-area">
+      <main className="workspace-area" inert={isAway}>
         <Guard>
           <Workspace />
         </Guard>
       </main>
 
       {rightSidebarOpen && (
-        <div className="right-sidebar" style={{ width: `${rightSidebarWidth}px` }}>
+        <div className="right-sidebar" inert={isAway} style={{ width: `${rightSidebarWidth}px` }}>
           <Guard>
             <RightSidebar />
           </Guard>
@@ -345,7 +370,16 @@ export function App(): React.JSX.Element {
         </Guard>
       ))}
 
-      <CommandPalette />
+      <Guard
+        quiet
+        onError={(reason) => {
+          useAppStore.getState().pushToast(`Could not open that. ${reason}`, 'error')
+          useAppStore.getState().setPalette(null)
+        }}
+        of={paletteOpen}
+      >
+        <CommandPalette />
+      </Guard>
       <Overlays />
       <Toasts />
       {/* Mounted only while it is open. It renders nothing when closed either
@@ -368,7 +402,16 @@ export function App(): React.JSX.Element {
           the vault did not open, are in it. Closing it without choosing needs
           a vault to go back to. */}
       {(pickerOpen || !adapter) && (
-        <VaultPicker onReady={closePicker} onClose={adapter ? closePicker : undefined} connect={connectFirst} />
+        <Guard
+          quiet={adapter !== null}
+          onError={(reason) => {
+            if (!useAppStore.getState().adapter) return
+            useAppStore.getState().pushToast(`Could not show the vaults. ${reason}`, 'error')
+            closePicker()
+          }}
+        >
+          <VaultPicker onReady={closePicker} onClose={adapter ? closePicker : undefined} connect={connectFirst} server={pickerOpen ? undefined : firstServer} />
+        </Guard>
       )}
 
       {/* Last, so that a question which comes up by itself, such as what to do

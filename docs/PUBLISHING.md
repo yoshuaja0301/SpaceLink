@@ -73,7 +73,7 @@ If the notes change while you are looking, the button says **Look again**.
 | the text of the notes in the folder, also what is not saved yet | properties, except `title`; tags among them stay out too |
 | pictures, sounds, films and files that a page shows or links | files that no page shows or links |
 | links to other websites | pictures from other websites: they become links, so that your pages ask nobody else for anything |
-| formulas and code | [comments](COMMENTS.md) with their answers, `%%remarks like this%%` and `<!-- like this -->` |
+| formulas, diagrams as pictures, and code with its colours | [comments](COMMENTS.md) with their answers, `%%remarks like this%%` and `<!-- like this -->` |
 | tables that you typed in a note | tables made of notes and their properties (`.base`), and canvases. A line in brackets says so in their place |
 | | HTML pages, scripts, style sheets and drawings that would run something |
 | | templates, the memory of the AIs and your bookmarks, unless you choose the folder they are in |
@@ -84,7 +84,9 @@ If the notes change while you are looking, the button says **Look again**.
 
 - What you typed goes along as it stands. The name or the path of a private note
   that you wrote as plain words, or inside a table, a formula or code, is not a
-  link, so it is not on the list.
+  link, so it is not on the list. A `[[link]]` in a diagram is on it.
+- A diagram becomes a picture without its text, so remarks in it (`%%`) stay out.
+  One with a mistake in it is shown as its text, as in the app.
 - Photos can hold the place where they were taken. The dialog names the photos
   that do, but does not take the place out of them. Do that in your photo app, or
   leave the photos out.
@@ -103,8 +105,9 @@ smaller folder. The links in your notes work without it.
 
 ## What the website is made of
 
-- One page of plain HTML for each note, one style sheet, and a folder `files`.
-  There is no script in it.
+- One page of plain HTML for each note, one style sheet, a folder `files`, and a
+  folder `diagrams` when you have some: each is there twice, for light and for dark
+  screens. There is no script in it.
 - It works from any folder of a website, and from the disk.
 - It is light or dark as the reader's device is, and fits a phone.
 - The same notes and choices make the same zip, so you can tell what changed.
@@ -118,6 +121,7 @@ again.
 | --- | --- |
 | `Could not read 2 files. Check the connection and try again.` | the files are named below it. They are on the server and you are offline, or they were just deleted |
 | `The part that draws formulas could not be loaded.` | you are offline and never opened a note with a formula. Connect and try again |
+| `The part that draws diagrams could not be loaded.` | the same for a note with a diagram |
 | `The notes have changed…` | somebody changed them meanwhile. Look through them once more |
 | `This is too large for one website…` | see [how large it can get](#how-large-it-can-get) |
 | `There is no note in this folder that can be published.` | all of them say `publish: false`, or there are none |
@@ -155,6 +159,8 @@ SpaceLink tidak mengirim apa pun ke mana pun.
 - Agar satu catatan tidak ikut, tambahkan properti `publish: false`.
 - Komentar dan properti tidak ikut. Tabel, rumus, dan kode ikut persis seperti yang
   Anda ketik, termasuk nama yang ada di dalamnya.
+- Diagram menjadi gambar. Kalau ada kesalahan di dalamnya, yang tampil adalah
+  teksnya, sama seperti di aplikasi.
 - Foto bisa menyimpan tempat foto itu diambil. SpaceLink memberi tahu, tetapi tidak
   menghapusnya.
 - Paling banyak 5.000 halaman. Kalau catatannya banyak, matikan **A list of all

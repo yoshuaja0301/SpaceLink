@@ -3421,12 +3421,17 @@ function watchEachFolder(root, facade, refused) {
  * app itself may: that is how it shows a PDF. The second is for browsers that do
  * not know the first.
  *
+ * The rest of the policy is a second wall behind the cleaning of notes: should
+ * a script ever get through that, the browser does not run it. Styles stay
+ * free, as the editor, formulas and somebody's own look need them.
+ *
  * The third takes the window away from a website that has opened the app in it.
  * It could count the frames there, and a PDF is shown in one: so it learned
  * whether the vault has a file of the name it had put in the link.
  */
 const FOR_NO_OTHER_SITE = {
-  'content-security-policy': "frame-ancestors 'self'",
+  'content-security-policy':
+    "frame-ancestors 'self'; script-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'",
   'x-frame-options': 'SAMEORIGIN',
   'cross-origin-opener-policy': 'same-origin',
 }
@@ -4119,7 +4124,7 @@ async function main() {
     } else {
       lines.push('  (bound to loopback — pass --host 0.0.0.0 to reach it from other devices)')
     }
-    lines.push('', '  Connect a device: open the address above, choose "Connect to a server",', '  and paste this token:', '', `    ${stored.token}`, '')
+    lines.push('', '  Connect a device: open the address above, choose "Access token",', '  and paste this:', '', `    ${stored.token}`, '')
     if (stored.created) lines.push('  (a new token was generated and saved; it will be reused next time)', '')
     lines.push('  Reaching it from outside your network: see docs/SERVER.md', '')
     process.stdout.write(`${lines.join('\n')}\n`)

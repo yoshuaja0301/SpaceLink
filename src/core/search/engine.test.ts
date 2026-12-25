@@ -149,6 +149,7 @@ describe('parseQuery', () => {
       excluded: ['nope'],
       tags: ['work'],
       paths: ['notes/'],
+      folders: [],
       files: ['log'],
     })
     expect(filters.regex!.source).toBe('x[0-9]')

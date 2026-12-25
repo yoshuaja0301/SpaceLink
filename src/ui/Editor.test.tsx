@@ -767,3 +767,18 @@ describe('Editor — another vault with a note of the same name', () => {
     expect(view(second.container).state.selection.main.head).toBe(0)
   })
 })
+
+describe('Editor — "Keep single line breaks"', () => {
+  it('counts in what is drawn as well, and when it is switched', async () => {
+    const path = freshPath()
+    seed({ [path]: 'text\n\n> [!note] A\n> one\n> two\n\n![[Other]]\n', 'Other.md': 'three\nfour\n' })
+    const { container } = render(<Editor path={path} paneId={PANE_ID} />)
+    const breaks = (): number => container.querySelectorAll('.cm-drawn br').length
+    expect(container.querySelectorAll('.cm-drawn')).toHaveLength(2)
+    expect(breaks()).toBe(0)
+    act(() => useAppStore.getState().updateSettings({ strictLineBreaks: false }))
+    await vi.waitFor(() => expect(breaks()).toBe(2))
+    act(() => useAppStore.getState().updateSettings({ strictLineBreaks: true }))
+    await vi.waitFor(() => expect(breaks()).toBe(0))
+  })
+})

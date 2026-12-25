@@ -7,6 +7,7 @@ import { useEffect } from 'react'
 
 import { useAppStore } from '../../state/store'
 import type { NotePath, Tab } from '../../types'
+import { dialogComing } from '../ask'
 import type { CommandSpec } from '../commands'
 import { copyText } from '../copyText'
 import { fetched } from '../lazy'
@@ -93,8 +94,13 @@ const linkItem = (path: NotePath | null): ContextMenuItem[] =>
     ? []
     : [{ id: 'copy-app-link', label: `Copy link to this ${/\.md$/i.test(path) ? 'note' : 'file'}`, icon: 'link', onSelect: () => void copyLink(path) }]
 
+function saveFromWeb(): void {
+  dialogComing(Promise.all([import('../outside/act'), import('../outside/SaveDialog')]))
+  add('#/clip')
+}
+
 const commands = (): CommandSpec[] => [
-  { id: 'outside:save-web', title: 'Save from the web', section: 'File', enabled: () => store().adapter !== null, run: () => add('#/clip') },
+  { id: 'outside:save-web', title: 'Save from the web', section: 'File', enabled: () => store().adapter !== null, run: saveFromWeb },
   {
     id: 'outside:copy-link',
     title: 'Copy link to this note',

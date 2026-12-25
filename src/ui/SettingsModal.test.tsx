@@ -519,6 +519,38 @@ describe('SettingsModal', () => {
     expect(updateSettings).toHaveBeenCalledWith({ editorFont: 'Georgia, serif' })
   })
 
+  it('has a row for where new notes and attachments go, and says what the folder is then for', () => {
+    open()
+    const settings = () => useAppStore.getState().settings
+    const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    expect(screen.queryByText('Used when nothing is open.')).toBeNull()
+    change('Where new notes go', 'beside')
+    expect(settings().newNotePlace).toBe('beside')
+    expect(screen.getByText('Used when nothing is open.')).toBeTruthy()
+
+    change('Where attachments go', 'beside')
+    expect(settings().attachmentPlace).toBe('beside')
+    expect((screen.getByLabelText('Attachment folder') as HTMLInputElement).disabled).toBe(true)
+    change('Where attachments go', 'under')
+    expect(settings().attachmentPlace).toBe('under')
+    expect((screen.getByLabelText('Attachment folder') as HTMLInputElement).disabled).toBe(false)
+    expect(screen.getByText('The name of the folder. It is made below the folder of the note.')).toBeTruthy()
+  })
+
+  it('has a row for how a note opens, for line breaks, for pasting and for the Vim keys', () => {
+    open()
+    const settings = () => useAppStore.getState().settings
+    fireEvent.change(screen.getByLabelText('How a note opens'), { target: { value: 'preview' } })
+    expect(settings().defaultView).toBe('preview')
+    const lines = screen.getByLabelText<HTMLInputElement>('Keep single line breaks')
+    expect(lines.checked).toBe(false)
+    fireEvent.click(lines)
+    expect(settings().strictLineBreaks).toBe(false)
+    fireEvent.click(screen.getByLabelText('Paste as Markdown'))
+    fireEvent.click(screen.getByLabelText('Vim keys'))
+    expect([settings().pasteAsMarkdown, settings().vimKeys]).toEqual([true, true])
+  })
+
   it('shows the live value next to each slider', () => {
     useAppStore.setState({ settings: { ...DEFAULT_SETTINGS, fontSize: 19, autosaveDelay: 1500 } })
     open()

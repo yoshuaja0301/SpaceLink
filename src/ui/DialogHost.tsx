@@ -7,7 +7,7 @@
  * store's `askText`/`askConfirm` and is rendered here.
  */
 import type { JSX } from 'react'
-import { useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 
 import { useAppStore } from '../state/store'
 import { Modal } from './Modal'
@@ -15,13 +15,16 @@ import { Modal } from './Modal'
 export function DialogHost(): JSX.Element | null {
   const dialog = useAppStore((state) => state.dialog)
   const resolveDialog = useAppStore((state) => state.resolveDialog)
+  const [asked, setAsked] = useState<typeof dialog>(null)
   const [value, setValue] = useState('')
   const fieldId = useId()
 
-  // Reload the field whenever a new question opens.
-  useEffect(() => {
+  // Reload the field whenever a new question opens. Before it is drawn, so that
+  // the text is there to be selected when the field gets the focus.
+  if (asked !== dialog) {
+    setAsked(dialog)
     setValue(dialog?.kind === 'prompt' ? (dialog.initial ?? '') : '')
-  }, [dialog])
+  }
 
   if (!dialog) return null
 
@@ -54,6 +57,7 @@ export function DialogHost(): JSX.Element | null {
             className="input dialog-input"
             value={value}
             autoFocus
+            onFocus={(event) => event.target.select()}
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {

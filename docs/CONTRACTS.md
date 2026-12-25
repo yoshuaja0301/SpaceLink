@@ -11,7 +11,10 @@ Project rules that apply to every file:
 - No default exports except React components.
 - Relative imports only, with no file extension (e.g. `import { parseNote } from '../markdown/parse'`).
 - No new npm dependencies. Available: react, react-dom, zustand, markdown-it,
-  dompurify, katex, `yaml`, and the `@codemirror/*` + `@lezer/highlight` packages.
+  dompurify, katex, `yaml`, the `@codemirror/*` packages with a language each,
+  `@lezer/highlight`, `@lezer/markdown`, `@replit/codemirror-vim`, and
+  `@mermaid-js/mermaid-base` with a `@mermaid-js/diagram-*` for each kind of diagram.
+  None of the last three, and no language, is ever in the first download.
   `yaml` is for `.base` files only: notes keep `frontmatter.ts`, which changes one
   property and no other character.
 - Browser-only APIs must be feature-detected — the test env is jsdom.
@@ -44,6 +47,10 @@ export function splitBlockId(text: string): { text: string; id: string }
 export function blockElementId(id: string): string
 /** `body` without its `%%comments%%`; every other character and line break stays where it was. */
 export function hideComments(body: string): string
+/** Where they stand, as `[start, end)`, the `%%` included. */
+export function findComments(body: string): [number, number][]
+/** The words of a piece of a note, counted as `wordCount` counts those of the whole one. */
+export function countWords(markdown: string): number
 /** Strip markdown syntax down to readable prose (used for excerpts + search context). */
 export function toPlainText(markdown: string): string
 ```
@@ -89,6 +96,10 @@ export interface RenderContext {
   whole?: string
   /** False: no picture, sound or film of a website; its words stand there. */
   web?: boolean
+  /** A single line break is one on the page too (`!settings.strictLineBreaks`). Everything that shows a note passes it. */
+  breaks?: boolean
+  /** Code in colours, for one who fetches the languages first (a website). Everybody else gets them by themselves. */
+  colour?(info: string, code: string): string | null
 }
 
 /** Returns sanitized HTML. Never returns untrusted markup. */
@@ -104,7 +115,23 @@ export interface NoteBlocks {
   footnotes: { label: string; text: string; from: number; to: number }[]
 }
 export function readBlocks(source: string): NoteBlocks
+
+/** Every block of a note by its lines, an outer one before those in it. */
+export type BlockType = 'properties' | 'heading' | 'paragraph' | 'list' | 'quote' | 'callout' | 'code' | 'math'
+  | 'html' | 'table' | 'rule' | 'embed' | 'footnote' | 'definition' | 'comment'
+export interface Block {
+  type: BlockType
+  from: number   // lines of the note from 0, its properties counted; `to` is the first one after it
+  to: number
+  depth: number  // in how many lists, quotes and callouts it stands
+  info?: string  // the language of code, the kind of a callout, the target of an embed
+}
+export function blocksOf(source: string): Block[]
 ```
+
+- `blocksOf` reads with the parser and the rules of `renderMarkdown`, so the editor and the reading
+  view cannot take a line for two things. In CodeMirror a block goes from `doc.line(from + 1).from`
+  to `doc.line(to).to`. It reads the whole note (about as long as `readBlocks`): not for every key.
 
 Requirements:
 - Built on `markdown-it` with `html: true, linkify: true, typographer: false`,
@@ -117,11 +144,19 @@ Requirements:
 - `![[image.png]]` renders an `<img>` via `resolveAsset`; `![[Note]]` renders
   `<div class="embed"><div class="embed-title">…</div><div class="embed-body">…</div></div>`
   with the embedded note rendered recursively, max depth 3, cycles broken.
-- Task list items render as `<li class="task-item"><input type="checkbox" disabled … data-line="N">`.
+- Task list items render as `<li class="task-item"><input type="checkbox" disabled … data-line="N">`,
+  with `data-task="SIGN"` for a sign other than a blank or `x` and the name of the state as
+  `aria-label`. `clickTask(text, line)` is the note after a click on that box, wherever it is drawn.
 - `$inline$` and `$$block$$` math render with KaTeX (`throwOnError: false`);
   a KaTeX failure must degrade to the raw text, never throw.
-- Fenced code blocks render `<pre class="code-block" data-lang="LANG"><code>…</code></pre>`.
-  No syntax-highlighting dependency — just escape.
+- Fenced code blocks render `<pre class="code-block" data-lang="LANG"><code>…</code></pre>`, with
+  `<span class="tok-…">` around the words once the language is there (`core/code/`; the editor has
+  the same classes from `CODE_WORDS`).
+- A fence with `mermaid` renders as `<figure class="diagram">` with the picture as an `<img>` and its
+  source in `<details>` (`core/diagram/`). Until it is drawn it is the block of code, with the class
+  `is-coming`.
+- Formulas, colours and diagrams come later than the text. `core/markdown/ready.ts` says when:
+  whoever shows a page renders it again at `onPartReady`.
 - Frontmatter is rendered as a small `<div class="frontmatter">` property table,
   not as body text — unless `ctx.showProperties` is `false`, which the preview
   passes because the page header above it shows the same properties and lets
@@ -139,6 +174,33 @@ Requirements:
   block with an id has it.
 - A link to a block, `[[Note#^id]]`, carries `data-block="<id>"`, as one to a heading
   carries `data-heading`.
+
+## `src/core/markdown/taskStates.ts`
+
+```ts
+export const TASK_STATES: readonly TaskState[]         // { sign, name, isOpen }, as a menu has them
+export const TASK_SIGN: string                         // the class of all signs, for a pattern
+export function taskStateOf(sign: string): TaskState | null
+export function clickedSign(sign: string): 'x' | ' ' | null
+export function readTaskLine(line: string): TaskLine | null   // { state, sign, at, text }
+```
+
+- The one list of what may stand between the brackets of a checkbox: space, `/`, `x`, `X`, `-`, `>`,
+  `<`, `!`, `?`, `*`. Any other sign is text. `x`, `X` and `-` are closed, the others open.
+- `task-cases.json` beside it is the test of this and of `checkbox` in
+  `crates/spacelink-memory/src/tasks.rs`, and `task-notes.json` of the tasks in whole notes, with
+  their code and hidden text. A rule that changes, changes there first.
+
+## `src/core/places.ts`
+
+```ts
+export function newNoteFolder(settings, beside: NotePath | null): string
+export function attachmentFolder(settings, note: NotePath | null): string
+```
+
+- Where a new note and an attached file go, by `newNotePlace` and `attachmentPlace`. The app asks
+  through `folderOfNewNotes(state)` and `folderOfAttachments(state, note?)` of the store, and so does
+  a button that wants to know from the rules whether something may be made there.
 
 ## `src/core/markdown/frontmatter.ts`
 
@@ -266,7 +328,7 @@ export function downloadBlob(fileName: string, blob: Blob): boolean
 export type VaultList =
   | 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
   | 'reviewSeen' | 'tasksReminded' | 'weekWritten' | 'workspaces' | 'canvasLocked'
-  | 'clips' | 'websites'
+  | 'clips' | 'websites' | 'moves'
 export type VaultNames = readonly string[]
 export function namesOf(adapter: VaultAdapter): VaultNames
 export function loadVaultList(list: VaultList, names: VaultNames): string[]
@@ -282,7 +344,9 @@ store. `reviewSeen`, `tasksReminded` and `weekWritten` are for the review, the
 reminders and the weekly note; an entry of `workspaces` is a named layout as JSON,
 and one of `canvasLocked` the path of a canvas. `clips` has one entry, the folder
 for pages of the web, and an entry of `websites` is the choices for one folder as
-JSON. All of these start empty, and only
+JSON. An entry of `moves` is a folder on its way to another place, kept until all
+links to it have followed, so that a page closed before that goes on with it when
+the vault is opened again in the same browser. All of these start empty, and only
 the first four are taken over from the time when all vaults shared them.
 
 ## `src/core/templates.ts`
@@ -324,7 +388,18 @@ a fence or a comment is none.
   where a section may go: before another one under the same heading, or to the end.
 - `workspaces.ts`: reads and writes the stored list `workspaces` (`workspacesIn`,
   `withWorkspace`, `withoutWorkspace`). What is no `WorkspaceLayout` is left out, so
-  `openLayout` can trust what comes from here.
+  `openLayout` can trust what comes from here. `readPanes(value)` is that for the panes
+  alone. `under` and `heights` are optional: an older version shows the same panes side by side.
+
+## `src/core/panes.ts`
+
+- The list of panes stays flat. A pane with `under: true` stands below the one before it;
+  every other begins a column. At most `MAX_COLUMNS` (3) of `MAX_ROWS` (2). `columnsOf(panes)`
+  gives the columns, `mended(panes)` a list whose columns never begin with `under`.
+- `withNewPane` and `withTabSplitOff` give null where there is no room; `whyNotSplit(panes, id, side)`
+  says why, for a `title`. A side is `'right'` or `'under'`.
+- `paneBeside(panes, id, 'left' | 'right' | 'above' | 'below')`: never take `panes[index + 1]` for
+  the pane to the right, it can be the one below. `paneToGoTo` is the one to go on in when `id` closes.
 
 ## `src/core/bookmarks.ts` and `src/core/properties.ts`
 
@@ -614,6 +689,8 @@ export interface SearchFilters {
   excluded: string[]
   tags: string[]
   paths: string[]
+  /** Whole paths from the top, without a `/` at either end. */
+  folders: string[]
   files: string[]
   regex: RegExp | null
   /** Every `/pattern/` in the query, all required; `regex` is the first of them. */
@@ -623,7 +700,7 @@ export interface SearchFilters {
   /** What is behind the first `meaning:`, as it was typed. */
   meaning: string | null
 }
-/** Parse `tag:x path:y file:z "exact phrase" -excluded /re/ [name:value]` into filters. */
+/** Parse `tag:x path:y folder:v file:z "exact phrase" -excluded /re/ [name:value]` into filters. */
 export function parseQuery(query: string): SearchFilters
 /** The search for one property, or null for a name that cannot be written in one. */
 export function propertyQuery(name: string): string | null
@@ -1268,6 +1345,8 @@ renameNote(from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: str
 renameFile(from: NotePath, to: NotePath, marks?: ChangeMarks, base?: { hash: string }): Promise<boolean>
 deleteFile(path: NotePath, base?: string): Promise<boolean>
 createTextFile(path: NotePath, text: string): Promise<NotePath | null>
+createNoteFromTitle(title: string, folder?: string): Promise<NotePath | null>  // without a folder: `folderOfNewNotes`
+attachFile(file: File, note?: NotePath | null): Promise<{ path: NotePath; embed: string } | null>  // `note` it is put into; the file in front without it
 createTask(task: Omit<NewTask, 'by' | 'now'>): Promise<NotePath | null>
 deleteNote(path: NotePath, base?: string): Promise<'deleted' | 'changed' | 'failed'>
 
@@ -1279,6 +1358,8 @@ export function resolveFileTarget(target: string, fromPath: NotePath, files: rea
 export function plainName(path: NotePath): string  // the name a tab shows: `Plan`, `Report.pdf`
 export function nameSettled(path: NotePath): Promise<void> | undefined
 export function textOfNewNote(template: string, title: string, extra?: Record<string, string>): string
+export const folderOfNewNotes: (state: AppState) => string
+export const folderOfAttachments: (state: AppState, note?: NotePath | null) => string
 export function whenMoved(listener: (from: NotePath, to: NotePath, joined: boolean) => void): () => void
 ```
 
@@ -1293,6 +1374,15 @@ Tabs:
 | `table` | a folder | | `openTable` |
 | `graph`, `search`, `changes`, `tasks`, `review` | null | | `openView` |
 
+- `splitPane(side = 'right')` makes a pane beside or below the active one with a copy of its
+  tab; `splitTab(from, tabId, at, side)` moves a tab into a new pane beside or below `at`. Both do
+  nothing where there is no room. Whether the screen is wide enough is asked in the interface.
+  `moveTab` to a pane that is gone does nothing.
+- A note opens in `settings.defaultView`, and with `'last'` as the notes of that pane are shown.
+  `openPath` with a `mode` wins.
+- `keepPanes()` keeps the panes and tabs in `sessionStorage` (`OPEN_PANES_KEY`) whenever they change.
+  They come back when the page is **reloaded** and the same vault is opened first, and at no other
+  time: a second window starts with a copy of that storage and is to have panes of its own.
 - `openFile` picks the kind by the extension, and a `.md` goes to `openPath`. A
   tab of the pane that shows the file already is used again: it takes `subpath`
   when one is given and keeps its own otherwise. Else the active tab is used,
@@ -1497,6 +1587,27 @@ in `src/styles/theme.css` — never hardcode a hex value in a component.
   until they are sent: `acceptAll` leaves such a one alone.
 - The shell's own lazy views are made with `fetched` (`lazy.tsx`), which fetches
   again after a failure; plain `lazy()` keeps a failure until the app is reloaded.
+  `prefetch()` of such a view fetches it before it is shown, and it is then drawn at once, without
+  a moment of nothing. What a key or a click opens belongs into `SOON` there, so that it has come
+  when somebody asks. The palette, the search, the tags, the starred notes, the outline, the info
+  and the vault picker are shown from `lazy.tsx` and not from their own files: a static import of
+  one of them brings it back into the first download.
+- The blocks drawn in the editor are `BlockKind`s (`ui/editor/blocks/types.ts`): `matches` a block
+  of `blocksOf`, and `draw`s it. The frame around them has the selection, the height, the name and
+  "Edit source". The kinds, keys and extensions of tables come from `ui/editor/tables/index.ts`.
+- Sizes of panes are written with `setPaneSizes(widths, heights)` (`Workspace.tsx`), one number for each
+  pane in the order of the list, and stored under `PANE_SIZES_KEY` and `PANE_HEIGHTS_KEY`.
+- While a tab is dragged, `useTabDrag()` (`TabBar.tsx`) is what is dragged; `endTabDrag()` ends it.
+  Each drop has an item in the menu of the tab and a command, both from `WAYS` in `packs/panes.ts`.
+- To go to another pane call `focusPane(paneId)` (`packs/panes.ts`), which takes the focus along;
+  `store.setActivePane` only marks it. `leavePane(paneId)` closes one and goes on in the next.
+  `closeTabs(paneId, tabs)` closes several, with their place in "Reopen closed tab".
+- "Open in new window" opens `#/open?path=…` of the app's own address, on a server vault only: two
+  windows on a folder or a browser vault do not hear of each other. It is opened without `noopener`,
+  because the new window gets the connection of this one with the copy of `sessionStorage`.
+- `Ctrl+T` and `Ctrl+1` to `9` are given to commands only in the desktop app: a browser keeps them.
+- `ui/editor/selected.ts` says how many words are selected in a pane: `setSelected(paneId, texts)`
+  in the editor, `useSelected(paneId)` in the status bar. It holds no CodeMirror.
 
 ---
 
@@ -1605,6 +1716,9 @@ rather than by threading props through the workspace. Both sides are binding.
 | `spacelink:website` | `WebsiteRequest` (`{ folder }`) | `askForWebsite`: folder menu, command | **publish/WebsiteDialog**, through `Overlays` |
 | `spacelink:comment` | `CommentRequest` (`{ path; paneId }` for the block at the cursor there, or `{ path; card }`) | `askToComment`: tab menus, menu of a card, panel, command | **AskComment**, through `Overlays` |
 | `spacelink:look` | `LookRequest` (`{ path }`) | `lookAtCss`: settings, toast | **look/LookDialog**, through `Overlays` |
+| `spacelink:move-to` | `MoveRequest` (`{ path; isFolder }`) | `askWhereTo`: file menu, tab menu, command | **files/MoveDialog**, through `Overlays` |
+| `spacelink:convert` | `ConvertRequest` (`{ folder }`) | `askToConvert`: folder menu, command | **files/ConvertDialog**, through `Overlays` |
+| `spacelink:dialog-coming` | a promise | `dialogComing`: the commands "Save from the web" and "Rename a tag everywhere" | **Overlays** — keeps what is typed until the promise is over, and gives it to the field of the dialog that comes then |
 | `spacelink:safe` | — | `takeLookOff`: **packs/outside**, for `#/safe` in a window that is open | **packs/look** — takes the look of one's own off. At the start `startedSafe()` tells it. |
 | `spacelink:address` | the address as a string, `#/new?…` | the desktop app | `startAddress.ts`, which tells the one listening with `onAddress` |
 

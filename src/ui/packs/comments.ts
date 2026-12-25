@@ -5,14 +5,11 @@
 import { useAppStore } from '../../state/store'
 import { COMMENT_EVENT, askToComment } from '../ask'
 import { editorOf } from '../editor/activeEditor'
-import { fetched } from '../lazy'
+import { fetched, loadComments } from '../lazy'
 import { openRightSidebarTab } from '../RightSidebar'
 import type { Pack } from './types'
 
 const store = () => useAppStore.getState()
-
-/** The panel and the question together: named in one place, the two cost the first download the least. */
-export const loadComments = () => import('../CommentsPanel')
 
 /** Whether the cursor is, or was last, in the text of a note this device may change. */
 function canComment(): boolean {

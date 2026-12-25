@@ -25,6 +25,7 @@ import { quickSwitch } from '../core/search/engine'
 import { extensionOf, mimeTypeOf } from '../core/vault/paths'
 import { getActiveEditor } from './editor/activeEditor'
 import { selectActivePath, useCommands } from './commands'
+import { isTab } from './focus'
 import { runCommand } from './useHotkeys'
 
 type PaletteMode = NonNullable<AppState['palette']>
@@ -318,7 +319,7 @@ function PaletteModal({ mode }: { mode: PaletteMode }): JSX.Element {
   }
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    switch (event.key) {
+    switch (isTab(event) ? 'Tab' : event.key) {
       case 'ArrowDown':
         move(1, true)
         break

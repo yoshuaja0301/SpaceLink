@@ -2,6 +2,9 @@ import { boot, step, report, open, mode, must } from './lib.mjs'
 const { browser, page, problems } = await boot()
 console.log('== 1. explorer, tabs, editor ==')
 
+/** Blocks are drawn in the editor, and the middle of it can be a link in one of them. */
+const FIRST_LINE = { position: { x: 60, y: 12 } }
+
 await step('boots with the demo vault loaded', async () => {
   const notes = await page.locator('.statusbar').innerText()
   must(/22 notes/.test(notes), 'status bar: ' + notes)
@@ -45,7 +48,7 @@ await step('middle-click closes a tab', async () => {
 await step('typing edits the note and the status bar follows', async () => {
   await mode(page, 'Edit')
   const cm = page.locator('.cm-content').first()
-  await cm.click(); await page.keyboard.press('Control+End')
+  await cm.click(FIRST_LINE); await page.keyboard.press('Control+End')
   const before = await page.locator('.statusbar').innerText()
   await page.keyboard.type('\n\nA sentence added by the end to end test.')
   await page.waitForTimeout(1400)
@@ -57,7 +60,7 @@ await step('typing edits the note and the status bar follows', async () => {
 
 await step('bold, italic and inline code round-trip', async () => {
   const cm = page.locator('.cm-content').first()
-  await cm.click(); await page.keyboard.press('Control+End')
+  await cm.click(FIRST_LINE); await page.keyboard.press('Control+End')
   await page.keyboard.type('\nroundtrip')
   const select = async () => { await page.keyboard.down('Shift'); for (let i=0;i<9;i++) await page.keyboard.press('ArrowLeft'); await page.keyboard.up('Shift') }
   for (const [key, marks] of [['b','**'],['i','*'],['e',null]]) {
@@ -73,7 +76,7 @@ await step('bold, italic and inline code round-trip', async () => {
 
 await step('[[ opens wiki-link autocomplete', async () => {
   const cm = page.locator('.cm-content').first()
-  await cm.click(); await page.keyboard.press('Control+End')
+  await cm.click(FIRST_LINE); await page.keyboard.press('Control+End')
   await page.keyboard.type('\n[[Zettel')
   await page.waitForTimeout(900)
   const opts = await page.locator('.cm-tooltip-autocomplete li').count()

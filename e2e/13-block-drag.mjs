@@ -16,8 +16,8 @@ const docText = () =>
 
 /** Replace the open note's text in one insertion, so no typing aid rewrites it. */
 async function replaceNote(text) {
-  const cm = page.locator('.cm-content').first()
-  await cm.click()
+  // The first line: in the middle there can be a table, and what is typed there goes into a cell.
+  await page.locator('.cm-content .cm-line').first().click()
   await page.keyboard.press('Control+a')
   await page.keyboard.insertText(text)
   await page.waitForTimeout(500)

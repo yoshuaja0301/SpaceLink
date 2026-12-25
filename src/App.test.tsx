@@ -209,6 +209,117 @@ describe('a boot that never had a server to reopen', () => {
   })
 })
 
+describe('the first visit', () => {
+  const served = (service: string) =>
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ service })))
+  const first = () => screen.findByRole('dialog', { name: 'Open the notes on this server' })
+  const vault = () => useAppStore.getState().vaultName
+  const inTheDemo = async (): Promise<void> => {
+    await boot()
+    await waitFor(() => expect(vault()).toBe('Demo vault'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(toasts()).toEqual([])
+  }
+  beforeEach(() => useAppStore.setState({ adapter: null, vaultName: '', notes: new Map() }))
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+    delete (window as { isTauri?: boolean }).isTauri
+  })
+
+  it('at one\'s own server asks to connect, with its address there, and not the demo', async () => {
+    served('spacelink')
+    await boot()
+    await first()
+    expect(screen.getByLabelText<HTMLInputElement>('Server address').value).toBe(location.origin)
+    expect(vault()).toBe('')
+  })
+
+  it('does so again once this device was signed out, but not for one whose sign-in is kept', async () => {
+    localStorage.setItem(LAST_VAULT_KEY, JSON.stringify({ kind: 'remote' }))
+    // Said of every vault that is chosen in the picker, also where none was handed over.
+    sessionStorage.setItem(HANDOFF_LEFT_KEY, '1')
+    const asked = served('spacelink')
+    await boot()
+    await first()
+    expect(vault()).toBe('')
+
+    cleanup()
+    asked.mockClear()
+    pairedWithAServer()
+    vi.mocked(createRemoteVault).mockRejectedValue(new Error('away'))
+    await boot()
+    await waitFor(() => expect(vault()).toBe('Demo vault'))
+    expect(asked).not.toHaveBeenCalled()
+  })
+
+  it('has nothing behind the form that can be used', async () => {
+    served('spacelink')
+    await boot()
+    await first()
+    for (const [key, code] of [['p', 'KeyP'], ['n', 'KeyN'], ['o', 'KeyO']]) fireEvent.keyDown(document.body, { key, code, ctrlKey: true })
+    fireEvent.keyDown(document.body, { key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true })
+    expect(useAppStore.getState().palette).toBeNull()
+    expect(useAppStore.getState().notes.size).toBe(0)
+    const shell = document.querySelectorAll('.ribbon, .sidebar, .workspace-area, .right-sidebar, .statusbar')
+    expect(shell.length).toBeGreaterThan(3)
+    for (const part of shell) expect(part.hasAttribute('inert'), part.className).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Look at the demo' }))
+    await waitFor(() => expect(vault()).toBe('Demo vault'))
+    expect(document.querySelector('[inert]')).toBeNull()
+    fireEvent.keyDown(document.body, { key: 'o', code: 'KeyO', ctrlKey: true })
+    expect(useAppStore.getState().palette).toBe('quickswitch')
+    act(() => useAppStore.getState().setPalette(null))
+  })
+
+  it('has the demo as a way out, which is then what was open', async () => {
+    const asked = served('spacelink')
+    await boot()
+    await first()
+    fireEvent.click(screen.getByRole('button', { name: 'Look at the demo' }))
+    await waitFor(() => expect(vault()).toBe('Demo vault'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    cleanup()
+    asked.mockClear()
+    await inTheDemo()
+    expect(asked).not.toHaveBeenCalled()
+  })
+
+  it('shows all the ways when the vault picker is asked for', async () => {
+    served('spacelink')
+    await boot()
+    await first()
+    act(() => void window.dispatchEvent(new Event('spacelink:open-vault-picker')))
+    expect(screen.getByRole('dialog', { name: 'Open a vault' })).toBeTruthy()
+  })
+
+  it('opens the demo on a page some other program serves', async () => {
+    served('something else')
+    await inTheDemo()
+  })
+
+  it('opens the demo where nobody answers', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
+    await inTheDemo()
+  })
+
+  it('waits no longer than a second and a half for an answer', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined))
+    const start = Date.now()
+    await act(async () => void render(<App />))
+    await waitFor(() => expect(vault()).toBe('Demo vault'), { timeout: 3000 })
+    expect(Date.now() - start).toBeGreaterThan(1400)
+  })
+
+  it('never asks in the desktop app, where it is another PC that is meant', async () => {
+    const asked = served('spacelink')
+    ;(window as { isTauri?: boolean }).isTauri = true
+    await inTheDemo()
+    expect(asked).not.toHaveBeenCalled()
+  })
+})
+
 describe('a connection handed over by the desktop app on this PC', () => {
   /** The desktop app opening this page with its own server's token. */
   function handedOver(token: string): void {
@@ -296,7 +407,7 @@ describe('a window with this PC\'s notes, once the reader opened others in it', 
     await act(async () => {
       window.dispatchEvent(new Event('spacelink:open-vault-picker'))
     })
-    fireEvent.click(document.querySelector('.vault-picker-option[data-choice="remote"]')!)
+    fireEvent.click(await vi.waitUntil(() => document.querySelector('.vault-picker-option[data-choice="remote"]')))
     fireEvent.click(screen.getByRole('radio', { name: 'Access token' }))
     fireEvent.change(screen.getByLabelText('Server address'), { target: { value: 'http://other.local:4899' } })
     fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'the-token' } })

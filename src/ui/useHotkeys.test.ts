@@ -78,6 +78,13 @@ describe('parseShortcut', () => {
     expect(parseShortcut('Option+Space')).toEqual({ mod: false, shift: false, alt: true, key: ' ' })
   })
 
+  it('knows Shift+Tab where the browser has no name for it', () => {
+    // What WebKit on Linux sends.
+    const event = new KeyboardEvent('keydown', { key: 'Unidentified', code: 'Tab', shiftKey: true, ctrlKey: true })
+    expect(matchesShortcut(event, parseShortcut('Ctrl+Shift+Tab'))).toBe(true)
+    expect(matchesShortcut(event, parseShortcut('Ctrl+Tab'))).toBe(false)
+  })
+
   it('yields an unmatchable shortcut for junk', () => {
     expect(parseShortcut('').key).toBe('')
     expect(parseShortcut('Ctrl+').key).toBe('')

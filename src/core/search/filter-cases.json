@@ -6,6 +6,10 @@
     {"path":"Work/Food.md","text":"---\nstatus:\ndue: soon\nprice: \"13\"\ncourses: [3, 13]\nrooms: []\nplace: {city: Medan, floor: 2}\n---\nRice for 80, #urgent\n"},
     {"path":"Home/Car.md","text":"---\nstatus: done\ndue: 2026-12-28T09:15:30\nprice: 3\n\"best by\": 2026-11-30\nempty: \"\"\n---\nThe car is #work-shy, tag:x\n"},
     {"path":"Home/Hall of fame.md","text":"---\nstatus: null\nprice: -5\nclient: [\" \", \"\"]\nmixed: [\"\", x]\n---\n```\n#work\n[status:open]\n```\n"},
+    {"path":"Books/Dune.md","text":"Sand.\n"},
+    {"path":"Books/In/Emma.md","text":"A match.\n"},
+    {"path":"Old Books/List.md","text":"All that is not in folder:Books.\n"},
+    {"path":"Shelf/Books/Tax.md","text":"Paper.\n"},
     {"path":"plain.md","text":"No properties, [status:open] in words only. %%#work%%\n"}
   ],
   "cases": [
@@ -86,6 +90,20 @@
     {"query":"PATH:home","fits":["Home/Car.md","Home/Hall of fame.md"]},
     {"query":"[price:\"450.5\"] [done]","fits":["Work/Band.md"]},
     {"query":"[status:open]\tfile:hall","fits":["Work/Hall.md"]},
-    {"query":"[due:<2027-01-01] -#urgent path:/","fits":["Home/Car.md","Work/Hall.md"]}
+    {"query":"[due:<2027-01-01] -#urgent path:/","fits":["Home/Car.md","Work/Hall.md"]},
+    {"query":"path:Books/","fits":["Books/Dune.md","Books/In/Emma.md","Old Books/List.md","Shelf/Books/Tax.md"]},
+    {"query":"folder:Books","fits":["Books/Dune.md","Books/In/Emma.md"]},
+    {"query":"folder:Books/","fits":["Books/Dune.md","Books/In/Emma.md"]},
+    {"query":"folder:/Books/","fits":["Books/Dune.md","Books/In/Emma.md"]},
+    {"query":"FOLDER:bOOKS","fits":["Books/Dune.md","Books/In/Emma.md"]},
+    {"query":"folder:Book","fits":[]},
+    {"query":"folder:In","fits":[]},
+    {"query":"folder:books/in","fits":["Books/In/Emma.md"]},
+    {"query":"folder:Books/Dune.md","fits":[]},
+    {"query":"folder:\"Old Books\"","fits":["Old Books/List.md"]},
+    {"query":"folder:Shelf file:tax","fits":["Shelf/Books/Tax.md"]},
+    {"query":"folder:Books folder:Shelf","fits":[]},
+    {"query":"folder:/ path:Books/In","fits":["Books/In/Emma.md"]},
+    {"query":"path:Books/ -folder:Books","fits":["Books/Dune.md","Books/In/Emma.md","Shelf/Books/Tax.md"]}
   ]
 }

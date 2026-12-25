@@ -514,7 +514,7 @@ fn finish_line(line: &mut [u8]) {
 
 /// The bytes as text again, as a reader sees them: without the gaps, and with one
 /// space for the two around one.
-fn seen(bytes: &[u8]) -> String {
+pub(crate) fn seen(bytes: &[u8]) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -604,6 +604,15 @@ fn masked(shown: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Each line twice, with every byte in its place: only what is no code and no hidden
+/// text, and what is shown of it, for `seen`.
+pub(crate) fn lines(body: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let shown = hide_comments(body);
+    let mask = masked(&shown);
+    let of = |text: &[u8]| text.split(|c| *c == b'\n').map(|line| chomp(line).to_vec()).collect::<Vec<_>>();
+    of(&mask).into_iter().zip(of(&shown)).collect()
 }
 
 /// Whether code from one place to the other would run out of its paragraph.

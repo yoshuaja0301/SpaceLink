@@ -7,13 +7,12 @@
  * came with its event (`detail`) and the way to close itself.
  */
 import type { ComponentType, JSX } from 'react'
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 
 import { useAppStore } from '../state/store'
-import { COMMENT_EVENT, COMPOSE_EVENT, LOOK_EVENT, SAVE_EVENT, SLIDES_EVENT, TEMPLATE_EVENT, WEBSITE_EVENT, WORKSPACES_EVENT } from './ask'
+import { COMING_EVENT, COMMENT_EVENT, COMPOSE_EVENT, CONVERT_EVENT, LOOK_EVENT, MOVE_EVENT, SAVE_EVENT, SLIDES_EVENT, TEMPLATE_EVENT, WEBSITE_EVENT, WORKSPACES_EVENT } from './ask'
 import { Guard } from './Guard'
-import { fetched } from './lazy'
-import { loadComments } from './packs/comments'
+import { dialogComes, fetched, loadComments } from './lazy'
 
 export interface OverlayProps {
   /** `detail` of the event that opened it. */
@@ -28,16 +27,31 @@ export interface Overlay {
   view: ComponentType<OverlayProps>
 }
 
+const dialog = (load: () => Promise<{ default: ComponentType<OverlayProps> }>): Overlay['view'] => fetched(null, load, dialogComes)
+
+/** Holds the keys until `detail`, a promise, is over. */
+function Coming({ detail, onClose }: OverlayProps): JSX.Element {
+  const close = useRef(onClose)
+  useEffect(() => {
+    const end = (): void => close.current()
+    void Promise.resolve(detail).then(end, end)
+  }, [detail])
+  return dialogComes({ onClose })
+}
+
 /** One line for each dialog. */
 const OVERLAYS: readonly Overlay[] = [
-  { event: TEMPLATE_EVENT, view: fetched(null, () => import('./TemplatePicker')) },
-  { event: COMPOSE_EVENT, view: fetched(null, () => import('./NoteComposer')) },
-  { event: SLIDES_EVENT, view: fetched(null, () => import('./Slides')) },
-  { event: WORKSPACES_EVENT, view: fetched(null, () => import('./WorkspacesDialog')) },
-  { event: SAVE_EVENT, view: fetched(null, () => import('./outside/SaveDialog')) },
-  { event: WEBSITE_EVENT, view: fetched(null, () => import('./publish/WebsiteDialog')) },
-  { event: LOOK_EVENT, view: fetched(null, () => import('./look/LookDialog')) },
-  { event: COMMENT_EVENT, view: fetched(null, async () => ({ default: (await loadComments()).AskComment })) },
+  { event: TEMPLATE_EVENT, view: dialog(() => import('./TemplatePicker')) },
+  { event: COMPOSE_EVENT, view: dialog(() => import('./NoteComposer')) },
+  { event: SLIDES_EVENT, view: dialog(() => import('./Slides')) },
+  { event: WORKSPACES_EVENT, view: dialog(() => import('./WorkspacesDialog')) },
+  { event: SAVE_EVENT, view: dialog(() => import('./outside/SaveDialog')) },
+  { event: WEBSITE_EVENT, view: dialog(() => import('./publish/WebsiteDialog')) },
+  { event: LOOK_EVENT, view: dialog(() => import('./look/LookDialog')) },
+  { event: COMMENT_EVENT, view: dialog(async () => ({ default: (await loadComments()).AskComment })) },
+  { event: MOVE_EVENT, view: dialog(() => import('./files/MoveDialog')) },
+  { event: COMING_EVENT, view: Coming },
+  { event: CONVERT_EVENT, view: dialog(() => import('./files/ConvertDialog')) },
 ]
 
 /** `overlays` never changes while the app runs. */

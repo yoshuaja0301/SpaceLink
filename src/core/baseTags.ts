@@ -7,7 +7,7 @@
  * text is read again, as in `basePropertyNames.ts`, and a base that does not
  * say what it should is left alone.
  */
-import { isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml'
+import { isAlias, isMap, isScalar, isSeq, parseDocument, type Scalar } from 'yaml'
 
 import { readBase } from './bases/baseFile'
 import { tokensOf, type Token } from './bases/lexer'
@@ -93,11 +93,11 @@ function put(text: string, places: readonly number[], length: number, to: string
 }
 
 /** Each formula and filter of a base, with where it stands. */
-function formulasOf(root: unknown): { value: string; start: number; end: number; set: (value: string) => void }[] {
+export function formulasOf(root: unknown): { value: string; node: Scalar; start: number; end: number; set: (value: string) => void }[] {
   const found: ReturnType<typeof formulasOf> = []
   const formula = (node: unknown): void => {
     if (!isScalar(node) || typeof node.value !== 'string' || !node.range) return
-    found.push({ value: node.value, start: node.range[0], end: node.range[1], set: (value) => void (node.value = value) })
+    found.push({ value: node.value, node, start: node.range[0], end: node.range[1], set: (value) => void (node.value = value) })
   }
   const at = (node: unknown, key: string): unknown => (isMap(node) ? node.get(key, true) : undefined)
   const values = (node: unknown): unknown[] => (isMap(node) ? node.items.map((pair) => pair.value) : [])

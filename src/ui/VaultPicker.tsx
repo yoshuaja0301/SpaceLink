@@ -13,9 +13,12 @@
  * (with a retry) *and* raise a toast, because the picker is sometimes opened
  * over an already-working vault. There it can also be closed again without
  * choosing anything, like every other dialog.
+ *
+ * On the first visit to somebody's own server it asks how to connect to that one,
+ * and shows the four ways only when asked to.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { JSX, MouseEvent as ReactMouseEvent } from 'react'
+import type { ClipboardEvent as ReactClipboardEvent, JSX, MouseEvent as ReactMouseEvent } from 'react'
 
 import type { NotePath, VaultAdapter } from '../types'
 import {
@@ -48,8 +51,10 @@ import {
 } from '../core/vault/remoteConnection'
 import type { RemoteConnection } from '../core/vault/remoteConnection'
 import { sessionInUse } from '../core/vault/tabSessions'
+import { isTab } from './focus'
 import { Icon } from './Icon'
 import type { IconName } from './Icon'
+import { ownServer } from './ownServer'
 
 type Choice = 'demo' | 'browser' | 'directory' | 'remote'
 
@@ -205,9 +210,11 @@ export interface VaultPickerProps {
   onClose?: () => void
   /** Start on the connect-to-a-server form. */
   connect?: boolean
+  /** The first visit to a server, by its address: what is asked is how to connect to that one, and the rest is behind a button. */
+  server?: string
 }
 
-export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerProps): JSX.Element {
+export function VaultPicker({ onReady, onClose, connect = false, server }: VaultPickerProps): JSX.Element {
   const openVault = useAppStore((s) => s.openVault)
   const pushToast = useAppStore((s) => s.pushToast)
   const adapter = useAppStore((s) => s.adapter)
@@ -224,12 +231,15 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
   const [stored, setStored] = useState<{ present: boolean; count: number } | null>(null)
   /** The connect-to-a-server form, opened by its card (or from the start, with `connect`). */
   const [connecting, setConnecting] = useState(connect)
+  /** On the first visit: the other ways were asked for. */
+  const [allWays, setAllWays] = useState(false)
+  const isFirst = server !== undefined && !allWays
   // Read again after a disconnect, and when another tab changes it, so the
   // card and the form offer the pairing this device has and not one it had.
   const [remembered, setRemembered] = useState(loadRemoteConnection)
-  const [serverUrl, setServerUrl] = useState(remembered?.url ?? '')
+  const [serverUrl, setServerUrl] = useState(remembered?.url ?? server ?? '')
   /** The address of the server that gave this page, once it has said that it is one. */
-  const [knownUrl, setKnownUrl] = useState<string | null>(null)
+  const [knownUrl, setKnownUrl] = useState<string | null>(server ?? null)
   const addressRef = useRef<HTMLInputElement | null>(null)
   // An account's session is no access token. In this field it was a way in
   // without the password, and the pairing that made had no email, so that the
@@ -283,19 +293,14 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
     return () => window.removeEventListener('storage', follow)
   }, [])
 
-  // A page a server gave: that server is the one meant, and its address is known.
-  // Not in the desktop app, which is its own server: there another PC is meant.
   useEffect(() => {
-    if (!connecting || remembered || 'isTauri' in window) return
-    void fetch(`${location.origin}/api/health`)
-      .then((answer) => answer.json() as Promise<{ service?: string }>)
-      .then(({ service }) => {
-        if (!mountedRef.current || service !== 'spacelink') return
-        setKnownUrl(location.origin)
-        setServerUrl((typed) => typed || location.origin)
-      })
-      .catch(() => undefined)
-  }, [connecting, remembered])
+    if (!connecting || remembered || knownUrl !== null) return
+    void ownServer().then((address) => {
+      if (!mountedRef.current || address === null) return
+      setKnownUrl(address)
+      setServerUrl((typed) => typed || address)
+    })
+  }, [connecting, remembered, knownUrl])
 
   // Somebody may be in the empty field when it is filled in, about to paste. All of it
   // is selected then, so that what comes takes its place instead of standing beside it.
@@ -303,6 +308,12 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
     const field = addressRef.current
     if (field && field.value === knownUrl && field === document.activeElement) field.select()
   }, [knownUrl])
+
+  // Nor does it stand beside the address when that was there from the start.
+  const makeRoom = (event: ReactClipboardEvent<HTMLInputElement>): void => {
+    const field = event.currentTarget
+    if (field.value === knownUrl && field.selectionStart === field.selectionEnd) field.select()
+  }
 
   useEffect(() => {
     if (!justLeft) return
@@ -336,7 +347,7 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const dialog = dialogRef.current
-      if (!dialog || (event.key !== 'Escape' && event.key !== 'Tab')) return
+      if (!dialog || (event.key !== 'Escape' && !isTab(event))) return
       // Taken already, by a dialog that lay on top of this one and is gone from
       // the page by now: the command palette goes before this is asked.
       if (event.defaultPrevented) return
@@ -574,7 +585,7 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
       >
         <div>
           <div className="vault-picker-header">
-            <h1 id={titleId}>Open a vault</h1>
+            <h1 id={titleId}>{isFirst ? 'Open the notes on this server' : 'Open a vault'}</h1>
             {onClose && (
               <button type="button" className="btn btn-ghost" aria-label="Close" disabled={busy} onClick={onClose}>
                 <Icon name="close" size={16} />
@@ -582,61 +593,64 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
             )}
           </div>
           <p>
-            A vault is just a folder of Markdown files. Pick where SpaceLink should keep yours — you can switch at any
-            time from the status bar.
+            {isFirst
+              ? 'This page comes from a SpaceLink server, and the notes on it are for the people who may sign in.'
+              : 'A vault is just a folder of Markdown files. Pick where SpaceLink should keep yours — you can switch at any time from the status bar.'}
           </p>
         </div>
 
-        <div className="vault-picker-options">
-          <VaultCard
-            choice="demo"
-            icon="star"
-            title="Try the demo vault"
-            description={`Recommended — ${plural(DEMO_NOTE_COUNT, 'note')} covering links, tags, search and the graph. Nothing is saved.`}
-            disabled={busy}
-            busy={opening === 'demo'}
-            onPick={onPick}
-          />
+        {!isFirst && (
+          <div className="vault-picker-options">
+            <VaultCard
+              choice="demo"
+              icon="star"
+              title="Try the demo vault"
+              description={`Recommended — ${plural(DEMO_NOTE_COUNT, 'note')} covering links, tags, search and the graph. Nothing is saved.`}
+              disabled={busy}
+              busy={opening === 'demo'}
+              onPick={onPick}
+            />
 
-          <VaultCard
-            choice="browser"
-            icon="files"
-            title={stored?.present ? 'Continue where you left off' : 'Start empty'}
-            description={browserDescription}
-            disabled={busy}
-            busy={opening === 'browser'}
-            onPick={onPick}
-          />
+            <VaultCard
+              choice="browser"
+              icon="files"
+              title={stored?.present ? 'Continue where you left off' : 'Start empty'}
+              description={browserDescription}
+              disabled={busy}
+              busy={opening === 'browser'}
+              onPick={onPick}
+            />
 
-          <VaultCard
-            choice="directory"
-            icon="folder-open"
-            title="Open a folder"
-            description={
-              directorySupported
-                ? 'Read and write real Markdown files on your machine. You choose the folder; nothing else is touched.'
-                : 'Unavailable: this browser has no File System Access API, so a local folder cannot be opened.'
-            }
-            disabled={busy || !directorySupported}
-            busy={opening === 'directory'}
-            onPick={onPick}
-          />
-          <VaultCard
-            choice="remote"
-            icon="link"
-            title={remembered ? `Reconnect to ${remembered.name ?? 'your server'}` : 'Connect to a server'}
-            description={
-              remembered?.email
-                ? `Sync the same vault across every device you own. This device last signed in to that server as ${remembered.email}.`
-                : 'Sync the same vault across every device you own. Run the server on the machine that holds your notes, then sign in here — the same account on your Mac, your PC and your phone shows the same notes.'
-            }
-            disabled={busy}
-            busy={opening === 'remote'}
-            onPick={() => setConnecting((open) => !open)}
-          />
-        </div>
+            <VaultCard
+              choice="directory"
+              icon="folder-open"
+              title="Open a folder"
+              description={
+                directorySupported
+                  ? 'Read and write real Markdown files on your machine. You choose the folder; nothing else is touched.'
+                  : 'Unavailable: this browser has no File System Access API, so a local folder cannot be opened.'
+              }
+              disabled={busy || !directorySupported}
+              busy={opening === 'directory'}
+              onPick={onPick}
+            />
+            <VaultCard
+              choice="remote"
+              icon="link"
+              title={remembered ? `Reconnect to ${remembered.name ?? 'your server'}` : 'Connect to a server'}
+              description={
+                remembered?.email
+                  ? `Sync the same vault across every device you own. This device last signed in to that server as ${remembered.email}.`
+                  : 'Sync the same vault across every device you own. Run the server on the machine that holds your notes, then sign in here — the same account on your Mac, your PC and your phone shows the same notes.'
+              }
+              disabled={busy}
+              busy={opening === 'remote'}
+              onPick={() => setConnecting((open) => !open)}
+            />
+          </div>
+        )}
 
-        {connecting && (
+        {(connecting || isFirst) && (
           <form
             className="vault-connect"
             onSubmit={(event) => {
@@ -653,6 +667,7 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
                 value={serverUrl}
                 placeholder="http://192.168.1.20:4899"
                 autoComplete="url"
+                onPaste={makeRoom}
                 onChange={(event) => setServerUrl(event.target.value)}
               />
             </label>
@@ -754,9 +769,15 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
               )}
               {/* The attempt cannot be taken back once it is under way, so there is
                   nothing to press: it opened the vault seconds after "Cancel". */}
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setConnecting(false)}>
-                Cancel
-              </button>
+              {isFirst ? (
+                <button type="button" className="btn" disabled={busy} onClick={() => onPick('demo')}>
+                  Look at the demo
+                </button>
+              ) : (
+                <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setConnecting(false)}>
+                  Cancel
+                </button>
+              )}
               <button type="submit" className="btn btn-primary" disabled={busy || incomplete}>
                 {opening === 'remote' ? (signInWith === 'account' ? 'Signing in…' : 'Connecting…') : 'Connect'}
               </button>
@@ -764,10 +785,26 @@ export function VaultPicker({ onReady, onClose, connect = false }: VaultPickerPr
           </form>
         )}
 
+        {isFirst && (
+          <button
+            type="button"
+            className="btn btn-ghost vault-picker-ways"
+            disabled={busy}
+            onClick={() => {
+              setAllWays(true)
+              setConnecting(true)
+              // The button goes, and would take the focus out of the dialog with it.
+              dialogRef.current?.focus({ preventScroll: true })
+            }}
+          >
+            Other ways to open notes
+          </button>
+        )}
+
         <p className="vault-picker-status" role="status">
           {opening !== null && 'Opening vault…'}
           {leaving && 'Saving your last changes before signing out…'}
-          {!busy && error === null && stored === null && 'Checking browser storage…'}
+          {!busy && !isFirst && error === null && stored === null && 'Checking browser storage…'}
         </p>
 
         {error !== null && (

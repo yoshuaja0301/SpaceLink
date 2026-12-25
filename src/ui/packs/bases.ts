@@ -3,12 +3,13 @@
  * names and the ways in; the screen, the language and the YAML it is written in
  * are fetched when a base is first opened or made.
  */
-import { lazy } from 'react'
+import { lazy, useEffect } from 'react'
 
 import { mayMakeIn, whyNotMake } from '../../core/vault/access'
-import { joinPath, plainName, useAppStore } from '../../state/store'
+import { folderOfNewNotes, joinPath, plainName, useAppStore } from '../../state/store'
 import { askBase } from '../bases/baseEvents'
 import type { CommandSpec } from '../commands'
+import { followInRounds } from '../files/afterMoves'
 import type { Pack } from './types'
 
 const store = () => useAppStore.getState()
@@ -35,12 +36,29 @@ const commands = (): CommandSpec[] => [
     id: 'bases:new',
     title: 'New base',
     section: 'File',
-    enabled: () => store().adapter?.writable === true && mayMakeIn(store().adapter, store().settings.newNoteFolder),
-    run: () => newBaseIn(store().settings.newNoteFolder, false),
+    enabled: () => store().adapter?.writable === true && mayMakeIn(store().adapter, folderOfNewNotes(store())),
+    run: () => newBaseIn(folderOfNewNotes(store()), false),
   },
   { id: 'bases:add-view', title: 'Add a view to this base', section: 'File', enabled: baseHere, run: () => askBase('add-view') },
   { id: 'bases:copy', title: 'Copy this view as a table', section: 'File', enabled: baseHere, run: () => askBase('copy') },
 ]
+
+const hasBase = (): boolean =>
+  store().attachments.some(({ path }) => /\.base$/i.test(path)) || [...store().notes.values()].some(({ content }) => /(?:```|~~~)[ \t]*base\b/.test(content))
+
+/** Lets every base follow a file or a folder that gets another name. */
+function Background(): null {
+  useEffect(
+    () =>
+      followInRounds(
+        hasBase,
+        async () => (await import('../bases/followMoves')).followMoves,
+        'Could not update the links in your bases. Check the connection, and move the file once more.',
+      ),
+    [],
+  )
+  return null
+}
 
 export const bases: Pack = {
   commands,
@@ -66,4 +84,5 @@ export const bases: Pack = {
       view: lazy(() => import('../bases/BaseView').then((m) => ({ default: m.BaseTab }))),
     },
   },
+  background: Background,
 }

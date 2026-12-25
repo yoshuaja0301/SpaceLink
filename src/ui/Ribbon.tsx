@@ -67,11 +67,12 @@ function PackButtons({ pack }: { pack: Pack }): JSX.Element {
 export function Ribbon({ onOpenSettings }: { onOpenSettings: () => void }): JSX.Element {
   const sidebarPanel = useAppStore((s) => s.sidebarPanel)
   const theme = useAppStore((s) => s.settings.theme)
+  const isAway = useAppStore((s) => s.adapter === null)
 
   const next = resolvedTheme(theme) === 'dark' ? 'light' : 'dark'
 
   return (
-    <nav className="ribbon" aria-label="Sidebar and actions">
+    <nav className="ribbon" inert={isAway} aria-label="Sidebar and actions">
       {PANELS.map(({ panel, icon, label }) => {
         const active = sidebarPanel === panel
         return (

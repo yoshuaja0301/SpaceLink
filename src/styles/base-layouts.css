@@ -120,6 +120,8 @@
 .base-span { display: inline-flex; }
 .base-span [aria-pressed='true'] { background: var(--bg-active); color: var(--text-normal); }
 .base-calendar-bar .base-settings-fields { flex: 1 0 100%; }
+.base-nothing { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); margin: 0; padding: 0 var(--space-4) var(--space-2); color: var(--text-muted); }
+.base-nothing .btn { padding: 0; color: var(--accent-text); }
 .base-calendar-body { display: flex; flex: 1 1 auto; min-height: 0; }
 .base-grid { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; border-top: 1px solid var(--divider); overflow: hidden auto; overscroll-behavior: contain; }
 .base-week { display: grid; flex: 1 0 118px; grid-template-columns: repeat(7, minmax(0, 1fr)); }

@@ -144,6 +144,57 @@ describe('RightSidebar tablist', () => {
   })
 })
 
+describe('a sidebar too narrow for all of its tabs', () => {
+  /** Each letter is 10 px wide, and the strip as wide as `room`. */
+  let room = 170
+  beforeEach(() => {
+    room = 170
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function width(this: HTMLElement) {
+      return this.classList.contains('right-sidebar-strip') ? room : 10 * (this.textContent ?? '').length
+    })
+  })
+  const seen = () => screen.getAllByRole('tab').map((one) => one.textContent)
+  const more = () => screen.getByRole('button', { name: /more panels?$/ })
+  const inMenu = () => screen.getAllByRole('menuitem').map((one) => one.textContent)
+
+  it('has those that fit, and says how many more there are', () => {
+    render(<RightSidebar />)
+    expect(seen()).toEqual(['Backlinks'])
+    expect(more().textContent).toBe('4 more')
+    fireEvent.click(more())
+    expect(inMenu()).toEqual(['Outline', 'Local graph', 'Info', 'Comments'])
+  })
+
+  it('always shows the one that is chosen, from the menu and from outside', () => {
+    render(<RightSidebar />)
+    fireEvent.click(more())
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Info' }))
+    expect(seen()).toEqual(['Backlinks', 'Info'].slice(-seen().length))
+    const info = screen.getByRole('tab', { name: 'Info', selected: true })
+    expect(document.activeElement).toBe(info)
+    act(() => openRightSidebarTab('comments'))
+    expect(screen.getByRole('tab', { name: 'Comments', selected: true })).toBeTruthy()
+  })
+
+  it('is walked through with the arrows, those in the menu too', () => {
+    render(<RightSidebar />)
+    screen.getByRole('tab', { selected: true }).focus()
+    const walked = Array.from({ length: 5 }, () => {
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+      expect(document.activeElement).toBe(screen.getByRole('tab', { selected: true }))
+      return document.activeElement!.textContent
+    })
+    expect(walked).toEqual(['Outline', 'Local graph', 'Info', 'Comments', 'Backlinks'])
+  })
+
+  it('has no menu where all fit', () => {
+    room = 1000
+    render(<RightSidebar />)
+    expect(seen()).toHaveLength(5)
+    expect(screen.queryByRole('button', { name: /more panel/ })).toBeNull()
+  })
+})
+
 describe('RightSidebar local graph', () => {
   it('renders the local graph for the active note', async () => {
     render(<RightSidebar />)
@@ -153,22 +204,6 @@ describe('RightSidebar local graph', () => {
     expect(graph.getAttribute('data-focus')).toBe('A.md')
     expect(graph.getAttribute('data-local')).toBe('true')
     expect(graph.getAttribute('data-compact')).toBe('true')
-  })
-
-  it('brings a tab chosen from outside into sight', () => {
-    const seen: (string | null)[] = []
-    const before = Element.prototype.scrollIntoView
-    Element.prototype.scrollIntoView = function scrolled(this: Element) {
-      seen.push(this.textContent)
-    }
-    try {
-      seed({ 'a.md': '# A' })
-      render(<RightSidebar />)
-      act(() => openRightSidebarTab('info'))
-      expect(seen.at(-1)).toBe('Info')
-    } finally {
-      Element.prototype.scrollIntoView = before
-    }
   })
 
   it('opens on the tab a command asked for, sidebar already on screen', async () => {

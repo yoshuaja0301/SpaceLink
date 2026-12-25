@@ -11,6 +11,7 @@ import type { JSX } from 'react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import type { ContextMenuItem, ContextMenuState } from './useContextMenu'
+import { isTab } from './focus'
 import { Icon } from './Icon'
 
 export type { ContextMenuItem, ContextMenuState } from './useContextMenu'
@@ -125,7 +126,7 @@ export function ContextMenu({ menu, onClose, label = 'Context menu' }: ContextMe
       if (row) row.scrollIntoView?.({ block: 'nearest' })
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      switch (event.key) {
+      switch (isTab(event) ? 'Tab' : event.key) {
         case 'Escape': {
           event.preventDefault()
           event.stopPropagation()

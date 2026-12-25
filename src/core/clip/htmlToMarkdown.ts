@@ -15,6 +15,8 @@
  */
 import { readHtml } from './readHtml'
 import type { HtmlElement, HtmlNode } from './readHtml'
+import type { TaskSign } from '../markdown/taskStates'
+import { taskStateOf } from '../markdown/taskStates'
 import { beforeLink, escapeLineStart, escapeText, inLink, onOneLine, textWithLinks, wholeAddress, withoutUnseen } from './safeText'
 
 export interface Clip {
@@ -25,6 +27,8 @@ export interface Clip {
   pictures: number
   /** True when the page had more than was taken. */
   cut: boolean
+  /** Of a paste, the words that formulas and diagrams showed: in the note is how they are written. */
+  shown: string
 }
 
 export interface ClipOptions {
@@ -32,6 +36,13 @@ export interface ClipOptions {
   /** The address of the page, which its short links and pictures are read from. */
   url: string
   pictures: 'links' | 'shown'
+  /**
+   * A person chose it on the page they were reading, and it was copied by a
+   * browser. So all that was seen is kept, also a menu, and formulas, boxes to
+   * tick, callouts and the looks of a word processor become what they are in a
+   * note. A page that is clipped gives only its text: it is a stranger's.
+   */
+  isPasted?: boolean
 }
 
 /** What is taken in. The clipper sends less; this is for a page that is pasted. */
@@ -53,11 +64,14 @@ const LEFT_OUT = new Set(
   ).split(' '),
 )
 
+/** The same for what is pasted, where the words that are left out would be missed. */
+const LEFT_OUT_OF_PASTE = new Set([...LEFT_OUT].filter((tag) => !/^(?:form|input|button|nav|aside|dialog|annotation)$/.test(tag)))
+
 /** What begins on a line of its own. Everything not named anywhere here is only text. */
 const BLOCKS = new Set(
   (
     'html body address article caption center dd details div dl dt fieldset figcaption figure footer header hgroup ' +
-    'legend li main menu p section summary table tbody td tfoot th thead tr search'
+    'legend li main menu p section summary table tbody td tfoot th thead tr search nav aside dialog form'
   ).split(' '),
 )
 
@@ -79,7 +93,8 @@ const ANCHOR_SIGN = /^\s*(?:[#¶§]|🔗\ufe0f?)\s*$/u
 const NOT_IN_A_LINE = new Set('table ul ol menu pre blockquote hr h1 h2 h3 h4 h5 h6 dl'.split(' '))
 
 export function clipOf(html: string, options: ClipOptions): Clip {
-  const { root, cut } = readHtml(html.slice(0, MAX_HTML), LEFT_OUT, { elements: MAX_ELEMENTS, depth: MAX_DEPTH })
+  const { isPasted = false } = options
+  const { root, cut } = readHtml(html.slice(0, MAX_HTML), isPasted ? LEFT_OUT_OF_PASTE : LEFT_OUT, { elements: MAX_ELEMENTS, depth: MAX_DEPTH }, isPasted)
   const h1 = findHeading(root)
   const title = tidyTitle(options.title) || tidyTitle(h1)
   // The note has the title over it already, so what is under the title in the page goes one lower.
@@ -87,7 +102,7 @@ export function clipOf(html: string, options: ClipOptions): Clip {
   const writer = new Writer(options, lower, baseOf(html, options.url))
   for (const node of root.children) writer.write(node)
   const markdown = writer.end()
-  return { title, markdown, pictures: writer.pictures, cut: cut || writer.full || html.length > MAX_HTML }
+  return { title, markdown, pictures: writer.pictures, cut: cut || writer.full || html.length > MAX_HTML, shown: writer.shown }
 }
 
 /** What the short addresses of the page begin with: its own address, unless it names another one. */
@@ -137,6 +152,7 @@ function textOf(node: HtmlNode, lines = false): string {
       out.push(one)
       return
     }
+    if (one.tag === 'annotation') return
     if (one.tag === 'br') out.push('\n')
     const ownLine = lines && (one.tag === 'div' || one.tag === 'p' || one.tag === 'li' || one.tag === 'tr')
     if (ownLine && out.length > 0 && !out[out.length - 1]!.endsWith('\n')) out.push('\n')
@@ -348,6 +364,7 @@ interface Container {
 class Writer {
   pictures = 0
   full = false
+  shown = ''
 
   private readonly containers: Container[] = [{ kind: 'page', blocks: [], width: 0 }]
   private pieces: Piece[] = []
@@ -385,7 +402,8 @@ class Writer {
       return
     }
     const { tag } = node
-    const mark = MARKS.get(tag)
+    if (this.options.isPasted && this.asInTheApp(node)) return
+    const mark = this.options.isPasted ? markOf(node) : MARKS.get(tag)
     if (mark) this.inMark({ start: mark, end: mark }, node)
     else if (tag === 'a') this.anchor(node)
     else if (tag === 'br') this.lineBreak()
@@ -400,6 +418,61 @@ class Writer {
     else if (tag === 'table') this.table(node)
     else if (BLOCKS.has(tag)) this.block(node.children)
     else this.all(node.children)
+  }
+
+  /** What a page has no element for, and a note a way to write. False when it is none of these. */
+  private asInTheApp(node: HtmlElement): boolean {
+    const { tag, attributes } = node
+    const classes = attributes.get('class') ?? ''
+    if (tag === 'input' || tag === 'annotation') return true
+    if (tag === 'math' || /(?:^|\s)(?:math(?:-block)?|katex(?:-display)?)(?:\s|$)/.test(classes)) {
+      const own = attributes.get('data-tex')
+      const math = tag === 'math' ? node : find(node, ({ tag: one }) => one === 'math')
+      const tex = safeTex(own ?? (math ? texOf(math) : ''))
+      this.shown += ` ${textOf(node)}`
+      if (tex === '') {
+        // The rest of it says the same once more.
+        this.all((math ?? node).children)
+        return true
+      }
+      this.formula(tex, own === undefined ? math?.attributes.get('display') === 'block' : /math-(?:block|display)/.test(classes))
+      return true
+    }
+    const diagram = tag === 'figure' && !this.isInLine() ? decoded(attributes.get('data-source')) : ''
+    if (diagram !== '') {
+      const picture = find(node, ({ tag: one }) => one === 'img')
+      this.shown += ` ${textOf(node)} ${picture?.attributes.get('alt') ?? ''}`
+      this.flush()
+      this.fenced(diagram, 'mermaid')
+      return true
+    }
+    // What somebody said about a note is not theirs to say in another one.
+    const kind = /^[a-z][\w-]{0,29}$/i.exec(attributes.get('data-callout') ?? '')?.[0]
+    if (kind && !/^comment$/i.test(kind) && /(?:^|\s)callout(?:\s|$)/.test(classes) && !this.isInLine()) {
+      this.callout(kind, node)
+      return true
+    }
+    return false
+  }
+
+  private formula(tex: string, isDisplay: boolean): void {
+    if (isDisplay && !this.isInLine()) {
+      this.flush()
+      this.add({ text: `$$\n${tex}\n$$` })
+    } else this.pieces.push({ kind: 'whole', text: `$${tex.replace(/\s+/g, ' ')}$` })
+    this.spend(tex.length + 6)
+  }
+
+  private callout(kind: string, node: HtmlElement): void {
+    this.flush()
+    const head = node.children.find((one): one is HtmlElement => typeof one !== 'string' && /(?:^|\s)callout-title(?:\s|$)/.test(one.attributes.get('class') ?? ''))
+    const words = head ? this.lineOf(head.children) : ''
+    const fold = /^[+-]$/.exec(node.attributes.get('data-callout-fold') ?? '')?.[0] ?? ''
+    // The name of its kind is what it has for a title when it is given none.
+    const title = words.toLowerCase() === kind.toLowerCase() ? '' : words
+    const body = this.contain('item', 2, node.children.filter((one) => one !== head)).blocks
+    this.addDone({ text: before(`[!${kind}]${fold} ${title}`.trimEnd() + (body.length > 0 ? `\n${joinBlocks(body)}` : ''), '> ', '> ') })
+    this.spend(kind.length + 8)
   }
 
   private all(nodes: readonly HtmlNode[]): void {
@@ -470,8 +543,10 @@ class Writer {
     const href = node.attributes.get('href')
     const address = href === undefined || this.link ? '' : wholeAddress(href.trim(), this.base)
     const isOnPage = this.isOnPage(address)
-    if (isOnPage && ANCHOR_SIGN.test(textOf(node))) return
-    if (address === '' || (isOnPage && this.innermost().kind === 'line')) {
+    if ((isOnPage || (this.options.isPasted && address.includes('#'))) && ANCHOR_SIGN.test(textOf(node))) return
+    // A link in the app leads nowhere that has an address.
+    const isOfTheApp = this.options.isPasted && node.attributes.get('data-href') !== undefined
+    if (address === '' || isOfTheApp || (isOnPage && this.innermost().kind === 'line')) {
       this.all(node.children)
       return
     }
@@ -626,6 +701,10 @@ class Writer {
       .replace(/\u00a0/g, ' ')
       .replace(/^(?:[ \t]*\n)+|\s+$/g, '')
     if (text === '') return
+    this.fenced(text, languageOf(node))
+  }
+
+  private fenced(text: string, language: string): void {
     const width = this.containers.reduce((sum, one) => sum + one.width, 0)
     const lines: string[] = []
     // The fence is written twice and is as long as the longest row of backticks in the text.
@@ -642,7 +721,7 @@ class Writer {
     const inner = lines.join('\n')
     this.spend(inner.length)
     const fence = '`'.repeat(Math.max(3, longestRun(inner, '`') + 1))
-    this.add({ text: `${fence}${languageOf(node)}\n${inner}\n${fence}` })
+    this.add({ text: `${fence}${language}\n${inner}\n${fence}` })
   }
 
   private list(node: HtmlElement): void {
@@ -665,6 +744,13 @@ class Writer {
       this.flush()
       const width = ordered ? `${number}. `.length : 2
       const { blocks } = this.contain('item', width, child.children)
+      const sign = this.options.isPasted ? taskSignOf(child) : null
+      if (sign !== null) {
+        const [first] = blocks
+        if (first && !first.marker && isWords(first.text)) first.text = `[${sign}] ${first.text}`
+        else blocks.unshift({ text: `[${sign}]` })
+        this.spend(4)
+      }
       // An empty item is only a `-`, which under a line of text would make a heading of it.
       if (blocks.length === 0) continue
       list.blocks.push({ text: joinBlocks(blocks, true) })
@@ -768,6 +854,96 @@ function languageOf(pre: HtmlElement): string {
   const name = /(?:^|\s)lang(?:uage)?-([a-z][a-z0-9+#-]{0,29})(?=\s|$)/i.exec(classes)?.[1]?.toLowerCase() ?? ''
   // The app draws a table of the vault for a block with this name.
   return name === 'base' ? '' : name
+}
+
+function decoded(text = ''): string {
+  try {
+    return withoutUnseen(decodeURIComponent(text)).trimEnd()
+  } catch {
+    return ''
+  }
+}
+
+/** The mark for `node` as it was seen: a word processor writes bold as a style, and wraps all of a text in a `b` that is none. */
+function markOf({ tag, attributes }: HtmlElement): string | undefined {
+  const style = attributes.get('style') ?? ''
+  const value = (name: string): string => new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([^;!]*)`, 'i').exec(style)?.[1]!.trim().toLowerCase() ?? ''
+  const weight = value('font-weight')
+  const slant = value('font-style')
+  const mark = MARKS.get(tag)
+  if (mark === '**') return /^(?:normal|lighter|[1-5]\d\d)$/.test(weight) ? undefined : mark
+  if (mark === '*') return slant === 'normal' ? undefined : mark
+  if (mark || (tag !== 'span' && tag !== 'font')) return mark
+  if (/^(?:bold|bolder|[6-9]\d\d|1000)$/.test(weight)) return /^(?:italic|oblique)/.test(slant) ? '***' : '**'
+  return /^(?:italic|oblique)/.test(slant) ? '*' : undefined
+}
+
+/** The first element in `node` that `is` it, not looked for in what `isWall` says. */
+function find(node: HtmlElement, is: (one: HtmlElement) => boolean, isWall?: (one: HtmlElement) => boolean): HtmlElement | null {
+  for (const child of node.children) {
+    if (typeof child === 'string' || isWall?.(child)) continue
+    const found = is(child) ? child : find(child, is, isWall)
+    if (found) return found
+  }
+  return null
+}
+
+/** The sign between the brackets for an item with a box to tick, or null. */
+function taskSignOf(item: HtmlElement): TaskSign | null {
+  const said = item.attributes.get('aria-checked')
+  if (item.attributes.get('role') === 'checkbox' && said !== undefined) return said === 'true' ? 'x' : ' '
+  const box = find(item, ({ tag, attributes }) => tag === 'input' && attributes.get('type')?.toLowerCase() === 'checkbox', ({ tag }) => tag === 'ul' || tag === 'ol')
+  if (!box) return null
+  return taskStateOf(box.attributes.get('data-task') ?? '')?.sign ?? (box.attributes.has('checked') ? 'x' : ' ')
+}
+
+/** `tex` as it can stand between two `$`, or '' when it would end there, or begin something else of the app. */
+function safeTex(tex: string): string {
+  const text = withoutUnseen(tex).replace(/\n\s*\n/g, '\n').replace(/\[(?=\[)/g, '[ ').trim()
+  return /(?<!\\)(?:\\\\)*\$|%%|`|(?<!\\)(?:\\\\)*\\$/.test(text) ? '' : text
+}
+
+/** Names that TeX knows. */
+const FUNCTIONS = /^(?:sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|arcsin|arccos|arctan|exp|log|ln|lim|max|min|sup|inf|det|dim|gcd|ker|arg)$/
+
+/** A formula as MathML in TeX, or '' when there is something in it that is not known here. Browsers leave out the TeX when they copy one. */
+function texOf(math: HtmlElement): string {
+  const given = find(math, ({ tag, attributes }) => tag === 'annotation' && /tex/i.test(attributes.get('encoding') ?? ''))
+  if (given) return given.children.filter((one) => typeof one === 'string').join('')
+  let isKnown = true
+  const words = (text: string): string => text.replace(/[\u2061-\u2064]/g, '').replace(/[\\^~]/g, () => ((isKnown = false), '')).replace(/[{}$&#%_]/g, '\\$&')
+  const all = (nodes: readonly HtmlNode[]): string => nodes.map(read).join('')
+  const group = (node: HtmlNode | undefined): string => {
+    const text = node === undefined ? '' : read(node)
+    return [...text].length === 1 ? text : `{${text}}`
+  }
+  const read = (node: HtmlNode): string => {
+    if (typeof node === 'string') return node.trim() === '' ? '' : ((isKnown = false), '')
+    const { tag, attributes } = node
+    const children = node.children.filter((one) => typeof one !== 'string' || one.trim() !== '')
+    const [base, one, other] = children
+    if (tag === 'mi' || tag === 'mo' || tag === 'mn') {
+      const text = textOf(node).trim()
+      if (FUNCTIONS.test(text)) return `\\${text} `
+      return tag === 'mi' && /^[a-z]{2,}$/i.test(text) ? `\\operatorname{${text}}` : words(text)
+    }
+    if (tag === 'mtext' || tag === 'ms') return textOf(node).trim() === '' ? ' ' : `\\text{${words(textOf(node))}}`
+    if (tag === 'annotation' || tag === 'mspace') return ''
+    if (tag === 'math' || tag === 'semantics' || tag === 'mrow' || tag === 'mstyle') return all(children)
+    if (tag === 'msqrt') return `\\sqrt{${all(children)}}`
+    const isAround = tag === 'munder' || tag === 'mover' || tag === 'munderover'
+    // Over a letter it is an arrow or a hat, which TeX has names for.
+    if (isAround && !(typeof base === 'object' && (base.tag === 'mo' || FUNCTIONS.test(textOf(base).trim())))) isKnown = false
+    if (tag === 'msup' || tag === 'mover') return `${group(base)}^${group(one)}`
+    if (tag === 'msub' || tag === 'munder') return `${isAround ? read(base!) : group(base)}_${group(one)}`
+    if (tag === 'msubsup' || tag === 'munderover') return `${isAround ? read(base!) : group(base)}_${group(one)}^${group(other)}`
+    if (tag === 'mfrac' && !attributes.has('linethickness')) return `\\frac{${read(base ?? '')}}{${read(one ?? '')}}`
+    if (tag === 'mroot') return `\\sqrt[${read(one ?? '')}]{${read(base ?? '')}}`
+    isKnown = false
+    return ''
+  }
+  const tex = read(math)
+  return isKnown ? tex : ''
 }
 
 /** Whether one of `tags` is somewhere in `node`. */

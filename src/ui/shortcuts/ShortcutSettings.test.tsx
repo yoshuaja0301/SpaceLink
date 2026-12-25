@@ -29,8 +29,12 @@ it('has a row for every command, with the keys as this platform writes them', ()
   render(<ShortcutSettings />)
   const table = screen.getByRole('table')
   const commands = buildCommands({ activePath: null, isStarred: false })
+  // All at once: to look for each by its role takes seconds with this many.
+  const heads = screen.getAllByRole('rowheader')
   for (const { title, shortcut } of commands) {
-    const cell = within(row(title))
+    const own = heads.filter((head) => document.getElementById(head.getAttribute('aria-labelledby')!)?.textContent === title)
+    expect(own, title).toHaveLength(1)
+    const cell = within(own[0]!.closest('tr')!)
     if (shortcut) expect(cell.getByText(shortcut).tagName).toBe('KBD')
     else expect(cell.getByText('No keys')).toBeTruthy()
   }

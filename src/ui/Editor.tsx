@@ -33,6 +33,7 @@ import { isDenied } from '../core/vault/access'
 import { useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { attachFilesOnPasteAndDrop } from './editor/attachFiles'
+import { rereadBlocks } from './editor/blocks/drawnBlocks'
 import { leadsTo } from './editor/leadsTo'
 import { mayTakeFocusOnMount } from './focus'
 import { registerEditor } from './editor/markdownCommands'
@@ -46,12 +47,16 @@ import {
   spellcheckExtension,
 } from './editor/setup'
 import { editorAppearance } from './editor/editorTheme'
+import { noteDrawing } from './editor/noteDrawing'
+import { pasteHtml } from './editor/pasteHtml'
+import { setSelected } from './editor/selected'
 import { textChanges } from './editor/textChanges'
 import { openAppLink } from './appLinks'
 import { openTarget } from './noteLinks'
 import { watchPictures } from './useRenderContext'
 
 const readOnlyCompartment = new Compartment()
+const vimCompartment = new Compartment()
 
 /** Where the user was in each note, so switching tabs is not a trip to line 1. */
 interface EditorMemory {
@@ -117,6 +122,9 @@ function restore(view: EditorView, path: NotePath): void {
   else applyScroll()
 }
 
+/** How long after the last change of the selection its words are counted. */
+const COUNT_AFTER = 200
+
 /** How long the revealed line stays lit. Long enough to find, short enough not to nag. */
 const FLASH_MS = 1200
 
@@ -179,6 +187,9 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
   const spellcheck = useAppStore((s) => s.settings.spellcheck)
   const readableLineLength = useAppStore((s) => s.settings.readableLineLength)
   const liveSyntaxHiding = useAppStore((s) => s.settings.liveSyntaxHiding)
+  const vimKeys = useAppStore((s) => s.settings.vimKeys)
+  /** The keys of Vim once they are fetched, for the next note as well. */
+  const vimRef = useRef<Extension>([])
   const isActivePane = useAppStore((s) => s.activePaneId === paneId)
   const vaultEpoch = useAppStore((s) => s.vaultEpoch)
 
@@ -199,6 +210,11 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     // Also when a file arrives that the text already names, a pasted one say.
     const redraw = (): void => viewRef.current?.dispatch({ effects: refreshDecorations.of(null) })
     const pictures = watchPictures(redraw)
+    const drawing = noteDrawing(
+      () => loadedRef.current,
+      () => viewRef.current,
+    )
+    let counting: ReturnType<typeof setTimeout> | undefined
     const stopWatching = useAppStore.subscribe((state, previous) => {
       if (state.attachments !== previous.attachments || state.notes.size !== previous.notes.size) redraw()
     })
@@ -210,6 +226,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
         const { index, attachments } = useAppStore.getState()
         return resolveLinkTarget(target, loadedRef.current, index) ?? resolveFileTarget(target, loadedRef.current, attachments)
       },
+      blocks: drawing.blocks,
       picture: (target) => pictures.of(plainAddress(target.replace(/^<|>$/g, '')), loadedRef.current),
       liveSyntaxHiding: () => useAppStore.getState().settings.liveSyntaxHiding,
       showLineNumbers: settings.showLineNumbers,
@@ -241,12 +258,23 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     // Appended rather than passed in: this needs the store, and the editor
     // module below it deliberately knows nothing about vaults.
     extensions.push(
+      // Before every other key of the editor. Those of the app come first all the same: `useHotkeys`.
+      vimCompartment.of(vimRef.current),
       readOnlyCompartment.of(EditorState.readOnly.of(lockedRef.current)),
       attachFilesOnPasteAndDrop(async (file) => {
         // Not into a text that takes nothing: the file would be saved for no note.
         if (lockedRef.current) return null
-        const attached = await useAppStore.getState().attachFile(file)
+        const attached = await useAppStore.getState().attachFile(file, pathRef.current)
         return attached?.embed ?? null
+      }),
+      pasteHtml(() => useAppStore.getState().settings.pasteAsMarkdown),
+      EditorView.updateListener.of(({ selectionSet, docChanged, view: shown }) => {
+        if (!selectionSet && !docChanged) return
+        clearTimeout(counting)
+        counting = setTimeout(() => {
+          const { doc, selection } = shown.state
+          setSelected(paneId, selection.ranges.map(({ from, to }) => doc.sliceString(from, to)))
+        }, COUNT_AFTER)
       }),
     )
     extensionsRef.current = extensions
@@ -269,6 +297,9 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
       registerEditor(paneId, null)
       stopWatching()
       pictures.close()
+      drawing.close()
+      clearTimeout(counting)
+      setSelected(paneId, [])
       // A queued emit would fire for a view that no longer exists.
       scrollFrameRef.current?.()
       scrollFrameRef.current = null
@@ -317,6 +348,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     }
 
     remember(view, loadedRef.current, loadedEpochRef.current)
+    setSelected(paneId, [])
     loadedRef.current = path
     loadedEpochRef.current = vaultEpoch
 
@@ -335,10 +367,11 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
         lineNumbersCompartment.reconfigure(lineNumbersExtension(current.showLineNumbers)),
         spellcheckCompartment.reconfigure(spellcheckExtension(current.spellcheck)),
         readOnlyCompartment.reconfigure(EditorState.readOnly.of(lockedRef.current)),
+        vimCompartment.reconfigure(vimRef.current),
       ],
     })
     restore(view, path)
-  }, [path, vaultEpoch])
+  }, [path, paneId, vaultEpoch])
 
   /* ---- pull in edits made outside this editor ------------------------- */
   useEffect(
@@ -432,9 +465,26 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
   }, [spellcheck])
 
   useEffect(() => {
+    const wear = (keys: Extension): void => {
+      vimRef.current = keys
+      viewRef.current?.dispatch({ effects: vimCompartment.reconfigure(keys) })
+    }
+    if (!vimKeys) return
+    let isOver = false
+    import('./editor/vimKeys').then(
+      ({ vimExtension }) => !isOver && wear(vimExtension),
+      () => useAppStore.getState().pushToast('The Vim keys could not be loaded. Check the connection and try again.', 'error'),
+    )
+    return () => {
+      isOver = true
+      wear([])
+    }
+  }, [vimKeys])
+
+  useEffect(() => {
     // Syntax hiding is neither a document nor a selection change, so the
     // decoration plugin has to be told to rebuild.
-    viewRef.current?.dispatch({ effects: refreshDecorations.of(null) })
+    viewRef.current?.dispatch({ effects: [refreshDecorations.of(null), rereadBlocks.of(null)] })
   }, [liveSyntaxHiding])
 
   /* ---- clicks ---------------------------------------------------------- */

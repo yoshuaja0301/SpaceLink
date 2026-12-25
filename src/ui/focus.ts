@@ -15,6 +15,10 @@
  * because it is what tells a screen reader the same thing.
  */
 
+/** Whether Tab was pressed. WebKit on Linux has no name for the key while Shift is down, and only says where it is. */
+export const isTab = ({ key, code }: Pick<KeyboardEvent, 'key' | 'code'>): boolean =>
+  key === 'Tab' || (key === 'Unidentified' && code === 'Tab')
+
 /** True when focus currently sits inside an open modal dialog. */
 export function focusIsInsideModal(): boolean {
   if (typeof document === 'undefined') return false

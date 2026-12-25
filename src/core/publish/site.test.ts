@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Note, NotePath, VaultFile } from '../../types'
@@ -8,10 +8,12 @@ import { buildIndex } from '../graph'
 import { toVaultFile } from '../vault/paths'
 import { loadMathDrawer } from './math'
 import type { MathDrawer } from './math'
+import type { SiteDiagram } from '../diagram'
 import { MAX_PAGES, planSite, tooLarge } from './plan'
 import type { PlanOptions, SiteChoices, SitePlan, SiteSource } from './plan'
 import { siteFiles } from './site'
 import type { MakeOptions } from './site'
+import { SITE_CSS } from './siteCss'
 import { zipOf } from './zip'
 
 type Vault = Record<string, string | Uint8Array<ArrayBuffer>>
@@ -381,7 +383,7 @@ describe('what a page may hold', () => {
     ['marks', '**a** *b* ~~c~~ ==d== `e`', '<p><strong>a</strong> <em>b</em> <del>c</del> <mark>d</mark> <code>e</code></p>'],
     ['HTML', '<b>a</b> <i>b</i> <u>c</u> <kbd>d</kbd>', '<p><strong>a</strong> <em>b</em> c d</p>'],
     ['a tag', '#garden', '<p><span class="tag">#garden</span></p>'],
-    ['a checkbox', '- [x] a', '<ul class="task-list">\n<li class="task-item"><input class="task-checkbox" type="checkbox" disabled="" checked="">a</li>\n</ul>'],
+    ['a checkbox', '- [x] a', '<ul class="task-list">\n<li class="task-item"><input class="task-checkbox" type="checkbox" disabled="" checked="" aria-label="Done">a</li>\n</ul>'],
     ['the sides of a table', '| a | b |\n| :-- | --: |', '<table>\n<thead>\n<tr>\n<th align="left">a</th>\n<th align="right">b</th>\n</tr>\n</thead>\n</table>'],
     ['code', '```js\na < b\n```', '<pre class="code-block"><code>a &lt; b\n</code></pre>'],
     ['a list with a start', '3. a', '<ol start="3">\n<li>a</li>\n</ol>'],
@@ -715,4 +717,139 @@ describe('making it', () => {
     expect(performance.now() - before).toBeLessThan(20_000)
     expect(files['a.html']).toContain('x')
   }, 30_000)
+})
+
+describe('a link that is no link in the reading view', () => {
+  const vault = { 'Work/Zebra.md': 's', 'Work/Zebra.png': 'p', 'Garden/Beds.md': 'b' }
+  it.each<[string, string, string]>([
+    ['in the head of a table', '| # [[Work/Zebra|the plan]] |\n| --- | --- |\n| x | y |', '# Zebra'],
+    ['in a cell', '| a | b |\n| --- | --- |\n| ![[Work/Zebra|the plan]] |', '>Zebra<'],
+    ['before a tag', '<div>\n[[Work/Zebra<b>x</b>]]</div>', 'Zebra<strong>x'],
+    ['with an address', '<div>\n[y](<../Work/Zebra.md>) and [z](../Work/Zebra.md "t")</div>', 'y and z'],
+    ['a picture', '<div>\n![pic](../Work/Zebra.png)</div>', 'pic'],
+    ['an address behind a cell', '| [a|b](../Work/Zebra.md) |\n| --- | --- |', '[a'],
+  ])('%s, it does not say where a private note lies', async (where, text, kept) => {
+    const shown = await make({ ...vault, 'Garden/A.md': text })
+    expect(mainOf(shown.files['a.html'])).toContain(kept)
+    expect(JSON.stringify(shown.files)).not.toMatch(/Work/)
+    // A picture outside of the folder is counted among those that can be taken along.
+    if (where === 'a picture') return
+    expect(shown.plan.private.map(({ target }) => target)).toEqual(['Work/Zebra.md'])
+    const hidden = await make({ ...vault, 'Garden/A.md': text }, { words: 'hide' })
+    expect(JSON.stringify(hidden.files)).not.toMatch(/Work|Zebra/)
+    expect(mainOf(hidden.files['a.html'])).toContain('not published')
+  })
+
+  it('leaves what only looks like one as it is', async () => {
+    const text = '<div>\nf[0](x) [a](https://example.com/b) [c](#d) [[Name]] [[Name</div>'
+    expect(await bodyOf(text)).toContain('f[0](x) [a](https://example.com/b) [c](#d) [[Name]] [[Name')
+  })
+})
+
+describe('diagrams, code and tasks on a website', () => {
+  const svg = (words: string): string => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><text>${words}</text></svg>`
+  const pictureOf = (words: string, links: string[] = []): SiteDiagram => {
+    const one = (which: string) => ({ svg: svg(`${which} ${words}`), width: 700, height: 90, alt: `Flowchart: ${words}`, links })
+    return { light: one('light'), dark: one('dark') }
+  }
+  const asked: string[] = []
+  const drawDiagram = async (text: string): Promise<SiteDiagram | null> => {
+    asked.push(text)
+    if (text.includes('oops')) return null
+    return pictureOf(text.trim(), text.includes(':::') ? ['Secret'] : [])
+  }
+  const fence = (text: string): string => `\`\`\`mermaid\n${text}\n\`\`\`\n`
+  beforeEach(() => void (asked.length = 0))
+
+  it('a diagram is two files, one for a dark screen, drawn once however often it is shown', async () => {
+    const vault = { 'Garden/A.md': `# A\n\n${fence('one')}\n^flow\n\n[[#^flow]]`, 'Garden/Deep/B.md': `${fence('one')}\n${fence('two')}` }
+    const { files, plan } = await make(vault, {}, { drawDiagram })
+    expect(asked).toEqual(['one\n', 'two\n'])
+    expect(Object.keys(files).filter((name) => name.endsWith('.svg'))).toEqual(['diagrams/1.svg', 'diagrams/1-dark.svg', 'diagrams/2.svg', 'diagrams/2-dark.svg'])
+    expect(files['diagrams/2-dark.svg']).toBe(svg('dark two'))
+    expect(mainOf(files['a.html'])).toContain(
+      '<figure class="diagram is-wide" id="p-1"><picture><source srcset="diagrams/1-dark.svg" media="(prefers-color-scheme: dark)">' +
+        '<img src="diagrams/1.svg" alt="Flowchart: one" width="700" height="90"></picture></figure>',
+    )
+    expect(mainOf(files['a.html'])).toContain('href="a.html#p-1"')
+    expect(files['deep/b.html']).toContain('src="../diagrams/2.svg"')
+    expect(plan.size).toBeGreaterThan(4 * svg('').length)
+  })
+
+  it('links the notes a diagram names, and says less about a private one', async () => {
+    const vault = {
+      'Garden/A.md': `${fence('A["[[B|the b]]"] --> C["[[Work/Secret|our secret]]"]')}\n${fence('S:::internal-link')}`,
+      'Garden/B.md': 'b',
+      'Work/Secret.md': 's',
+    }
+    const kept = await make(vault, {}, { drawDiagram })
+    expect(asked[0]).toBe('A["the b"] --> C["our secret"]\n')
+    expect(mainOf(kept.files['a.html'])).toContain('<ul class="diagram-links"><li><a href="b.html">the b</a></li></ul>')
+    expect(kept.plan.private.map(({ target }) => target)).toEqual(['Work/Secret.md'])
+    const hidden = await make(vault, { words: 'hide' }, { drawDiagram })
+    expect(JSON.stringify(hidden.files)).not.toContain('our secret')
+    expect(asked).toContain('A["the b"] --> C["not published"]\n')
+    expect(mainOf(hidden.files['a.html'])).toContain('(This diagram is not part of this website)')
+    expect(JSON.stringify(hidden.files)).not.toMatch(/Work\/|\[\[/)
+  })
+
+  it.each<['keep' | 'hide', string, string]>([
+    ['keep', 'the plan', 'Takeover of Acme'],
+    ['hide', 'not published', 'not published'],
+  ])('one that cannot be drawn says no more of a private note than its picture would, %s', async (words, quoted, boxed) => {
+    const text = 'oops\n  A["[[Work/Takeover of Acme|the plan]]"] --> B{{{\n  [[Work/Takeover of Acme]]\n  C[[Two edges]]'
+    const vault = { 'Garden/A.md': fence(text), 'Work/Takeover of Acme.md': 's' }
+    for (const draw of [{ drawDiagram }, {}]) {
+      const { files, plan } = await make(vault, { words }, draw)
+      expect(mainOf(files['a.html'])).toContain(`oops\n  A["${quoted}"] --&gt; B{{{\n  [[${boxed}]]\n  C[[Two edges]]\n</code>`)
+      expect(JSON.stringify(files)).not.toMatch(words === 'hide' ? /Acme/ : /Work\//)
+      expect(plan.private.map(({ target }) => target)).toEqual(['Work/Takeover of Acme.md'])
+    }
+  })
+
+  it('one that cannot be drawn is its text, without the remarks in it', async () => {
+    const text = '%%{init: {}}%%\noops\n  %% nobody saw this\nA-->B'
+    const { files, plan } = await make({ 'Garden/A.md': fence(text) }, {}, { drawDiagram })
+    expect(mainOf(files['a.html'])).toContain('<pre class="code-block"><code>%%{init: {}}%%\noops\nA--&gt;B\n</code></pre>')
+    expect(Object.keys(files)).not.toContain('diagrams/1.svg')
+    expect([...plan.diagrams.values()]).toEqual([null])
+  })
+
+  it('writes no file with more than a drawing in it', async () => {
+    const bad = async (): Promise<SiteDiagram> => ({ light: { ...pictureOf('x').light, svg: svg('</text><script/><text>') }, dark: pictureOf('x').dark })
+    await expect(make({ 'Garden/A.md': fence('x') }, {}, { drawDiagram: bad })).rejects.toThrow('A diagram holds more than a drawing')
+  })
+
+  it('code has classes and no style, and only those of code', async () => {
+    const colour = (_: string, code: string): string => `<span class="tok-keyword">${code.trim()}</span>`
+    expect(await bodyOf('```js\nif\n```\n\n<span class="tok-keyword tok-secret">x</span>', {}, {}, { colour })).toBe(
+      '<pre class="code-block"><code><span class="tok-keyword">if</span></code></pre>\n<p><span class="tok-keyword">x</span></p>',
+    )
+  })
+
+  it('every state of a task has its name', async () => {
+    const body = await bodyOf('- [ ] a\n- [x] b\n- [/] c\n- [<] d')
+    expect([...body.matchAll(/aria-label="([^"]+)"/g)].map(([, name]) => name)).toEqual(['To do', 'Done', 'Half done', 'Planned'])
+    expect(body).toContain('<span class="task-sign" role="img" aria-label="Half done">/</span>c')
+    expect(body).toContain('aria-label="Planned">&lt;</span>d')
+  })
+
+  it('keeps line breaks and directions as they are read in the app', async () => {
+    expect(await bodyOf('a\nb', {}, { breaks: true })).toBe('<p>a<br>\nb</p>')
+    expect(await bodyOf('a\nb')).toBe('<p>a\nb</p>')
+    expect(await bodyOf('مرحبا')).toBe('<p dir="auto">مرحبا</p>')
+  })
+
+  it('has the colours of the app for code', () => {
+    const theme = readFileSync('src/styles/theme.css', 'utf8')
+    const [light, dark] = [/:root \{([^}]*)\}/, /:root\[data-theme='dark'\] \{([^}]*)\}/].map((block) => block.exec(theme)![1]!)
+    const [day, night] = SITE_CSS.split('@media (prefers-color-scheme: dark)')
+    for (const [, kind] of SITE_CSS.matchAll(/\.tok-(\w+)/g)) {
+      const name = kind === 'inserted' ? 'text-success' : kind === 'deleted' ? 'text-error' : `code-${kind}`
+      for (const [sheet, site] of [[light, day], [dark, night]]) {
+        const value = new RegExp(`--${name}: (#[0-9a-f]{6})`).exec(sheet!)![1]
+        expect(site).toContain(`--${kind}: ${value};`)
+      }
+    }
+  })
 })

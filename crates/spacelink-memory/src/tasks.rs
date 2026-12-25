@@ -23,6 +23,7 @@ use crate::comments::{contained, contained_title, mended};
 use crate::front::{self, Map, New, Value};
 use crate::index::{strip_md, title as file_title};
 use crate::memory::{Answer, READ, View, failed, file_name, many, not_allowed, text_start};
+use crate::prose;
 use crate::text::{self, Fence};
 
 /// The tasks this assistant has taken, by the path of the note.
@@ -244,8 +245,8 @@ impl Task {
             if let Some((1, text)) = text::heading(line).filter(|(_, text)| title.is_none() && !text.is_empty()) {
                 title = Some(one_line(text));
             }
-            if let Some((is_done, _)) = checkbox(line) {
-                steps = (steps.0 + usize::from(is_done), steps.1 + 1);
+            if let Some((sign, _)) = checkbox(line) {
+                steps = (steps.0 + usize::from(is_closed(sign)), steps.1 + 1);
             }
         }
         let log = log_of(note, body);
@@ -420,8 +421,24 @@ fn until_text(until: DateTime<Utc>) -> String {
     until.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-/// `- [ ] text`: whether it is ticked, and the text.
-fn checkbox(line: &str) -> Option<(bool, &str)> {
+/// What a sign between the brackets says of an open checkbox. `x`, `X` and `-` close one.
+/// The same list is in `taskStates.ts` of the app; any other sign is text.
+const OPEN_SIGNS: [(char, &str); 7] = [
+    (' ', ""),
+    ('/', " (half done)"),
+    ('>', " (moved)"),
+    ('<', " (planned)"),
+    ('!', " (important)"),
+    ('?', " (question)"),
+    ('*', " (starred)"),
+];
+
+fn is_closed(sign: char) -> bool {
+    matches!(sign, 'x' | 'X' | '-')
+}
+
+/// `- [ ] text`: the sign between its brackets, and the text.
+fn checkbox(line: &str) -> Option<(char, &str)> {
     let bare = line.trim_start_matches([' ', '\t']);
     let digits = bare.bytes().take_while(u8::is_ascii_digit).count();
     let after = match digits {
@@ -430,9 +447,24 @@ fn checkbox(line: &str) -> Option<(bool, &str)> {
         _ => return None,
     };
     let rest = after.trim_start_matches([' ', '\t']).strip_prefix('[').filter(|_| after.starts_with([' ', '\t']))?;
-    let is_done = !rest.starts_with(' ');
-    let text = rest.strip_prefix([' ', 'x', 'X'])?.strip_prefix(']')?;
-    (text.is_empty() || text.starts_with([' ', '\t'])).then(|| (is_done, text.trim()))
+    let sign =
+        rest.chars().next().filter(|sign| is_closed(*sign) || OPEN_SIGNS.iter().any(|(open, _)| open == sign))?;
+    let text = rest[1..].strip_prefix(']')?;
+    (text.is_empty() || text.starts_with([' ', '\t'])).then(|| (sign, text.trim()))
+}
+
+/// The checkboxes of a note's text below its properties, with the number of their line
+/// from 1. By the rules of `extractTasks` in the app: none in code or in hidden text.
+fn checkboxes_in(body: &str) -> Vec<(usize, char, String)> {
+    let lines = prose::lines(body).into_iter().enumerate();
+    lines
+        .filter_map(|(nth, (mask, shown))| {
+            let (sign, _) = checkbox(&String::from_utf8_lossy(&mask))?;
+            // Code before it is blank in the mask, where every byte has its place.
+            let text = mask.iter().position(|c| *c == b'[')? + "[ ]".len();
+            Some((nth + 1, sign, prose::seen(&shown[text..]).trim_matches(front::is_space).to_string()))
+        })
+        .collect()
 }
 
 /* ---- names ---- */
@@ -1218,10 +1250,12 @@ impl View<'_> {
         format!("{}{about}{notes}", task.start())
     }
 
-    /// The unticked checkboxes in the notes that are no tasks.
+    /// The open checkboxes in the notes that are no tasks.
     fn checkboxes(&self, place: &str, in_project: &dyn Fn(Option<&str>) -> bool, budget: usize) -> String {
         let mut found = Vec::new();
-        for note in self.index.notes().filter(|note| !is_aside(&note.path) && note.text.contains("[ ]")) {
+        let boxes = OPEN_SIGNS.map(|(sign, _)| format!("[{sign}]"));
+        let has_box = |text: &str| boxes.iter().any(|open| text.contains(open.as_str()));
+        for note in self.index.notes().filter(|note| !is_aside(&note.path) && has_box(&note.text)) {
             let front = front::read(&note.text);
             let kind = text_of(&front, "type").unwrap_or_default().to_ascii_lowercase();
             let project = text_of(&front, "project").map(|project| target(&project));
@@ -1230,13 +1264,9 @@ impl View<'_> {
             }
             let body = front::split(&note.text).1;
             let above = note.text[..body].matches('\n').count();
-            let mut code = Fence::default();
-            for (nth, line) in note.text[body..].lines().enumerate() {
-                if code.holds(line) {
-                    continue;
-                }
-                if let Some((false, text)) = checkbox(line).filter(|(_, text)| !text.is_empty()) {
-                    found.push(format!("{}, line {}: {}\n", note.path, above + nth + 1, text_start(text, 300)));
+            for (line, sign, text) in checkboxes_in(&note.text[body..]).iter().filter(|(.., text)| !text.is_empty()) {
+                if let Some((_, state)) = OPEN_SIGNS.iter().find(|(open, _)| open == sign) {
+                    found.push(format!("{}, line {}: {}{state}\n", note.path, above + line, text_start(text, 300)));
                 }
             }
         }
@@ -2115,6 +2145,29 @@ mod tests {
                 way.as_array().unwrap().iter().map(|title| title.as_str().unwrap()).collect::<Vec<_>>().join(", ")
             });
             assert_eq!(list.cycle(i), cycle, "{}", task.title);
+        }
+    }
+
+    /// The app reads the same cases, in taskStates.test.ts.
+    #[test]
+    fn a_checkbox_is_what_the_app_takes_for_one() {
+        for case in cases(include_str!("../../../src/core/markdown/task-cases.json")) {
+            let line = case["line"].as_str().unwrap();
+            let read = checkbox(line).map(|(sign, text)| json!([sign.to_string(), is_closed(sign), text]));
+            let want = case["sign"].as_str().map(|sign| json!([sign, case["open"] == false, case["text"]]));
+            assert_eq!(read, want, "{line:?}");
+        }
+    }
+
+    /// The app reads the same notes, in taskStates.test.ts.
+    #[test]
+    fn a_note_has_the_checkboxes_the_app_finds_in_it() {
+        for case in cases(include_str!("../../../src/core/markdown/task-notes.json")) {
+            let read: Vec<_> = checkboxes_in(case["note"].as_str().unwrap())
+                .into_iter()
+                .map(|(line, sign, text)| json!([line, !is_closed(sign), text]))
+                .collect();
+            assert_eq!(json!(read), case["tasks"], "{}", case["about"]);
         }
     }
 

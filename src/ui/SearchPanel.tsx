@@ -28,7 +28,7 @@ import { parseQuery, searchNotes } from '../core/search/engine'
 import { highlight } from '../core/search/fuzzy'
 import { Guard } from './Guard'
 import { Icon } from './Icon'
-import { fetched } from './lazy'
+import { fetched, isSearchInUse } from './lazy'
 import type { MeaningHitsProps } from './MeaningHits'
 import { openAtLine } from './openAtLine'
 import { fromPacks } from './packs'
@@ -58,6 +58,7 @@ export interface QueryChip {
 export const QUERY_CHIPS: readonly QueryChip[] = [
   { label: 'tag:', operator: 'tag:', hint: 'Only notes carrying a tag' },
   { label: 'path:', operator: 'path:', hint: 'Only notes whose path contains this' },
+  { label: 'folder:', operator: 'folder:', hint: 'Only notes in this folder' },
   { label: 'file:', operator: 'file:', hint: 'Only notes whose file name contains this' },
   { label: '-', operator: '-', hint: 'Exclude notes containing a term' },
   { label: '"', operator: '"', hint: 'Match an exact phrase' },
@@ -74,6 +75,7 @@ const SYNTAX: readonly { example: string; description: string }[] = [
   { example: 'tag:project', description: 'Notes tagged #project, nested tags such as project/alpha included.' },
   { example: '#project', description: 'Shorthand for tag:project.' },
   { example: 'path:daily/', description: 'Substring of the note’s vault path.' },
+  { example: 'folder:Books', description: 'In this folder or in one in it, by its whole path from the top.' },
   { example: 'file:index', description: 'Substring of the file name.' },
   { example: '[status]', description: 'Notes that have this property. [status:null]: with nothing in it.' },
   { example: '[status:done]', description: 'Notes with this value in it, or in one item of its list.' },
@@ -96,7 +98,7 @@ export function noteNameFromQuery(query: string): string {
     .replace(/\/(?:\\.|[^/\\])+\/[a-zA-Z]*/g, ' ')
     .replace(/(^|\s)-?\[[^\]]*\]/g, ' ')
     .replace(/(^|\s)-\S+/g, ' ')
-    .replace(/(^|\s)(?:tag|path|file|meaning):(?:"[^"]*"|\S*)/gi, ' ')
+    .replace(/(^|\s)(?:tag|path|folder|file|meaning):(?:"[^"]*"|\S*)/gi, ' ')
     .replace(/(^|\s)#\S+/g, ' ')
     .replace(/"/g, ' ')
     .replace(/\s+/g, ' ')
@@ -179,9 +181,11 @@ function plural(count: number, singular: string, pluralForm = `${singular}s`): s
 export interface SearchPanelProps {
   /** `tab` is the wide, centred full-tab view; `sidebar` (the default) is compact. */
   variant?: 'sidebar' | 'tab'
+  /** The pane of the tab. */
+  paneId?: string
 }
 
-export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Element {
+export function SearchPanel({ variant = 'sidebar', paneId }: SearchPanelProps): JSX.Element {
   const notes = useAppStore((s) => s.notes)
   const searchQuery = useAppStore((s) => s.searchQuery)
   const sidebarPanel = useAppStore((s) => s.sidebarPanel)
@@ -282,9 +286,9 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
   // Becoming the visible sidebar panel means the user asked for search: take
   // the caret. The tab view owns its whole pane, so it focuses on mount.
   useEffect(() => {
-    if (variant === 'sidebar' && sidebarPanel !== 'search') return
+    if (variant === 'sidebar' ? sidebarPanel !== 'search' : !isSearchInUse(paneId)) return
     inputRef.current?.focus?.()
-  }, [variant, sidebarPanel])
+  }, [variant, sidebarPanel, paneId])
 
   useEffect(() => {
     if (!caretToEnd.current) return
@@ -544,8 +548,8 @@ export function SearchPanel({ variant = 'sidebar' }: SearchPanelProps): JSX.Elem
         {!searching ? (
           <div className="search-idle">
             <p className="empty-state">
-              Search every note in the vault. Combine terms with <code>tag:</code>, <code>path:</code>, <code>file:</code>,{' '}
-              <code>&quot;phrases&quot;</code> and <code>-exclusions</code>.
+              Search every note in the vault. Combine terms with <code>tag:</code>, <code>path:</code>, <code>folder:</code>,{' '}
+              <code>file:</code>, <code>&quot;phrases&quot;</code> and <code>-exclusions</code>.
             </p>
             {recent.length > 0 ? (
               <div className="search-recent">

@@ -64,6 +64,17 @@
   --callout-warning: #8a5a00;  /*  5.2:1 on its own 9% wash over --bg-primary */
   --code-bg: #f2f0f7;
   --code-text: #7a3bd0;        /*  5.4:1 on --code-bg */
+  /* the parts of a program, each measured on --code-bg */
+  --code-comment: #66627a;       /*  5.2:1 */
+  --code-keyword: #7a3bd0;       /*  5.5:1 */
+  --code-string: #1c6e45;        /*  5.5:1 */
+  --code-number: #a04b00;        /*  5.3:1 — numbers, true and null */
+  --code-function: #1c5fa8;      /*  5.7:1 */
+  --code-type: #0b6b78;          /*  5.5:1 — types and classes */
+  --code-property: #93316b;      /*  6.4:1 — properties and keys */
+  --code-tag: #b3312a;           /*  5.5:1 — names of HTML and XML */
+  --code-operator: #5d5a6b;      /*  5.9:1 — operators and brackets */
+  --code-meta: #7a5700;          /*  5.8:1 — what is about the code: @media, #include */
   --highlight: rgba(255, 205, 70, 0.5);
   --selection: rgba(108, 79, 245, 0.22);
 
@@ -131,6 +142,16 @@
     --callout-warning: #d08a1f;  /*  5.1:1 on its own 9% wash over --bg-primary */
     --code-bg: #26262f;
     --code-text: #d7b3ff;        /*  8.4:1 on --code-bg */
+    --code-comment: #9a96ab;       /*  5.2:1 */
+    --code-keyword: #c9a4ff;       /*  7.3:1 */
+    --code-string: #8ddba9;        /*  9.2:1 */
+    --code-number: #f2ae72;        /*  7.9:1 */
+    --code-function: #82bbf5;      /*  7.4:1 */
+    --code-type: #6fd0dc;          /*  8.4:1 */
+    --code-property: #f0a3cd;      /*  7.7:1 */
+    --code-tag: #ff958d;           /*  7.1:1 */
+    --code-operator: #b9b6c8;      /*  7.6:1 */
+    --code-meta: #dcc070;          /*  8.4:1 */
     --highlight: rgba(255, 205, 100, 0.26);
     --selection: rgba(116, 88, 255, 0.32);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -170,6 +191,16 @@
   --callout-warning: #d08a1f;
   --code-bg: #26262f;
   --code-text: #d7b3ff;
+  --code-comment: #9a96ab;
+  --code-keyword: #c9a4ff;
+  --code-string: #8ddba9;
+  --code-number: #f2ae72;
+  --code-function: #82bbf5;
+  --code-type: #6fd0dc;
+  --code-property: #f0a3cd;
+  --code-tag: #ff958d;
+  --code-operator: #b9b6c8;
+  --code-meta: #dcc070;
   --highlight: rgba(255, 205, 100, 0.26);
   --selection: rgba(116, 88, 255, 0.32);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);

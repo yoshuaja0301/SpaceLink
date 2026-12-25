@@ -521,6 +521,49 @@ describe('VaultPicker', () => {
       })
     })
 
+    describe('on the first visit to a server', () => {
+      const first = async (): Promise<HTMLInputElement> => {
+        await act(async () => void render(<VaultPicker server="http://nas.local:4899" />))
+        return screen.getByLabelText<HTMLInputElement>('Server address')
+      }
+
+      it('has the form alone, with the address, and the other ways behind a button', async () => {
+        const field = await first()
+        expect(screen.getByRole('dialog', { name: 'Open the notes on this server' })).toBeTruthy()
+        expect(field.value).toBe('http://nas.local:4899')
+        expect(document.querySelectorAll('.vault-picker-option')).toHaveLength(0)
+        expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+
+        fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'me@example.com' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Other ways to open notes' }))
+        expect(document.querySelectorAll('.vault-picker-option')).toHaveLength(4)
+        // What was typed is still there.
+        expect(screen.getByLabelText<HTMLInputElement>('Email').value).toBe('me@example.com')
+        expect(screen.getByRole('dialog', { name: 'Open a vault' })).toBe(document.activeElement)
+      })
+
+      it('lets a pasted address take the place of the known one, and of none that was typed', async () => {
+        const field = await first()
+        field.focus()
+        field.setSelectionRange(3, 3)
+        fireEvent.paste(field)
+        expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length])
+
+        fireEvent.change(field, { target: { value: 'http://other.local' } })
+        field.setSelectionRange(3, 3)
+        fireEvent.paste(field)
+        expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3])
+      })
+
+      it('leaves a part of the address that is selected to the paste', async () => {
+        const field = await first()
+        field.focus()
+        field.setSelectionRange(17, 21)
+        fireEvent.paste(field)
+        expect([field.selectionStart, field.selectionEnd]).toEqual([17, 21])
+      })
+    })
+
     it('is one tab stop, and the arrows move within it', async () => {
       await show()
       await act(async () => {

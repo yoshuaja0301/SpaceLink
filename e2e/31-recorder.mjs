@@ -140,6 +140,8 @@ async function walk({ listening, deaf }, { name, width, height, touch }) {
       await field.fill(label)
       await page.getByRole('option', { name: label }).first().click()
     }
+    /** A browser that was never here is asked first whose notes these are. */
+    const demo = (page) => page.getByRole('button', { name: 'Look at the demo' }).click()
     const openNote = async (page, note) => {
       await page.keyboard.press('Control+p')
       const field = page.locator('.palette-input, .command-palette input').first()
@@ -478,12 +480,14 @@ async function walk({ listening, deaf }, { name, width, height, touch }) {
 
     await step(at('says why there is no microphone: refused, and an address without https'), async () => {
       const refused = await newPage(await newContext(deaf))
+      await demo(refused)
       await run(refused, 'Record sound')
       await toast(refused, 'SpaceLink may not use the microphone. Allow it in your browser and try again.')
       await refused.close()
 
       const plain = await newPage(await newContext(listening), origin.replace('127.0.0.1', PLAIN))
       must(!(await plain.evaluate(() => window.isSecureContext)), 'the browser takes the address for a safe one')
+      await demo(plain)
       await run(plain, 'Record sound')
       await toast(plain, 'Your browser gives the microphone only to https addresses.')
       await shot(plain, 'no-https')

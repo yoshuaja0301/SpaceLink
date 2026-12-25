@@ -9,6 +9,7 @@
  *   -draft               notes containing this are dropped
  *   tag:project   #project
  *   path:daily/          substring of the vault path
+ *   folder:Books         in this folder or in one in it, by its whole path from the top
  *   file:index           substring of the file name
  *   /^#{1,2}\s/i         a regular expression
  *   [status]             has this property
@@ -36,7 +37,7 @@
  *
  * ## How a note is matched
  *
- * 1. `tag:` / `path:` / `file:` / `[property]` filters are applied first — they are cheap and
+ * 1. `tag:` / `path:` / `folder:` / `file:` / `[property]` filters are applied first — they are cheap and
  *    throw most of the vault away before any text is scanned.
  * 2. Every remaining term, phrase and the regex must be present somewhere in
  *    the note (its text, its title or its path), and no excluded term may be.
@@ -76,6 +77,8 @@ export interface SearchFilters {
   excluded: string[]
   tags: string[]
   paths: string[]
+  /** Whole paths from the top, without a `/` at either end. */
+  folders: string[]
   files: string[]
   properties: PropertyFilter[]
   excludedProperties: PropertyFilter[]
@@ -108,7 +111,7 @@ const WEIGHT_BODY = 1
  */
 const TOP_BONUS = 1
 const TOP_BONUS_FALLOFF = 10
-/** Score for a note that only had to satisfy `tag:`/`path:`/`file:` filters. */
+/** Score for a note that only had to satisfy `tag:`/`path:`/`folder:`/`file:` filters. */
 const FILTER_ONLY_SCORE = 1
 
 const QUICK_NAME_WEIGHT = 1
@@ -242,7 +245,7 @@ function fieldPrefix(text: string): { name: string; value: string } | null {
   const colon = text.indexOf(':')
   if (colon <= 0) return null
   const name = text.slice(0, colon).toLowerCase()
-  if (name !== 'tag' && name !== 'path' && name !== 'file' && name !== 'meaning') return null
+  if (name !== 'tag' && name !== 'path' && name !== 'folder' && name !== 'file' && name !== 'meaning') return null
   return { name, value: text.slice(colon + 1) }
 }
 
@@ -261,6 +264,7 @@ function parseQueryInternal(query: string, fold: boolean): SearchFilters {
     excluded: [],
     tags: [],
     paths: [],
+    folders: [],
     files: [],
     properties: [],
     excludedProperties: [],
@@ -330,6 +334,9 @@ function parseQueryInternal(query: string, fold: boolean): SearchFilters {
         if (tag) filters.tags.push(tag)
       } else if (field.name === 'path') {
         filters.paths.push(field.value.toLowerCase())
+      } else if (field.name === 'folder') {
+        const folder = field.value.toLowerCase().replace(/^\/+|\/+$/g, '')
+        if (folder) filters.folders.push(folder)
       } else if (field.name === 'file') {
         filters.files.push(field.value.toLowerCase())
       } else if (filters.meaning === null) {
@@ -353,7 +360,7 @@ function parseQueryInternal(query: string, fold: boolean): SearchFilters {
   return filters
 }
 
-/** Parse `tag:x path:y file:z [name:value] "exact phrase" -excluded /re/` into filters. */
+/** Parse `tag:x path:y folder:v file:z [name:value] "exact phrase" -excluded /re/` into filters. */
 export function parseQuery(query: string): SearchFilters {
   return parseQueryInternal(query, true)
 }
@@ -571,10 +578,13 @@ function passesFilters(note: Note, filters: SearchFilters, caseSensitive: boolea
       if (!hasTag(tags, tag)) return false
     }
   }
-  if (filters.paths.length > 0) {
+  if (filters.paths.length > 0 || filters.folders.length > 0) {
     const path = note.path.toLowerCase()
     for (const fragment of filters.paths) {
       if (!path.includes(fragment)) return false
+    }
+    for (const folder of filters.folders) {
+      if (!path.startsWith(`${folder}/`)) return false
     }
   }
   if (filters.files.length > 0) {
@@ -621,7 +631,7 @@ export function searchNotes(
   }
 
   const hasFieldFilter =
-    filters.tags.length > 0 || filters.paths.length > 0 || filters.files.length > 0 || filters.properties.length > 0
+    [filters.tags, filters.paths, filters.folders, filters.files, filters.properties].some((list) => list.length > 0)
   // A query made only of exclusions has nothing positive to rank, so it is not
   // a search — same as the empty query.
   if (required.length === 0 && !hasFieldFilter && filters.meaning === null) return []

@@ -10,6 +10,7 @@ import { highlight } from '../core/search/fuzzy'
 import { quickSwitch } from '../core/search/engine'
 import { dirname } from '../state/store'
 import type { Note, NotePath } from '../types'
+import { isTab } from './focus'
 import { isNarrowViewport } from './useNarrowLayout'
 
 export interface ChooserAction {
@@ -78,7 +79,7 @@ export function Chooser({ title, placeholder, notes, actions, empty, place, onCl
     const inField = event.target === field.current
     const move = (to: number): void => setSelected(Math.max(0, Math.min(rows.length - 1, to)))
     if (event.key === 'Escape') onClose()
-    else if (event.key === 'Tab') {
+    else if (isTab(event)) {
       const stops = [...(dialog.current?.querySelectorAll<HTMLElement>(STOPS) ?? [])]
       const next = stops.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1)
       stops[(next + stops.length) % stops.length]?.focus()

@@ -56,4 +56,23 @@ describe('the kept layouts', () => {
       panes: [{ tabs: [{ kind: 'note', path: 'A.md', mode: 'edit', pinned: false }], active: 0 }],
     })
   })
+
+  it('has the rows and their heights, which an older version leaves out', () => {
+    const pane = LAYOUT.panes[1]!
+    const rows: WorkspaceLayout = { ...LAYOUT, panes: [pane, { ...pane, under: true }, pane], widths: [400, 400, 300], heights: [200, 500, 700] }
+    const [entry] = withWorkspace([], 'Rows', rows)!
+    expect(workspacesIn([entry!])[0]!.layout).toEqual(rows)
+
+    // The first pane begins a column, and a column has two.
+    const odd = { ...rows, panes: [pane, pane, pane].map((one) => ({ ...one, under: true })), heights: ['a'] }
+    const { layout } = workspacesIn([JSON.stringify({ name: 'a', layout: odd })])[0]!
+    expect(layout.panes.map(({ under }) => under)).toEqual([undefined, true, undefined])
+    expect(layout).not.toHaveProperty('heights')
+  })
+
+  it('opens one kept by 0.4 as it was', () => {
+    const kept =
+      '{"name":"Old","layout":{"panes":[{"tabs":[{"kind":"note","path":"A.md","mode":"edit","pinned":false}],"active":0},{"tabs":[{"kind":"note","path":"B.md","mode":"preview","pinned":false}],"active":0}],"activePane":1,"widths":[500,300],"sidebar":{"panel":"files","width":260},"rightSidebar":{"open":false,"width":300,"tab":"outline"}}}'
+    expect(workspacesIn([kept])[0]!.layout).toEqual((JSON.parse(kept) as { layout: unknown }).layout)
+  })
 })

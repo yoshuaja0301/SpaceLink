@@ -78,7 +78,7 @@ describe('the bookmarks', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Launch' }))
     expect(store().activeTab()?.path).toBe('Plans/Launch.md')
     fireEvent.click(screen.getByRole('button', { name: 'Open tasks' }))
-    expect(store().searchQuery).toBe('[status:open]')
+    await waitFor(() => expect(store().searchQuery).toBe('[status:open]'))
     fireEvent.click(screen.getByRole('button', { name: 'Papers' }))
     expect(store().activeTab()).toMatchObject({ kind: 'table', path: 'Papers' })
     // Nothing was made for the one that is gone.

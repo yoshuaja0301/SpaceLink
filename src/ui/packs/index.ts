@@ -8,21 +8,27 @@ import { bases } from './bases'
 import { canvas } from './canvas'
 import { changes } from './changes'
 import { comments } from './comments'
+import { editing } from './editing'
+import { files } from './files'
 import { finding } from './finding'
 import { look } from './look'
 import { meaning } from './meaning'
 import { media } from './media'
 import { outside } from './outside'
+import { panes } from './panes'
 import { publish } from './publish'
 import { reading } from './reading'
 import { recorder } from './recorder'
 import { review } from './review'
+import { tables } from './tables'
 import { tasks } from './tasks'
 import type { Pack, PackPanel, PackSettings, PackTab } from './types'
 import { writing } from './writing'
 
 export const packs: readonly Pack[] = [
   changes, comments, tasks, review, meaning, bases, media, canvas, writing, finding, reading, look, outside, publish, recorder,
+  // Last, so that what they add to the menu of a file stands with "Rename" and "Delete".
+  editing, tables, panes, files,
 ]
 
 /** Who draws tabs of this kind, if a pack does. */

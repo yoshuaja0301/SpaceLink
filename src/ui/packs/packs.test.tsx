@@ -43,7 +43,7 @@ afterEach(() => {
 describe('packs', () => {
   it('has every feature once', () => {
     expect(new Set(packs).size).toBe(packs.length)
-    expect(packs).toHaveLength(15)
+    expect(packs).toHaveLength(19)
   })
 
   it('draws a button beside the search, about what is searched for', () => {

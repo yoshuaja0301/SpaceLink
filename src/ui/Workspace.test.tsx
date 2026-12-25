@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, vi } from 'vitest'
 
@@ -87,6 +87,10 @@ function paneEl(paneId: string): HTMLElement {
   if (!element) throw new Error(`no pane ${paneId}`)
   return element as HTMLElement
 }
+
+/** The widths are those of the columns, of which a pane alone in one fills it. */
+const columnEl = (paneId: string): HTMLElement => paneEl(paneId).parentElement!
+const sized = (px: number): string => `${px} 1 ${px}px`
 
 /** jsdom has no DataTransfer; this is the slice of it the handlers touch. */
 function dataTransfer(): Record<string, unknown> {
@@ -261,7 +265,7 @@ describe('Workspace routing', () => {
     rerender(<Workspace />)
 
     expect(screen.queryByTestId('graph')).toBeNull()
-    expect(screen.getByTestId('search').getAttribute('data-variant')).toBe('tab')
+    expect((await screen.findByTestId('search')).getAttribute('data-variant')).toBe('tab')
   })
 
   it('offers the empty state when the tab has no note', () => {
@@ -313,13 +317,13 @@ describe('Workspace panes', () => {
     render(<Workspace />)
 
     const splitter = screen.getByRole('separator', { name: 'Resize panes' })
-    fireEvent.mouseDown(splitter, { clientX: 500, button: 0 })
-    fireEvent.mouseMove(window, { clientX: 400 })
+    fireEvent.pointerDown(splitter, { clientX: 500, button: 0 })
+    fireEvent.pointerMove(window, { clientX: 400 })
 
-    expect(paneEl(PANE_A).style.flex).toBe('0 1 400px')
-    expect(paneEl(PANE_B).style.flex).toBe('0 1 600px')
+    expect(columnEl(PANE_A).style.flex).toBe('400 1 400px')
+    expect(columnEl(PANE_B).style.flex).toBe('600 1 600px')
 
-    fireEvent.mouseUp(window)
+    fireEvent.pointerUp(window)
 
     expect(JSON.parse(localStorage.getItem(PANE_SIZES_KEY) ?? 'null')).toEqual([400, 600])
   })
@@ -331,12 +335,12 @@ describe('Workspace panes', () => {
     )
     render(<Workspace />)
 
-    fireEvent.mouseDown(screen.getByRole('separator', { name: 'Resize panes' }), { clientX: 500, button: 0 })
-    fireEvent.mouseMove(window, { clientX: 0 })
-    fireEvent.mouseUp(window)
+    fireEvent.pointerDown(screen.getByRole('separator', { name: 'Resize panes' }), { clientX: 500, button: 0 })
+    fireEvent.pointerMove(window, { clientX: 0 })
+    fireEvent.pointerUp(window)
 
-    expect(paneEl(PANE_A).style.flex).toBe(`0 1 ${MIN_PANE_WIDTH}px`)
-    expect(paneEl(PANE_B).style.flex).toBe(`0 1 ${1000 - MIN_PANE_WIDTH}px`)
+    expect(columnEl(PANE_A).style.flex).toBe(sized(MIN_PANE_WIDTH))
+    expect(columnEl(PANE_B).style.flex).toBe(sized(1000 - MIN_PANE_WIDTH))
   })
 
   it('resizes the splitter from the keyboard and reports its position', () => {
@@ -354,12 +358,12 @@ describe('Workspace panes', () => {
     expect(splitter.getAttribute('aria-valuemax')).toBe('100')
 
     fireEvent.keyDown(splitter, { key: 'ArrowRight' })
-    expect(paneEl(PANE_A).style.flex).toBe(`0 1 ${500 + PANE_KEY_STEP}px`)
-    expect(paneEl(PANE_B).style.flex).toBe(`0 1 ${500 - PANE_KEY_STEP}px`)
+    expect(columnEl(PANE_A).style.flex).toBe(sized(500 + PANE_KEY_STEP))
+    expect(columnEl(PANE_B).style.flex).toBe(sized(500 - PANE_KEY_STEP))
 
     fireEvent.keyDown(splitter, { key: 'ArrowLeft' })
     fireEvent.keyDown(splitter, { key: 'ArrowLeft' })
-    expect(paneEl(PANE_A).style.flex).toBe(`0 1 ${500 - PANE_KEY_STEP}px`)
+    expect(columnEl(PANE_A).style.flex).toBe(sized(500 - PANE_KEY_STEP))
     expect(JSON.parse(localStorage.getItem(PANE_SIZES_KEY) ?? 'null')).toEqual([500 - PANE_KEY_STEP, 500 + PANE_KEY_STEP])
   })
 
@@ -372,10 +376,10 @@ describe('Workspace panes', () => {
 
     const splitter = screen.getByRole('separator', { name: 'Resize panes' })
     fireEvent.keyDown(splitter, { key: 'Home' })
-    expect(paneEl(PANE_A).style.flex).toBe(`0 1 ${MIN_PANE_WIDTH}px`)
+    expect(columnEl(PANE_A).style.flex).toBe(sized(MIN_PANE_WIDTH))
 
     fireEvent.keyDown(splitter, { key: 'End' })
-    expect(paneEl(PANE_A).style.flex).toBe(`0 1 ${1000 - MIN_PANE_WIDTH}px`)
+    expect(columnEl(PANE_A).style.flex).toBe(sized(1000 - MIN_PANE_WIDTH))
     expect(splitter.getAttribute('aria-valuenow')).toBe('76')
   })
 
@@ -384,7 +388,7 @@ describe('Workspace panes', () => {
     setPanes([pane(PANE_A, [tab('t1', { path: 'a.md' })])])
     render(<Workspace />)
 
-    expect(paneEl(PANE_A).style.flex).toBe('')
+    expect(columnEl(PANE_A).style.flex).toBe('')
   })
 })
 
@@ -871,15 +875,15 @@ describe('StatusBar', () => {
  * ================================================================== */
 
 describe('Sidebar', () => {
-  it('shows the panel the ribbon selected', () => {
+  it('shows the panel the ribbon selected', async () => {
     useAppStore.setState({ sidebarPanel: 'search' })
     const { rerender } = render(<Sidebar />)
-    expect(screen.getByTestId('search').getAttribute('data-variant')).toBe('sidebar')
+    expect((await screen.findByTestId('search')).getAttribute('data-variant')).toBe('sidebar')
 
     act(() => useAppStore.setState({ sidebarPanel: 'tags' }))
     rerender(<Sidebar />)
     expect(screen.queryByTestId('search')).toBeNull()
-    expect(document.querySelector('.tag-panel')).not.toBeNull()
+    await waitFor(() => expect(document.querySelector('.tag-panel')).not.toBeNull())
   })
 
   it('resizes by dragging the handle and with the arrow keys', () => {

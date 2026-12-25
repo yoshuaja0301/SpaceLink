@@ -114,6 +114,7 @@ Set them in `:root:root`. Written twice it is stronger than the dark theme, whic
 | Text | `--text-normal`, `--text-muted`, `--text-faint`, `--text-on-accent`, `--text-error`, `--text-success` |
 | Accent and lines | `--accent`, `--accent-hover`, `--accent-text`, `--accent-soft`, `--border`, `--border-strong`, `--divider` |
 | In a note | `--link`, `--link-unresolved`, `--tag-bg`, `--tag-text`, `--callout-info`, `--callout-warning`, `--code-bg`, `--code-text`, `--highlight`, `--selection` |
+| In code | `--code-comment`, `--code-keyword`, `--code-string`, `--code-number`, `--code-function`, `--code-type`, `--code-property`, `--code-tag`, `--code-operator`, `--code-meta` |
 | Shadows and corners | `--shadow-sm`, `--shadow-md`, `--shadow-lg`, `--radius-sm`, `--radius-md`, `--radius-lg` |
 | Letters | `--font-ui`, `--font-editor`, `--font-mono`, `--font-size-ui`, `--line-height-normal` |
 | Room | `--space-1` to `--space-8`, `--header-height`, `--ribbon-width`, `--tab-height`, `--statusbar-height` |

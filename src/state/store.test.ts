@@ -7,7 +7,7 @@
  * against a real sync server, where what matters is which version each save
  * is checked against — something only the real adapter and server decide.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -26,10 +26,12 @@ import { createRemoteVault, RemoteConflict, RemoteDeleteConflict } from '../core
 import type { AppState } from './store'
 import { documentAt, openDocument, saveDocument, setDocumentText } from './documents'
 import {
+  DEFAULT_SETTINGS,
   LAST_VAULT_KEY,
   basename,
   clearRecentSearchesOfOpenVault,
   dirname,
+  folderOfNewNotes,
   formatDate,
   joinPath,
   makeNote,
@@ -1126,6 +1128,43 @@ describe('line endings survive editing', () => {
     expect(useAppStore.getState().notes.get('A.md')!.lineEnding).toBe('\r\n')
     expect(await adapter.read('A.md')).toBe('# A\r\n\r\nLihat [[C]].\r\n')
     expect(await adapter.read('C.md')).toBe('# B\r\n')
+  })
+})
+
+describe('the places of new files', () => {
+  const store = (): AppState => useAppStore.getState()
+  const png = (name: string): File => new File([new Uint8Array([1])], name, { type: 'image/png' })
+
+  beforeEach(async () => {
+    await store().openVault(createMemoryVault({ 'Top.md': 'a', 'Work/Plan.md': 'b', 'Home/List.md': 'c' }, { name: 'Places' }))
+    store().updateSettings({ newNoteFolder: 'Inbox' })
+    store().openPath('Work/Plan.md')
+  })
+  afterEach(() => store().updateSettings(DEFAULT_SETTINGS))
+
+  it('are the chosen folders, unless the settings say otherwise', async () => {
+    expect(folderOfNewNotes(store())).toBe('Inbox')
+    expect(await store().createNoteFromTitle('One')).toBe('Inbox/One.md')
+    expect((await store().attachFile(png('a.png'), 'Work/Plan.md'))?.path).toBe('attachments/a.png')
+  })
+
+  it('are beside the file in front, and a folder that was asked for goes before', async () => {
+    store().updateSettings({ newNotePlace: 'beside' })
+    expect(folderOfNewNotes(store())).toBe('Work')
+    expect(await store().createNoteFromTitle('Two', 'Home')).toBe('Home/Two.md')
+    // That one is open now.
+    expect(await store().createNoteFromTitle('Three')).toBe('Home/Three.md')
+    store().openTable('Work')
+    expect(folderOfNewNotes(store())).toBe('Inbox')
+  })
+
+  it('follow the note a file is put into, and not the one in front', async () => {
+    store().updateSettings({ attachmentPlace: 'under', attachmentFolder: 'files' })
+    expect((await store().attachFile(png('a.png')))?.path).toBe('Work/files/a.png')
+    expect((await store().attachFile(png('b.png'), 'Home/List.md'))?.path).toBe('Home/files/b.png')
+    expect((await store().attachFile(png('c.png'), null))?.path).toBe('files/c.png')
+    store().updateSettings({ attachmentPlace: 'beside' })
+    expect((await store().attachFile(png('d.png'), 'Top.md'))?.path).toBe('d.png')
   })
 })
 

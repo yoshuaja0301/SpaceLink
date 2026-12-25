@@ -10,7 +10,7 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, JSX } from 'react'
 
-import type { NotePath, ThemeName, VaultAdapter } from '../types'
+import type { NotePath, Settings, ThemeName, VaultAdapter } from '../types'
 import { dirname, formatDate, hasArrived, joinPath, sanitizeFileName, useAppStore } from '../state/store'
 import { signedOutHere } from '../core/vault/remoteVault'
 import { buildExport, parseImport } from '../core/vault/transfer'
@@ -51,6 +51,13 @@ const VAULT_KINDS: Record<string, string> = {
   demo: 'Demo vault — nothing is saved',
   browser: "Stored in this browser's IndexedDB",
   directory: 'A folder on your machine',
+}
+
+/** What the folder is for, by where attachments go. */
+const ATTACHMENT_FOLDER: Record<Settings['attachmentPlace'], string> = {
+  folder: 'Where a pasted or dropped file is written. Created on demand.',
+  beside: 'Not used: files go beside the note.',
+  under: 'The name of the folder. It is made below the folder of the note.',
 }
 
 /* ------------------------------------------------------------------ *
@@ -301,9 +308,37 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
       {/* ---------------------------------------------------- Editor */}
       <Section title="Editor">
+        <Row label="How a note opens" description="Notes that are open already stay as they are." htmlFor={id('default-view')}>
+          <select
+            id={id('default-view')}
+            className="select"
+            value={settings.defaultView}
+            onChange={(event) => updateSettings({ defaultView: event.currentTarget.value as Settings['defaultView'] })}
+          >
+            <option value="last">As the last one was</option>
+            <option value="edit">To write in</option>
+            <option value="preview">To read</option>
+            <option value="split">Both, side by side</option>
+          </select>
+        </Row>
+
+        <Row
+          label="Keep single line breaks"
+          description="When reading, a line you ended with Enter stays a line of its own. Off, lines run together until an empty one, as Markdown has it."
+          htmlFor={id('line-breaks')}
+        >
+          <input
+            id={id('line-breaks')}
+            className="switch"
+            type="checkbox"
+            checked={!settings.strictLineBreaks}
+            onChange={(event) => updateSettings({ strictLineBreaks: !event.currentTarget.checked })}
+          />
+        </Row>
+
         <Row
           label="Live syntax hiding"
-          description="Hide markdown markers until the cursor enters them."
+          description="Hide the signs of Markdown, and draw tables, callouts, formulas and diagrams, until the cursor is in them."
           htmlFor={id('syntax-hiding')}
         >
           <input
@@ -322,6 +357,34 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             type="checkbox"
             checked={settings.spellcheck}
             onChange={(event) => updateSettings({ spellcheck: event.currentTarget.checked })}
+          />
+        </Row>
+
+        <Row
+          label="Paste as Markdown"
+          description="What you copy from a page keeps its headings, links and lists. Ctrl+Shift+V pastes the plain text."
+          htmlFor={id('paste-markdown')}
+        >
+          <input
+            id={id('paste-markdown')}
+            className="switch"
+            type="checkbox"
+            checked={settings.pasteAsMarkdown}
+            onChange={(event) => updateSettings({ pasteAsMarkdown: event.currentTarget.checked })}
+          />
+        </Row>
+
+        <Row
+          label="Vim keys"
+          description="For those who know the Vim editor. The shortcuts of SpaceLink come before those of Vim."
+          htmlFor={id('vim-keys')}
+        >
+          <input
+            id={id('vim-keys')}
+            className="switch"
+            type="checkbox"
+            checked={settings.vimKeys}
+            onChange={(event) => updateSettings({ vimKeys: event.currentTarget.checked })}
           />
         </Row>
 
@@ -346,9 +409,21 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
       {/* ----------------------------------------------------- Notes */}
       <Section title="Notes">
+        <Row label="Where new notes go" description="For “New note” and for links to notes that are not there yet." htmlFor={id('new-place')}>
+          <select
+            id={id('new-place')}
+            className="select"
+            value={settings.newNotePlace}
+            onChange={(event) => updateSettings({ newNotePlace: event.currentTarget.value as Settings['newNotePlace'] })}
+          >
+            <option value="folder">In the folder below</option>
+            <option value="beside">Beside the note in front</option>
+          </select>
+        </Row>
+
         <Row
           label="Default folder for new notes"
-          description="Where “New note” and unresolved links create files."
+          description={settings.newNotePlace === 'beside' ? 'Used when nothing is open.' : 'Where “New note” and unresolved links create files.'}
           htmlFor={id('new-folder')}
         >
           <select
@@ -391,9 +466,22 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           </datalist>
         </Row>
 
+        <Row label="Where attachments go" description="A picture or another file that you paste or drop into a note." htmlFor={id('attachment-place')}>
+          <select
+            id={id('attachment-place')}
+            className="select"
+            value={settings.attachmentPlace}
+            onChange={(event) => updateSettings({ attachmentPlace: event.currentTarget.value as Settings['attachmentPlace'] })}
+          >
+            <option value="folder">In one folder for all</option>
+            <option value="beside">Beside the note</option>
+            <option value="under">In a folder below that of the note</option>
+          </select>
+        </Row>
+
         <Row
           label="Attachment folder"
-          description="Where a pasted or dropped file is written. Created on demand."
+          description={ATTACHMENT_FOLDER[settings.attachmentPlace]}
           htmlFor={id('attachment-folder')}
         >
           <input
@@ -401,7 +489,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             className="input"
             type="text"
             list={id('folder-list')}
-            placeholder="Vault root"
+            placeholder={settings.attachmentPlace === 'under' ? 'Beside the note' : 'Vault root'}
+            disabled={settings.attachmentPlace === 'beside'}
             value={settings.attachmentFolder}
             onChange={(event) => updateSettings({ attachmentFolder: event.currentTarget.value })}
           />

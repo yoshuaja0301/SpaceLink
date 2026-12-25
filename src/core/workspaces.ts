@@ -6,6 +6,7 @@
  * entry that cannot be read is not shown, and it is not thrown away either.
  */
 import type { SidebarPanel, TabKind, ViewMode, WorkspaceLayout } from '../types'
+import { mended } from './panes'
 
 export const MAX_WORKSPACES = 50
 export const MAX_NAME = 80
@@ -43,22 +44,31 @@ function readTab(value: unknown): LayoutTab | null {
   }
 }
 
-function readLayout(value: unknown): WorkspaceLayout | null {
-  if (!isObject(value) || !Array.isArray(value.panes) || value.panes.length === 0) return null
-  const { widths, sidebar, rightSidebar, activePane } = value
+/** Panes as they were stored, or null when one of them cannot be read. */
+export function readPanes(value: unknown): WorkspaceLayout['panes'] | null {
+  if (!Array.isArray(value) || value.length === 0) return null
   const panes: WorkspaceLayout['panes'] = []
-  for (const pane of value.panes as unknown[]) {
+  for (const pane of value as unknown[]) {
     if (!isObject(pane) || !Array.isArray(pane.tabs)) return null
     const tabs = pane.tabs.map(readTab)
     if (tabs.includes(null)) return null
-    panes.push({ tabs: tabs as LayoutTab[], active: isCount(pane.active) ? pane.active : 0 })
+    panes.push({ tabs: tabs as LayoutTab[], active: isCount(pane.active) ? pane.active : 0, ...(pane.under === true && { under: true }) })
   }
+  return mended(panes)
+}
+
+function readLayout(value: unknown): WorkspaceLayout | null {
+  if (!isObject(value)) return null
+  const { widths, heights, sidebar, rightSidebar, activePane } = value
+  const panes = readPanes(value.panes)
+  if (panes === null) return null
   if (!isObject(sidebar) || !isWidth(sidebar.width) || !(sidebar.panel === null || isOneOf(PANELS, sidebar.panel))) return null
   if (!isObject(rightSidebar) || !isWidth(rightSidebar.width) || typeof rightSidebar.tab !== 'string') return null
   return {
     panes,
     activePane: isCount(activePane) ? activePane : 0,
     widths: Array.isArray(widths) && widths.every(isWidth) ? widths : [],
+    ...(Array.isArray(heights) && heights.length > 0 && heights.every(isWidth) && { heights }),
     sidebar: { panel: sidebar.panel as SidebarPanel, width: sidebar.width },
     rightSidebar: { open: rightSidebar.open === true, width: rightSidebar.width, tab: rightSidebar.tab },
   }

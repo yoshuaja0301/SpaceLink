@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 
 import type { AppState } from '../state/store'
@@ -405,13 +405,13 @@ describe('RightSidebar', () => {
     expect(container.querySelector('.backlinks-panel')).toBeNull()
   })
 
-  it('switches panels and remembers the choice', () => {
+  it('switches panels and remembers the choice', async () => {
     seed(SHELL_VAULT)
     const first = render(<RightSidebar />)
     expect(first.container.querySelector('.backlinks-panel')).not.toBeNull()
 
     fireEvent.click(screen.getByRole('tab', { name: 'Outline' }))
-    expect(first.container.querySelector('.outline-panel')).not.toBeNull()
+    await waitFor(() => expect(first.container.querySelector('.outline-panel')).not.toBeNull())
     expect(loadRightSidebarTab()).toBe('outline')
     cleanup()
 
@@ -420,7 +420,7 @@ describe('RightSidebar', () => {
     expect(screen.getByRole('tab', { name: 'Outline' }).getAttribute('aria-selected')).toBe('true')
   })
 
-  it('moves between tabs with the arrow keys', () => {
+  it('moves between tabs with the arrow keys', async () => {
     seed(SHELL_VAULT)
     const { container } = render(<RightSidebar />)
 
@@ -428,7 +428,7 @@ describe('RightSidebar', () => {
     fireEvent.keyDown(screen.getByRole('tab', { name: 'Backlinks' }), { key: 'ArrowLeft' })
     expect(loadRightSidebarTab()).toBe('comments')
     fireEvent.keyDown(screen.getByRole('tab', { name: 'Comments' }), { key: 'ArrowLeft' })
-    expect(container.querySelector('.note-info')).not.toBeNull()
+    await waitFor(() => expect(container.querySelector('.note-info')).not.toBeNull())
     expect(loadRightSidebarTab()).toBe('info')
   })
 

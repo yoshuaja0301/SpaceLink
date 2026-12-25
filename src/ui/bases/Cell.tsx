@@ -12,6 +12,7 @@ import { textOf } from '../../core/bases/values'
 import type { PropertyValue } from '../../core/markdown/frontmatter'
 import { useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
+import { isTab } from '../focus'
 import { textToValue, valueToText } from '../PageHeader'
 import { useRenderContext } from '../useRenderContext'
 import { nameOf } from './labels'
@@ -242,7 +243,7 @@ export function CellField({ label, kind, initial, typed, onDone }: CellFieldProp
     event.stopPropagation()
     if (event.key === 'Escape') finish(null, 'stay')
     else if (event.key === 'Enter') finish(text, 'down')
-    else if (event.key === 'Tab') finish(text, event.shiftKey ? 'previous' : 'next')
+    else if (isTab(event)) finish(text, event.shiftKey ? 'previous' : 'next')
     else return
     event.preventDefault()
   }

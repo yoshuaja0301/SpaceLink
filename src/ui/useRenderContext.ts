@@ -18,11 +18,11 @@
  * or of a vault that is no longer open — is revoked so the blob can be
  * collected.
  */
-import { useEffect, useMemo, useReducer, useRef } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useSyncExternalStore } from 'react'
 
 import type { Note, NotePath, VaultAdapter, VaultFile, VaultIndex } from '../types'
 import type { RenderContext } from '../core/markdown/render'
-import { onMathReady } from '../core/markdown/render'
+import { onPartReady, partsReady } from '../core/markdown/ready'
 import { leadOf, resolveLinkTarget } from '../core/graph/index'
 import { findFile, indexOfFiles, resolveFileTarget } from '../core/graph/paths'
 import { extensionOf, mimeTypeOf } from '../core/vault/paths'
@@ -335,10 +335,11 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
     }
   }, [])
 
-  // The same idea for mathematics: KaTeX is fetched the first time a note
-  // actually contains a `$…$`, and its arrival has to reach the preview that
-  // rendered the TeX as text a moment ago.
-  useEffect(() => onMathReady(bumpAssetTick), [])
+  // The same idea for formulas, the colours of code and diagrams: each is
+  // fetched or drawn the first time a note has one, and its arrival has to
+  // reach the preview that showed the source a moment ago.
+  const parts = useSyncExternalStore(onPartReady, partsReady)
+  const breaks = useAppStore((state) => !state.settings.strictLineBreaks)
 
   const attachmentIndex = useMemo(() => indexOfFiles(attachments), [attachments])
   const versions = versionsIn(attachments)
@@ -360,6 +361,7 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
     // new context object, which is what makes the consumer re-render and ask
     // again.
     void assetTick
+    void parts
     void embeds
     const prefix = activateVault(adapter)
     noticeListing(attachments)
@@ -401,6 +403,7 @@ export function useRenderContext(currentPath: NotePath): RenderContext {
         return url
       },
       depth: 0,
+      breaks,
     }
-  }, [currentPath, index, embeds, attachmentIndex, versions, attachments, adapter, assetTick])
+  }, [currentPath, index, embeds, attachmentIndex, versions, attachments, adapter, assetTick, parts, breaks])
 }

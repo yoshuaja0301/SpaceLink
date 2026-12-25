@@ -1,5 +1,5 @@
 /**
- * What takes and leaves out notes in a search: `[status:open]`, `tag:x`, `path:`. The
+ * What takes and leaves out notes in a search: `[status:open]`, `tag:x`, `path:`, `folder:`. The
  * memory of the AI apps has the same rules in another language and runs the same cases
  * (`crates/spacelink-memory/src/filters.rs`), so a rule changed here has to change there.
  */

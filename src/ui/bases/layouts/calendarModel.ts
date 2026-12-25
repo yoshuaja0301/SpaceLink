@@ -120,6 +120,19 @@ export function entriesOn(entries: readonly Entry[], day: Day): Entry[] {
     .sort((a, b) => a.start - b.start || (a.time ?? '').localeCompare(b.time ?? ''))
 }
 
+/**
+ * Where to look when nothing stands on the days from `first` to `last`: the
+ * first day after them with something, or the last one before when nothing comes.
+ * Null when there is something on them, or nowhere.
+ */
+export function nearestTo(entries: readonly Entry[], first: Day, last: Day): { day: Day; later: boolean } | null {
+  if (entries.some((entry) => entry.start <= last && entry.end >= first)) return null
+  const after = entries.filter((entry) => entry.start > last).map((entry) => entry.start)
+  if (after.length > 0) return { day: after.reduce((a, b) => Math.min(a, b)), later: true }
+  const before = entries.map((entry) => entry.end)
+  return before.length > 0 ? { day: before.reduce((a, b) => Math.max(a, b)), later: false } : null
+}
+
 export interface Placed {
   entry: Entry
   /** The line it stands on, the same on all days of the week. */

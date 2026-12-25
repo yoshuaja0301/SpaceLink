@@ -545,6 +545,30 @@ views:
     expect(await file()).toBe(BASE)
   })
 
+  it('says so when a month is empty, and goes to where something is', async () => {
+    await show(CalendarLayout, BASE, { ...NOTES, 'Far.md': note('date: 2026-04-07') })
+    expect(screen.queryByText(/^Nothing/)).toBeNull()
+    fireEvent.click(button('Next month'))
+    expect(screen.getByText('Nothing in February 2026.')).toBeTruthy()
+    fireEvent.click(button('Next with something: 7 April 2026'))
+    expect(screen.getByRole('grid', { name: 'April 2026' })).toBeTruthy()
+    expect(document.activeElement).toBe(cell('Tuesday 7 April 2026, 1 file'))
+    expect(screen.queryByText(/^Nothing/)).toBeNull()
+
+    fireEvent.click(button('Next month'))
+    fireEvent.click(button('Last with something: 7 April 2026'))
+    fireEvent.click(button('Week'))
+    fireEvent.click(button('Next week'))
+    expect(screen.getByText('Nothing from 13 April 2026 to 19 April 2026.')).toBeTruthy()
+  })
+
+  it('says of a calendar without a date that nothing is there, and how many files that are', async () => {
+    await show(CalendarLayout, BASE, { 'Loose.md': NOTES['Loose.md'] })
+    expect(screen.getByText('Nothing in January 2026.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /with something/ })).toBeNull()
+    expect(button('1 file has no date')).toBeTruthy()
+  })
+
   it('has dots on a phone, and the chosen day under them', async () => {
     narrow()
     await show(CalendarLayout, BASE, NOTES)

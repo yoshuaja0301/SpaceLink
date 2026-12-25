@@ -227,7 +227,7 @@ fn tools() -> Vec<Tool> {
             "See the tasks",
             "See what work is open, claimed or waiting, for you, the other AI apps and the user.",
             json!({
-                "show": text("`open` (default), `mine`, `waiting`, `done`, `all`, `comments` for remarks in notes and on canvases that wait for an answer, or `checkboxes` for unticked `- [ ]` lines in all notes."),
+                "show": text("`open` (default), `mine`, `waiting`, `done`, `all`, `comments` for remarks in notes and on canvases that wait for an answer, or `checkboxes` for open `- [ ]` lines in all notes."),
                 "project": project(),
                 "max_tokens": max_tokens(),
             }),

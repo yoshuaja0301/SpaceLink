@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { BaseRow } from '../../../core/bases/types'
 import { propertiesOf } from './testing'
 import {
-  addMonths, dayFrom, dayName, dayOf, dayText, entriesOn, monthName, monthWeeks, movedText, moveOnto, partsOf, placeWeek, readEntries, weekOf,
+  addMonths, dayFrom, dayName, dayOf, dayText, entriesOn, monthName, monthWeeks, movedText, moveOnto, nearestTo, partsOf, placeWeek, readEntries, weekOf,
 } from './calendarModel'
 
 const HOME = process.env.TZ
@@ -136,5 +136,33 @@ describe('moving a date', () => {
     expect(moveOnto(trip, to, 'note.date', null)).toEqual([['note.date', '2026-07-04T10:00']])
     // An end that cannot be read is left alone.
     expect(moveOnto(row('A', { date: '2026-01-02', end: 'open' }), to, 'note.date', 'note.end')).toEqual([['note.date', '2026-07-04']])
+  })
+})
+
+describe('where there is something', () => {
+  const { entries } = read(
+    [
+      row('Before', { date: '2026-10-30', until: '2026-11-02' }),
+      row('Long', { date: '2026-12-30', until: '2027-01-02' }),
+      row('Later', { date: '2027-02-09' }),
+      row('Next', { date: '2027-02-04' }),
+    ],
+    'note.until',
+  )
+  const near = (from: string, to: string) => {
+    const found = nearestTo(entries, day(from), day(to))
+    return found && [found.later ? 'later' : 'before', dayText(found.day)]
+  }
+
+  it('is the first day after, and the last before when nothing comes', () => {
+    expect(near('2027-01-03', '2027-01-31')).toEqual(['later', '2027-02-04'])
+    expect(near('2027-03-01', '2027-03-31')).toEqual(['before', '2027-02-09'])
+    expect(near('2026-11-03', '2026-11-30')).toEqual(['later', '2026-12-30'])
+  })
+
+  it('is nothing where something is, be it a day of what goes on, or where there are no days', () => {
+    expect(near('2027-01-01', '2027-01-31')).toBeNull()
+    expect(near('2026-11-01', '2026-11-30')).toBeNull()
+    expect(nearestTo([], day('2027-01-01'), day('2027-01-31'))).toBeNull()
   })
 })

@@ -86,6 +86,8 @@ async function walk(browser, { name, width, height, touch }) {
     const page = await context.newPage()
     page.on('pageerror', (error) => problems.push(`[${who}] PAGEERROR: ${error.message}`))
     page.on('console', (message) => {
+      // A note here has a script in its text on purpose. It is taken out, and the policy of the server stops it before that already.
+      if (/^Executing inline event handler violates/.test(message.text())) return
       if (message.type() === 'error' && !failing) problems.push(`[${who}] CONSOLE: ${message.text()} ${message.location().url}`)
     })
     page.on('response', (response) => {

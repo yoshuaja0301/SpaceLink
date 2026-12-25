@@ -5,7 +5,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,7 +13,9 @@ use serde::Serialize;
 use spacelink_server::StartError;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
-use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
+use tauri::webview::{
+    DownloadEvent, NewWindowResponse, PageLoadEvent, PageLoadPayload, PermissionKind, PermissionResponse,
+};
 use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::DialogExt as _;
@@ -24,12 +26,15 @@ use crate::assistant::{self, Assistant, AssistantView};
 use crate::config::{self, Config, History, Role};
 use crate::host::{AiApp, Host, HostOptions, ShareError};
 use crate::import::{Importing, Step};
+use crate::leave;
 use crate::links;
 use crate::net::{self, ShareAddress};
 use crate::rules::{self, MadeKey, May, RulesView};
 
 /// The window that shows the web app, from the loopback server.
 const MAIN: &str = "main";
+/// The others that show it, for one file each ("Open in new window"): `file-1`, `file-2`…
+const FILE_WINDOWS: &str = "file-";
 /// The bundled settings page (src-tauri/ui), the only window with IPC, but for `may_print`.
 const SETTINGS: &str = "settings";
 /// Given by the login item: start in the tray, without a window, when sharing.
@@ -187,7 +192,7 @@ pub fn run() {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main_or_settings(app),
             "settings" => open_settings(app),
-            "quit" => app.exit(0),
+            "quit" => quit(app),
             _ => {}
         })
         .setup(|app| {
@@ -389,11 +394,18 @@ fn quit_on_signal(app: &AppHandle) {
                 _ = term.recv() => {}
                 _ = interrupt.recv() => {}
             }
+            // Nobody may be there to answer a question.
+            let _ = leave::unsaved(app_windows(&app)).await;
             app.exit(0);
         });
     }
     #[cfg(not(unix))]
     let _ = app;
+}
+
+/// Quits, once everything in the windows is saved.
+fn quit(app: &AppHandle) {
+    leave::after_saving(app, app_windows(app), "quit", |app| app.exit(0));
 }
 
 /// Quitting: stop sharing, then the server, within a bound.
@@ -482,17 +494,22 @@ fn show_main_or_settings(app: &AppHandle) {
     }
 }
 
-/// Loads the main window's address again (after a new token, folder or
-/// role), so the web app starts over with it.
+/// Loads the web app's address again in its windows (after a new token, folder
+/// or role), so that it starts over with it.
 fn reload_main(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let Some(target) = main_url(&state) else { return };
-    let Some(window) = app.get_webview_window(MAIN) else {
+    let Some(target) = main_url(&app.state::<AppState>()) else { return };
+    if app.get_webview_window(MAIN).is_none() {
         show_main(app, true);
-        return;
-    };
-    // A link that comes now is for the page that comes, not for the one that goes.
-    app.state::<Pending>().set_loaded(false);
+    } else {
+        // A link that comes now is for the page that comes, not for the one that goes.
+        app.state::<Pending>().set_loaded(false);
+    }
+    for window in app_windows(app) {
+        load_again(app, &window, target.clone());
+    }
+}
+
+fn load_again(app: &AppHandle, window: &WebviewWindow, target: Url) {
     let same = window.url().map(|current| links::same_document(&current, &target)).unwrap_or(false);
     if same {
         // Only the part after `#` differs: the browser would just scroll.
@@ -504,6 +521,15 @@ fn reload_main(app: &AppHandle) {
     }
 }
 
+/// The windows that show the web app: the main one and those for one file.
+fn app_windows(app: &AppHandle) -> Vec<WebviewWindow> {
+    app.webview_windows().into_values().filter(|window| is_app_window(window.label())).collect()
+}
+
+fn is_app_window(label: &str) -> bool {
+    label == MAIN || label.starts_with(FILE_WINDOWS)
+}
+
 fn reveal<R: Runtime>(window: &WebviewWindow<R>) {
     let _ = window.unminimize();
     let _ = window.show();
@@ -512,14 +538,15 @@ fn reveal<R: Runtime>(window: &WebviewWindow<R>) {
 
 /// Lets the web app print on macOS, where Tauri puts a call to itself in the place
 /// of `window.print()` (tauri/src/webview/scripts/print.js): the web view there has
-/// no printing of its own. That one command and no other, only for the main window
-/// and only while it shows this app's own address. Elsewhere it needs nothing.
+/// no printing of its own. That one command and no other, only for the windows
+/// of the web app and only while they show this app's own address. Elsewhere it needs nothing.
 #[cfg(any(target_os = "macos", test))]
 fn may_print(port: u16) -> tauri::ipc::CapabilityBuilder {
     tauri::ipc::CapabilityBuilder::new(format!("print-{port}"))
         .local(false)
         .remote(format!("http://127.0.0.1:{port}"))
         .window(MAIN)
+        .window(format!("{FILE_WINDOWS}*"))
         .permission("core:webview:allow-print")
 }
 
@@ -537,16 +564,99 @@ fn allow_printing(app: &AppHandle, url: &Url) {
 
 fn build_main(app: &AppHandle, url: Url, visible: bool) -> tauri::Result<WebviewWindow> {
     allow_printing(app, &url);
+    let builder =
+        app_window(app, MAIN, url)?.inner_size(1200.0, 800.0).visible(visible).on_page_load(|window, page| {
+            let app = window.app_handle();
+            // The script that hands it over waits for the app's own, which keeps
+            // a link until somebody can follow it.
+            let here = is_loaded(app, &page);
+            app.state::<Pending>().set_loaded(here);
+            if here {
+                hand_over(app);
+            }
+        });
+    let window = builder.build()?;
+    when_closed(app, &window);
+    Ok(window)
+}
+
+/// Whether the web app's page has come, and no other.
+fn is_loaded(app: &AppHandle, page: &PageLoadPayload<'_>) -> bool {
+    matches!(page.event(), PageLoadEvent::Finished)
+        && main_url(&app.state::<AppState>()).is_some_and(|main| links::same_document(page.url(), &main))
+}
+
+/// What the web app asks a new window for: one of its files in a window of its own,
+/// a file in the file manager, or a page for the browser. It is never given the
+/// window: the web view would make one without the rules of ours.
+fn asked_for(app: &AppHandle, url: &Url) {
+    let port = app.state::<AppState>().port.load(Ordering::SeqCst);
+    if links::asks_to_reveal(url) {
+        reveal_file(app, url);
+    } else if let Some(fragment) = links::window_fragment(url, port) {
+        let app = app.clone();
+        // Not here: on Windows a window cannot be made while the web view waits for an answer.
+        std::thread::spawn(move || {
+            if let Err(error) = open_file_window(&app, fragment) {
+                eprintln!("SpaceLink: the window could not be opened ({error}).");
+            }
+        });
+    } else {
+        open_outside(app, url);
+    }
+}
+
+/// Another window with the web app, which starts as the main one does and is then
+/// told which file it is for. It gets the token from here: what the page that asked
+/// was given stays with that page.
+fn open_file_window(app: &AppHandle, fragment: String) -> tauri::Result<()> {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let Some(url) = main_url(&app.state::<AppState>()) else { return Ok(()) };
+    let label = format!("{FILE_WINDOWS}{}", MADE.fetch_add(1, Ordering::SeqCst) + 1);
+    let waiting = Mutex::new(Some(fragment));
+    let builder = app_window(app, &label, url)?.inner_size(1000.0, 800.0).on_page_load(move |window, page| {
+        if is_loaded(window.app_handle(), &page)
+            && let Some(fragment) = waiting.lock().unwrap().take()
+        {
+            let _ = window.eval(links::hand_over_script(&fragment));
+        }
+    });
+    when_closed(app, &builder.build()?);
+    Ok(())
+}
+
+/// Selects a file of this PC's notes in the file manager. It is never opened.
+fn reveal_file(app: &AppHandle, url: &Url) {
+    // A PC that uses the notes of another one has nothing to show.
+    let found = keeps_notes(&app.state::<AppState>()).ok().and_then(|(_, vault)| links::revealed(&vault, url));
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let said = match found.map(|path| app.opener().reveal_item_in_dir(path)) {
+            Some(Ok(())) => return,
+            Some(Err(error)) => {
+                eprintln!("SpaceLink: the file manager could not be asked ({error}).");
+                "SpaceLink could not reach a file manager on this PC."
+            }
+            None => "SpaceLink could not find this file in your notes folder. It may have been moved or removed.",
+        };
+        app.dialog().message(said).title("SpaceLink").show(|_| {});
+    });
+}
+
+/// A window for the web app, with all it may and may not do. The same for each.
+fn app_window<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    url: Url,
+) -> tauri::Result<WebviewWindowBuilder<'a, tauri::Wry, AppHandle>> {
     let state = app.state::<AppState>();
     let port = Arc::clone(&state.port);
     let navigating = app.clone();
     let opening = app.clone();
     #[allow(unused_mut)]
-    let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(url))
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("SpaceLink")
-        .inner_size(1200.0, 800.0)
         .min_inner_size(480.0, 360.0)
-        .visible(visible)
         .on_navigation(move |url| {
             if links::stays_in_window(url, port.load(Ordering::SeqCst)) {
                 return true;
@@ -555,19 +665,8 @@ fn build_main(app: &AppHandle, url: Url, visible: bool) -> tauri::Result<Webview
             false
         })
         .on_new_window(move |url, _features| {
-            open_outside(&opening, &url);
+            asked_for(&opening, &url);
             NewWindowResponse::Deny
-        })
-        .on_page_load(|window, page| {
-            let app = window.app_handle();
-            // The script that hands it over waits for the app's own, which keeps
-            // a link until somebody can follow it.
-            let here = matches!(page.event(), PageLoadEvent::Finished)
-                && main_url(&app.state::<AppState>()).is_some_and(|main| links::same_document(page.url(), &main));
-            app.state::<Pending>().set_loaded(here);
-            if here {
-                hand_over(app);
-            }
         })
         .on_permission_request(|webview, kind| match kind {
             // The app asks when "Record" is pressed; the system may ask as well.
@@ -602,24 +701,70 @@ fn build_main(app: &AppHandle, url: Url, visible: bool) -> tauri::Result<Webview
     {
         builder = builder.menu(window_menu(app)?);
     }
-    let window = builder.build()?;
-    let closing = app.clone();
+    Ok(builder)
+}
+
+/// What closing a window of the web app does.
+#[derive(Debug, PartialEq)]
+enum Closing {
+    /// It goes, and the app stays.
+    Close,
+    /// It is kept, unseen.
+    Hide,
+    Quit,
+}
+
+/// The main window is kept while there is something to come back for: links from
+/// other programs go there, and so does the tray.
+fn on_close(is_main: bool, others_shown: bool, in_background: bool) -> Closing {
+    match (others_shown || in_background, is_main) {
+        (false, _) => Closing::Quit,
+        (true, true) => Closing::Hide,
+        (true, false) => Closing::Close,
+    }
+}
+
+fn when_closed(app: &AppHandle, window: &WebviewWindow) {
+    let app = app.clone();
+    let label = window.label().to_string();
     window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            let state = closing.state::<AppState>();
-            // Other PCs depend on this one while it shares: keep running in the
-            // tray, if there is one to come back from. Otherwise closing quits.
-            if state.sharing.load(Ordering::SeqCst) && state.tray.load(Ordering::SeqCst) {
+        let WindowEvent::CloseRequested { api, .. } = event else { return };
+        let state = app.state::<AppState>();
+        // Other PCs depend on this one while it shares: keep running in the
+        // tray, if there is one to come back from.
+        let in_background = state.sharing.load(Ordering::SeqCst) && state.tray.load(Ordering::SeqCst);
+        let others_shown =
+            app_windows(&app).iter().any(|other| other.label() != label && other.is_visible().unwrap_or(false));
+        match on_close(label == MAIN, others_shown, in_background) {
+            Closing::Close => {
                 api.prevent_close();
-                if let Some(window) = closing.get_webview_window(MAIN) {
+                let window: Vec<_> = app.get_webview_window(&label).into_iter().collect();
+                let label = label.clone();
+                leave::after_saving(&app, window, "close this window", move |app| {
+                    let Some(window) = app.get_webview_window(&label) else { return };
+                    // The others may have been closed while this one was saved: the
+                    // app must not go on with nothing to be seen.
+                    let _ = window.hide();
+                    let is_last = !app_windows(app).iter().any(|other| other.is_visible().unwrap_or(false));
+                    if is_last && !in_background {
+                        quit(app);
+                    } else {
+                        let _ = window.destroy();
+                    }
+                });
+            }
+            Closing::Hide => {
+                api.prevent_close();
+                if let Some(window) = app.get_webview_window(&label) {
                     let _ = window.hide();
                 }
-            } else {
-                closing.exit(0);
+            }
+            Closing::Quit => {
+                api.prevent_close();
+                quit(&app);
             }
         }
     });
-    Ok(window)
 }
 
 /// Opens `url` in the default browser, if it is a web or mail link.
@@ -1150,7 +1295,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_main_window_may_print_and_nothing_else() {
+    fn the_apps_windows_may_print_and_nothing_else() {
         use tauri::ipc::Origin;
         let mut context = context();
         context.runtime_authority_mut().add_capability(may_print(4898)).unwrap();
@@ -1163,6 +1308,7 @@ mod tests {
             ["http://127.0.0.1:4898/", "http://127.0.0.1:4898/#token=a", "http://127.0.0.1:4898/?a=1#/Plan.md"]
         {
             assert!(may(print, MAIN, page(address)), "{address}");
+            assert!(may(print, "file-12", page(address)), "{address}");
         }
         for address in [
             "http://127.0.0.1:4899/",
@@ -1174,6 +1320,7 @@ mod tests {
             "http://127.0.0.1:4898@example.com/",
         ] {
             assert!(!may(print, MAIN, page(address)), "{address}");
+            assert!(!may(print, "file-1", page(address)), "{address}");
         }
         let here = || page("http://127.0.0.1:4898/");
         assert!(!may(print, SETTINGS, here()));
@@ -1195,7 +1342,31 @@ mod tests {
             "plugin:autostart|enable",
         ] {
             assert!(!may(command, MAIN, here()), "{command}");
+            assert!(!may(command, "file-1", here()), "{command}");
         }
+    }
+
+    #[test]
+    fn the_app_ends_with_its_last_window() {
+        for (is_main, others_shown, in_background, does) in [
+            (true, false, false, Closing::Quit),
+            (true, false, true, Closing::Hide),
+            // A file is still open: links and the tray go on finding the main window.
+            (true, true, false, Closing::Hide),
+            (true, true, true, Closing::Hide),
+            // The main one was closed before, so nobody could get back to it.
+            (false, false, false, Closing::Quit),
+            (false, false, true, Closing::Close),
+            (false, true, false, Closing::Close),
+            (false, true, true, Closing::Close),
+        ] {
+            assert_eq!(
+                on_close(is_main, others_shown, in_background),
+                does,
+                "{is_main} {others_shown} {in_background}"
+            );
+        }
+        assert!(is_app_window(MAIN) && is_app_window("file-3") && !is_app_window(SETTINGS));
     }
 
     fn state_in(folder: &Path) -> AppState {
@@ -1359,6 +1530,7 @@ mod tests {
         let state = state_in(folder.path());
         assert_eq!(keeps_notes(&state).unwrap(), (folder.path().join("keys.json"), folder.path().join("Notes")));
         state.update(|c| c.role = Role::Client).unwrap();
+        // Nor is there a file to show in the file manager.
         keeps_notes(&state).unwrap_err();
     }
 

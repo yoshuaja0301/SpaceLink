@@ -16,9 +16,11 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
 } from 'react'
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import type { Note, NotePath, Pane, Tab, VaultFile, ViewMode } from '../types'
+import { whyNotSplit } from '../core/panes'
+import type { PaneSide } from '../core/panes'
 import { whyNot } from '../core/vault/access'
 import { documentAt, useDirtyDocuments } from '../state/documents'
 import { plainName, useAppStore } from '../state/store'
@@ -27,6 +29,7 @@ import { Icon } from './Icon'
 import type { ContextMenuItem } from './useContextMenu'
 import { useContextMenu } from './useContextMenu'
 import { fromPacks, packTab } from './packs'
+import { focusPane, leavePane, moveTabBy, nextPane, whyNoSplit } from './packs/panes'
 import {
   back,
   canBack,
@@ -38,6 +41,7 @@ import {
   pushClosed,
   subscribe,
 } from './paneHistory'
+import { isNarrowViewport } from './useNarrowLayout'
 
 /** The tab being dragged right now, shared by every pane's strip. */
 interface TabDrag {
@@ -52,6 +56,22 @@ interface TabDrag {
  * tab into another application yields the note path.
  */
 let activeDrag: TabDrag | null = null
+const dragListeners = new Set<() => void>()
+
+function setTabDrag(drag: TabDrag | null): void {
+  activeDrag = drag
+  for (const listener of [...dragListeners]) listener()
+}
+
+/** The tab that is being dragged, for whatever it can be dropped on. */
+export const useTabDrag = (): TabDrag | null =>
+  useSyncExternalStore((listener) => {
+    dragListeners.add(listener)
+    return () => dragListeners.delete(listener)
+  }, () => activeDrag)
+
+/** Said by whoever took the tab: one that has moved is a new element, and its own drag never ends. */
+export const endTabDrag = (): void => setTabDrag(null)
 
 let blankSeq = 0
 
@@ -139,6 +159,35 @@ export function reopenClosedTab(paneId: string): void {
   else openBlankTab(paneId)
 }
 
+/** Close these tabs of a pane, except pinned ones, and keep them to be reopened. */
+export function closeTabs(paneId: string, tabs: readonly Tab[]): void {
+  for (const tab of tabs) {
+    if (tab.pinned) continue // pinned against every way of closing
+    // A blank one brought back would hand back nothing, in front of the note that was closed.
+    if (tab.kind !== 'note' || tab.path) pushClosed(tab)
+    useAppStore.getState().closeTab(paneId, tab.id)
+  }
+  // What had the focus may have gone with it: then it goes on in the pane that is used now.
+  requestAnimationFrame(() => {
+    if (document.activeElement !== document.body) return
+    const { activePaneId } = useAppStore.getState()
+    if (!isNarrowViewport()) return focusPane(activePaneId)
+    // On its tab: in the note a phone brings its keyboard up.
+    document.querySelector<HTMLElement>(`[data-pane-id="${activePaneId}"] [role="tab"][aria-selected="true"]`)?.focus()
+  })
+}
+
+/**
+ * How much has to go from a bar this wide, so that the tabs keep their names: 1
+ * is the way back and the split, 2 the views as well. What goes is in "More
+ * options". In a narrow window, where there is no split, the buttons are bigger.
+ */
+export function tightnessOf(width: number, hasNextPane: boolean, isNarrow: boolean): 0 | 1 | 2 {
+  if (!isNarrow) return width < 370 ? 1 : 0
+  const room = width - (hasNextPane ? 5 : 4) * 40
+  return room - 80 >= 180 ? 0 : room >= 130 ? 1 : 2
+}
+
 const MODES: { mode: ViewMode; icon: 'edit' | 'columns' | 'eye'; label: string }[] = [
   { mode: 'edit', icon: 'edit', label: 'Edit' },
   { mode: 'split', icon: 'columns', label: 'Split' },
@@ -167,10 +216,32 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
   const dirtyDocuments = useDirtyDocuments()
   const attachments = useAppStore((s) => s.attachments)
   const paneCount = useAppStore((s) => s.panes.length)
+  const paneNumber = useAppStore((s) => s.panes.findIndex(({ id }) => id === pane.id) + 1)
+  const noRoom = useAppStore((s) => whyNotSplit(s.panes, pane.id, 'right'))
   const { menu, open, close } = useContextMenu()
   const [dropIndex, setDropIndex] = useState<number | null>(null)
-  const [draggingId, setDraggingId] = useState<string | null>(null)
+  const draggingId = useTabDrag()?.tabId
   const tabsRef = useRef<HTMLDivElement | null>(null)
+  const barRef = useRef<HTMLDivElement | null>(null)
+  const [tightness, setTightness] = useState<0 | 1 | 2>(0)
+  const hasNextPane = paneCount > 1
+
+  // The tab in front is in view, whatever the room for the strip.
+  const showActive = (): void => {
+    // jsdom has no scrollIntoView. A new Chromium answers with a promise, which an effect may not return.
+    tabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+  useEffect(showActive, [pane.activeTabId, pane.tabs.length, tightness])
+
+  useEffect(() => {
+    if (!barRef.current || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(([entry]) => {
+      setTightness(tightnessOf(entry!.contentRect.width, hasNextPane, isNarrowViewport()))
+      showActive()
+    })
+    observer.observe(barRef.current)
+    return () => observer.disconnect()
+  }, [hasNextPane])
 
   // Navigation history is module state, so React has to be told when it moves.
   useSyncExternalStore(subscribe, getVersion)
@@ -192,25 +263,7 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
 
   /* ---- closing ------------------------------------------------------- */
 
-  /** Close one tab, remembering it so it can be reopened. */
-  const closeOne = (tab: Tab): void => {
-    if (tab.pinned) return // pinned against every way of closing
-    if (tab.kind !== 'note' || tab.path) pushClosed(tab)
-    useAppStore.getState().closeTab(pane.id, tab.id)
-  }
-
-  const closeOthers = (tab: Tab): void => {
-    for (const other of pane.tabs) {
-      if (other.id !== tab.id && !other.pinned) pushClosed(other)
-    }
-    useAppStore.getState().closeOtherTabs(pane.id, tab.id)
-  }
-
-  const closeToTheRight = (index: number): void => {
-    for (const tab of pane.tabs.slice(index + 1)) {
-      if (!tab.pinned) closeOne(tab)
-    }
-  }
+  const closeOne = (tab: Tab): void => closeTabs(pane.id, [tab])
 
   const reopenClosed = (): void => reopenClosedTab(pane.id)
 
@@ -223,12 +276,26 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
     store.setViewMode(mode)
   }
 
-  const splitRight = (tabId?: string): void => {
+  const split = (side: PaneSide, tabId?: string): void => {
     const store = useAppStore.getState()
     if (tabId) store.setActiveTab(pane.id, tabId)
     else store.setActivePane(pane.id)
-    store.splitPane()
+    store.splitPane(side)
   }
+
+  /** The two ways to split. Nobody sees the title of an item on a phone, so there the reason is in its name. */
+  const splitItems = (tabId?: string): ContextMenuItem[] =>
+    ([['right', 'Split right'], ['under', 'Split down']] as const).map(([side, label]) => {
+      const why = whyNoSplit(pane.id, side)
+      return {
+        id: `split-${side}`,
+        label: why !== null && isNarrowViewport() ? `${label} (on a wider screen)` : label,
+        ...(side === 'right' && { icon: 'split' }),
+        disabled: why !== null,
+        title: why ?? undefined,
+        onSelect: () => split(side, tabId),
+      }
+    })
 
   const copyPath = (path: NotePath | null): void => {
     if (!path) return
@@ -247,14 +314,12 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
   /* ---- drag and drop -------------------------------------------------- */
 
   const endDrag = (): void => {
-    activeDrag = null
-    setDraggingId(null)
+    endTabDrag()
     setDropIndex(null)
   }
 
   const onDragStart = (event: ReactDragEvent<HTMLElement>, tab: Tab): void => {
-    activeDrag = { paneId: pane.id, tabId: tab.id }
-    setDraggingId(tab.id)
+    setTabDrag({ paneId: pane.id, tabId: tab.id })
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setData('text/plain', tab.path ?? tabTitle(tab, notes))
@@ -308,13 +373,16 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
         id: 'close-others',
         label: 'Close others',
         disabled: others.length === 0,
-        onSelect: () => closeOthers(tab),
+        onSelect: () => {
+          closeTabs(pane.id, others)
+          useAppStore.getState().setActiveTab(pane.id, tab.id)
+        },
       },
       {
         id: 'close-right',
         label: 'Close to the right',
         disabled: toTheRight.length === 0,
-        onSelect: () => closeToTheRight(index),
+        onSelect: () => closeTabs(pane.id, toTheRight),
       },
       { id: 'sep-close', label: '', separator: true },
       {
@@ -323,13 +391,7 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
         icon: 'pin',
         onSelect: () => useAppStore.getState().togglePinTab(pane.id, tab.id),
       },
-      {
-        id: 'split-right',
-        label: 'Split right',
-        icon: 'split',
-        disabled: paneCount >= 3,
-        onSelect: () => splitRight(tab.id),
-      },
+      ...splitItems(tab.id),
       { id: 'sep-copy', label: '', separator: true },
       {
         id: 'copy-path',
@@ -342,7 +404,32 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
     ]
   }
 
+  /** What the bar has no room for. */
+  const hiddenItems = (): ContextMenuItem[] => [
+    ...(tightness < 1
+      ? []
+      : ([['Back', canBack, back], ['Forward', canForward, forward]] as const).map(([label, can, go]) => ({
+          id: label.toLowerCase(),
+          label,
+          icon: label === 'Back' ? ('arrow-left' as const) : ('arrow-right' as const),
+          disabled: !can(pane.id, exists),
+          onSelect: () => navigate(go(pane.id, exists)),
+        }))),
+    ...(tightness < 2
+      ? []
+      : MODES.map(({ mode, icon, label }) => ({
+          id: `view-${mode}`,
+          label: `${label} view`,
+          icon,
+          disabled: shownMode === mode || activeTab?.kind !== 'note' || readOnly !== null,
+          title: readOnly ?? undefined,
+          onSelect: () => applyMode(mode),
+        }))),
+    ...(tightness < 1 ? [] : [{ id: 'sep-hidden', label: '', separator: true }]),
+  ]
+
   const moreMenuItems = (): ContextMenuItem[] => [
+    ...hiddenItems(),
     { id: 'new-tab', label: 'New tab', icon: 'plus', onSelect: () => openBlankTab(pane.id) },
     {
       id: 'reopen',
@@ -357,20 +444,16 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
       label: 'Close all tabs',
       icon: 'close',
       disabled: pane.tabs.every((tab) => tab.pinned),
-      onSelect: () => {
-        for (const tab of pane.tabs) {
-          if (!tab.pinned) closeOne(tab)
-        }
-      },
+      onSelect: () => closeTabs(pane.id, pane.tabs),
     },
-    { id: 'split-right', label: 'Split right', icon: 'split', disabled: paneCount >= 3, onSelect: () => splitRight() },
+    ...splitItems(),
     {
       id: 'close-pane',
       label: 'Close this pane',
       icon: 'trash',
       danger: true,
       disabled: paneCount <= 1,
-      onSelect: () => useAppStore.getState().closePane(pane.id),
+      onSelect: () => leavePane(pane.id),
     },
     // Not every phone opens the menu of a tab when it is held.
     ...packItems(pane.tabs.find((tab) => tab.id === pane.activeTabId)),
@@ -397,7 +480,18 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
     // shortcut that reaches it.
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault()
+      const strip = tabsRef.current
+      // On to the tab that is in front now, so that the next one can go the same way.
+      requestAnimationFrame(() => strip?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus())
       closeOne(tab)
+      return
+    }
+    // What dragging it along the strip does.
+    if (event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault()
+      const strip = tabsRef.current
+      moveTabBy(pane, tab, event.key === 'ArrowLeft' ? -1 : 1)
+      requestAnimationFrame(() => strip?.querySelector<HTMLElement>(`[data-tab-id="${tab.id}"]`)?.focus())
       return
     }
     const next =
@@ -423,7 +517,7 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
   /* ---- render ---------------------------------------------------------- */
 
   return (
-    <div className="tab-bar">
+    <div className="tab-bar" data-tight={tightness || undefined} ref={barRef}>
       {/* `sidebar-actions` supplies the 24px icon-button geometry. */}
       <div className="tab-nav sidebar-actions">
         <button
@@ -544,6 +638,17 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
       </div>
 
       <div className="tab-actions">
+        {hasNextPane && (
+          // Shown where the others are not (`panes.css`).
+          <button
+            type="button"
+            className="pane-next"
+            aria-label={`Next pane. This is ${paneNumber} of ${paneCount}`}
+            onClick={() => focusPane(nextPane(pane.id))}
+          >
+            {paneNumber}/{paneCount}
+          </button>
+        )}
         {MODES.map(({ mode, icon, label }) => (
           <button
             key={mode}
@@ -564,8 +669,10 @@ export function TabBar({ pane }: { pane: Pane }): JSX.Element {
           type="button"
           aria-label="Split right"
           data-tooltip="Split right"
-          disabled={paneCount >= 3}
-          onClick={() => splitRight()}
+          className="pane-split"
+          disabled={noRoom !== null}
+          title={noRoom ?? undefined}
+          onClick={() => split('right')}
         >
           <Icon name="split" size={15} />
         </button>

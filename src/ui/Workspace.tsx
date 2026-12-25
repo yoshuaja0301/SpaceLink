@@ -1,36 +1,42 @@
 /**
  * SpaceLink — the pane area.
  *
- * Renders every open pane side by side with a draggable splitter between them,
- * routes each pane's active tab to the view that can render it, and keeps the
- * per-pane navigation history in `paneHistory` up to date.
+ * Renders every open pane, in columns of one or two (`core/panes.ts`), with a
+ * draggable splitter between them, routes each pane's active tab to the view
+ * that can render it, and keeps the per-pane navigation history in
+ * `paneHistory` up to date. On a narrow screen the sheet shows the active pane
+ * alone (`panes.css`).
  *
- * Pane widths live in component state (not the store): they are a property of
- * this browser window, are persisted to `localStorage` under
- * `spacelink.paneSizes`, and change on every mouse move during a drag — which
- * is exactly the kind of churn the app store should be kept away from.
+ * The sizes live in component state (not the store): they are a property of
+ * this browser window, are persisted to `localStorage`, one number for each
+ * pane, and change on every pointer move during a drag — which is exactly the
+ * kind of churn the app store should be kept away from.
  */
-import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { Fragment, Suspense, useEffect, useRef, useState } from 'react'
+import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
+import { Fragment, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import '../styles/access.css'
+import { columnsOf, dropSide, withTabSplitOff } from '../core/panes'
+import type { PaneSide } from '../core/panes'
 import { isDenied, mayMakeIn, NOTE_READ_ONLY, whyNotMake } from '../core/vault/access'
 import { documentAt, dropUnsavedDocument, useDirtyDocuments } from '../state/documents'
-import { dropUnsaved, moveUnsaved, plainName, sanitizeFileName, useAppStore } from '../state/store'
+import { dropUnsaved, folderOfNewNotes, joinPath, keepPanes, moveUnsaved, plainName, sanitizeFileName, useAppStore } from '../state/store'
 import type { NotePath, Pane, Tab } from '../types'
 import { Guard } from './Guard'
 import { keyOf } from './fileKeys'
-import { Editor, FileView, GraphView, TableView, TextFileView, ViewLoading } from './lazy'
+import { Editor, FileView, GraphView, SearchPanel, TableView, TextFileView, ViewLoading } from './lazy'
 import { packTab } from './packs'
 import { PageHeader } from './PageHeader'
 import { Preview } from './Preview'
-import { SearchPanel } from './SearchPanel'
-import { TabBar } from './TabBar'
+import { TabBar, endTabDrag, useTabDrag } from './TabBar'
 import { push as pushHistory, rename as renameHistory, reset as resetHistory } from './paneHistory'
+import { isNarrowViewport } from './useNarrowLayout'
 
 export const PANE_SIZES_KEY = 'spacelink.paneSizes'
+export const PANE_HEIGHTS_KEY = 'spacelink.paneHeights'
 /** No pane may be squeezed below this, in px. */
 export const MIN_PANE_WIDTH = 240
+export const MIN_PANE_HEIGHT = 120
 /** How far one arrow-key press moves a splitter, in px. */
 export const PANE_KEY_STEP = 24
 
@@ -59,46 +65,109 @@ export function resizePanes(
   return next
 }
 
-/** Persisted widths, or `[]` when there is nothing usable for `count` panes. */
-export function loadPaneSizes(count: number): number[] {
+function loadSizes(key: string, count: number, isRight: (size: number) => boolean): number[] {
   try {
-    const raw = localStorage.getItem(PANE_SIZES_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
     if (!Array.isArray(parsed) || parsed.length !== count) return []
-    const sizes = parsed.map((value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0))
-    return sizes.every((value) => value >= MIN_PANE_WIDTH) ? sizes : []
+    return parsed.every((size) => typeof size === 'number' && Number.isFinite(size) && isRight(size)) ? (parsed as number[]) : []
   } catch {
     return []
   }
 }
 
-function savePaneSizes(sizes: readonly number[]): void {
+/** Persisted widths, or `[]` when there is nothing usable for `count` panes. */
+export const loadPaneSizes = (count: number): number[] => loadSizes(PANE_SIZES_KEY, count, (size) => size >= MIN_PANE_WIDTH)
+/** Persisted heights; 0 for a pane that shares its column equally, or has it alone. */
+export const loadPaneHeights = (count: number): number[] =>
+  loadSizes(PANE_HEIGHTS_KEY, count, (size) => size === 0 || size >= MIN_PANE_HEIGHT)
+
+function saveSizes(key: string, sizes: readonly number[]): void {
   try {
-    localStorage.setItem(PANE_SIZES_KEY, JSON.stringify(sizes))
+    localStorage.setItem(key, JSON.stringify(sizes))
   } catch {
     /* private mode / quota — the layout simply does not persist */
   }
 }
 
-const widthListeners = new Set<(sizes: number[]) => void>()
-
-/** Give the panes these widths from outside, as a stored layout does. None: equal shares. */
-export function setPaneSizes(sizes: readonly number[]): void {
-  savePaneSizes(sizes)
-  for (const listener of [...widthListeners]) listener([...sizes])
+/** By the id of the pane. One that is not there has an equal share. */
+interface Sizes {
+  widths: Record<string, number>
+  heights: Record<string, number>
 }
 
-interface ResizeDrag {
-  index: number
-  startX: number
+function storedSizes(panes: readonly Pane[]): Sizes {
+  const byId = (sizes: number[]): Record<string, number> =>
+    Object.fromEntries(panes.flatMap(({ id }, index) => (sizes[index] ? [[id, sizes[index]]] : [])))
+  return { widths: byId(loadPaneSizes(panes.length)), heights: byId(loadPaneHeights(panes.length)) }
+}
+
+/** The sizes that belong together, or null when one of them is not known: then all are equal. */
+const allOf = (sizes: (number | undefined)[]): number[] | null => (sizes.every(Boolean) ? (sizes as number[]) : null)
+const widthsOf = (columns: Pane[][], { widths }: Sizes): number[] | null =>
+  allOf(columns.map((column) => column.map(({ id }) => widths[id]).find(Boolean)))
+const heightsOf = (column: Pane[], { heights }: Sizes): number[] | null => allOf(column.map(({ id }) => heights[id]))
+
+const sizeListeners = new Set<() => void>()
+
+/** Give the panes these sizes from outside, as a stored layout does. None: equal shares. */
+export function setPaneSizes(widths: readonly number[], heights: readonly number[] = []): void {
+  saveSizes(PANE_SIZES_KEY, widths)
+  saveSizes(PANE_HEIGHTS_KEY, heights)
+  for (const listener of [...sizeListeners]) listener()
+}
+
+/** Growing as well as shrinking by its size: the panes fill a window of any size, in the same proportion. */
+const flexOf = (size: number | undefined): { flex: string } | undefined => (size ? { flex: `${size} 1 ${size}px` } : undefined)
+
+/** Between which two panes a splitter is: two columns, or the two of one column. */
+type Edge = { column: number; rows: boolean }
+
+interface ResizeDrag extends Edge {
+  start: number
   sizes: number[]
+}
+
+/** Lies over a pane while a tab is dragged, or its text would be dropped into the note there. */
+function DropPlace({ pane }: { pane: Pane }): JSX.Element | null {
+  const drag = useTabDrag()
+  const [place, setPlace] = useState<PaneSide | 'in' | null>(null)
+  if (!drag) return null
+
+  const placeOf = (event: ReactDragEvent): PaneSide | 'in' | null => {
+    const { panes } = useAppStore.getState()
+    const side = isNarrowViewport() ? null : dropSide(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
+    const isOnly = panes.find(({ id }) => id === drag.paneId)?.tabs.length === 1
+    if (side && withTabSplitOff(panes, drag.paneId, isOnly, pane.id, side, { ...pane, id: '' })) return side
+    return drag.paneId === pane.id ? null : 'in'
+  }
+  return (
+    <div
+      className="pane-drop"
+      onDragOver={(event) => {
+        const next = placeOf(event)
+        if (next) event.preventDefault()
+        setPlace(next)
+      }}
+      onDragLeave={() => setPlace(null)}
+      onDrop={(event) => {
+        event.preventDefault()
+        const at = placeOf(event)
+        const { moveTab, splitTab } = useAppStore.getState()
+        if (at === 'in') moveTab(drag.paneId, drag.tabId, pane.id, pane.tabs.length)
+        else if (at) splitTab(drag.paneId, drag.tabId, pane.id, at)
+        setPlace(null)
+        endTabDrag()
+      }}
+    >
+      {place && <div className={place === 'in' ? 'pane-drop-hint' : `pane-drop-hint is-${place}`} />}
+    </div>
+  )
 }
 
 /** What a pane shows when its tab has no note yet. */
 function PaneEmptyState({ paneId }: { paneId: string }): JSX.Element {
   const focusPane = (): void => useAppStore.getState().setActivePane(paneId)
-  const refusal = useAppStore((s) => whyNotMake(s.adapter, `${s.settings.newNoteFolder && `${s.settings.newNoteFolder}/`}Untitled.md`))
+  const refusal = useAppStore((s) => whyNotMake(s.adapter, joinPath(folderOfNewNotes(s), 'Untitled.md')))
   return (
     <div className="pane-empty empty-state">
       <p className="pane-empty-title">No note open</p>
@@ -235,7 +304,7 @@ function TabView({ tab, paneId }: { tab: Tab | null; paneId: string }): JSX.Elem
   }
   if (tab.path !== null && tab.kind === 'file') return <FileView key={tab.path} path={tab.path} />
   if (tab.kind === 'graph') return <GraphView />
-  if (tab.kind === 'search') return <SearchPanel variant="tab" />
+  if (tab.kind === 'search') return <SearchPanel variant="tab" paneId={paneId} />
   // A table's `path` is the folder it shows, so it is routed before the check
   // below that treats a missing path as an empty tab — the vault root is `''`,
   // which is a folder and not "nothing chosen".
@@ -303,11 +372,19 @@ export function Workspace(): JSX.Element {
   const activePaneId = useAppStore((s) => s.activePaneId)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const [sizes, setSizes] = useState<number[]>(() => loadPaneSizes(useAppStore.getState().panes.length))
+  const [sizes, setSizes] = useState(() => storedSizes(panes))
   const [drag, setDrag] = useState<ResizeDrag | null>(null)
-  /** Latest widths, readable from the mouseup listener without re-subscribing. */
-  const sizesRef = useRef(sizes)
-  sizesRef.current = sizes
+  const columns = columnsOf(panes)
+  const widths = widthsOf(columns, sizes)
+
+  // A column is the same one when the pane it began with has gone. Were it
+  // drawn anew, the editor left in it would lose its place and its undo.
+  const columnKeys = useRef(new Map<string, string>())
+  const keyOfColumn = (column: Pane[]): string => {
+    const key = column.map(({ id }) => columnKeys.current.get(id)).find(Boolean) ?? column[0]!.id
+    for (const { id } of column) columnKeys.current.set(id, key)
+    return key
+  }
 
   /* ---- navigation history --------------------------------------------- */
 
@@ -334,147 +411,182 @@ export function Workspace(): JSX.Element {
     knownPanes.current = ids
   }, [panes, renamed])
 
-  /* ---- splitter -------------------------------------------------------- */
+  const adapter = useAppStore((s) => s.adapter)
+  useEffect(keepPanes, [panes, activePaneId, adapter])
 
-  // Widths only apply while they describe the current row of panes; a split or
-  // a closed pane falls back to equal shares until the user drags again.
-  const widths = sizes.length === panes.length ? sizes : null
+  /* ---- splitters ------------------------------------------------------- */
 
-  useEffect(() => {
-    setSizes((current) => (current.length === panes.length ? current : loadPaneSizes(panes.length)))
+  // Another number of panes, and no width known for one of the columns: those
+  // that were last used with this number, or equal shares.
+  useLayoutEffect(() => {
+    setSizes((current) => {
+      const now = useAppStore.getState().panes
+      return widthsOf(columnsOf(now), current) ? current : storedSizes(now)
+    })
   }, [panes.length])
 
   useEffect(() => {
-    widthListeners.add(setSizes)
-    return () => void widthListeners.delete(setSizes)
+    const load = (): void => setSizes(storedSizes(useAppStore.getState().panes))
+    sizeListeners.add(load)
+    return () => void sizeListeners.delete(load)
   }, [])
 
+  // What is on the screen is kept, so a reload has the same. Not while it is
+  // dragged, and equal shares are not kept over what was chosen once.
+  useEffect(() => {
+    if (drag) return
+    if (widths && columns.length > 1) saveSizes(PANE_SIZES_KEY, columns.flatMap((column, at) => column.map(() => widths[at]!)))
+    const heights = columns.flatMap((column) => (column.length > 1 && heightsOf(column, sizes)) || column.map(() => 0))
+    if (heights.some(Boolean)) saveSizes(PANE_HEIGHTS_KEY, heights)
+    // Only the sizes and which panes there are: a tab that changes is no change of these.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sizes, drag, panes.length])
+
+  /** The panes with the edge between them, and how large each is now. */
+  const measure = ({ column, rows }: Edge): number[] => {
+    const box = (id: string): DOMRect | undefined =>
+      containerRef.current?.querySelector(`[data-pane-id="${id}"]`)?.getBoundingClientRect()
+    if (rows) return columns[column]!.map(({ id }) => box(id)?.height || MIN_PANE_HEIGHT * 2)
+    const share = (containerRef.current?.getBoundingClientRect().width || 0) / columns.length || MIN_PANE_WIDTH * 2
+    return columns.map(([top], at) => box(top!.id)?.width || widths?.[at] || share)
+  }
+
+  const resize = (edge: Edge, from: number[], delta: number): void => {
+    const { column, rows } = edge
+    if (rows) {
+      const next = resizePanes(from, 0, delta, MIN_PANE_HEIGHT)
+      const heights = Object.fromEntries(columns[column]!.map(({ id }, at) => [id, next[at]!]))
+      return setSizes((current) => ({ ...current, heights: { ...current.heights, ...heights } }))
+    }
+    const next = resizePanes(from, column, delta)
+    setSizes((current) => ({ ...current, widths: Object.fromEntries(columns.flatMap((one, at) => one.map(({ id }) => [id, next[at]!]))) }))
+  }
+
+  const latest = useRef(resize)
+  latest.current = resize
   useEffect(() => {
     if (!drag) return undefined
-    const onMove = (event: MouseEvent): void => {
-      setSizes(resizePanes(drag.sizes, drag.index, event.clientX - drag.startX))
-    }
-    const onUp = (): void => {
-      setDrag(null)
-      savePaneSizes(sizesRef.current)
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
+    const onMove = (event: PointerEvent): void => latest.current(drag, drag.sizes, (drag.rows ? event.clientY : event.clientX) - drag.start)
+    const onEnd = (): void => setDrag(null)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onEnd)
+    window.addEventListener('pointercancel', onEnd)
     return () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onEnd)
+      window.removeEventListener('pointercancel', onEnd)
     }
   }, [drag])
 
-  /** Current pixel width of every pane, with sensible fallbacks when unlaid out. */
-  const measure = (): number[] => {
-    const container = containerRef.current
-    const elements = container ? [...container.querySelectorAll<HTMLElement>('[data-pane-id]')] : []
-    const containerWidth = container?.getBoundingClientRect().width ?? 0
-    const share = panes.length > 0 && containerWidth > 0 ? containerWidth / panes.length : MIN_PANE_WIDTH * 2
-    return panes.map((_, index) => {
-      const measured = elements[index]?.getBoundingClientRect().width ?? 0
-      return measured > 0 ? measured : (widths?.[index] ?? share)
-    })
-  }
-
-  const startResize = (index: number, event: ReactMouseEvent<HTMLDivElement>): void => {
+  const startResize = (edge: Edge, event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) return
     // Stops the browser from starting a text selection under the cursor.
     event.preventDefault()
-    setDrag({ index, startX: event.clientX, sizes: measure() })
+    // Or a finger on its way over another part would be that part's.
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    setDrag({ ...edge, start: edge.rows ? event.clientY : event.clientX, sizes: measure(edge) })
   }
 
-  const resetSizes = (): void => {
-    setSizes([])
-    savePaneSizes([])
+  /** Equal shares again, across or in one column. */
+  const reset = ({ column, rows }: Edge): void => {
+    saveSizes(rows ? PANE_HEIGHTS_KEY : PANE_SIZES_KEY, [])
+    setSizes(({ widths: across, heights }) => {
+      if (!rows) return { widths: {}, heights }
+      const others = Object.entries(heights).filter(([id]) => !columns[column]!.some((pane) => pane.id === id))
+      return { widths: across, heights: Object.fromEntries(others) }
+    })
   }
 
   /**
-   * Move a boundary without a mouse. `delta` is unbounded on purpose:
+   * Move a boundary without a mouse. The step is unbounded on purpose:
    * `resizePanes` clamps to the pair's minimums, so ±Infinity is "as far as
    * this splitter goes", which is what Home/End mean.
    */
-  const resizeByKey = (index: number, delta: number): void => {
-    const next = resizePanes(widths ?? measure(), index, delta)
-    setSizes(next)
-    savePaneSizes(next)
+  const onResizerKeyDown = (edge: Edge, event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const [less, more] = edge.rows ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight']
+    const step = { [less!]: -PANE_KEY_STEP, [more!]: PANE_KEY_STEP, Home: -Infinity, End: Infinity }[event.key]
+    if (step === undefined) return
+    event.preventDefault()
+    const known = edge.rows ? heightsOf(columns[edge.column]!, sizes) : widths
+    resize(edge, known ?? measure(edge), step)
   }
 
-  const onResizerKeyDown = (index: number, event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    const delta =
-      event.key === 'ArrowLeft'
-        ? -PANE_KEY_STEP
-        : event.key === 'ArrowRight'
-          ? PANE_KEY_STEP
-          : event.key === 'Home'
-            ? -Infinity
-            : event.key === 'End'
-              ? Infinity
-              : null
-    if (delta === null) return
-    event.preventDefault()
-    resizeByKey(index, delta)
+  const splitter = (edge: Edge, [before, after]: readonly (number | undefined)[]): JSX.Element => {
+    // Where the boundary sits, as the first one's share of the pair. A
+    // percentage rather than pixels so the value is defined before anything
+    // has been dragged, when the panes are simply equal shares.
+    const ratio = before && after ? Math.round((before / (before + after)) * 100) : 50
+    const isDragging = drag?.column === edge.column && drag.rows === edge.rows
+    return (
+      <div
+        className={`pane-resizer${edge.rows ? ' is-between-rows' : ''}${isDragging ? ' is-dragging' : ''}`}
+        role="separator"
+        aria-orientation={edge.rows ? 'horizontal' : 'vertical'}
+        aria-label={edge.rows ? 'Resize the panes above and below' : 'Resize panes'}
+        aria-valuenow={ratio}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuetext={`${ratio}%`}
+        tabIndex={0}
+        onPointerDown={(event) => startResize(edge, event)}
+        onKeyDown={(event) => onResizerKeyDown(edge, event)}
+        onDoubleClick={() => reset(edge)}
+      />
+    )
+  }
+
+  const paneView = (pane: Pane, height: number | undefined): JSX.Element => {
+    const tab = pane.tabs.find((candidate) => candidate.id === pane.activeTabId) ?? null
+    return (
+      <section
+        className={pane.id === activePaneId ? 'pane is-active' : 'pane'}
+        data-pane-id={pane.id}
+        aria-label={`Pane ${panes.indexOf(pane) + 1}`}
+        // Pointer-down rather than click: focusing a pane must happen
+        // before the editor inside it handles the same gesture.
+        onMouseDownCapture={() => {
+          if (useAppStore.getState().activePaneId !== pane.id) useAppStore.getState().setActivePane(pane.id)
+        }}
+        onFocusCapture={() => {
+          if (useAppStore.getState().activePaneId !== pane.id) useAppStore.getState().setActivePane(pane.id)
+        }}
+        style={flexOf(height)}
+      >
+        <TabBar pane={pane} />
+        {/* The panel the pane's tab strip controls; see `aria-controls`. */}
+        <div
+          className="pane-content"
+          id={`pane-panel-${pane.id}`}
+          role="tabpanel"
+          aria-labelledby={tab ? `pane-tab-${tab.id}` : undefined}
+        >
+          <Guard of={tab && `${tab.id} ${tab.kind} ${tab.mode} ${tab.path}`}>
+            <TabContent tab={tab} paneId={pane.id} />
+          </Guard>
+          <DropPlace pane={pane} />
+        </div>
+      </section>
+    )
   }
 
   return (
     <div className="workspace" ref={containerRef}>
-      {panes.map((pane: Pane, index: number) => {
-        const tab = pane.tabs.find((candidate) => candidate.id === pane.activeTabId) ?? null
-        const width = widths?.[index]
-        // Where the boundary sits, as the left pane's share of the pair. A
-        // percentage rather than pixels so the value is defined before anything
-        // has been dragged, when the panes are simply equal shares.
-        const pairTotal = (widths?.[index - 1] ?? 0) + (widths?.[index] ?? 0)
-        const ratio = pairTotal > 0 ? Math.round(((widths?.[index - 1] ?? 0) / pairTotal) * 100) : 50
+      {columns.map((column, at) => {
+        const heights = column.length > 1 ? heightsOf(column, sizes) : null
         return (
-          <Fragment key={pane.id}>
-            {index > 0 && (
-              <div
-                className={drag?.index === index - 1 ? 'pane-resizer is-dragging' : 'pane-resizer'}
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize panes"
-                aria-valuenow={ratio}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuetext={`${ratio}%`}
-                tabIndex={0}
-                // Computed geometry: the stylesheet has no rule for the pane
-                // splitter, and the grab area has to exist for the drag to work.
-                style={{ flex: '0 0 6px', cursor: 'col-resize' }}
-                onMouseDown={(event) => startResize(index - 1, event)}
-                onKeyDown={(event) => onResizerKeyDown(index - 1, event)}
-                onDoubleClick={resetSizes}
-              />
-            )}
-            <section
-              className={pane.id === activePaneId ? 'pane is-active' : 'pane'}
-              data-pane-id={pane.id}
-              aria-label={`Pane ${index + 1}`}
-              // Pointer-down rather than click: focusing a pane must happen
-              // before the editor inside it handles the same gesture.
-              onMouseDownCapture={() => {
-                if (useAppStore.getState().activePaneId !== pane.id) useAppStore.getState().setActivePane(pane.id)
-              }}
-              onFocusCapture={() => {
-                if (useAppStore.getState().activePaneId !== pane.id) useAppStore.getState().setActivePane(pane.id)
-              }}
-              style={width !== undefined ? { flex: `0 1 ${width}px` } : undefined}
+          <Fragment key={keyOfColumn(column)}>
+            {at > 0 && splitter({ column: at - 1, rows: false }, [widths?.[at - 1], widths?.[at]])}
+            <div
+              className={column.some((pane) => pane.id === activePaneId) ? 'pane-column is-active' : 'pane-column'}
+              style={flexOf(widths?.[at])}
             >
-              <TabBar pane={pane} />
-              {/* The panel the pane's tab strip controls; see `aria-controls`. */}
-              <div
-                className="pane-content"
-                id={`pane-panel-${pane.id}`}
-                role="tabpanel"
-                aria-labelledby={tab ? `pane-tab-${tab.id}` : undefined}
-              >
-                <Guard of={tab && `${tab.id} ${tab.kind} ${tab.mode} ${tab.path}`}>
-                  <TabContent tab={tab} paneId={pane.id} />
-                </Guard>
-              </div>
-            </section>
+              {column.map((pane, row) => (
+                <Fragment key={pane.id}>
+                  {row > 0 && splitter({ column: at, rows: true }, heights ?? [])}
+                  {paneView(pane, heights?.[row])}
+                </Fragment>
+              ))}
+            </div>
           </Fragment>
         )
       })}

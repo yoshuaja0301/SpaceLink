@@ -31,17 +31,46 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 
 **Writing**
 - CodeMirror 6 Markdown editor with live syntax styling and syntax hiding as
-  you type — the markers reveal themselves when the cursor enters them. Pictures of
-  the vault are shown where they stand. Tables, callouts and formulas are drawn in the
-  preview, which can stand beside the text
-- Edit / split / preview modes per tab, with synchronised scrolling in split
+  you type — the markers reveal themselves when the cursor enters them. Pictures,
+  tables, callouts, formulas, diagrams and embedded notes are drawn where they stand:
+  put the cursor in one to change its text. *Show source only* shows everything as it
+  is written
+- **Tables you write into**: click a cell and type. `Tab` goes to the next cell and
+  makes a new row after the last. Rows and columns are added, moved, copied, sorted and
+  deleted from the menu of the table, and `Alt` with the arrow keys moves them. Only the
+  letters that change are written, so the lines of the text are not lined up by
+  themselves: *Line up the text of the table* does that when you want it. A table in a
+  list or a quote, or with uneven rows, is drawn and changed as text. What you paste from a
+  spreadsheet goes into the one cell, not over several
+- **Diagrams**: a code block with the language `mermaid` is drawn as a picture, in the
+  editor, in the preview, on slides, in print and on a website. Fourteen kinds: flowchart,
+  sequence, class, state, entity relationship, gantt, pie, mind map, timeline, git graph,
+  journey, quadrant, bar and line chart, and kanban. `"[[A note]]"` in a diagram becomes a
+  link under the picture; pressing the picture itself opens nothing. One of another kind,
+  or a very large one, stays text and says so
+- **Code in colours**, for the usual languages, with a button to copy it
+- **Paste from a web page or a word processor** and it becomes Markdown, when you
+  turn on "Paste as Markdown" in the settings: headings, lists, links and tables.
+  `Ctrl/⌘ Z` brings back the plain words, and `Ctrl/⌘ Shift V` pastes plain from the
+  start. Pictures come as links to where they are, and nothing is fetched
+- **Vim keys**, when you turn them on in the settings. The app's own shortcuts come
+  first, `:w` has nothing to do, because notes save themselves, and a cell of a table is
+  a plain field without them
+- Arabic, Hebrew and other scripts from right to left stand on the right, paragraph by
+  paragraph, without a setting
+- Edit / split / preview modes per tab, with synchronised scrolling in split. The
+  settings say how a note opens, and where new notes and attachments go
+- Select words and the status bar counts them: "12 of 340 words"
 - `[[` autocomplete over note names and aliases, `#` autocomplete over tags
 - `/` block menu on an empty block — heading, list, to-do, quote, callout,
   toggle, code, table, divider — so the markup is picked rather than remembered
 - Formatting commands (bold, italic, code, highlight, callouts, tables, task
   checkboxes, heading cycling, line move/duplicate) on standard shortcuts
-- Fold a heading and everything under it, and collapse a callout written with
-  a fold marker (`> [!note]-`)
+- Fold a heading and everything under it, a list or the properties, one by one or all
+  at once, and collapse a callout written with a fold marker (`> [!note]-`)
+- **Tasks with more than two states**: `- [/]` half done, `- [-]` dropped, `- [>]` moved,
+  `- [<]` planned, `- [!]` important, `- [?]` a question, `- [*]` starred, beside `- [ ]`
+  and `- [x]`. Any other sign is text and no task, which differs from Obsidian
 - Drag a block by the grip in the gutter to move it — a paragraph, a list, a
   table, or a heading with its whole section — or use *Move block up/down* from
   the command palette. A block moves among its siblings, frontmatter stays put,
@@ -82,6 +111,10 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   a board, changes the note
 - A base is a small `.base` text file; `![[Library.base#Board]]` shows it in a note
 - PDF, audio and video open in tabs and in notes. HTML is only offered for download
+- A calendar with nothing in the month you look at says so, and takes you to the next
+  day that has something
+- Rename or move a note or a folder and the filters and formulas that name it follow. See
+  [docs/BASES.md](docs/BASES.md#when-a-note-gets-another-name-or-folder) for what does not
 - Guide, also in Bahasa Indonesia: [docs/BASES.md](docs/BASES.md)
 
 **Canvases: notes, pictures and thoughts on one sheet**
@@ -116,8 +149,8 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   [docs/CANVAS.md](docs/CANVAS.md#which-canvases-lead-to-a-note)
 
 **Finding things**
-- Full-text search with operators: `tag:`, `path:`, `file:`, `"exact phrase"`,
-  `-excluded`, `/regex/`, `[property]` and `[property:value]`
+- Full-text search with operators: `tag:`, `path:`, `folder:`, `file:`,
+  `"exact phrase"`, `-excluded`, `/regex/`, `[property]` and `[property:value]`
 - **Bookmarks** for notes, headings, blocks, folders and searches, in groups you
   arrange. They are links in one ordinary note, `Bookmarks.md`
 - **Search by meaning**, when you turn it on: notes that say it in other words or in another
@@ -132,6 +165,12 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 **Showing it, and picking up where you were**
 - *Start presentation* shows a note as slides, divided where it has a line `---`
 - *Workspaces* keep which notes are open, in which panes, under a name
+- **Panes beside and below each other**: at most three columns of two. Split with a
+  command, or drag a tab to the right or lower edge of a pane. A reload keeps them. On a
+  phone one pane is shown, with a button to the next
+- **A note in a window of its own**: *Open in new window* in the menu of a tab, for notes
+  on a sync server and in the desktop app. Two windows with a folder you opened in the
+  browser would not hear of each other, so there it is barred and says why
 
 **Who changed what, and undo**
 - With a sync server or the desktop app, every change to a note is kept with who
@@ -225,6 +264,12 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - **Paste or drop a file into a note** — a screenshot goes in as
   `![[Pasted image …]]`, a dropped file keeps its own name, and both land in a
   folder you choose
+- **Copy, move and find files** from their menu, by the right mouse button or by holding
+  a finger on them: *Make a copy*, *Move to…* with links that follow, *Search in this
+  folder*, and in the desktop app *Show in file manager*
+- **Convert formatting from other apps** finds old names of properties, marked text, tags
+  of several words, to-dos and links with only a number as other apps write them. It shows
+  every place first, changes only what you tick, and can be undone
 - Export the whole vault as one JSON file — notes *and* attachments — export a
   note as Markdown, import either back
 
@@ -318,7 +363,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 8631 unit and component tests
+npm test         # vitest — 9437 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -356,9 +401,9 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 696 real
-user flows — 419 of them in desktop Chromium, 261 on phone-sized screens (Pixel 7
-and a 390 px one in Chromium, iPhone 14 in WebKit) and 16 in Firefox and WebKit.
+`npm run e2e` starts the preview server, opens a real browser and walks 886 real
+user flows in Chromium, on a desktop and on phone-sized screens (Pixel 7 and one
+390 px wide), and more in Firefox and WebKit where they are installed.
 They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
 palette, open the graph, rename a note and watch the links follow it, delete,
@@ -468,6 +513,10 @@ so on a first visit it cached precisely nothing and the app needed three visits
 before it survived losing the network. It now precaches during `install`, from a
 list `build/precache.mjs` writes out of the finished build.
 
+`node e2e/desktop-quit.mjs <the built desktop app>` is not part of that run: it
+types into the real desktop app and closes it at once, with one window and with
+two, and looks whether the words are on the disk. It needs Linux with Xvfb.
+
 `npm run e2e` refuses to run against a `dist/` older than the source, because
 `npm run build` typechecks first: a type error leaves the *previous* bundle in
 place, and every check would then quietly run against code that no longer
@@ -505,6 +554,9 @@ These are what the commands come with. You can change them:
 | `Ctrl/⌘ B` / `Ctrl/⌘ I` | Bold / italic |
 | `Ctrl/⌘ K` | Insert link |
 | `Ctrl/⌘ Enter` | Toggle task checkbox |
+| `Ctrl/⌘ Shift V` | Paste without formatting |
+| `Tab` / `Shift Tab` in a table | Next / last cell |
+| `Alt` and the arrow keys in a table | Move the row or the column |
 | `Ctrl/⌘ \` | Split right |
 | `Ctrl/⌘ W` | Close tab |
 | `Ctrl/⌘ ,` | Settings |
@@ -560,7 +612,8 @@ owns all mutation, and the UI only reads state and dispatches actions.
 ## Syncing across devices
 
 One machine holds the notes and serves the app; every other device opens its
-address, installs the app and syncs against it. Edits appear on the other
+address, signs in on the form that is there at the first visit, installs the app and
+syncs against it. Edits appear on the other
 devices within moments, a file changed by any other program on the host is
 picked up too, and two devices editing the same note at once keep both versions
 rather than one silently winning.

@@ -1019,6 +1019,8 @@ describe('FileExplorer — context menu', () => {
       'Open in new tab',
       'Open to the right',
       'Copy link to this note',
+      'Make a copy',
+      'Move to…',
       'Rename',
       'Delete',
       'Star',
@@ -1044,7 +1046,7 @@ describe('FileExplorer — context menu', () => {
 
   it('offers for any other file all but what only a note has', () => {
     seed({})
-    useAppStore.setState({ attachments: [attachment('pic.png', 'png')] })
+    useAppStore.setState({ attachments: [attachment('pic.png', 'png')], adapter: createMemoryVault({}) })
     render(<FileExplorer />)
 
     fireEvent.contextMenu(row('pic.png'), { clientX: 1, clientY: 1 })
@@ -1066,6 +1068,9 @@ describe('FileExplorer — context menu', () => {
       'New subfolder',
       'Open as a table',
       'Make a website of this folder…',
+      'Search in this folder',
+      'Move to…',
+      'Convert formatting…',
       'Rename',
       'Delete',
     ])

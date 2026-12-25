@@ -1,0 +1,55 @@
+/* SpaceLink — panes that stand below each other, and dragging a tab to a side of one. */
+
+.pane-column {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  background: var(--border);
+}
+
+.pane-resizer { position: relative; z-index: 2; flex: 0 0 6px; cursor: col-resize; touch-action: none; }
+.pane-resizer.is-between-rows { cursor: row-resize; }
+.pane-resizer:hover, .pane-resizer.is-dragging { background: var(--accent-soft); }
+.pane-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A finger needs more to take hold of than there is to see. */
+@media (pointer: coarse) {
+  .pane-resizer::before { content: ''; position: absolute; inset: 0 -17px; }
+  .pane-resizer.is-between-rows::before { inset: -17px 0; }
+}
+
+.pane-drop { position: absolute; inset: 0; z-index: 20; }
+.pane-drop-hint {
+  position: absolute;
+  inset: var(--space-1);
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  opacity: 0.8;
+  pointer-events: none;
+}
+.pane-drop-hint.is-right { left: 50%; }
+.pane-drop-hint.is-under { top: 50%; }
+
+/* ---- a narrow screen shows one pane, and a button leads to the next ---- */
+.tab-actions .pane-next { display: none; }
+@media (max-width: 800px) {
+  .pane-resizer, .pane-column:not(.is-active), .pane:not(.is-active), .tab-actions .pane-split { display: none; }
+  .tab-actions .pane-next {
+    display: flex;
+    color: var(--text-muted);
+    font-size: var(--font-size-ui);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* What is taken away so that the tabs keep their names is in "More options" (`tightnessOf` in `TabBar.tsx`). */
+.tab-bar[data-tight] .tab-nav, .tab-bar[data-tight] .tab-actions .pane-split, .tab-bar[data-tight='2'] .tab-actions [aria-pressed] { display: none; }
+
+/* On paper is the pane that is used (`tools.css`), which stands in a column. */
+@media print {
+  .app .workspace > .pane-column.is-active { display: block !important; }
+  .pane-column > :not(.pane.is-active) { display: none !important; }
+}

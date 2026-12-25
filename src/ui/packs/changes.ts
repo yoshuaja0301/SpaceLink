@@ -10,6 +10,7 @@ import { useAppStore } from '../../state/store'
 import type { NotePath, VaultHistory } from '../../types'
 import type { CommandSpec } from '../commands'
 import { Guard } from '../Guard'
+import { dialogComes, fetched } from '../lazy'
 import { openRightSidebarTab } from '../RightSidebar'
 import { UNDO_EVENT, askToUndo, historyHere, useHistoryChecks, useHistoryState } from '../useHistory'
 import type { UndoRequest } from '../useHistory'
@@ -19,7 +20,7 @@ import type { Pack, PackStatus } from './types'
 const store = () => useAppStore.getState()
 
 const HistoryPanel = lazy(() => import('../HistoryPanel'))
-const UndoDialog = lazy(() => import('../UndoDialog'))
+const UndoDialog = fetched(null, () => import('../UndoDialog'), dialogComes)
 
 /** The note or other file on the screen. */
 function activeFile(): NotePath | null {
@@ -142,7 +143,7 @@ function Background(): ReactElement | null {
         store().pushToast(`Could not show the undo. ${reason}`, 'error')
         setRequest(null)
       },
-      children: createElement(Suspense, { fallback: null }, createElement(UndoDialog, { request, onClose: () => setRequest(null) })),
+      children: createElement(UndoDialog, { request, onClose: () => setRequest(null) }),
     },
   )
 }

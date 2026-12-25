@@ -1,5 +1,7 @@
+import katex from 'katex'
+
 import { parseNote } from '../markdown/parse'
-import { renderMarkdown } from '../markdown/render'
+import { loadMath, renderMarkdown } from '../markdown/render'
 import { clipOf, MAX_DEPTH, MAX_MARKDOWN, MAX_TITLE } from './htmlToMarkdown'
 import type { ClipOptions } from './htmlToMarkdown'
 
@@ -296,4 +298,64 @@ describe('any page', () => {
       expect([note.links, note.tags, note.tasks, note.frontmatterRaw], text).toEqual([[], [], [], ''])
     }
   }, 60_000)
+})
+
+describe('what is pasted', () => {
+  const pasted = (html: string): string => markdown(html, { title: 'Pasted', url: '', isPasted: true })
+  /** As browsers copy a formula: the TeX in it is not shown, so it is left out. */
+  const copied = (tex: string, displayMode = false): string => katex.renderToString(tex, { displayMode }).replace(/<annotation.*?<\/annotation>/s, '')
+
+  it.each([
+    ['E = mc^2', 'E=mc^2'],
+    ['\\alpha_i + \\frac{a}{2b} \\le \\sqrt[3]{x}', 'α_i+\\frac{a}{2b}≤\\sqrt[3]{x}'],
+    ['\\sin x', '\\sin x'],
+    ['x_i^2', 'x_i^2'],
+    ['\\text{if } n', '\\text{if }n'],
+  ])('a formula of a website, %s', (tex, written) => {
+    expect(pasted(`<p>so ${copied(tex)} is</p>`)).toBe(`so $${written}$ is`)
+    // It is drawn as the same again.
+    const drawn = (one: string): string => new DOMParser().parseFromString(katex.renderToString(one, { output: 'html', throwOnError: true }), 'text/html').body.textContent!
+    expect(drawn(written).replace(/\s/g, '')).toBe(drawn(tex).replace(/\s/g, ''))
+  })
+
+  it('a formula with its TeX, and one on a line of its own', () => {
+    expect(pasted(`<p>so ${katex.renderToString('\\hat x')} is</p>`)).toBe('so $\\hat x$ is')
+    expect(pasted(`<p>so</p>${copied('\\sum_{i=1}^n i', true)}<p>is</p>`)).toBe('so\n\n$$\n∑_{i=1}^ni\n$$\n\nis')
+  })
+
+  it('a formula that is not known here gives its words, once', () => {
+    expect(pasted(`<p>so ${copied('\\begin{matrix}a&b\\end{matrix}')} is</p>`).replace(/\s+/g, '')).toBe('soabis')
+  })
+
+  it('a formula that would hide or name something in the vault stays words', () => {
+    for (const tex of ['a %% b', 'a $ b', 'a ` b', 'a \\', '[[Private]]']) {
+      const text = pasted(`<p>x <span class="math math-inline" data-tex="${tex}">seen</span> y %% z</p>`)
+      const note = parseNote('Note.md', text)
+      expect(note.links).toEqual([])
+      expect(shown(text).body.textContent).toContain('z')
+    }
+  })
+
+  it.each([
+    ['tasks', '<ul><li><input type="checkbox" checked disabled> a</li><li><p><input type=checkbox>b</p><ul><li>c</ul></li><li><input type="checkbox" data-task="/">d</li></ul>', '- [x] a\n- [ ] b\n  - c\n- [/] d'],
+    ['a box in an item below is not that of the one above', '<ul><li>a<ul><li><input type=checkbox>b</ul></ul>', '- a\n  - [ ] b'],
+    ['tasks of Google Docs', '<ul><li role="checkbox" aria-checked="true"><img src="data:image/png;base64,AA" alt="checked"><p>a</p></li><li role="checkbox" aria-checked="false"><p>b</p></li></ul>', '- [x] a\n- [ ] b'],
+    ['a callout', '<div class="callout" data-callout="note"><div class="callout-title">Note</div><div class="callout-body"><p>a</p><p>b</p></div></div>', '> [!note]\n> a\n>\n> b'],
+    ['a callout that folds', '<details class="callout" data-callout="tip" data-callout-fold="-"><summary class="callout-title">My <b>own</b></summary></details>', '> [!tip]- My **own**'],
+    ['a diagram of the app', `<figure class="diagram" data-source="${encodeURIComponent('flowchart LR\n A-->B')}"><img src="data:image/svg+xml;base64,AA"><ul><li>B</ul></figure>`, '```mermaid\nflowchart LR\n A-->B\n```'],
+    ['a comment is only words', '<div class="callout" data-callout="comment"><div class="callout-title">Rina</div><div class="callout-body"><p>a</p></div></div>', 'Rina\n\na'],
+    ['what is said to who sees and not to who listens', '<p>a <span aria-hidden="true">b</span></p><nav>c</nav><aside>d</aside><form>e <button>f</button></form>', 'a b\n\nc\n\nd\n\ne f'],
+    ['a link of the app', '<a class="internal-link" data-href="Note" href="http://127.0.0.1:4173/#">Note</a> <h2>A<a class="heading-anchor" href="http://127.0.0.1:4173/#a" aria-hidden="true">#</a></h2>', 'Note\n\n## A'],
+    ['Google Docs', '<b style="font-weight:normal" id="docs-internal-guid-1"><p><span style="font-weight:400">Plain words of a document.</span></p><p><span style="font-weight:700;font-style:normal">Bold</span><span style="font-weight:400;font-style:italic"> slanted</span> <span style="font-weight:700;font-style:italic">both</span></p></b>', 'Plain words of a document.\n\n**Bold** *slanted* ***both***'],
+    ['Word', "<p class=MsoNormal><b style='mso-bidi-font-weight:normal'>Bold</b> <span style='mso-bidi-font-weight:bold'>plain</span> <i style='mso-bidi-font-style:normal'>slanted</i></p>", '**Bold** plain *slanted*'],
+    ['Chrome says the looks of all it copies', '<p style="font-weight:400"><strong style="font-weight:700">a</strong><span style="font-weight: 400; font-style: normal; float: none;"> b</span></p>', '**a** b'],
+  ])('%s', (_what, html, expected) => {
+    expect(pasted(html)).toBe(expected)
+  })
+
+  it('is the note again when it was copied from the reading view', async () => {
+    await loadMath()
+    const note = 'So $E = \\alpha c^2$.\n\n$$\n\\frac{a}{b}\n$$\n\n> [!warning]- My **title**\n> body\n\n- [x] done\n- [/] half\n- [ ] open\n\n```js\nx\n```'
+    expect(pasted(renderMarkdown(note, { currentPath: 'A.md', resolveLink: () => null }))).toBe(note)
+  })
 })

@@ -103,6 +103,19 @@ try {
     must(found.length === 0, `${found.length} of its modules are in the entry chunk, e.g. ${found[0]}`)
   })
 
+  await step('diagrams, the colours of code and the Vim keys are not in it, and each has a file of its own', async () => {
+    const parts = {
+      diagrams: /node_modules\/(@mermaid-js|mermaid|d3-[a-z]+|cytoscape|elkjs|dagre-d3-es)\//,
+      languages: /node_modules\/(@codemirror\/(lang-|legacy-modes)|@lezer\/)/,
+      Vim: /node_modules\/@replit\/codemirror-vim\//,
+    }
+    for (const [what, pattern] of Object.entries(parts)) {
+      const found = inEntry(pattern)
+      must(found.length === 0, `${found.length} modules for ${what} are in the entry chunk, e.g. ${found[0]}`)
+      must(all.some((chunk) => chunk.sources.some((source) => pattern.test(source))), `nothing for ${what} was built at all: does this step still look for the right name?`)
+    }
+  })
+
   await step('the graph is not in it', async () => {
     const found = inEntry(/\/src\/ui\/graph\//)
     must(found.length === 0, `the graph renderer is in the entry chunk: ${found[0]}`)

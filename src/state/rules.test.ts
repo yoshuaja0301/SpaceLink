@@ -200,6 +200,15 @@ describe('a right that is taken away while somebody types', () => {
     expect(store().recent).toEqual(['Home.md'])
   })
 
+  it('takes the table of a folder that is hidden now off the screen, and no other', async () => {
+    await open({ '': 'write' })
+    for (const folder of ['Private', 'Work', '']) store().openTable(folder)
+    await rules({ '': 'write', Private: 'none' })
+    streams.at(-1)!.onopen!()
+    const folders = () => store().panes[0]!.tabs.filter(({ kind }) => kind === 'table').map(({ path }) => path)
+    await vi.waitFor(() => expect(folders()).toEqual(['Work', '']), 3000)
+  })
+
   it('takes a hidden note off the screen once its text is given up', async () => {
     await open({ '': 'write' })
     store().openPath('Private/Diary.md')

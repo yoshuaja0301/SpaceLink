@@ -272,6 +272,8 @@ async function walk(browser, size) {
       page = await bare.newPage()
       await page.goto(`${elsewhere}share-text`)
       await page.getByRole('button', { name: 'Share' }).click()
+      // This browser was never here, so it is asked first whose notes these are.
+      await page.getByRole('button', { name: 'Look at the demo' }).click({ timeout: 40_000 })
       await on(page).toast('What you shared did not arrive. Share it once more.').waitFor({ timeout: 40_000 })
       must(page.url() === app, `the address is ${page.url()}`)
     })

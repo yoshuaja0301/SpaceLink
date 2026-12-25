@@ -35,6 +35,7 @@ import {
 } from './suggestions'
 import type { OwnText, Present, Reply, Sides, Verdict, Wish } from './suggestions'
 import { bytesOf, saveTyping } from './undo'
+import { pictureUrl } from './useRenderContext'
 import { drop, lookAgain } from './waiting'
 
 const store = () => useAppStore.getState()
@@ -127,7 +128,7 @@ type Shown = ({ sides: Sides; raw: string } | { held: string } | { picture: stri
 async function heldBy({ path, base }: Proposal, { data, hash }: Present): Promise<Shown> {
   const about = { hash, changed: hash !== base }
   // By its new name, which is what it would be opened as.
-  if (isImageAttachment({ name: path })) return { picture: URL.createObjectURL(data), ...about }
+  if (isImageAttachment({ name: path })) return { picture: await pictureUrl(data, path), ...about }
   if (data.size > MOST_SHOWN) return { message: 'This file is too big to show here what it holds.', ...about }
   const held = textIn(await bytesOf(data))
   return held === null ? { message: 'This is not a text, so what it holds cannot be shown here.', ...about } : { held, ...about }
@@ -148,7 +149,7 @@ async function shownOf(history: VaultHistory, proposal: Proposal): Promise<Shown
     action === 'remove' ? null : history.proposalText!(id, 'after'),
   ])
   const [old, after] = blobs
-  if (isImageAttachment({ name: path }) && (after ?? old)) return { picture: URL.createObjectURL((after ?? old)!), changed }
+  if (isImageAttachment({ name: path }) && (after ?? old)) return { picture: await pictureUrl((after ?? old)!, path), changed }
   if (Math.max(old?.size ?? 0, after?.size ?? 0) > MOST_SHOWN) return { message: 'This file is too big to show here what would change in it.', changed }
   const [before, text] = await Promise.all(blobs.map(async (blob) => (blob === null ? '' : textIn(await bytesOf(blob)))))
   if (typeof before !== 'string' || typeof text !== 'string') {
@@ -163,17 +164,21 @@ function useShown(history: VaultHistory, proposal: Proposal, newer: Present | un
   useEffect(() => {
     let over = false
     let picture: string | undefined
+    const letGo = (): void => {
+      // The `data:` address of an SVG holds nothing.
+      if (picture?.startsWith('blob:')) URL.revokeObjectURL(picture)
+    }
     const { adapter } = store()
     void (newer ? heldBy(proposal, newer) : shownOf(history, proposal))
       .catch((error: unknown): Shown => ({ message: reasonOf(error, adapter!, 'see'), changed: false }))
       .then((is) => {
         if ('picture' in is) picture = is.picture
         if (!over) setShown(is)
-        else if (picture !== undefined) URL.revokeObjectURL(picture)
+        else letGo()
       })
     return () => {
       over = true
-      if (picture !== undefined) URL.revokeObjectURL(picture)
+      letGo()
     }
     // What is suggested never changes, so its id says all of it.
   }, [history, proposal.id, newer])

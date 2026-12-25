@@ -139,8 +139,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
       # The repository's own build. tauri.conf.json's beforeBuildCommand runs
-      # `npm run build` again inside tauri build; doing it here first makes a
-      # web build failure show up as its own step.
+      # `npm run build` again inside tauri build, and build/installer-dist.mjs,
+      # which leaves the source maps out and prints the size; doing the first
+      # here makes a web build failure show up as its own step.
       - run: npm run build
       # No tagName, so tauri-action only builds; publishing is the release
       # job's, with a token this job never sees.

@@ -196,8 +196,16 @@ async function walk(browser, { name, width, height, touch }) {
     const showPanel = async (page) => {
       if (await panel(page).isVisible()) return
       const tab = page.getByRole('tab', { name: 'Comments', exact: true })
-      if (!(await tab.isVisible())) await run(page, 'Toggle right sidebar')
-      await press(tab)
+      const tabs = page.getByRole('tab', { name: 'Backlinks', exact: true }).or(tab)
+      const more = page.locator('.right-sidebar').getByRole('button', { name: /more panels?$/ })
+      if (!(await tabs.or(more).first().isVisible())) await run(page, 'Toggle right sidebar')
+      await tabs.or(more).first().waitFor()
+      if (await tab.isVisible()) await press(tab)
+      else {
+        // Where there is no room for it, it is in the menu behind "4 more".
+        await press(more)
+        await press(page.getByRole('menuitem', { name: 'Comments', exact: true }))
+      }
       await panel(page).waitFor()
     }
     const hidePanel = async (page) => {

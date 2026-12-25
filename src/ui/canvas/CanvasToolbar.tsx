@@ -2,6 +2,7 @@
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
 
 import { zoomAt } from '../../core/canvas/geometry'
+import { isTab } from '../focus'
 import { Sign } from './signs'
 import type { SignName } from './signs'
 import type { Sheet } from './useSheet'
@@ -55,7 +56,7 @@ export function CanvasToolbar({ sheet, narrow, bar, onMore, onBack }: CanvasTool
     viewport.set(zoomAt(viewport.get(), { x: width / 2, y: height / 2 }, viewport.get().zoom * factor))
   }
   const onKeyDown = (event: ReactKeyboardEvent): void => {
-    if (event.key !== 'Tab' || !event.shiftKey || event.target !== bar.current?.querySelector('button')) return
+    if (!isTab(event) || !event.shiftKey || event.target !== bar.current?.querySelector('button')) return
     event.preventDefault()
     onBack()
   }

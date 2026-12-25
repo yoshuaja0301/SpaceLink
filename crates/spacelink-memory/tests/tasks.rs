@@ -827,6 +827,38 @@ fn only_what_is_a_task_is_listed_and_in_its_place() {
     assert!(told.contains(" more. Ask for one project, or a larger max_tokens.)\n"), "{told}");
 }
 
+/// The other signs a checkbox can have: `[/]` is half done, `[-]` dropped, and so on.
+#[test]
+fn checkboxes_in_every_state_are_listed_and_counted() {
+    let bench = Bench::new();
+    let claude = bench.ai("claude");
+    let (open, closed) = (["/", ">", "<", "!", "?", "*"], ["x", "X", "-"]);
+    let lines = |signs: &[&str]| signs.iter().map(|sign| format!("- [{sign}] do {sign}\n")).collect::<String>();
+    let no_box = "- [1] see the source\n- [a](x.md)\n- [!note] no\n- [/]no\n[/] no\n```\n- [/] code\n```\n";
+    // Without one plain `[ ]`, which a note was looked through for before.
+    bench.put("Boxes.md", &format!("# Boxes\n{}{}{no_box}", lines(&open), lines(&closed)));
+    let told = claude.tasks("checkboxes", None, None).unwrap();
+    let want = "Open checkboxes (6):\n\
+        Boxes.md, line 2: do / (half done)\n\
+        Boxes.md, line 3: do > (moved)\n\
+        Boxes.md, line 4: do < (planned)\n\
+        Boxes.md, line 5: do ! (important)\n\
+        Boxes.md, line 6: do ? (question)\n\
+        Boxes.md, line 7: do * (starred)\n";
+    assert_eq!(told, want);
+
+    let steps = format!("- [ ] do\n{}{}{no_box}", lines(&open), lines(&closed));
+    bench.put("Memory/Tasks/Move.md", &format!("---\ntype: task\n---\n# Move\n\n{steps}"));
+    let told = claude.tasks("", None, None).unwrap();
+    assert!(told.contains("3 of 10 steps done"), "{told}");
+    // Its steps are its own, and its whole text comes along when it is taken and stays when it is done.
+    assert!(claude.tasks("checkboxes", None, None).unwrap().contains("(6)"));
+    let taken = claude.claim_task(Some("Move"), None, None).unwrap();
+    assert!(taken.contains("- [/] do /\n") && taken.contains("- [-] do -\n"), "{taken}");
+    claude.update_task("Move", Some("Moved."), Some("done"), None, None).unwrap();
+    assert!(bench.get("Memory/Tasks/Move.md").contains(&steps));
+}
+
 #[test]
 fn an_owner_who_is_anyone_is_nobody() {
     let bench = Bench::new();

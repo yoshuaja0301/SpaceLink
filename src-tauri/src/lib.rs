@@ -8,6 +8,7 @@
 //! - [`assistant`]: the notes as an AI assistant's memory, and the `mcp` command.
 //! - [`config`]: the settings file.
 //! - [`net`]: the addresses other PCs can use.
+//! - [`leave`]: closing a window without losing what was typed last.
 //! - [`links`]: the window's address, navigation policy and downloads.
 //! - [`host`]: the server and the share listener, without any window.
 //! - [`import`]: bringing in the notes of another app, and the `import` command.
@@ -19,6 +20,7 @@ pub mod assistant;
 pub mod config;
 pub mod host;
 pub mod import;
+pub mod leave;
 pub mod links;
 pub mod net;
 pub mod rules;

@@ -9,13 +9,14 @@ import type { ReactElement } from 'react'
 import { useAppStore } from '../../state/store'
 import type { CommandSpec } from '../commands'
 import { Guard } from '../Guard'
+import { dialogComes, fetched } from '../lazy'
 import { TASK_FORM_EVENT, askForTask, useBoard } from '../useBoard'
 import type { TaskFormRequest } from '../useBoard'
 import type { Pack } from './types'
 
 const store = () => useAppStore.getState()
 
-const TaskForm = lazy(() => import('../TaskForm'))
+const TaskForm = fetched(null, () => import('../TaskForm'), dialogComes)
 const TaskReminders = lazy(() => import('../TaskReminders'))
 const TaskSettings = lazy(() => import('../settings/TaskSettings'))
 
@@ -50,11 +51,7 @@ function Background(): ReactElement {
           store().pushToast(`Could not show the form. ${reason}`, 'error')
           setRequest(null)
         },
-        children: createElement(
-          Suspense,
-          { fallback: null },
-          createElement(TaskForm, { request, onClose: () => setRequest(null) }),
-        ),
+        children: createElement(TaskForm, { request, onClose: () => setRequest(null) }),
       }),
   )
 }

@@ -13,6 +13,7 @@ import { useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import type { SlidesRequest } from './ask'
 import { editorOfNote } from './editorOfNote'
+import { isTab } from './focus'
 import { Icon } from './Icon'
 import { followLink, useLeft } from './followLink'
 import type { OverlayProps } from './Overlays'
@@ -151,7 +152,7 @@ export function Slides({ detail, onClose }: OverlayProps): JSX.Element | null {
       const { key } = event
       // What is typed in a cell of a base, or a menu of it, ends before the slides do.
       if (target?.closest(key === 'Escape' ? '.base-panel, .base-field, .base-search' : '.base-panel')) return
-      if (key === 'Tab') {
+      if (isTab(event)) {
         const stops = [...dialog.querySelectorAll<HTMLElement>(STOPS)].filter(
           // The focus does not go to what is not seen, such as the link of a heading, and would stay where it is.
           (stop) => !stop.matches(':disabled, [tabindex="-1"]') && stop.checkVisibility?.({ visibilityProperty: true }) !== false,

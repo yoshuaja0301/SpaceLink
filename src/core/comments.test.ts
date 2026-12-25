@@ -330,6 +330,9 @@ describe('small things', () => {
     expect(aboutWords('**The hall** costs\n1,200 for [[Party|two evenings]].')).toBe('The hall costs 1,200 for two evenings.')
     expect(aboutWords('word '.repeat(50), 20)).toBe('word word word word…')
     expect(aboutWords('')).toBe('')
+    // Of a task what stands behind the bullet, and its sign is no word.
+    expect(['[ ] Call', '[x] Call', '[/] Call', '[?] Call'].map((task) => aboutWords(task))).toEqual(Array(4).fill('Call'))
+    expect(aboutWords('[x](Note.md) first')).toBe('x first')
   })
 
   it('writes the time by the clock of this device', () => {
