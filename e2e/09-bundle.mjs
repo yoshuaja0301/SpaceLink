@@ -63,6 +63,12 @@ const inEntry = (pattern) => entry.sources.filter((source) => pattern.test(sourc
  * through; raise it deliberately when there is a reason to.
  */
 const ENTRY_GZIP_BUDGET = 260 * 1024
+/** Of a view that somebody opens on a phone to look at: all that is fetched before it is drawn. */
+const BRAIN_GZIP_BUDGET = 44 * 1024
+/** What it looks like from near, fetched when the brain has been on the screen for a while. */
+const NEAR_GZIP_BUDGET = 8 * 1024
+/** What draws it where there is no graphics card. It bends the skin and has the arms of each neuron too, or that would be the poorer brain. */
+const FLAT_GZIP_BUDGET = 11 * 1024
 
 const { browser, page, problems } = await boot()
 
@@ -77,7 +83,7 @@ try {
       entry.gzip <= ENTRY_GZIP_BUDGET,
       `the entry chunk is ${kb(entry.gzip)} gzipped, over the ${kb(ENTRY_GZIP_BUDGET)} budget`,
     )
-    return `${kb(entry.bytes)} raw, ${kb(entry.gzip)} gzipped`
+    return `${kb(entry.bytes)} raw, ${kb(entry.gzip)} gzipped: ${entry.gzip} of ${ENTRY_GZIP_BUDGET} bytes, ${ENTRY_GZIP_BUDGET - entry.gzip} left`
   })
 
   await step('the editor is not in it', async () => {
@@ -119,6 +125,36 @@ try {
   await step('the graph is not in it', async () => {
     const found = inEntry(/\/src\/ui\/graph\//)
     must(found.length === 0, `the graph renderer is in the entry chunk: ${found[0]}`)
+  })
+
+  await step('the notes of the demo are not in it, as most people never open it', async () => {
+    const found = inEntry(/\/src\/core\/vault\/demoVault\.ts$/)
+    must(found.length === 0, 'the demo vault is in the entry chunk')
+    must(all.some((chunk) => chunk.sources.some((source) => source.endsWith('/demoVault.ts'))), 'the demo was not built at all: does this step still look for the right name?')
+  })
+
+  await step('the living brain is not in it, and is small', async () => {
+    const drawn = /\/src\/ui\/brain\/(arms|BrainView|glPicture|flatPicture|flatDraw|near|picture|scene|shaders|view)\.tsx?$/
+    const found = inEntry(drawn)
+    must(found.length === 0, `${found.length} of its modules are in the entry chunk, e.g. ${found[0]}`)
+    const own = all.filter((chunk) => chunk.sources.some((source) => drawn.test(source)))
+    // Fetched where there is no graphics card, and elsewhere once the brain is on the screen.
+    const flat = own.filter((chunk) => chunk.sources.some((source) => /\/brain\/flat(Picture|Draw)\.ts$/.test(source)))
+    const near = own.filter((chunk) => chunk.sources.every((source) => /\/brain\/(arms|near)\.ts$/.test(source)))
+    const first = own.filter((chunk) => !flat.includes(chunk) && !near.includes(chunk))
+    must(first.length > 0 && flat.length > 0 && near.length > 0, 'no brain was built at all: does this step still look for the right names?')
+    const sizeOf = (chunks) => chunks.reduce((total, chunk) => total + chunk.gzip, 0)
+    must(sizeOf(first) <= BRAIN_GZIP_BUDGET, `it is ${kb(sizeOf(first))} gzipped, over the ${kb(BRAIN_GZIP_BUDGET)} it may be`)
+    must(sizeOf(near) <= NEAR_GZIP_BUDGET, `what it is from near is ${sizeOf(near)} bytes gzipped, over the ${NEAR_GZIP_BUDGET} it may be`)
+    // What draws it is there twice, to be used beside the page or in it. Nobody fetches both.
+    const draws = flat.filter((chunk) => !chunk.sources.some((source) => source.endsWith('/flatPicture.ts')))
+    const flatSize = sizeOf(flat) - sizeOf(draws) + Math.max(0, ...draws.map(({ gzip }) => gzip))
+    must(flatSize <= FLAT_GZIP_BUDGET, `its picture without a card is ${flatSize} bytes gzipped, over the ${FLAT_GZIP_BUDGET} it may be`)
+    // The places are worked out beside the page, by a file of its own.
+    const maker = /\/src\/core\/brain\/(shape|places|regions|ways)\.ts$/
+    const made = first.flatMap((chunk) => chunk.sources.filter((source) => maker.test(source)))
+    must(made.length === 0, `the picture brings along what makes the brain: ${made[0]}`)
+    return `${sizeOf(first)} of ${BRAIN_GZIP_BUDGET} bytes gzipped in ${first.length} file(s), ${sizeOf(near)} of ${NEAR_GZIP_BUDGET} more from near, and ${flatSize} of ${FLAT_GZIP_BUDGET} more without a card`
   })
 
   // The split is only worth having if the app still works, so the rest of this

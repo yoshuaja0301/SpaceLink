@@ -7,7 +7,7 @@ import type { JSX } from 'react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { whyNot, whyNotMake } from '../core/vault/access'
-import { plainName, useAppStore } from '../state/store'
+import { indexNow, plainName, useAppStore } from '../state/store'
 import type { Note, NotePath } from '../types'
 import { Section, ShowMore, splitAt } from './BacklinksPanel'
 import { Icon } from './Icon'
@@ -41,17 +41,18 @@ function NamesSection({ path, readOnly }: { path: NotePath; readOnly: string | n
   const note = notes.get(path)
   const named = useMemo<NamedNote[]>(() => {
     if (!note) return []
-    const { index, attachments } = useAppStore.getState()
+    const { attachments } = useAppStore.getState()
+    const index = indexNow()
     const linked = new Set(outgoingLinks(note, index, attachments).flatMap((link) => link.path ?? []))
     return namesWithoutLink(note, namesOf(notes), linked, index)
   }, [note, notes])
 
   const link = async (target: NotePath, mentions: readonly UnlinkedMention[]): Promise<void> => {
-    const { changeNote, index, notes: now } = useAppStore.getState()
+    const { changeNote, notes: now } = useAppStore.getState()
     const name = now.get(path)?.name ?? path
     const answer = await changeNote(
       path,
-      (text) => linkMentions(text, mentions, shortestTarget(target, path, index)) ?? { refused: `"${name}" has changed. Look again where the name is now.` },
+      (text) => linkMentions(text, mentions, shortestTarget(target, path, indexNow())) ?? { refused: `"${name}" has changed. Look again where the name is now.` },
     )
     if (answer === 'missing') useAppStore.getState().pushToast(`"${name}" is not there any more.`, 'error')
   }

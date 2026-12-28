@@ -20,7 +20,7 @@ write a program for them.
 
 ## Using the board
 
-Open it with **Tasks** in the ribbon, or *Open tasks* in the command palette
+Open it with **Tasks** in the ribbon (under **More** when the window is low), or *Open tasks* in the command palette
 (`Ctrl+Shift+P`, `Cmd+Shift+P` on a Mac). The number on the button is how many
 tasks need you: those that wait for you, and yours that are overdue.
 
@@ -111,8 +111,8 @@ system. **Nothing is shown while SpaceLink is closed.**
 
 SpaceLink goes through your notes by itself and lists what is worth a second look: a
 date that has passed, a link to a heading that is gone, the same text twice. Open it
-with **Review** in the ribbon, or *Open review* in the command palette. A dot on the
-button says that there is something you have not seen on this device yet.
+with **Review** in the ribbon (under **More** when the window is low), or *Open review* in
+the command palette. A dot on the button says that there is something you have not seen on this device yet.
 
 **It never changes a note by itself**, and no button here deletes or merges one. It
 runs on your device, a moment after the notes are opened and again when nothing

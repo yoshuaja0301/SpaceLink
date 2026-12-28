@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Actor, ChangeEntry } from '../types'
-import { count, dayOf, lostBefore, lostInRow, mayBeText, stretchOf, undidIt, whatOf, whenOf } from './changeWords'
+import { count, dayOf, lostBefore, lostInRow, madeIt, mayBeText, stretchOf, undidIt, whatOf, whenOf, whoIn, whoOf } from './changeWords'
 
 const AI: Actor = { kind: 'ai', id: 'claude-code', name: 'Claude Code', via: 'app' }
 const OUTSIDE: Actor = { kind: 'outside', id: 'outside', name: 'Outside SpaceLink' }
@@ -55,5 +55,13 @@ describe('what', () => {
     expect(undidIt(AI, 'Plan')).toBe('Undid Claude Code\'s change to "Plan".')
     expect(undidIt(OUTSIDE, 'Plan')).toBe('Undid the change made to "Plan" outside SpaceLink.')
     expect([mayBeText('a.md'), mayBeText('a.canvas'), mayBeText('a.PNG')]).toEqual([true, true, false])
+  })
+
+  it('does not call somebody else like the reader', () => {
+    const user = { ...AI, name: 'User' }
+    expect([whoOf(AI), whoOf(user), whoOf(OUTSIDE)]).toEqual(['Claude Code', 'User (an AI)', 'Outside SpaceLink'])
+    expect(whoOf({ kind: 'person', id: 'k', name: 'You', via: 'key' })).toBe('You (another person)')
+    expect([whoIn(user), madeIt(user)]).toEqual(['User (an AI)', 'User (an AI) made it'])
+    expect(undidIt(user, 'Plan')).toBe('Undid User (an AI)\'s change to "Plan".')
   })
 })

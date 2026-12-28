@@ -335,6 +335,11 @@ impl Own {
             // The app does that; this server is there for a moment.
             record_outside: false,
             meaning_dir: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         };
         let server = runtime.block_on(spacelink_server::start(options)).map_err(|error| failed(error.message))?;
         let address = format!("http://127.0.0.1:{}", server.local_addr().port());

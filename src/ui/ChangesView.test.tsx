@@ -44,6 +44,16 @@ const undoIn = (item: HTMLElement): HTMLElement => within(item).getByRole('butto
 const toasts = (): string[] => store().toasts.map((toast) => toast.message)
 
 describe('HistoryPanel', () => {
+  it.each([['History', HistoryPanel], ['Changes', ChangesView]])('says in %s that another PC drops old versions sooner, and nothing where there is none', async (_where, View) => {
+    const said = /Another PC on this folder has an older SpaceLink/
+    const { unmount } = render(<View />)
+    expect(screen.queryByText(said)).toBeNull()
+    unmount()
+    Object.defineProperty(history, 'state', { value: { working: true, days: 1095, older: true } })
+    render(<View />)
+    expect((await screen.findByText(said)).textContent).toContain('Update it there.')
+  })
+
   it('says that there is nothing yet, and lists what happens to the note', async () => {
     store().openPath('Plan.md')
     const { rerender } = render(<HistoryPanel />)
@@ -99,6 +109,18 @@ describe('ChangesView', () => {
     await waitFor(async () => expect((await server.disk())['Plan.md']).toBe('one\n2\nthree\n'))
     fireEvent.click(screen.getByRole('button', { name: 'Open note' }))
     expect(store().activeNote()?.path).toBe('Plan.md')
+  })
+
+  it('tells an AI that calls itself like the reader from the reader', async () => {
+    await server.ai.write('Plan.md', 'one\n2\nthree\n', 'You')
+    await store().changeNote('Work/Budget.md', () => 'Rent 1000\n')
+    render(<ChangesView />)
+    expect(await screen.findByRole('region', { name: /^You · today .* · 1 note$/ })).toBeTruthy()
+    const group = await screen.findByRole('region', { name: /^You \(an AI\) · today .* · 1 note$/ })
+    expect(screen.getByRole('option', { name: 'You (an AI)' })).toBeTruthy()
+    fireEvent.click(within(group).getByRole('button', { name: /^Plan/ }))
+    await screen.findByRole('heading', { name: 'Plan' })
+    expect(document.querySelector('.change-detail')!.textContent).toContain('You (an AI)')
   })
 
   it('is walked with the arrow keys, Enter and Escape', async () => {
@@ -227,6 +249,20 @@ describe('UndoDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
     expect(onClose).toHaveBeenCalled()
     expect(store().changesFocus?.entry?.path).toBe('Plan.md')
+  })
+
+  it('names an AI that calls itself like the reader as an AI', async () => {
+    await server.ai.write('Plan.md', '1\n', 'You')
+    const { unmount } = render(<UndoDialog request={{}} onClose={() => {}} />)
+    const who = (await screen.findByRole('combobox', { name: 'AI' })) as HTMLSelectElement
+    expect(who.selectedOptions[0]?.textContent).toBe('You (an AI)')
+    fireEvent.click(await screen.findByRole('radio', { name: 'Since…' }))
+    fireEvent.change(screen.getByLabelText('Since when'), { target: { value: '2099-01-01T00:00' } })
+    expect(await screen.findByText('You (an AI) changed nothing in that time.')).toBeTruthy()
+    unmount()
+    const { actor } = (await store().adapter!.history!.list({})).entries[0]!
+    render(<UndoDialog request={{ group: { actor, from: 0, to: Date.now(), entries: [] } } as never} onClose={() => {}} />)
+    expect(await screen.findByRole('dialog', { name: 'Undo what You (an AI) did' })).toBeTruthy()
   })
 
   it('takes only what was done in the time that is chosen', async () => {

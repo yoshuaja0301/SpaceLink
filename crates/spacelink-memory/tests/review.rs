@@ -98,6 +98,11 @@ impl Bench {
             history: HistoryOptions::default(),
             record_outside: true,
             meaning_dir: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         };
         let server = runtime.block_on(spacelink_server::start(config)).map_err(|e| e.message).unwrap();
         self.set_port(server.local_addr().port());

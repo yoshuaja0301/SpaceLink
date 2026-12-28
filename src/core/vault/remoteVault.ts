@@ -138,6 +138,8 @@ const NEXT_BYTE_MS = 20_000
 
 /** The waits before asking what became of a rename that was not answered. */
 const RENAME_RETRIES_MS = [250, 1000, 3000]
+/** Characters the server keeps of the reason for a change. */
+const WHY_MOST = 300
 
 /**
  * How many changes are sent at once. A browser holds six connections to one
@@ -246,11 +248,13 @@ function readServerSays(
 
 /** What `/api/vault` says of the history. Nothing sensible is taken for "not kept": nobody is promised an undo. */
 function readHistoryState(said: unknown): HistoryState {
-  const { working, days, problem } = (said ?? {}) as Record<string, unknown>
+  const { working, days, from, problem, older } = (said ?? {}) as Record<string, unknown>
   return {
     working: working === true,
     days: typeof days === 'number' ? days : 90,
+    ...(typeof from === 'number' ? { from } : {}),
     ...(typeof problem === 'string' && problem !== '' ? { problem } : {}),
+    ...(older === true ? { older: true } : {}),
   }
 }
 
@@ -316,6 +320,19 @@ const accessWatchers = new WeakMap<VaultAdapter, Set<() => void>>()
  */
 export function watchAccess(adapter: VaultAdapter, tell: () => void): () => void {
   const watchers = accessWatchers.get(adapter)
+  watchers?.add(tell)
+  return () => void watchers?.delete(tell)
+}
+
+/** For each adapter, since when nothing is heard from its server, and who wants to know. */
+const reaches = new WeakMap<VaultAdapter, { since: number | null; tell: Set<() => void> }>()
+
+/** Since when the server behind `adapter` cannot be reached; null while it can. Never for a vault on no server. */
+export const awaySince = (adapter: VaultAdapter | null): number | null => (adapter && reaches.get(adapter)?.since) ?? null
+
+/** Hear when what `awaySince` says has changed. */
+export function watchReach(adapter: VaultAdapter, tell: () => void): () => void {
+  const watchers = reaches.get(adapter)?.tell
   watchers?.add(tell)
   return () => void watchers?.delete(tell)
 }
@@ -1174,6 +1191,13 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
   /** Who wants to hear of new entries in the history, and of suggestions; see `VaultHistory.watch`. */
   const historians = { history: new Set<Told<HistoryNews>>(), proposal: new Set<Told<ProposalNews>>() }
   let stream: EventSource | null = null
+  /** See `awaySince`. */
+  const reach = { since: null as number | null, tell: new Set<() => void>() }
+  function reached(since: number | null): void {
+    if (since === reach.since) return
+    reach.since = since
+    for (const tell of [...reach.tell]) tell()
+  }
   let reconnectDelay = RECONNECT_MIN_MS
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -1656,6 +1680,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     })
     opened.onopen = () => {
       heard(opened)
+      reached(null)
       reconnectDelay = RECONNECT_MIN_MS
       // Whatever changed while there was no stream — down after a drop, or not
       // yet open after the vault was listed — was announced to nobody here,
@@ -1785,6 +1810,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     stopCatchingUp()
     stopWatchdog()
     if (listeners.size === 0) return
+    // A connection that died without saying was away before anybody noticed.
+    if (reach.since === null) reached(heartbeats ? lastHeard : Date.now())
     // Back off, so a server that is down does not turn into a reconnect storm.
     reconnectTimer = setTimeout(() => {
       // Cleared before connecting, not after: it is what marks "on the way
@@ -2123,6 +2150,9 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       if (marks.restore) sent['x-spacelink-restore'] = marks.restore
     }
     if (features.includes('proposals') && marks.proposal) sent['x-spacelink-proposal'] = marks.proposal
+    // The versions that say since when they keep a history are those that keep the reason too.
+    const why = marks.why?.replace(/\s+/g, ' ').trim()
+    if (why && history?.state.from !== undefined) sent['x-spacelink-why'] = encodeURIComponent([...why].slice(0, WHY_MOST).join(''))
     return sent
   }
 
@@ -2318,6 +2348,8 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     }
   }
 
+  const history = historyAtFirst && historyOf(historyAtFirst)
+
   /* ---- search by meaning ---------------------------------------------- */
 
   /** What asks the server; it comes with the first question, and anew once the stream is back, maybe from another version. */
@@ -2399,7 +2431,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
     accessOf: (path) => (refusedHere.has(path) ? 'none' : rules.of(path)),
     // The name its stars and searches are kept under (`core/vaultLists.ts`).
     ...(probe.id !== undefined ? { id: probe.id } : {}),
-    ...(historyAtFirst ? { history: historyOf(historyAtFirst) } : {}),
+    ...(history ? { history } : {}),
     ...(features.includes('meaning')
       ? {
           meaning: {
@@ -2651,12 +2683,14 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           stopWatching()
           stream?.close()
           stream = null
+          reached(null)
         }
       }
     },
   }
 
   accessWatchers.set(adapter, accessListeners)
+  reaches.set(adapter, reach)
   if (probe.id !== undefined) vaultIds.set(adapter, probe.id)
   servers.set(adapter, { features, ...(you ? { you } : {}), ...(historyAtFirst ? { history: historyAtFirst } : {}) })
   // Accepted, so not ended: an access token that was forgotten here, a session

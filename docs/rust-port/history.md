@@ -33,6 +33,8 @@ Two rules hold throughout:
 | texts never dropped to make room | those of the last 7 days |
 | a text no log names is dropped after | 2 days |
 | another PC's months and `known` are deleted | 30 days past the limit |
+| a PC whose `known` cannot be read counts as in use | for 120 days after the last sign of it |
+| a clock may be wrong | when it is over 30 days later than when this PC was last here |
 | an outside entry is held against another PC's log for | 24 h |
 | a question to the history is waited for | 3 s for a person's change, 10 s for anything else |
 | undo ids in one request | 100 |
@@ -49,10 +51,11 @@ and the history is not kept.
 
 | Name | What |
 |---|---|
-| `.gitignore` | `*`, made once |
+| `.gitignore` | `*`, made again when it is missing and there is something to write; never a reason to fail |
 | `YYYY-MM.<device>.ndjson` | the log of a month (UTC), one line of compact JSON for each change |
 | `texts/ab/<sha256>.gz` | a text, gzip, under the SHA-256 of its bytes unpacked |
-| `known.<device>.json` | `{"v":1,"time":…,"files":{"<path>":"<sha256>"}}` when this PC last looked |
+| `known.<device>.json` | `{"v":1,"time":…,"days":90,"keeps":1,"files":{"<path>":"<sha256>"}}`: when this PC last looked, how many days it keeps, and that it goes by the days of the others. 0.5 writes neither `days` nor `keeps`. While the clock is not gone by (§7) also `"doubted":{"seen":…,"since":…}`: what it said when it last was, and since when it is not |
+| `since.<device>.json` | `{"v":1,"time":…}`: from when on nothing is missing from this PC's logs (§7) |
 | `watch.<device>.lock` | the id of the process that records outside changes: 16 hex digits, no line end |
 | `.tmp-…` | half-written files. None ends as a finished one does |
 
@@ -65,8 +68,8 @@ mode.
 Keys in this order, those with nothing to say left out (`false` and empty lists too):
 
 ```
-v id time action path from names before after noBefore noAfter size actor session undoes
-restores proposal approvedBy edited until saves late void
+v id time action path from names before after noBefore noAfter size actor session why task
+undoes restores proposal approvedBy edited until saves late void spares
 ```
 
 - `v` is 1. `id` is 9 characters of base 36, the time in ms with zeros in front, `-`, 8 hex digits:
@@ -77,8 +80,10 @@ restores proposal approvedBy edited until saves late void
   alone.
 - `size`: of `after`; of `before` for a remove whose text was not kept.
 - `actor`: `{kind, id, name, via?, device?}` (§3).
+- `why`: the reason, one line of up to 300 characters. `task`: the path of the note of the task (§3).
 - `until` and `saves`: a run (§5). `late`: found afterwards, so `time` is when it was noticed.
 - `void`: the change did not happen after all.
+- `spares`: only in a `forget`, what it leaves alone (§7).
 - `proposal`, `approvedBy`, `edited` are read and never written yet.
 - **A line written again** has the same `id`, and the last one counts. It goes to the file of its
   `time`, not of now.
@@ -112,6 +117,18 @@ On top of either, a header can **take away, never give**:
   body has come and the credential was asked again. An AI's are ignored.
 - `X-SpaceLink-Proposal` is allowed by CORS and ignored.
 
+From anybody, with every request that writes an entry or a suggestion, both percent-encoded as the name is;
+what cannot be decoded counts as not sent, and none is ever a refusal:
+
+- `X-SpaceLink-Why`: runs of control characters and line ends (`U+2028` too) are one space, then cleaned as a
+  label, 300 characters. Empty is left out.
+- `X-SpaceLink-Task`: not trimmed and not cut, as half a path names another note. Left out when over 1,000
+  characters, with a character in it that a label loses (accounts.md §5.3), blank, or refused as a path; else as `/api/files` names it. Whether the
+  note is there is not asked.
+
+Accepting a suggestion takes both from the suggestion. A person's save with either is never joined with another.
+`task` is left out for a reader who may not read that note, or not any more (§7.2).
+
 `access.rs` and `access.mjs` hold the rules of an actor. Nobody has any yet, and no rules means
 everything is allowed; every question below already goes through them.
 
@@ -139,7 +156,8 @@ A drive can leave a call without an answer for ever. So whoever asks waits 3 s o
 point 4 with `ETIMEDOUT`. Until that answer has come no other question is put, or each would keep one
 more thread. The token of a change given up on is taken back when it does come.
 
-`GET /api/vault` says `history: {working, days, problem?}`:
+`GET /api/vault` says `history: {working, days, problem?, older?}`. `older` is `true` when the `known` of another
+PC has no `keeps` and was written in the last 30 days; only a person without rules is told, never an AI. The rest:
 ‹History cannot be kept (${code}). Notes are saved as usual; AI changes are refused.› or ‹History is
 full. Notes are saved as usual; AI changes are refused until it is given more room in the settings of
 SpaceLink.› It works again by itself.
@@ -193,17 +211,66 @@ one still records what comes through its API. Actor `{outside, "outside", "Outsi
 
 Once a day, by the holder of the watch lock:
 
-- a log of this PC whose month has been over for 2 h is rewritten without what is older than `days`, and
+- **everything goes by the longest `days` of all PCs that count**: this one, and each that was here within its own
+  `days` and 30 more. A PC whose `known` says no `days` counts with 90, or with the `days` of this one when those are more;
+- a `known` that is missing, empty or torn says nothing, and may be on its way. That PC counts with the days it said
+  last while this server ran, or with 3650, for 120 days after the last sign of it: the time of any of its files, or the
+  end of its last month. As long as such a PC counts no text goes for being named by no line: its list may name it;
+- a log of this PC whose month has been over for 2 h is rewritten without what is older than that, and
   without what a later `forget` covers; lines that are JSON and cannot be understood stay;
+- another PC's months go when they ended 30 days longer ago than that. Its `known`, `watch` and `since` go once it
+  no longer counts and has no log any more: with its months still there the days of nobody would be known;
+- a `forget` line is held as long as any line it may cover, of a PC that no longer counts as well: an entry somebody
+  still has would be listed again without it;
 - texts no line names go, once 2 days old. The texts notes hold now are kept, and do not count;
 - while what is left is over `megabytes`, the texts of the oldest entries go, never one of the last 7 days. The
   entries stay, with `textKept: false`. The last 7 days alone being over it is "full".
+
+**A full disk.** What there is no room to write is put off until the texts and the months of others are gone, and is
+done then: the logs, `known`, `since`, the suggestions. `since` is written where it stands when there is no room for a
+second file.
+
+**A clock that jumps.** When it is over 30 days later than `known` or the last sweep says this PC was here, nothing is
+cleared for a day, and then only if it still says so. What it said when it was last gone by (`seen`) and since when it is
+not (`since`) are written into `known`, whenever that is written, as `doubted`; without it the next start would take the
+time in `known` for right. So the day goes on over a start, by the clock that is doubted. Set back to before `since`, or on
+by over 30 days once more, it is doubted for a day from then. As soon as it is no longer over 30 days later than `seen` it is
+gone by again. While it runs the Node server also asks a clock that only goes forward for that day.
 
 Entries older than `days` are left out of a listing from the moment they are, swept or not.
 
 `forget(path)` writes one `forget` line whose `names` are the path and all its earlier names, then
 deletes the texts nothing else uses, neither an entry nor a file as it is now. From that line on nothing older is known of those
-names, whoever wrote it. The lines themselves go with the next sweep; they hold no text.
+names, whoever wrote it. The lines themselves go with the next sweep; they hold no text. A `task` that is one of
+the names is taken out of this PC's lines at once, by spaces in its place, and out of the suggestions.
+
+Somebody from whom something is hidden erases only what they see (§7.2). What there is about the names and they do not
+see is in `spares`: ids in pairs, `[after, upTo, after, upTo, …]`, of entries and suggestions. What has an id above the first and
+not above the second of a pair is not erased, as an entry, a suggestion or a task. `""` is before all ids. A `forget` without
+`spares` erases all.
+
+### 7.1 From when on it is whole
+
+`since.<device>.json`, written only by the holder of the watch lock, only when it changes, and never made
+earlier but by a first look at a folder. A first look: now. A `known` and no `since`: the oldest line of this PC, and at least 90 days
+ago. No `known` that can be read and a `since`: now, as nobody knows what was changed meanwhile. A `known` without `keeps`, of any PC: at
+least 90 days before its `time`, as 0.5 took the texts of all. A sweep
+that takes own lines for their age moves it past them. Never later than now, and what a clock wrote that was ahead is put
+right. One without `v`, or with a `time` that is no whole number from 0 on, is none. Nobody is told of it yet.
+
+### 7.2 A note that is hidden now
+
+For a reader from whom something is hidden, the lines are gone through from the newest to the oldest with a set of
+closed names. A line is seen when its names may be read and its `path` is not closed. A rename from A to B with
+B hidden or closed closes A. What opens a name again for what is older is only a `remove` or a `rename` away from it that a
+person or an AI made, never what was seen from outside, which may be late, and not a `remove` that was taken
+back. An entry that is not seen is as one in a hidden folder everywhere: not listed, not followed, not named in
+`undoes` or `restores`, not to be taken back, a 404 for its text. A suggestion is asked for in the same way, at the place of its id
+among the lines: one that is not seen is not listed or counted, told of, settled or accepted, and a 404 for its text.
+`server/testing/fixtures/moved-cases.json` holds both servers to it.
+
+What a name may be asked is remembered for one walk, and the task of an entry is looked at only when the entry is given
+out. Node gives everybody else a turn after every 1 000 lines.
 
 ---
 

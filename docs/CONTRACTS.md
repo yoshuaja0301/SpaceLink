@@ -328,7 +328,7 @@ export function downloadBlob(fileName: string, blob: Blob): boolean
 export type VaultList =
   | 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
   | 'reviewSeen' | 'tasksReminded' | 'weekWritten' | 'workspaces' | 'canvasLocked'
-  | 'clips' | 'websites' | 'moves'
+  | 'clips' | 'websites' | 'moves' | 'brain'
 export type VaultNames = readonly string[]
 export function namesOf(adapter: VaultAdapter): VaultNames
 export function loadVaultList(list: VaultList, names: VaultNames): string[]
@@ -348,7 +348,9 @@ JSON. An entry of `moves` is a folder on its way to another place, kept until al
 links to it have followed, so that a page closed before that goes on with it when
 the vault is opened again in the same browser; one of which some files could not be
 moved is kept until they are. It waits while another vault of the same name is open,
-and is free for any window once the one that moves it has left the vault. All of these start empty, and only
+and is free for any window once the one that moves it has left the vault. `brain` has one
+entry, how the living brain is shown there, as JSON; under no name of a vault (`[]`) it says
+whether this device was told what the lights mean. All of these start empty, and only
 the first four are taken over from the time when all vaults shared them.
 
 ## `src/core/templates.ts`
@@ -390,7 +392,8 @@ a fence or a comment is none.
   where a section may go: before another one under the same heading, or to the end.
 - `workspaces.ts`: reads and writes the stored list `workspaces` (`workspacesIn`,
   `withWorkspace`, `withoutWorkspace`). What is no `WorkspaceLayout` is left out, so
-  `openLayout` can trust what comes from here. `readPanes(value)` is that for the panes
+  `openLayout` can trust what comes from here. Of two entries with one name, which an older
+  version can leave, the later one has a number behind it. `readPanes(value)` is that for the panes
   alone. `under` and `heights` are optional: an older version shows the same panes side by side.
 
 ## `src/core/panes.ts`
@@ -543,6 +546,24 @@ whether something in it is new to this device. `useGuardian.ts` fills it after t
 vault has been open for a moment, and again once nothing has changed for 30
 seconds; `lookAgain()` does it now. Only `reviewState.ts` is in the first download.
 `showTask(path)` (`src/ui/showTask.ts`) opens the board at a task.
+
+## `src/core/names.ts`
+
+```ts
+/** The name of somebody who is not the reader, and who they are where it reads like the reader. */
+export function named(name: string, kind?: Actor['kind']): string
+/** The same for a name that is signed, in a comment or a finished task. */
+export const otherName: (name: string) => string
+```
+
+- Wherever the name of somebody else stands beside "You", it goes through this: an app that
+  calls itself "You", "User" or "Me", in letters that only look like it as well, is
+  "You (an AI)". A person is "(another person)", and one of whom nothing is known but the
+  name "(somebody else)".
+- `otherName` leaves `User` as it is: whoever has no account signs so, and that may be the reader.
+- `whoOf` and `whoIn` in `src/ui/changeWords.ts` are for an `Actor`, and say "You" of the reader.
+- The settings of the desktop app cannot import it: `called` in `src-tauri/ui/rules.js` is
+  a copy, and a test holds it to this one.
 
 ## `src/ui/editor/blockRange.ts`
 
@@ -756,7 +777,7 @@ type FileChange =
   | { kind: 'write'; path: NotePath; data: string | Blob; base: Base }
   | { kind: 'remove'; path: NotePath; base: Exclude<Base, null> }
   | { kind: 'rename'; from: NotePath; to: NotePath; base?: { hash: string } }
-interface ChangeMarks { undo?: string[]; restore?: string; proposal?: string }
+interface ChangeMarks { undo?: string[]; restore?: string; proposal?: string; why?: string }
 ```
 
 Everything works with an adapter that has none of them.
@@ -782,7 +803,7 @@ Everything works with an adapter that has none of them.
 ### `VaultHistory`
 
 ```ts
-readonly state: HistoryState               // { working, days, problem? }: as the vault was opened, or at the last check
+readonly state: HistoryState               // { working, days, from?, problem?, older? }: as the vault was opened, or at the last check
 check(): Promise<HistoryState>
 list(query?: ChangeQuery): Promise<{ entries: ChangeEntry[]; next: string | null }>   // newest first, 100 a page
 text(id: string, side: 'before' | 'after'): Promise<Blob>
@@ -806,6 +827,10 @@ watchProposals?(listener: (news: Pick<Proposal, 'id' | 'path' | 'from' | 'state'
   been missed: ask for the list again. The first one comes as the feed opens.
   It hears only while the vault's own `watch` is in use, and does not open or
   keep the feed by itself: after a sign-out nothing may go on asking.
+- `ChangeEntry.why` is the reason somebody gave, in their words: shown as plain text in
+  quotation marks, never as Markdown. `task` is the note of the task it was made for, and is
+  missing for a reader who may not read it. A `Proposal` has both as well, and the change
+  that comes of it gets them from there.
 - `ChangeEntry.textKept` is about the text **before**; `undone` is for the
   server to say.
 - There is nothing called "accept": accepting is the change itself, by `change` or
@@ -941,11 +966,17 @@ export const DEMO_NOTES: Record<NotePath, string>
 export function createDemoVault(): VaultAdapter
 ```
 
+A file of its own, which the first screen does not need: `App` fetches it with `import()`
+when nothing else can be opened, and the form to choose a vault brings it along. Import it
+from nowhere that the first screen reaches.
+
 ## `src/core/vault/access.ts`
 
 Who may see and change what: the rules of `server/access.mjs` and of
 `crates/spacelink-server/src/access.rs`, for the device's own screen. All three are
-held to `server/testing/fixtures/access-cases.json`. [RULES.md](RULES.md#exactly-how-a-rule-is-read)
+held to `server/testing/fixtures/access-cases.json`. The two servers are also held to
+`opened-cases.json`, since when somebody may read a folder that was opened to them, and to
+`moved-cases.json`, what is seen of the past of a note that was moved. [RULES.md](RULES.md#exactly-how-a-rule-is-read)
 says how a rule is read.
 
 ```ts
@@ -1006,6 +1037,10 @@ export function probeServer(
 export interface ServerSays { features: string[]; you?: Actor; history?: HistoryState; access?: unknown }
 /** Hear when what `accessOf` and `writable` say has changed; before the notes that came or went with it. */
 export function watchAccess(adapter: VaultAdapter, tell: () => void): () => void
+/** Since when the server behind `adapter` cannot be reached; null while it can, and for a vault on no server. */
+export const awaySince: (adapter: VaultAdapter | null) => number | null
+/** Hear when what `awaySince` says has changed. */
+export function watchReach(adapter: VaultAdapter, tell: () => void): () => void
 /** What the server behind `adapter` said as it was opened; no features for a vault on no server. */
 export function serverSays(adapter: VaultAdapter | null): ServerSays
 export function signIn(
@@ -1374,7 +1409,8 @@ Tabs:
 | `canvas` | a `.canvas` file | | `openFile` |
 | `file` | any other file | a part of it: `page=3`, `t=90` | `openFile` |
 | `table` | a folder | | `openTable` |
-| `graph`, `search`, `changes`, `tasks`, `review` | null | | `openView` |
+| `graph`, `search`, `changes`, `tasks`, `review`, `brain` | null | | `openView` |
+| `ask`, `control`, `past` | null | | names only: this version has no view for them |
 
 - `splitPane(side = 'right')` makes a pane beside or below the active one with a copy of its
   tab; `splitTab(from, tabId, at, side)` moves a tab into a new pane beside or below `at`. Both do
@@ -1390,6 +1426,9 @@ Tabs:
   when one is given and keeps its own otherwise. Else the active tab is used,
   unless it is pinned. Files are not in `recent`.
 - `openView` does nothing for `base`, `canvas` and `file`: they need a file.
+- `KINDS` in `src/core/tabKinds.ts` says of every kind whether this version can show it.
+  `openView` does nothing for one it cannot, and a stored workspace with such a tab is opened
+  without it. A new view is switched on there, beside its pack.
 - `openChanges(focus?: Omit<ChangesFocus, 'seq'>)` opens the Changes tab at one
   change (`entry`), one file (`path`), the suggestions that wait (`waiting`) or one of
   them (`proposal`, its id). `waitingCount` is how many the reader may decide on.
@@ -1469,6 +1508,12 @@ Changes:
   as an AI app may be reporting on such a task at that moment.
 - `openVault`, `saveAll`, `wouldLoseText` and a sign-out count the unsaved text of
   documents as they do that of notes.
+- `index` of the store may be behind `notes`: after typing, and while many notes change
+  elsewhere at once, when it is built every so often for all that have come. Whatever is done
+  with a link (opened, written, counted) asks `indexNow()`. Only what is drawn goes by the one
+  in the store, and is drawn again when that is another: by the hook, or in a subscription
+  where `leadsAlike(state.index, before.index)` is not so. `indexReaders.test.ts` finds a place
+  that does neither.
 
 ## `src/state/documents.ts`
 
@@ -1572,7 +1617,11 @@ in `src/styles/theme.css` — never hardcode a hex value in a component.
 - A `ContextMenu` closes when anything scrolls but itself: on a phone it can be longer
   than its place.
 - `openAppLink(link)` and `searchFor(query)` in `ui/appLinks.ts` follow a `spacelink:`
-  link and show the search, from anywhere.
+  link and show the search, from anywhere. There are four such links:
+  `spacelink:search?q=…`, `spacelink:folder?path=…`, `spacelink:graph` and `spacelink:brain`.
+- `showNote(path)` of `ui/brain/BrainView.tsx` turns the living brain to a note, also when the
+  brain is only opened after that. `ui/packs/brain.ts` fetches it: import nothing of
+  `ui/brain/` that the first screen would bring along.
 - `currentLayout()` and `openLayout(layout)` in `ui/layout.ts` take down what is open
   and bring it back. Opening saves first, keeps the tab of a text that could not be
   saved, leaves out files that are gone and resolves to how many those are.
@@ -1660,7 +1709,8 @@ export function Workspace(): JSX.Element
 // src/ui/TabBar.tsx
 export function TabBar(props: { pane: Pane }): JSX.Element
 
-// src/ui/Ribbon.tsx    — the far-left icon rail
+// src/ui/Ribbon.tsx    — the far-left icon rail. It does not scroll: in a low window the last buttons
+// of the packs, by the order of `packsOfBar` (`packs/index.ts`), stand in the menu of its button "More".
 export function Ribbon(props: { onOpenSettings: () => void }): JSX.Element
 
 // src/ui/StatusBar.tsx

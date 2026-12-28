@@ -24,6 +24,8 @@ import { accountKey, connectionOf } from './vault/remoteVault'
  * holds one entry, the folder pages of the web are saved in, and an entry of
  * `websites` is what was chosen for the website of one folder, as JSON. One of
  * `moves` is a folder on its way to another place, as JSON (`ui/files/unfinished.ts`).
+ * `brain` holds one entry, how the living brain is to be shown, as JSON; and
+ * under no name of a vault whether this device was told what its lights mean.
  */
 export type VaultList =
   | 'starred'
@@ -38,6 +40,7 @@ export type VaultList =
   | 'clips'
   | 'websites'
   | 'moves'
+  | 'brain'
 
 /** The lists every vault once shared; the later ones never were. */
 const SHARED_LISTS: readonly VaultList[] = ['starred', 'starredOrder', 'recentSearches', 'explorer.open']

@@ -231,6 +231,11 @@ mod tests {
             history: HistoryOptions::default(),
             record_outside: false,
             meaning_dir: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         })
     }
 
@@ -535,6 +540,11 @@ mod tests {
             history: HistoryOptions::default(),
             record_outside: false,
             meaning_dir: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         });
         let mut sessions = Vec::new();
         for (n, folder) in folders.into_iter().enumerate() {

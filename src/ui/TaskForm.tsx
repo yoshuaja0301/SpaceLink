@@ -9,9 +9,10 @@
 import type { FormEvent, JSX, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 
+import { named } from '../core/names'
 import { TEXT_LIMIT, TITLE_LIMIT, descriptionOf, edits, isForPerson, waitsForItself } from '../core/tasks'
 import type { Task, TaskPriority, TextEdit } from '../core/tasks'
-import { useAppStore } from '../state/store'
+import { indexNow, linkResolver, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { keyOf, nameOfKey } from './fileKeys'
 import { Icon } from './Icon'
@@ -128,6 +129,7 @@ export function TaskForm({ request, onClose }: TaskFormProps): JSX.Element {
   const withNeed = (needs: string[], label: string): string[] | null => {
     const at = pathOf(label)
     if (at === undefined) return null
+    const resolve = linkResolver(indexNow())
     return needs.some((target) => resolve(target, here) === at) ? needs : [...needs, linkTo(at, here, resolve)]
   }
   /** Moves what is in the field to the list, when it is a task. */
@@ -163,6 +165,7 @@ export function TaskForm({ request, onClose }: TaskFormProps): JSX.Element {
     if (fields.owner === ANOTHER && owner === '') return refuse('name', 'Give the name of who it is for.')
     const needs = fields.need.trim() === '' ? fields.needs : withNeed(fields.needs, fields.need)
     if (needs === null) return refuse('need', `No task is called "${fields.need.trim()}".`)
+    const resolve = linkResolver(indexNow())
     let partOf: string | null | undefined
     if (path === undefined || fields.partOf !== start.partOf) {
       const at = fields.partOf.trim() === '' ? null : pathOf(fields.partOf)
@@ -263,7 +266,7 @@ export function TaskForm({ request, onClose }: TaskFormProps): JSX.Element {
             <option value="user">Me</option>
             {owners.map((name) => (
               <option key={name} value={name}>
-                {name}
+                {named(name)}
               </option>
             ))}
             <option value={ANOTHER}>Another name…</option>

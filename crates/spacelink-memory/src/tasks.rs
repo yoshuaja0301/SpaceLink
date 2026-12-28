@@ -1558,7 +1558,7 @@ impl View<'_> {
                 .map_err(|_| No::Failed(unreadable(&task.name())))?;
             let until = mine.as_ref().map_or(until, |(_, end)| until.max(*end));
             let held = Held { id: id.clone(), hours, until };
-            match self.save(path, &text, Over::Version(&there.hash)) {
+            match self.save_for(path, &text, Over::Version(&there.hash), None) {
                 Ok(_) => return Ok(self.taken(&task, &text, held)),
                 Err(VaultError::Conflict) => {}
                 // The rules may be other ones since the call began.
@@ -1660,6 +1660,19 @@ impl View<'_> {
         }
     }
 
+    /// The note of the task this assistant is at, by the notes as they were just
+    /// read. `None` when it is at several: then nobody can tell for which of them
+    /// something is done.
+    pub(crate) fn task_at_hand(&self) -> Option<String> {
+        if self.claims.borrow().is_empty() {
+            return None;
+        }
+        let (ours, now) = (self.ours(None), self.now());
+        let tasks = self.index.notes().filter_map(|note| Task::read(&note.path, &note.text));
+        let mut held = tasks.filter(|task| task.is_claimed_by(&ours) && !task.has_ended(now));
+        held.next().filter(|_| held.next().is_none()).map(|task| task.path)
+    }
+
     /// The ids by which a task is this assistant's.
     fn ours(&self, given: Option<&str>) -> Vec<String> {
         let mut ids: Vec<String> = self.claims.borrow().values().map(|held| held.id.clone()).collect();
@@ -1759,7 +1772,7 @@ impl View<'_> {
             let (text, line) =
                 moved(&there.text, &step, self.me(), said, &self.stamp()).map_err(|_| unreadable(&task.name()))?;
             let answer = self.reported(&task, &step, owner.as_deref());
-            match self.save(path, &text, Over::Version(&there.hash)) {
+            match self.save_for(path, &text, Over::Version(&there.hash), None) {
                 Ok(_) => {
                     self.remember_claim(&task, &step, claim);
                     return Ok(answer);

@@ -6,7 +6,7 @@ import type { NotePath, VaultAdapter } from '../types'
 import { emptyIndex } from '../core/graph/index'
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { DEFAULT_SETTINGS, useAppStore } from '../state/store'
-import { VaultPicker } from './VaultPicker'
+import { DEMO_NOTE_COUNT, VaultPicker } from './VaultPicker'
 
 // The browser and directory backends are stubbed: one needs IndexedDB and the
 // other needs a user gesture plus the File System Access API, neither of which
@@ -178,6 +178,7 @@ describe('VaultPicker', () => {
     const onReady = vi.fn()
     await show(onReady)
     await click('demo')
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalled())
 
     const state = useAppStore.getState()
     expect(state.vaultName).toBe('Demo vault')
@@ -185,6 +186,30 @@ describe('VaultPicker', () => {
     expect(state.notes.size).toBeGreaterThan(0)
     expect(state.error).toBeNull()
     expect(onReady).toHaveBeenCalledTimes(1)
+  })
+
+  it('says how many notes the demo has, without having fetched them', async () => {
+    const { DEMO_NOTES } = await import('../core/vault/demoVault')
+    expect(Object.keys(DEMO_NOTES).filter((path) => /\.md$/i.test(path))).toHaveLength(DEMO_NOTE_COUNT)
+
+    vi.resetModules()
+    const fetched = vi.fn()
+    vi.doMock('../core/vault/demoVault', () => {
+      fetched()
+      throw new TypeError('Failed to fetch dynamically imported module')
+    })
+    try {
+      const again = await import('./VaultPicker')
+      expect(fetched).not.toHaveBeenCalled()
+      await act(async () => void render(<again.VaultPicker />))
+      await click('demo')
+      await vi.waitFor(() => expect(fetched).toHaveBeenCalled())
+      expect((await screen.findByRole('alert')).textContent).toContain('The demo could not be loaded. Check the connection and try again.')
+      expect(card('demo').disabled).toBe(false)
+    } finally {
+      vi.doUnmock('../core/vault/demoVault')
+      vi.resetModules()
+    }
   })
 
   it('offers an empty browser vault and seeds it with a single welcome note', async () => {

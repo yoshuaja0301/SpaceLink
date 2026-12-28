@@ -66,8 +66,9 @@ function fold(name) {
     .replace(UNSEEN, '')
     .normalize('NFC')
     .toLowerCase()
-    // Each by itself: at the end of a word Σ becomes another small letter.
-    .replace(/[^\x00-\x7f]/gu, (letter) => Array.from(letter.toUpperCase(), (capital) => capital.toLowerCase()).join(''))
+    // Each by itself: at the end of a word Σ becomes another small letter. Only
+    // those that have a capital: most scripts and all pictures have none.
+    .replace(/(?![a-z])\p{Changes_When_Uppercased}/gu, (letter) => Array.from(letter.toUpperCase(), (capital) => capital.toLowerCase()).join(''))
     .normalize('NFC')
 }
 
@@ -273,6 +274,63 @@ export function toldOf(list) {
 export function rulesOf(kind, access) {
   if (access === undefined || access === null) return kind === 'person' ? null : []
   return /** @type {Rules} */ (access)
+}
+
+/** Since when a folder may be read, by its name; 0 is always. Of two the deeper one counts. @typedef {Record<string, number>} Opened */
+
+/**
+ * Since when somebody may read each folder, worked out anew as their rules are
+ * replaced. A folder that opens for them has a past from when it was not for
+ * them, and nothing but this says so: the rules only say what holds now.
+ *
+ * Written down is only what differs from the folder around it, and a time that
+ * stands there already stays. A folder that is hidden has none: should it open
+ * again, it does so from then on.
+ * @param {{ rules: Rules, opened?: unknown }} before what the entry said until now
+ * @param {Rules} rules what it says from now on
+ * @param {ActorKind} kind
+ * @param {number} now
+ * @returns {Opened | undefined} nothing when all of it was always to be read
+ */
+export function openedSince(before, rules, kind, now) {
+  /** The folders, as they are written. @type {Map<string, string>} */
+  const folders = new Map([['', '']])
+  /** @type {Map<string, number>} */
+  const was = new Map()
+  for (const list of [before.rules, rules]) {
+    for (const rule of Array.isArray(list) ? list : []) {
+      const key = keyOf(rule?.folder)
+      if (key) folders.set(key, rule.folder)
+    }
+  }
+  const { opened } = before
+  for (const [folder, time] of typeof opened === 'object' && opened !== null && !Array.isArray(opened) ? Object.entries(opened) : []) {
+    const key = keyOf(folder)
+    if (key === null || !Number.isSafeInteger(time) || time < 0) continue
+    if (key) folders.set(key, folder)
+    was.set(key, time)
+  }
+
+  const mayRead = (/** @type {Rules} */ list, /** @type {string} */ key) =>
+    list === null || list === undefined || levelAt(parsed(list, kind), key) !== 'none'
+  const depthOf = (/** @type {string} */ key) => (key === '' ? 0 : key.split('/').length)
+  /** What counts at `key` by such a list: its own time, or that of the nearest folder around it. */
+  const timeAt = (/** @type {Map<string, number>} */ times, /** @type {string} */ key) => {
+    for (let end = key.length; end > 0; end = key.lastIndexOf('/', end - 1)) {
+      const time = times.get(key.slice(0, end))
+      if (time !== undefined) return time
+    }
+    return times.get('') ?? 0
+  }
+
+  /** @type {Map<string, number>} */
+  const is = new Map()
+  for (const key of [...folders.keys()].sort((a, b) => depthOf(a) - depthOf(b))) {
+    if (!mayRead(rules, key)) continue
+    const time = mayRead(before.rules, key) ? timeAt(was, key) : now
+    if (time === now || was.has(key) || time !== timeAt(is, key)) is.set(key, time)
+  }
+  return is.size > 0 ? Object.fromEntries([...is].map(([key, time]) => [folders.get(key), time])) : undefined
 }
 
 /**

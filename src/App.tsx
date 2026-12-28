@@ -11,7 +11,6 @@ import type { VaultAdapter, VaultKind } from './types'
 
 import { LAST_VAULT_KEY, atMost, useAppStore, wouldLoseText } from './state/store'
 import { createBrowserVault } from './core/vault/browserVault'
-import { createDemoVault } from './core/vault/demoVault'
 import { createDirectoryVault, restoreVaultHandle } from './core/vault/directoryVault'
 import {
   forgetHandoffConnection,
@@ -244,7 +243,12 @@ export function App(): React.JSX.Element {
       // The demo is only a choice when the reader left the handoff for it.
       if (!(left && lastKind !== 'demo' && (await openHandoff({ remember: false })))) {
         if (cancelled) return
-        await openVault(createDemoVault(), { remember: false })
+        // Its notes are fetched only here: whoever has notes of their own never needs them.
+        const demo = await import('./core/vault/demoVault').catch(() => null)
+        if (cancelled) return
+        // Without it there is no vault, and so the form to choose one. It offers the demo too, and fetches it then.
+        if (demo) await openVault(demo.createDemoVault(), { remember: false })
+        else lost.push('The demo could not be loaded. Check the connection and try again.')
       }
     })().finally(() => {
       if (cancelled) return

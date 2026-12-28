@@ -120,7 +120,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       context.on('page', (page) => {
         page.on('pageerror', (error) => problems.push(`[${name}] PAGEERROR: ${error.message}`))
         page.on('console', (message) => {
-          if (message.type() === 'error' && !expected?.test(message.text())) problems.push(`[${name}] CONSOLE: ${message.text()}`)
+          if (message.type() === 'error' && !expected?.test(message.text())) problems.push(`[${name}] CONSOLE: ${message.text()} ${message.location().url}`)
         })
       })
       return context
@@ -270,8 +270,9 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await press(dialog.getByRole('button', { name: 'Save', exact: true }))
       await eventually(async () => (await readdir(folder)).includes('Idea.md'), 'the note was not saved')
       must((await onDisk('Idea.md')).includes('Half an idea'), `it holds ${await onDisk('Idea.md')}`)
-      await rm(join(folder, 'Idea.md'))
+      // The page first: it asks for a note it hears of, and one that is gone by then is an error in its console.
       await guest.context().close()
+      await rm(join(folder, 'Idea.md'))
     })
 
     await step(at('a page of another program opens the demo: one that has no such address, and one that never answers'), async () => {
@@ -292,6 +293,34 @@ async function walk(browser, { name, width, height, touch, theme }) {
         }
       }
       return `after ${took.join(' and ')} ms`
+    })
+
+    await step(at('when the demo cannot be fetched it says so, and it can be tried again'), async () => {
+      const other = await elsewhere((response) => response.writeHead(404).end())
+      const lost = await newBrowser({ serviceWorkers: 'block', expected: /status of 404|ERR_FAILED|dynamically imported module|demoVault/ })
+      const guest = await lost.newPage()
+      let isAway = true
+      let refused = 0
+      await guest.route(/\/demoVault-[^/]*\.js$/, (route) => {
+        refused += isAway ? 1 : 0
+        return isAway ? route.abort() : route.continue()
+      })
+      try {
+        await guest.goto(other.url)
+        await guest.getByText('The demo could not be loaded. Check the connection and try again.').first().waitFor()
+        must(refused > 0, 'it was not asked for')
+        const again = guest.getByRole('button', { name: 'Try again' })
+        const demo = guest.getByRole('button', { name: /demo/i })
+        await again.or(demo).first().waitFor()
+        await shoot(guest, 'no-demo')
+        isAway = false
+        if (await again.count()) await press(again.first())
+        await press(demo.first())
+        await eventually(async () => /demo/i.test(await vault(guest).innerText().catch(() => '')), 'the demo was not opened')
+      } finally {
+        await lost.close()
+        other.close()
+      }
     })
 
     /* ---- the shell -------------------------------------------------------------- */

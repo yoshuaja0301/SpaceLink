@@ -4,11 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::files::{DAY_MS, TEMPORARY, is_hash, modified, span_of};
-use super::logs::{Names, entry_of, log_files, seen_by, texts_of};
-use super::outside::read_known;
-use super::record::{Recorder, refused, unpoisoned};
+use super::files::{DAY_MS, TEMPORARY, is_full, is_hash, modified, span_of, take_out_tasks};
+use super::logs::{Erasures, LogFile, Names, Seen, entry_of, log_files, not_theirs, seen_by, texts_of};
+use super::outside::files_known;
+use super::pcs::{OtherPcs, owner_of};
+use super::record::{Recorder, State, refused, unpoisoned};
 use super::{Action, By, Entry};
 use crate::access::Access;
 use crate::accounts::errno_name;
@@ -22,8 +24,8 @@ const SWEEP_EVERY_MS: i64 = DAY_MS;
 const FIRST_SWEEP_MS: i64 = 60_000;
 /// Logs of a month that is over may still get a line of saves that began in it.
 const MONTH_OVER_MS: i64 = 2 * 60 * 60 * 1000;
-/// What another PC left behind goes this long after it is too old.
-const OTHERS_KEPT_MS: i64 = 30 * DAY_MS;
+/// A clock that has gone on by this much since this PC was last here may be ahead.
+const CLOCK_JUMP_MS: i64 = 30 * DAY_MS;
 /// A text this young is never dropped for want of room: an AI that writes a lot
 /// would push out what people wrote.
 const NEVER_DROPPED_MS: i64 = 7 * DAY_MS;
@@ -52,10 +54,28 @@ pub(super) struct Room {
 pub struct Erased {
     /// Of the entry that says so.
     pub id: String,
-    /// Every name the note had.
-    pub names: Vec<String>,
+    /// What that erases.
+    pub by_this: Erasures,
     pub texts: HashSet<String>,
     pub count: usize,
+}
+
+impl State {
+    /// Whether to go by the clock, asked before a sweep. One that is far ahead, if
+    /// only for a minute, would make everything too old. So where it has gone on by
+    /// a month since this PC was last here nothing goes yet, but a day later, if it
+    /// still says so.
+    pub fn is_clock_right(&mut self, now: i64) -> bool {
+        if self.seen_at.is_none_or(|at| now - at <= CLOCK_JUMP_MS) {
+            self.known_changed |= self.doubted_since.take().is_some();
+            return true;
+        }
+        // Set back or on again since then, it says something else.
+        let since = self.doubted_since.filter(|since| (0..=CLOCK_JUMP_MS).contains(&(now - since)));
+        self.known_changed |= since.is_none();
+        let since = *self.doubted_since.insert(since.unwrap_or(now));
+        now - since >= DAY_MS
+    }
 }
 
 impl Recorder {
@@ -104,11 +124,13 @@ impl Recorder {
     /// PC knows of the files in `without` do not count.
     fn in_use(&self, without: &[String]) -> io::Result<HashSet<String>> {
         let mut texts = HashSet::new();
+        let pcs = self.other_pcs()?;
         let mut state = self.state();
         self.load(&mut state);
         for (device, file) in self.known_files() {
-            if (device != self.folder.device || !state.baseline)
-                && let Some((_, files)) = read_known(&file)
+            let is_left = pcs.get(&device).is_some_and(|pc| !pc.is_used);
+            if (if device == self.folder.device { !state.baseline } else { !is_left })
+                && let Some((_, files)) = files_known(&file)
             {
                 texts.extend(files.into_iter().filter(|(path, _)| !without.contains(path)).map(|(_, hash)| hash));
             }
@@ -123,26 +145,15 @@ impl Recorder {
         Ok(texts)
     }
 
-    /// `known.<device>.json` of every PC.
-    fn known_files(&self) -> Vec<(String, PathBuf)> {
-        let contents = fs::read_dir(&self.folder.history).into_iter().flatten().flatten();
-        contents
-            .filter_map(|item| {
-                let name = item.file_name().into_string().ok()?;
-                let device = name.strip_prefix("known.")?.strip_suffix(".json")?;
-                (!device.contains('.')).then(|| (device.to_string(), item.path()))
-            })
-            .collect()
-    }
-
-    /// The texts the entries that still count name, and the settled suggestions,
-    /// each with when it was last named.
+    /// The texts the entries that still count on some PC name, and the settled
+    /// suggestions, each with when it was last named.
     fn named(&self) -> io::Result<HashMap<String, i64>> {
         let runs = self.growing();
         let mut named = self.texts_suggested()?.settled;
+        let oldest = self.now() - self.named_for(&self.other_pcs()?);
         let mut logs = unpoisoned(&self.logs);
         logs.refresh(&self.folder, EVERY_MONTH)?;
-        logs.walk(&runs, self.now() - self.kept_for(), &|_| true, |entry, _| {
+        logs.walk(&runs, oldest, &|_| true, |Seen { entry, .. }| {
             for hash in texts_of(entry) {
                 let last = named.entry(hash.clone()).or_default();
                 *last = (*last).max(entry.until.unwrap_or(entry.time));
@@ -197,9 +208,11 @@ impl Recorder {
         let (sweep, count) = {
             let mut state = self.state();
             let last = *state.swept.get_or_insert(now + FIRST_SWEEP_MS - SWEEP_EVERY_MS);
-            let sweep = state.holds.is_some() && state.complete && !(0..SWEEP_EVERY_MS).contains(&(now - last));
+            let due = state.holds.is_some() && state.complete && !(0..SWEEP_EVERY_MS).contains(&(now - last));
+            let sweep = due && state.is_clock_right(now);
             if sweep {
-                state.swept = Some(now);
+                (state.swept, state.seen_at) = (Some(now), Some(now));
+                state.is_clock_right(now); // which from here on it is
             }
             let room = &state.room;
             let count = match room.counted {
@@ -229,54 +242,99 @@ impl Recorder {
             return Ok(());
         }
         let now = self.now();
-        let oldest = now - self.kept_for();
+        // On a full disk what has to be written waits until something went.
+        let if_room = |done: io::Result<()>| match done {
+            Err(error) if is_full(&error) => Ok(false),
+            done => done.map(|()| true),
+        };
         // Before the logs, which say what was erased.
-        self.sweep_shelf(now)?;
+        let shelf_swept = if_room(self.sweep_shelf(now))?;
+        let was = self.state().known_said;
+        if was.is_some() {
+            if_room(self.note_since(was))?;
+        }
+        let pcs = self.other_pcs()?;
+        // What was changed here may be wanted by whoever keeps it longer. And what was
+        // erased stays so for whoever still keeps lines from before.
+        let longest = self.longest_kept_for(&pcs);
+        let (oldest, erased_until) = (now - longest, now - self.named_for(&pcs));
+        let mut left = Vec::new();
         for log in log_files(&self.folder)? {
             let Some((_, over)) = span_of(&log.month) else { continue };
-            if log.device != self.folder.device {
-                if over < oldest - OTHERS_KEPT_MS {
-                    let _ = fs::remove_file(&log.file);
+            if log.device == self.folder.device {
+                if !if_room(self.sweep_log(&log, over, oldest, erased_until))? {
+                    left.push((log, over));
                 }
-            } else if over + MONTH_OVER_MS / 2 < oldest {
+            } else if pcs.get(&log.device).is_some_and(|pc| over < now - pc.months_kept_for(longest))
+                && has_erasing_since(&log.file, erased_until).is_ok_and(|has| !has)
+            {
                 let _ = fs::remove_file(&log.file);
-            } else if over + MONTH_OVER_MS < now {
-                self.sweep_log(&log.file, oldest)?;
             }
         }
-        for item in fs::read_dir(&self.folder.history)?.flatten() {
-            let name = item.file_name();
-            let Some(name) = name.to_str() else { continue };
-            // One of a PC that is gone would keep its texts for ever.
-            let of_other = [("known.", ".json"), ("watch.", ".lock")]
-                .iter()
-                .find_map(|(before, after)| name.strip_prefix(before)?.strip_suffix(after))
-                .is_some_and(|device| device != self.folder.device);
-            let kept = match name.starts_with(TEMPORARY) {
-                true => UNFINISHED_KEPT_MS,
-                false if of_other => self.kept_for() + OTHERS_KEPT_MS,
-                false => continue,
-            };
-            if modified(&item.path()).is_some_and(|at| at < now - kept) {
-                let _ = fs::remove_file(item.path());
-            }
-        }
+        self.sweep_others(now, &pcs)?;
         // Read again without what is gone, and so that a year does not stay in memory.
         unpoisoned(&self.logs).clear();
         self.make_room()?;
-        let done = self.drop_unnamed(now);
+        let done = self.drop_unnamed(now).and_then(|()| {
+            if !shelf_swept {
+                self.sweep_shelf(now)?;
+            }
+            left.iter().try_for_each(|(log, over)| self.sweep_log(log, *over, oldest, erased_until))
+        });
         unpoisoned(&self.logs).clear();
         done
     }
 
-    /// Writes a log of this PC again without what no longer counts.
-    fn sweep_log(&self, file: &Path, oldest: i64) -> io::Result<()> {
+    /// Takes away what a process that was killed did not finish, and the files of
+    /// PCs that are gone. A PC says nothing any more once all it wrote is gone.
+    fn sweep_others(&self, now: i64, pcs: &OtherPcs) -> io::Result<()> {
+        let writers: HashSet<String> = log_files(&self.folder)?.into_iter().map(|log| log.device).collect();
+        for item in fs::read_dir(&self.folder.history)?.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let file = item.path();
+            let is_left = if name.starts_with(TEMPORARY) {
+                modified(&file).is_some_and(|at| at < now - UNFINISHED_KEPT_MS)
+            } else {
+                let of_pc = owner_of(name).and_then(|device| Some((device, pcs.get(device)?)));
+                of_pc.is_some_and(|(device, pc)| !pc.is_used && !writers.contains(device))
+            };
+            if is_left {
+                let _ = fs::remove_file(file);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes a log of this PC, of a month that ended at `over`, again without
+    /// what no longer counts, or takes it away. A line that erases something is
+    /// needed until it is older than `erased_until`.
+    fn sweep_log(&self, log: &LogFile, over: i64, oldest: i64, erased_until: i64) -> io::Result<()> {
+        let file = &log.file;
+        let _one = unpoisoned(&self.rewriting);
+        if over + MONTH_OVER_MS / 2 < oldest && !has_erasing_since(file, erased_until)? {
+            // Said before it is done: told of more than there is, nobody would know.
+            self.goes_back_to(over)?;
+            return fs::remove_file(file);
+        }
+        // Another PC may have erased the history of the note.
+        {
+            let mut logs = unpoisoned(&self.logs);
+            logs.refresh(&self.folder, EVERY_MONTH)?;
+            take_out_tasks(file, &|line| {
+                let Entry { id, task, .. } = entry_of(line)?;
+                task.filter(|task| logs.erased_by(&id, &[task]).is_some())
+            })?;
+        }
+        if over + MONTH_OVER_MS >= self.now() {
+            return Ok(());
+        }
         let text = fs::read(file)?;
         let counting: HashSet<String> = {
             let mut logs = unpoisoned(&self.logs);
             logs.refresh(&self.folder, EVERY_MONTH)?;
             let mut counting = HashSet::new();
-            logs.walk(&HashMap::new(), oldest, &|_| true, |entry, _| {
+            logs.walk(&HashMap::new(), oldest, &|_| true, |Seen { entry, .. }| {
                 counting.insert(entry.id.clone());
                 true
             });
@@ -285,13 +343,17 @@ impl Recorder {
         let lines: Vec<&[u8]> = text.split(|&b| b == b'\n').filter(|line| !line.is_empty()).collect();
         let mut kept: Vec<&[u8]> = Vec::new();
         let mut last: HashSet<String> = HashSet::new();
+        let mut let_go = None;
         // From the end, since the last line of an entry is the one that counts.
         for line in lines.iter().rev() {
             let stays = match entry_of(line) {
                 Some(Entry { id, .. }) if last.contains(&id) => false,
                 Some(entry) => {
-                    let is_erasing = entry.action == Action::Forget && entry.time >= oldest;
-                    let stays = is_erasing || counting.contains(&entry.id);
+                    let (is_erasing, at) = (entry.action == Action::Forget, entry.until.unwrap_or(entry.time));
+                    if !is_erasing && !entry.void && at < oldest {
+                        let_go = let_go.max(Some(at + 1));
+                    }
+                    let stays = if is_erasing { at >= erased_until } else { counting.contains(&entry.id) };
                     last.insert(entry.id);
                     stays
                 }
@@ -306,6 +368,9 @@ impl Recorder {
         if kept.len() == lines.len() {
             return Ok(());
         }
+        if let Some(time) = let_go {
+            self.goes_back_to(time)?;
+        }
         let mut content = Vec::with_capacity(text.len());
         for line in kept.into_iter().rev() {
             content.push(b'\n');
@@ -317,6 +382,10 @@ impl Recorder {
 
     /// Takes away the texts nothing names, unless they came a moment ago.
     fn drop_unnamed(&self, now: i64) -> io::Result<()> {
+        // Nor while nobody can read which texts one of the PCs knew the notes by.
+        if self.other_pcs()?.values().any(|pc| pc.is_used && pc.said.is_none()) {
+            return Ok(());
+        }
         let mut in_use = self.in_use(&[])?;
         in_use.extend(self.named()?.into_keys());
         for folder in fs::read_dir(self.folder.history.join("texts")).into_iter().flatten().flatten() {
@@ -391,30 +460,31 @@ impl Recorder {
         // A folder they may not change keeps its history, whatever was moved out
         // of it.
         let may_change = |entry: &Entry| seen_by(entry, &|path| can(path, Access::Write));
+        let may_read = |path: &str| can(path, Access::Read);
         let mut names = Names::of(path);
-        let (mut count, mut is_first) = (0, true);
+        // What there is about them, and whether they may see it.
+        let mut those: Vec<(String, bool)> = Vec::new();
         {
             let mut logs = unpoisoned(&self.logs);
             logs.refresh(&self.folder, EVERY_MONTH)?;
             // Also what is too old to be listed: its text may still be there.
-            logs.walk(&HashMap::new(), i64::MIN, &|_| true, |entry, _| {
-                if names.is_about(entry, &may_change) {
-                    if is_first {
-                        // The clock of another PC may be ahead of this one's.
-                        state.ids.follow(&entry.id);
-                    }
-                    is_first = false;
-                    count += usize::from(seen_by(entry, &|path| can(path, Access::Read)));
+            logs.walk(&HashMap::new(), i64::MIN, &may_read, |Seen { entry, is_seen, .. }| {
+                if names.is_about(entry, may_change(entry)) {
+                    those.push((entry.id.clone(), is_seen));
                 }
                 true
             });
         }
         let names = names.names;
-        if let Some(newest) = self.newest_suggested(&names)? {
-            state.ids.follow(&newest);
+        let count = those.iter().filter(|(_, is_theirs)| *is_theirs).count();
+        those.extend(self.suggested_about(&names, &may_read)?);
+        those.sort_unstable();
+        if let Some((newest, _)) = those.last() {
+            // The clock of another PC may be ahead of this one's.
+            state.ids.follow(newest);
         }
         let mut entry = Entry::plain(state.ids.next(now), Action::Forget, path, by.actor.clone());
-        entry.names = names.clone();
+        (entry.names, entry.spares) = (names.clone(), not_theirs(&those));
         self.write(&mut state, &entry, true)?;
         state.room.counted = None;
         state.room.asked = true;
@@ -423,11 +493,20 @@ impl Recorder {
 
         // Every line counts here, also one another took the place of: the texts
         // of the earlier minutes of joined saves are there too.
-        let mut texts = self.erase_suggested(&names, &entry)?;
+        let entry = Arc::new(entry);
+        let mut by_this = Erasures::default();
+        by_this.add(&entry);
+        let mut texts = self.erase_suggested(&by_this)?;
         for log in log_files(&self.folder)? {
+            if log.device == self.folder.device {
+                let _one = unpoisoned(&self.rewriting);
+                take_out_tasks(&log.file, &|line| {
+                    let Entry { id, task, .. } = entry_of(line)?;
+                    task.filter(|task| by_this.of(task, &id).is_some())
+                })?;
+            }
             for line in fs::read(&log.file)?.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
-                let Some(one) = entry_of(line).filter(|one| one.id < entry.id) else { continue };
-                if names.contains(&one.path) || one.from.as_ref().is_some_and(|from| names.contains(from)) {
+                if let Some(one) = entry_of(line).filter(|one| by_this.has(one)) {
                     texts.extend(texts_of(&one).cloned());
                 }
             }
@@ -435,7 +514,7 @@ impl Recorder {
         let mut in_use = self.in_use(&names)?;
         in_use.extend(self.named()?.into_keys());
         texts.retain(|hash| !in_use.contains(hash));
-        Ok(Erased { id: entry.id, names, texts, count })
+        Ok(Erased { id: entry.id.clone(), by_this, texts, count })
     }
 
     /// Takes those texts away, but for one that another change took up since.
@@ -458,4 +537,11 @@ impl Recorder {
         }
         Ok(())
     }
+}
+
+/// Whether a log says of a note that its history was erased since then.
+fn has_erasing_since(file: &Path, since: i64) -> io::Result<bool> {
+    let text = fs::read(file)?;
+    let mut entries = text.split(|&b| b == b'\n').filter_map(entry_of);
+    Ok(entries.any(|entry| entry.action == Action::Forget && entry.time >= since))
 }

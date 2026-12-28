@@ -22,6 +22,7 @@ import { spellLink } from './graph/index'
 import { folderOf, staysRight } from './graph/paths'
 import { editProperty, serializeFrontmatter, type PropertyValue } from './markdown/frontmatter'
 import { extractHeadings, extractTasks, parseFrontmatter, splitBlockId } from './markdown/parse'
+import { named, otherName } from './names'
 import { baseName, comparePaths, dirName, displayName } from './vault/paths'
 
 /* ------------------------------------------------------------------ *
@@ -879,7 +880,7 @@ function step(text: string, changes: readonly Change[], entry: string | null): E
 }
 
 const doneAlready = (task: Task): { refused: string } => {
-  const who = [task.claimedBy, task.done].filter(Boolean).join(', ')
+  const who = [otherName(task.claimedBy ?? ''), task.done].filter(Boolean).join(', ')
   return { refused: `"${task.title}" is done already${who && ` (${who})`}.` }
 }
 
@@ -888,7 +889,7 @@ function heldByAnother(task: Task, seen: string | null | undefined, now: number)
   const by = task.claimedBy
   if (seen === undefined || by === null || (seen !== null && sameName(by, seen))) return null
   const until = task.claimedUntil === null ? '' : ` until ${momentOf(task.claimedUntil, now)}`
-  return { refused: `"${task.title}" is being done by ${by}${until}.` }
+  return { refused: `"${task.title}" is being done by ${task.claimedUntil === null ? otherName(by) : named(by, 'ai')}${until}.` }
 }
 
 const link = (target: string): string => `[[${target}]]`

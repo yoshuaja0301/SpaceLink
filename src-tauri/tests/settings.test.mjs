@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 
 import { beforeEach, expect, it, vi } from 'vitest'
 
+import { named as called } from '../../src/core/names.ts'
+
 const read = (name) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), 'utf8')
 const $ = (id) => document.getElementById(id)
 
@@ -394,6 +396,25 @@ it('changes what a key may do only when Save is pressed', async () => {
   expect(app.sent).toEqual([['set_key_rules', { id: 'rina', may: may('read') }]])
   expect($('keys').textContent).toContain('Everything: Only read')
   expect(document.activeElement).toBe(named('Change what Rina may do'))
+})
+
+it('calls no app and no person like the reader, in the words SpaceLink has for them', async () => {
+  const names = ['You', 'user', 'M\u0435', '\u200bYou', '\u028f\u1d0f\u1d1c', '\u04af\u0585\u057d', '\u1d1c\ua731\u1d07\u0280', '\u029c\u1d1c\u1d0d\u1d00\u0274', '\u03b7\u03c5\u03bc\u03b1\u0578', '\u0442\u043d\u0435\u057d\u0455\u0435\u0433', 'Rina', 'Young', 'a\u202eb']
+  await open({}, 'host', (state) => {
+    const all = { everywhere: 'write', folders: [] }
+    state.rules.apps = names.map((name, nth) => ({ id: `app-${nth}`, name, may: all }))
+    state.rules.keys = names.map((name, nth) => ({ id: `key-${nth}`, ai: false, name, may: all, elsewhere: null }))
+  })
+  const shown = (list) => [...$(list).querySelectorAll('.who-name strong')].map((name) => name.textContent)
+  expect(shown('apps').slice(2, 2 + names.length)).toEqual(names.map((name) => called(name, 'ai')))
+  expect(shown('keys')).toEqual(names.map((name) => called(name, 'person')))
+  expect(shown('keys')[0]).toBe('You (another person)')
+  expect($('apps').querySelector('[aria-label="What You (an AI) may do"]')).toBeTruthy()
+  button($('keys'), 'Change…').click()
+  expect($('keys').querySelector('form').textContent).toContain('What You (another person) may do')
+  button($('keys').querySelector('form'), 'Cancel').click()
+  button($('keys'), 'Remove').click()
+  expect($('keys').textContent).toContain('You (another person) is cut off within seconds.')
 })
 
 it('takes a key away only after asking', async () => {

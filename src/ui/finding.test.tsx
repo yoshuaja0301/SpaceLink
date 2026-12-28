@@ -85,6 +85,13 @@ describe('the bookmarks', () => {
     expect([...store().notes.keys()].sort()).toEqual(Object.keys(VAULT).sort())
   })
 
+  it('has the sign of the view a bookmark opens', async () => {
+    await open({ 'Bookmarks.md': '- [All](spacelink:graph)\n- [Alive](spacelink:brain)\n- [Papers](spacelink:folder?path=Papers)\n- [Open](spacelink:search?q=x)\n' })
+    render(<BookmarksSection />)
+    const signs = screen.getAllByRole('listitem').map((item) => /icon-(\w+)/.exec(item.querySelector('.icon')!.getAttribute('class')!)![1])
+    expect(signs).toEqual(['graph', 'brain', 'table', 'search'])
+  })
+
   it('folds a group, and remembers it', async () => {
     await open(VAULT)
     const { unmount } = render(<BookmarksSection />)

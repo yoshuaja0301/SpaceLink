@@ -8,6 +8,7 @@ import { MAX_COLUMNS, columnsOf } from '../core/panes'
 import { unsavedDocuments } from '../state/documents'
 import { atMost, newId, useAppStore } from '../state/store'
 import type { NotePath, Pane, Tab, WorkspaceLayout } from '../types'
+import { NOTHING_FOLDED, foldedPanels, setFoldedPanels } from './foldedPanels'
 import { loadRightSidebarTab, openRightSidebarTab } from './RightSidebar'
 import { isNarrowViewport } from './useNarrowLayout'
 import { loadPaneHeights, loadPaneSizes, setPaneSizes } from './Workspace'
@@ -18,6 +19,7 @@ const SAVE_MS = 5_000
 export function currentLayout(): WorkspaceLayout {
   const state = useAppStore.getState()
   const heights = loadPaneHeights(state.panes.length)
+  const folded = foldedPanels()
   return {
     panes: state.panes.map(({ tabs, activeTabId, under }) => ({
       tabs: tabs.map(({ id: _, ...tab }) => tab),
@@ -27,8 +29,8 @@ export function currentLayout(): WorkspaceLayout {
     activePane: Math.max(0, state.panes.findIndex((pane) => pane.id === state.activePaneId)),
     widths: loadPaneSizes(state.panes.length),
     ...(heights.length > 0 && state.panes.some(({ under }) => under) && { heights }),
-    sidebar: { panel: state.sidebarPanel, width: state.sidebarWidth },
-    rightSidebar: { open: state.rightSidebarOpen, width: state.rightSidebarWidth, tab: loadRightSidebarTab() },
+    sidebar: { panel: state.sidebarPanel ?? folded.left, width: state.sidebarWidth },
+    rightSidebar: { open: state.rightSidebarOpen || folded.right, width: state.rightSidebarWidth, tab: loadRightSidebarTab() },
   }
 }
 
@@ -83,6 +85,8 @@ export async function openLayout(layout: WorkspaceLayout): Promise<number> {
     state.setSidebarWidth(sidebar.width)
     state.setRightSidebarWidth(rightSidebar.width)
     useAppStore.setState({ sidebarPanel: sidebar.panel, rightSidebarOpen: rightSidebar.open })
+    // One that the layout has closed is not to come back with those that were folded before.
+    setFoldedPanels(NOTHING_FOLDED)
   }
   return gone.size
 }

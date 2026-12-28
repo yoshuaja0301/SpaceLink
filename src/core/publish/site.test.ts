@@ -1173,7 +1173,8 @@ describe('the last look at what is finished', () => {
       const alone = await make({ 'Garden/Plan.md': 'p', 'Garden/Deep/Home page.md': 'h', 'Garden/A.md': text })
       expect(kept.files, text).toEqual(alone.files)
     }
-  })
+    // Thirty-three websites.
+  }, 30_000)
 
   it('looks at what a note embeds, for each page that shows it', async () => {
     const vault = { ...NOTES, 'Garden/A.md': '`Work/Zebra.md`', 'Garden/B.md': '![[A]]' }

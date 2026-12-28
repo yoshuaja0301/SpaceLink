@@ -8,6 +8,10 @@
  * both, and every event. With another server under test the reference is asked
  * the same questions, and has to give the same answers.
  *
+ * Notes that move between what somebody may see and what they may not have no
+ * such twin. Of those it is worked out here what may be told of each, from the
+ * names it has had, and the servers are held to that.
+ *
  * A failure names its round. `SPACELINK_ROUNDS=1 SPACELINK_SEED=<that round>`
  * does it again alone, and more rounds look further.
  */
@@ -17,8 +21,8 @@ import { mkdir, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { can, lowerOf } from './access.mjs'
-import { PROGRAMS, as, keyFor, writeKeys } from './testing/accessUnderTest.mjs'
-import { hashOf, sleep, vaultWith } from './testing/historyUnderTest.mjs'
+import { PROGRAMS, app, as, keyFor, owner, writeKeys } from './testing/accessUnderTest.mjs'
+import { AI, because, hashOf, sleep, vaultWith } from './testing/historyUnderTest.mjs'
 
 /** @typedef {import('./testing/historyUnderTest.mjs').Vault} Vault */
 /** @typedef {import('./testing/historyUnderTest.mjs').Opened} Opened */
@@ -129,6 +133,7 @@ function drawn(seed) {
     const path = hidden.length > 0 && draw.is(0.6) ? draw.one(hidden) : draw.one(paths)
     const id = anId()
     const marks = draw.is(0.3)
+    const said = draw.is(0.4) ? because(draw.one(['Asked for.', 'So that it is “right”.', 'x'.repeat(301)]), draw.one([...paths, draw.one(hidden.length ? hidden : paths)])) : {}
     const body = `${path} again, ${count}\n`
     steps.push({
       by: 'owner',
@@ -136,7 +141,7 @@ function drawn(seed) {
       ask: (ids) => ({
         method: 'PUT',
         url: file(path),
-        headers: marks ? { 'x-spacelink-undo': id(ids) } : { 'x-spacelink-actor': 'free' },
+        headers: { ...said, ...(marks ? { 'x-spacelink-undo': id(ids) } : { 'x-spacelink-actor': 'free' }) },
         body,
       }),
     })
@@ -152,7 +157,7 @@ function drawn(seed) {
     const path = hidden.length > 0 && draw.is(0.6) ? draw.one(hidden) : draw.one(paths)
     // To a name that is free in both twins, and that nobody else thinks of.
     const other = draw.is(0.3) ? `${draw.one(FOLDERS)}/Asked ${count}.md` : null
-    const headers = { 'x-spacelink-actor': 'asking' }
+    const headers = { 'x-spacelink-actor': 'asking', ...(draw.is(0.4) ? because('Asked for.', draw.one(hidden.length && draw.is(0.5) ? hidden : paths)) : {}) }
     steps.push({
       by: 'asking',
       hidden: isHidden(path) || (other !== null && isHidden(other)),
@@ -176,6 +181,7 @@ function drawn(seed) {
     if (draw.is(0.3)) headers['if-match'] = draw.one(['*', '""', 'nothing', ...[named, draw.one(paths)].map((one) => `"${hashOf(files.get(one) ?? '')}"`)])
     if (draw.is(0.2)) headers['x-spacelink-client'] = draw.one(['window', 'other'])
     if (asApp) headers['x-spacelink-actor'] = `app-${seed}`
+    if (draw.is(0.15)) Object.assign(headers, draw.is(0.3) ? { 'x-spacelink-why': '%FF', 'x-spacelink-task': '%' } : because(`in step ${count}`, spelled(draw, aPath())))
     const mark = draw.is(0.15) ? draw.one(['x-spacelink-undo', 'x-spacelink-restore', 'x-spacelink-proposal', 'x-spacelink-proposal']) : null
     const suggestion = aSuggestion()
     const isBad = draw.is(0.3)
@@ -375,14 +381,92 @@ describe.each(all.filter((_, index) => index % AT_ONCE === 0))('whatever the rul
     return { said, told: told.sort() }
   }
 
+  /** Whether what was answered names a task that is hidden: its twin would name it too. @param {number} seed @param {Awaited<ReturnType<typeof played>>} round */
+  function tasksIn(seed, { said, told }) {
+    const { isHidden } = drawn(seed)
+    const named = [...said.map(({ answer }) => answer.body), ...told].flatMap((text) => [...text.matchAll(/"task":("(?:[^"\\]|\\.)*")/g)].map(([, task]) => JSON.parse(task)))
+    return named.filter(isHidden)
+  }
+
   it.each(rounds)('round %i tells nothing of what is hidden', { timeout: 60_000 }, async (seed) => {
     /** @type {Awaited<ReturnType<typeof played>> | null} */
     let first = null
     for (const [program] of PROGRAMS.entries()) {
       const [here, twin] = await Promise.all([played(seed, program, 'with'), played(seed, program, 'without')])
       expect(here).toEqual(twin)
+      expect(tasksIn(seed, here), 'tasks somebody may not read').toEqual([])
       if (first) expect(here).toEqual(first)
       first ??= here
     }
+  })
+})
+
+describe('whatever moves in and out of what somebody may see', () => {
+  const SEEN = ['', 'Work', 'Home', 'Private/Shared']
+  const UNSEEN = ['Private', 'Work/Pay', 'Private/Deep']
+  const RULES = [{ folder: '', access: 'write' }, { folder: 'Private', access: 'none' }, { folder: 'Private/Shared', access: 'read' }, { folder: 'Work/Pay', access: 'none' }]
+
+  it.each(all.filter((_, index) => index % 4 === 0))('round %i tells of a note what every name it has had since lets them see', { timeout: 60_000 }, async (seed) => {
+    const answers = []
+    for (const command of PROGRAMS) {
+      const draw = chance(seed)
+      const vault = await vaultWith({})
+      try {
+        const rina = keyFor(vault, 'person', 'rina', undefined, { access: RULES })
+        await writeKeys(vault, [rina.entry])
+        const server = await vault.open({ command })
+        const [me, ai, caller] = [owner(server), app(server, AI), as(server, rina.token)]
+        /** The notes there have been: what each is called now, or nothing when it is gone, and which entries are about it. */
+        const notes = /** @type {{ path: string | null, entries: { index: number, names: string[] }[] }[]} */ ([])
+        const free = () => {
+          for (;;) {
+            const folder = draw.one(draw.is(0.6) ? SEEN : UNSEEN)
+            const path = `${folder && `${folder}/`}${draw.one(['A.md', 'B.md', 'C.md'])}`
+            if (!notes.some((note) => note.path === path)) return path
+          }
+        }
+        for (let index = 0; index < 45; index += 1) {
+          const there = notes.filter(({ path }) => path !== null)
+          const note = there.length > 0 && !(there.length < 6 && draw.is(0.25)) ? draw.one(there) : null
+          let answer
+          if (!note) {
+            const path = free()
+            answer = await ai.put(path, `quagga ${index}\n`)
+            notes.push({ path, entries: [{ index, names: [path] }] })
+          } else {
+            const path = String(note.path)
+            const names = [path]
+            const what = draw.below(10)
+            if (what < 4) answer = await ai.put(path, `quagga ${index}\n`)
+            else if (what < 9) {
+              const to = free()
+              names.push(to)
+              answer = await ai.rename(path, to)
+              note.path = to
+            } else {
+              answer = await ai.remove(path)
+              note.path = null
+            }
+            note.entries.push({ index, names })
+          }
+          if (answer.status !== 200) throw new Error(`step ${index} was answered ${answer.status}: ${await answer.text()}`)
+        }
+        const mine = (await me.history()).reverse()
+        expect(mine).toHaveLength(45)
+        const may = notes.flatMap(({ entries }) => entries
+          .filter((_, at) => entries.slice(at).every(({ names }) => names.every((path) => can(RULES, 'person', path, 'read'))))
+          .map(({ index }) => index)).sort((a, b) => a - b)
+        const theirs = (await caller.history()).reverse()
+        expect(theirs.map(({ id }) => mine.findIndex((entry) => entry.id === id))).toEqual(may)
+        for (const [index, { id, action }] of mine.entries()) {
+          const { status } = await caller.text(id, action === 'remove' ? 'before' : 'after')
+          expect(status, `the text of ${index}`).toBe(may.includes(index) ? 200 : 404)
+        }
+        answers.push(may)
+      } finally {
+        await vault.close()
+      }
+    }
+    expect(answers.every((one) => JSON.stringify(one) === JSON.stringify(answers[0]))).toBe(true)
   })
 })

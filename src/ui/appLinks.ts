@@ -10,7 +10,7 @@ export function openAppLink(link: string): boolean {
   const store = useAppStore.getState()
   const asked = readAppLink(link)
   if (asked === null) return false
-  if (asked.open === 'graph') store.openView('graph')
+  if (asked.open === 'graph' || asked.open === 'brain') store.openView(asked.open)
   else if (asked.open === 'folder') store.openTable(asked.path)
   else void searchFromLink(asked.query)
   return true

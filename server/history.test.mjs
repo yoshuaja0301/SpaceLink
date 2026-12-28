@@ -9,18 +9,22 @@
  * as a program. Some of them open the vault with both.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { chmod, cp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
+import { as, keyFor, writeKeys } from './testing/accessUnderTest.mjs'
 import {
   AI, AS_A_USER, HELPER, KEYS, NODE_SERVER, OUTSIDE, OWNER, PERSON, TOKEN,
-  canBeRefused, hashOf, idAt, rawStream, sleep, until, vaultWith,
+  because, canBeRefused, hashOf, idAt, rawStream, sleep, until, vaultWith,
 } from './testing/historyUnderTest.mjs'
 import { EXTERNAL, runCli, serverCommand } from './testing/serverUnderTest.mjs'
 
 const MIB = 1024 * 1024
+const DAY = 86_400_000
 const FIXTURE = fileURLToPath(new URL('./testing/fixtures/history-log/', import.meta.url))
 const NOT_KEPT = 'The change was not saved, because its history could not be kept.'
 
@@ -181,6 +185,14 @@ describe('what is remembered of a change', { timeout: 60_000 }, () => {
     }
   })
 
+  it('is kept from git again when another program took away the file that says so', async () => {
+    const other = await newVault({})
+    await mkdir(other.history, { recursive: true })
+    const one = await other.open()
+    await fine(one.put('A.md', 'one\n'))
+    expect(await readFile(join(other.history, '.gitignore'), 'utf8')).toBe('*\n')
+  })
+
   it('is no part of the notes', async () => {
     const { files } = await (await server.call('/api/files')).json()
     expect(files.filter((/** @type {any} */ file) => file.path.includes('.spacelink'))).toEqual([])
@@ -208,8 +220,172 @@ describe('what is remembered of a change', { timeout: 60_000 }, () => {
     expect(allowed).toEqual(expect.arrayContaining([
       'authorization', 'content-type', 'if-match', 'x-spacelink-client', 'x-spacelink-device',
       'x-spacelink-actor', 'x-spacelink-actor-name', 'x-spacelink-session',
-      'x-spacelink-undo', 'x-spacelink-restore', 'x-spacelink-proposal',
+      'x-spacelink-undo', 'x-spacelink-restore', 'x-spacelink-proposal', 'x-spacelink-why', 'x-spacelink-task',
     ]))
+  })
+})
+
+describe('why something was changed, and for which task', { timeout: 60_000 }, () => {
+  const WHY = 'The contract runs until June — “at the latest”, says Ana 茶.'
+  const TASK = 'Memory/Tasks/Rent, 2nd floor.md'
+
+  it('is kept with every kind of change, by an AI and by a person', async () => {
+    const vault = await newVault({ 'Home.md': 'home\n' })
+    const server = await vault.open()
+    await vault.copied()
+    for (const [who, headers] of /** @type {const} */ ([['ai', AI], ['person', PERSON]])) {
+      const said = { ...headers, ...because(WHY, TASK) }
+      await fine(server.put('Home.md', `by ${who}\n`, said))
+      await fine(server.put(`${who}.md`, 'new\n', said))
+      await fine(server.rename(`${who}.md`, `${who} 2.md`, said))
+      await fine(server.remove(`${who} 2.md`, said))
+      const entries = (await server.list()).slice(0, 4)
+      expect(entries.map(inShort)).toEqual([`${who} remove ${who} 2.md`, `${who} rename ${who} 2.md`, `${who} create ${who}.md`, `${who} edit Home.md`])
+      for (const entry of entries) expect(entry, entry.action).toMatchObject({ why: WHY, task: TASK })
+    }
+    // On disk as it was answered, for whoever opens the folder next.
+    for (const line of await vault.lines()) {
+      expect(line).toMatchObject({ why: WHY, task: TASK })
+      expect(Object.keys(line)).toEqual(KEYS.filter((key) => key in line))
+    }
+    const before = await server.list()
+    await server.stop()
+    expect(await (await vault.open()).list()).toEqual(before)
+  })
+
+  it('may be one of the two, or neither, and nothing is made up', async () => {
+    const vault = await newVault()
+    const server = await vault.open()
+    await fine(server.put('Why.md', 'x\n', { ...AI, ...because('Only this.') }))
+    await fine(server.put('Task.md', 'x\n', { ...AI, ...because(undefined, TASK) }))
+    await fine(server.put('None.md', 'x\n', AI))
+    await fine(server.put('Blank.md', 'x\n', { ...AI, ...because(' \n ', '') }))
+    const [blank, none, task, why] = await server.list()
+    expect(why).toMatchObject({ why: 'Only this.' })
+    expect(why).not.toHaveProperty('task')
+    expect(task).toMatchObject({ task: TASK })
+    expect(task).not.toHaveProperty('why')
+    for (const entry of [blank, none]) {
+      expect(entry).not.toHaveProperty('why')
+      expect(entry).not.toHaveProperty('task')
+    }
+  })
+
+  it('is one line of at most 300 characters', async () => {
+    const vault = await newVault()
+    const server = await vault.open()
+    let count = 0
+    const kept = async (/** @type {string} */ why) => {
+      const path = `${(count += 1)}.md`
+      await fine(server.put(path, 'x\n', { ...AI, ...because(why) }))
+      return (await server.list({ path }))[0].why
+    }
+    expect(await kept('one\ntwo\tthree\u0007four')).toBe('one two three four')
+    expect(await kept('  at both ends \n')).toBe('at both ends')
+    expect(await kept('x'.repeat(300))).toBe('x'.repeat(300))
+    expect(await kept('x'.repeat(301))).toBe('x'.repeat(300))
+    // Characters, and not halves of them.
+    expect([...(await kept('🍵'.repeat(400)))]).toEqual(Array(300).fill('🍵'))
+    expect(await kept('<b>not **markup**</b>')).toBe('<b>not **markup**</b>')
+    // With nothing in it that a person does not see and an AI does.
+    expect(await kept('As\u200bked \u{e0041}\u{e0042}for.\u202e')).toBe('Asked for.')
+    for (const blank of ['\u200b\u200b', '\u200d', ' \u2060\ufeff ', '\u2800']) expect(await kept(blank)).toBeUndefined()
+  })
+
+  it('never stops a save, whatever is sent', async () => {
+    const vault = await newVault()
+    const server = await vault.open()
+    const long = `${'a/'.repeat(500)}b.md`
+    for (const [index, [sent, why, task]] of /** @type {[string, string?, string?][]} */ ([
+      ['%'], ['%FF'], ['%E0%A4%A'], ['%00'], ['%20%20'],
+      // Half a path would name another note, so one that is too long names none.
+      ['x'.repeat(4_000), 'x'.repeat(300)],
+      [encodeURIComponent(long), long.slice(0, 300)],
+      ['..%2F..%2Fx.md', '../../x.md'],
+      ['.spacelink%2Fx.md', '.spacelink/x.md'],
+      ['two%0Alines.md', 'two lines.md'],
+      // Nobody would see which of two notes it is.
+      ['Work%2FTa%E2%80%8Bsk.md', 'Work/Task.md'],
+      ['%E2%80%AEdm.ksaT', 'dm.ksaT'],
+      // Written as a rule for its folder would find it.
+      ['.%2FWork%2F%2FTask.md', './Work//Task.md', 'Work/Task.md'],
+      ['Not%20there.md', 'Not there.md', 'Not there.md'],
+      ['%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB.md', '👩\u200d💻.md', '👩\u200d💻.md'],
+    ]).entries()) {
+      const path = `${index}.md`
+      await fine(server.put(path, 'x\n', { ...AI, 'x-spacelink-why': sent, 'x-spacelink-task': sent }))
+      const [entry] = await server.list({ path })
+      expect(entry, sent.slice(0, 20)).toMatchObject({ action: 'create', path, actor: HELPER })
+      expect([entry.why, entry.task], sent.slice(0, 20)).toEqual([why, task])
+    }
+  })
+
+  it('keeps a save by itself, which would have been joined with the ones around it', async () => {
+    const vault = await newVault({ 'Home.md': 'home\n' })
+    const server = await vault.open()
+    await vault.copied()
+    await fine(server.put('Home.md', 'typed 1\n'))
+    await fine(server.put('Home.md', 'typed 2\n'))
+    await fine(server.put('Home.md', 'brought back\n', { ...PERSON, ...because('Brought back from 3 December 2026.') }))
+    await fine(server.put('Home.md', 'typed 3\n'))
+    await fine(server.put('Home.md', 'typed 4\n'))
+    await fine(server.put('Home.md', 'for a task\n', { ...PERSON, ...because(undefined, TASK) }))
+    await fine(server.put('Home.md', 'typed 5\n'))
+    expect((await server.list()).map(({ after, saves, why, task }) => [after, saves ?? 1, why ?? task])).toEqual([
+      [hashOf('typed 5\n'), 1, undefined],
+      [hashOf('for a task\n'), 1, TASK],
+      [hashOf('typed 4\n'), 2, undefined],
+      [hashOf('brought back\n'), 1, 'Brought back from 3 December 2026.'],
+      [hashOf('typed 2\n'), 2, undefined],
+    ])
+  })
+
+  it('no longer names a task whose history was erased, and still says why', async () => {
+    const vault = await newVault({ 'Home.md': 'home\n' })
+    const server = await vault.open()
+    await vault.copied()
+    await fine(server.put('Secret task.md', 'x\n', AI))
+    await fine(server.put('Home.md', 'one\n', { ...AI, ...because('Asked for.', 'Secret task.md') }))
+    await fine(server.put('Home.md', 'two\n', { ...AI, ...because('Asked for too.', TASK) }))
+    // Not a line of this PC, so it stays on the disk, and is not told either.
+    const time = Date.now() - 60_000
+    await vault.fromAnotherPc('0badcafe', { v: 1, id: idAt(time, '00000001'), time, action: 'create', path: 'Theirs.md', after: hashOf('t'), size: 1, actor: OWNER, why: 'Theirs.', task: 'Secret task.md' }, ['t'])
+    expect((await server.list({ path: 'Theirs.md' }))[0]).toMatchObject({ why: 'Theirs.', task: 'Secret task.md' })
+    await fine(server.forget('Secret task.md', { ...PERSON, ...because('Not in the line of an erasing.', TASK) }))
+    const [two, one, ...others] = await server.list({ path: 'Home.md' })
+    expect(others).toEqual([])
+    expect(two).toMatchObject({ why: 'Asked for too.', task: TASK })
+    expect(one).toMatchObject({ why: 'Asked for.', before: hashOf('home\n'), after: hashOf('one\n') })
+    expect(one).not.toHaveProperty('task')
+    const [theirs] = await server.list({ path: 'Theirs.md' })
+    expect(theirs).toMatchObject({ why: 'Theirs.' })
+    expect(theirs).not.toHaveProperty('task')
+    const [erasing] = (await vault.lines()).filter(({ action }) => action === 'forget')
+    expect(erasing).not.toHaveProperty('why')
+    expect(erasing).not.toHaveProperty('task')
+    expect((await vault.logs()).filter(({ name, text }) => !name.includes('0badcafe') && text.includes('"task":"Secret task.md"'))).toEqual([])
+    await server.stop()
+    expect((await (await vault.open()).list({ path: 'Home.md' })).map(({ task }) => task)).toEqual([TASK, undefined])
+  })
+
+  it.skipIf(!EXTERNAL)('is made the same of by both servers, also where nobody would send it', async () => {
+    const sent = ['', '%', '%FF', 'plain words', '%20%20', '%0A', '%0D%0Atwo%0D%0A%0D%0Alines', '%00', '%1B%5B31mred', '%C2%85%E2%80%A8%E2%80%A9', '%E2%80%AEturned%20round', '%EF%BB%BFmark', '%F0%9F%8D%B5'.repeat(302), 'a'.repeat(299) + '%20b', 'a'.repeat(1_001),
+      `${'a/'.repeat(500)}b.md`, '../x.md', '/x.md', 'x', '.spacelink/x.md', '.%2FHome.md', 'A%2F%2FB.md', 'C%3A%5Cx.md', 'cafe%CC%81.md', '%22', '%5C', '+']
+    const said = []
+    for (const command of [NODE_SERVER, serverCommand()]) {
+      const vault = await newVault()
+      const server = await vault.open({ command })
+      /** @type {Record<string, any>} */
+      const kept = {}
+      for (const [index, value] of sent.entries()) {
+        await fine(server.put(`${index}.md`, 'x\n', { ...AI, 'x-spacelink-why': value, 'x-spacelink-task': value }))
+        const [{ why, task }] = await server.list({ path: `${index}.md` })
+        kept[`${index} ${value.slice(0, 40)}`] = { why, task }
+      }
+      said.push(kept)
+      await server.stop()
+    }
+    expect(said[0]).toEqual(said[1])
   })
 })
 
@@ -263,6 +439,15 @@ describe('who made a change', { timeout: 60_000 }, () => {
       (await madeBy({ 'x-spacelink-actor': 'my-helper', 'x-spacelink-actor-name': name })).actor.name
     expect(await named(encodeURIComponent('Café 茶'))).toBe('Café 茶')
     expect(await named(encodeURIComponent('one\ntwo\u202e\u001b[31m'))).toBe('onetwo[31m')
+    // Two that look the same are the same, and one that nobody sees is none.
+    expect(await named(encodeURIComponent('My\u200b Helper\u2060\ufeff'))).toBe('My Helper')
+    expect(await named(encodeURIComponent('\u{1f469}\u200d\u{1f52c}'))).toBe('\u{1f469}\u200d\u{1f52c}')
+    expect(await named(encodeURIComponent('\u200b\u3164'))).toBe('my-helper')
+    // An emoji stays whole, and none of them carries a text.
+    const emoji = JSON.parse(await readFile(new URL('./testing/fixtures/emoji-cases.json', import.meta.url), 'utf8'))
+    for (const { about, sent, kept = sent, longest } of emoji) {
+      if (longest === undefined) expect(await named(encodeURIComponent(sent)), about).toBe(kept)
+    }
     expect([...(await named(encodeURIComponent('茶'.repeat(70))))]).toHaveLength(64)
     expect([...(await named(encodeURIComponent('🍵'.repeat(70))))]).toEqual(Array(64).fill('🍵'))
   })
@@ -1157,6 +1342,406 @@ describe('the log of two PCs that both servers are held to', { timeout: 60_000 }
   })
 })
 
+/**
+ * One folder on several PCs, each of which keeps old versions for as long as it
+ * was told. What goes is found out by letting each of them clear up, which it
+ * does a minute after it has looked through the folder; so all of it runs at
+ * once, and what came of it is looked at afterwards.
+ */
+describe('old versions in a folder that several PCs keep', () => {
+  const SHORT = 'aaaaaaa1'
+  const LONG = 'bbbbbbb2'
+  const GONE = '00000bad'
+  const now = Date.now()
+  const daysAgo = (/** @type {number} */ days) => now - Math.round(days * DAY)
+  const textAt = (/** @type {string} */ device, /** @type {number} */ days) => `${days} days ago on ${device}\n`
+
+  /** Texts that no line names, one in each folder there can be: when they are gone, all was gone through. */
+  const UNNAMED = (() => {
+    /** @type {Map<string, string>} */
+    const found = new Map()
+    for (let index = 0; found.size < 256; index += 1) {
+      const text = `nobody names this ${index}\n`
+      const folder = hashOf(text).slice(0, 2)
+      if (!found.has(folder)) found.set(folder, text)
+    }
+    return [...found.values()]
+  })()
+
+  const fileOf = (/** @type {string} */ text) => join('texts', hashOf(text).slice(0, 2), `${hashOf(text)}.gz`)
+
+  /** @param {Vault} vault @param {string} file @param {number} days */
+  const lastTouched = (vault, file, days) => utimes(join(vault.history, file), daysAgo(days) / 1000, daysAgo(days) / 1000)
+
+  /** Put a text there as it would be after so many days. @param {Vault} vault @param {string} text @param {number} days */
+  async function keepText(vault, text, days) {
+    const file = fileOf(text)
+    await mkdir(dirname(join(vault.history, file)), { recursive: true })
+    await writeFile(join(vault.history, file), gzipSync(text))
+    await lastTouched(vault, file, days)
+  }
+
+  /**
+   * @typedef {object} Pc
+   * @property {number[]} ages of what it wrote down, in days
+   * @property {number} [days] how many it says it keeps; one of before 0.6 says nothing
+   * @property {number} [seen] how many days ago it last looked
+   * @property {string | null} [list] what stands in place of the list of what it knew; null when there is none
+   */
+
+  /** A folder with what these PCs wrote down in it, and things that go in any case. @param {Record<string, Pc>} pcs */
+  async function shared(pcs) {
+    const vault = await vaultWith({ 'Home.md': 'home\n' })
+    await mkdir(vault.history, { recursive: true })
+    for (const [device, { ages, days, seen = 0, list }] of Object.entries(pcs)) {
+      for (const age of ages) {
+        const time = daysAgo(age)
+        await vault.fromAnotherPc(device, { v: 1, id: idAt(time, device), time, action: 'remove', path: `${age} on ${device}.md`, before: hashOf(textAt(device, age)), actor: OWNER })
+        await keepText(vault, textAt(device, age), age)
+      }
+      if (list === null) continue
+      const known = `known.${device}.json`
+      await writeFile(join(vault.history, known), list ?? JSON.stringify({ v: 1, time: daysAgo(seen), files: { 'Home.md': hashOf('home\n') }, ...(days === undefined ? {} : { days, keeps: 1 }) }))
+      await lastTouched(vault, known, seen)
+    }
+    // Older than anybody may keep it.
+    const time = daysAgo(3_800)
+    await vault.fromAnotherPc(GONE, { v: 1, id: idAt(time, GONE), time, action: 'remove', path: 'Ancient.md', actor: OWNER })
+    await writeFile(join(vault.history, `since.${GONE}.json`), JSON.stringify({ v: 1, time }))
+    await lastTouched(vault, `since.${GONE}.json`, 3_800)
+    for (const text of UNNAMED) await keepText(vault, text, 100)
+    return vault
+  }
+
+  /** Whose months are there, and how old they are. @param {Vault} vault @param {Record<string, Pc>} pcs */
+  async function left(vault, pcs) {
+    const lines = new Set((await vault.lines()).map(({ id }) => id))
+    const texts = await vault.texts()
+    const of = (/** @type {(device: string, age: number) => boolean} */ there) =>
+      Object.fromEntries(Object.entries(pcs).map(([device, { ages }]) => [device, ages.filter((age) => there(device, age))]))
+    return {
+      lines: of((device, age) => lines.has(idAt(daysAgo(age), device))),
+      texts: of((device, age) => texts.has(hashOf(textAt(device, age)))),
+    }
+  }
+
+  /**
+   * Let one PC clear up, and stop it.
+   *
+   * @param {Vault} vault @param {string} device @param {number} days
+   * @param {{ command?: string[], args?: string[], onlyLines?: boolean }} [options]
+   *   `onlyLines` where no text goes: then it is done once the logs are
+   */
+  async function clearedBy(vault, device, days, { command, args = [], onlyLines = false } = {}) {
+    await mkdir(join(vault.home, device), { recursive: true })
+    await writeFile(join(vault.home, device, 'device'), device)
+    for (const text of UNNAMED) await keepText(vault, text, 100)
+    const server = await vault.open({ pc: device, args: ['--history-days', String(days), ...args], ...(command ? { command } : {}) })
+    const said = (await server.about()).history
+    const isOver = () => (onlyLines ? !existsSync(join(vault.history, `since.${GONE}.json`)) : !UNNAMED.some((text) => existsSync(join(vault.history, fileOf(text)))))
+    const cleared = await until(isOver, 180_000)
+    if (!cleared) throw new Error(`${device} did not clear up: ${server.stderr()}`)
+    const listed = (await server.list()).map(({ path }) => path)
+    await server.stop()
+    const { time: since } = JSON.parse(await readFile(join(vault.history, `since.${device}.json`), 'utf8'))
+    return { said, listed, since }
+  }
+
+  /** @type {[string, string[] | undefined][]} */
+  const SERVERS = EXTERNAL ? [['this server', serverCommand()], ['the Node server', NODE_SERVER]] : [['this server', undefined]]
+  /** One keeps 90 days and the other three years; both wrote down the same days. @type {Record<string, Pc>} */
+  const TWO = { [SHORT]: { ages: [10, 100, 160, 1_000], days: 90 }, [LONG]: { ages: [10, 100, 160, 1_000, 1_200], days: 1_095 } }
+
+  for (const [name, command] of SERVERS) {
+    describe.concurrent(`with ${name}`, { timeout: 420_000 }, () => {
+      /** @type {Vault[]} */
+      const vaults = []
+      afterAll(async () => {
+        for (const vault of vaults) await vault.close()
+      })
+      const folder = async (/** @type {Record<string, Pc>} */ pcs) => {
+        const vault = await shared(pcs)
+        vaults.push(vault)
+        return vault
+      }
+
+      it('keeps what the PC that keeps them longest still wants, whichever clears up first', async () => {
+        const [one, two] = [await folder(TWO), await folder(TWO)]
+        const other = SERVERS.at(-1)?.[1]
+        const [first, second] = await Promise.all([
+          (async () => {
+            const short = await clearedBy(one, SHORT, 90, { command })
+            const between = await left(one, TWO)
+            const long = await clearedBy(one, LONG, 1_095, { command: other })
+            return { short, between, long, after: await left(one, TWO) }
+          })(),
+          (async () => {
+            const long = await clearedBy(two, LONG, 1_095, { command })
+            const between = await left(two, TWO)
+            const short = await clearedBy(two, SHORT, 90, { command: other })
+            return { short, between, long, after: await left(two, TWO) }
+          })(),
+        ])
+        // Also what was changed on the one that keeps them for less: the other has no copy of it.
+        const wanted = [10, 100, 160, 1_000]
+        const all = { [SHORT]: wanted, [LONG]: wanted }
+        for (const { between, after } of [first, second]) {
+          expect(between).toEqual({ lines: all, texts: all })
+          expect(after).toEqual({ lines: all, texts: all })
+        }
+        // Each lists as far back as it was told, whoever wrote it down.
+        const paths = (/** @type {number[]} */ ages) => ages.flatMap((age) => [`${age} on ${SHORT}.md`, `${age} on ${LONG}.md`])
+        for (const { short, long } of [first, second]) {
+          expect(short.listed).toEqual(expect.arrayContaining(paths([10])))
+          for (const path of paths([100, 160, 1_000])) expect(short.listed).not.toContain(path)
+          expect(long.listed).toEqual(expect.arrayContaining(paths(wanted)))
+          expect(short.since, 'nothing went for its age').toBeLessThanOrEqual(Date.now() - 90 * DAY)
+          expect(short.said).toEqual({ working: true, days: 90 })
+          expect(long.said).toEqual({ working: true, days: 1_095 })
+        }
+      })
+
+      it('goes by a PC that has been off for long, and by one of before that says nothing of its days', async () => {
+        /** @type {Record<string, Pc>} */
+        const away = { [SHORT]: { ages: [10], days: 90 }, [LONG]: { ages: [210, 1_000], days: 1_095, seen: 200 } }
+        // Off for longer than what it keeps, and the month in which it might come back.
+        /** @type {Record<string, Pc>} */
+        const lost = { [SHORT]: { ages: [10, 100], days: 90 }, [LONG]: { ages: [170, 400], days: 100, seen: 150 } }
+        /** @type {Record<string, Pc>} */
+        const older = { [SHORT]: { ages: [5, 45], days: 10 }, [LONG]: { ages: [5, 75, 160], seen: 1 } }
+        /** @type {Record<string, Pc>} */
+        const olderThere = { [SHORT]: { ages: [5, 1_000], days: 1_095 }, [LONG]: { ages: [5, 75, 160, 1_000], seen: 1 } }
+        const vaultsOf = await Promise.all([away, lost, older, olderThere].map(folder))
+        const said = await Promise.all([90, 90, 10, 1_095].map((days, index) => clearedBy(vaultsOf[index], SHORT, days, { command })))
+
+        const [ofAway, ofLost, ofOlder, ofOlderThere] = await Promise.all([away, lost, older, olderThere].map((pcs, index) => left(vaultsOf[index], pcs)))
+        expect(ofAway).toEqual({ lines: { [SHORT]: [10], [LONG]: [210, 1_000] }, texts: { [SHORT]: [10], [LONG]: [210, 1_000] } })
+        expect(await readdir(vaultsOf[0].history)).toContain(`known.${LONG}.json`)
+        expect(ofLost).toEqual({ lines: { [SHORT]: [10], [LONG]: [] }, texts: { [SHORT]: [10], [LONG]: [] } })
+        expect(await readdir(vaultsOf[1].history)).not.toContain(`known.${LONG}.json`)
+        // It counts as one that keeps 90, however few this one does.
+        const young = { [SHORT]: [5, 45], [LONG]: [5, 75] }
+        expect(ofOlder).toEqual({ lines: young, texts: young })
+        // And as one that keeps as many as this one, when those are more.
+        const all = Object.fromEntries(Object.entries(olderThere).map(([device, { ages }]) => [device, ages]))
+        expect(ofOlderThere).toEqual({ lines: all, texts: all })
+
+        // What went for its age is no longer in it, and what is told to go back that far has to know.
+        expect(said[1].since).toBeGreaterThan(daysAgo(100))
+        expect(said[1].since).toBeLessThanOrEqual(daysAgo(10))
+        expect(said[2].since, 'nothing went').toBe(daysAgo(45))
+
+        expect(said[0].said, 'nobody here is older').toEqual({ working: true, days: 90 })
+        expect(said[2].said).toEqual({ working: true, days: 10, older: true })
+        expect(said[3].said).toEqual({ working: true, days: 1_095, older: true })
+      })
+
+      it('takes nothing away that a PC may want whose list is not there, or cannot be read', async () => {
+        const ages = [10, 100, 1_000]
+        const lists = { 'not there': null, empty: '', torn: '{"v":1,"time":1782200000000,"days":1095,"ke' }
+        await Promise.all(Object.entries(lists).map(async ([how, list]) => {
+          /** @type {Record<string, Pc>} */
+          const pcs = { [SHORT]: { ages, days: 90 }, [LONG]: { ages, list } }
+          const vault = await folder(pcs)
+          await clearedBy(vault, SHORT, 90, { command, onlyLines: true })
+          const all = { [SHORT]: ages, [LONG]: ages }
+          expect(await left(vault, pcs), how).toEqual({ lines: all, texts: all })
+        }))
+      })
+
+      it('hides what somebody erased for as long as any PC still has it', async () => {
+        /** @type {Record<string, Pc>} */
+        const pcs = { [SHORT]: { ages: [10], days: 90 }, [LONG]: { ages: [10, 300], days: 1_095 } }
+        const erased = `300 on ${LONG}.md`
+        const erase = async (/** @type {Vault} */ vault, /** @type {number} */ days) => {
+          const time = daysAgo(days)
+          await vault.fromAnotherPc(SHORT, { v: 1, id: idAt(time, SHORT), time, action: 'forget', path: erased, names: [erased], actor: OWNER })
+        }
+        const [one, two] = [await folder(pcs), await folder(pcs)]
+        // Long over for the PC on which it was erased, and not for the other.
+        await erase(one, 200)
+        await erase(two, 200)
+        const said = await Promise.all([
+          (async () => {
+            await clearedBy(one, SHORT, 90, { command })
+            return clearedBy(one, LONG, 1_095, { command: SERVERS.at(-1)?.[1] })
+          })(),
+          clearedBy(two, LONG, 1_095, { command }),
+        ])
+        for (const { listed } of said) {
+          expect(listed).toContain(`10 on ${LONG}.md`)
+          expect(listed).not.toContain(erased)
+        }
+        for (const vault of [one, two]) {
+          expect((await vault.lines()).filter(({ action }) => action === 'forget')).toHaveLength(1)
+          expect((await vault.texts()).has(hashOf(textAt(LONG, 300)))).toBe(false)
+        }
+      })
+
+      it('still makes room by what this PC was given, and leaves the last week alone', async () => {
+        /** @type {Record<string, Pc>} */
+        const pcs = { [SHORT]: { ages: [3], days: 90 }, [LONG]: { ages: [], days: 1_095 } }
+        const vault = await folder(pcs)
+        /** About 1.3 MB each, and as big packed. */
+        const big = Array.from({ length: 12 }, () => randomBytes(1_000_000).toString('base64'))
+        for (const [index, text] of big.entries()) {
+          const age = index < 2 ? 1 : 100 + index * 50
+          const time = daysAgo(age)
+          await vault.fromAnotherPc(LONG, { v: 1, id: idAt(time, LONG), time, action: 'remove', path: `Big ${index}.md`, before: hashOf(text), actor: OWNER })
+          await keepText(vault, text, age)
+        }
+        await clearedBy(vault, SHORT, 90, { command, args: ['--history-size', '10'] })
+        const texts = await vault.texts()
+        const kept = big.map((text) => texts.has(hashOf(text)))
+        expect(kept.slice(0, 2), 'those of the last week').toEqual([true, true])
+        expect(kept.lastIndexOf(true), 'the oldest first').toBe(kept.filter(Boolean).length - 1)
+        expect(kept.filter(Boolean).length).toBeLessThan(12)
+        expect(kept.filter(Boolean).length).toBeGreaterThan(5)
+        expect((await vault.lines()).filter(({ path }) => path.startsWith('Big ')), 'who changed what stays').toHaveLength(12)
+      })
+    })
+  }
+})
+
+describe('how long each PC keeps old versions', { timeout: 120_000 }, () => {
+  it('is written down beside what it knows, and anew when that has changed', async () => {
+    const vault = await newVault({ 'Home.md': 'home\n' })
+    const said = async () => {
+      const names = (await readdir(vault.history).catch(() => /** @type {string[]} */ ([]))).filter((name) => /^known\.[0-9a-f]{8}\.json$/.test(name))
+      return names.length === 1 ? JSON.parse(await readFile(join(vault.history, names[0]), 'utf8')) : null
+    }
+    for (const days of [1_095, 30]) {
+      const server = await vault.open({ args: ['--history-days', String(days)] })
+      await vault.copied()
+      await fine(server.put('Home.md', `kept for ${days}\n`))
+      await server.stop()
+      expect(await said()).toEqual({ v: 1, time: expect.any(Number), days, keeps: 1, files: { 'Home.md': hashOf(`kept for ${days}\n`) } })
+      expect(Object.keys(await said()), 'the long one last').toEqual(['v', 'time', 'days', 'keeps', 'files'])
+    }
+  })
+
+  it('is not known of a PC with an older program, of which whoever has no rules is told, and no AI', async () => {
+    const vault = await newVault({ 'Home.md': 'home\n' })
+    const [free, ruled, claude] = [keyFor(vault, 'person', 'free', undefined), keyFor(vault, 'person', 'ruled', { '': 'write', Private: 'none' }), keyFor(vault, 'ai', 'claude', { '': 'write' })]
+    await writeKeys(vault, [free.entry, ruled.entry, claude.entry])
+    const [NEW, OLD] = ['bbbbbbb2', 'aaaaaaa1']
+    const know = async (/** @type {string} */ device, /** @type {any} */ more, /** @type {number} */ days) => {
+      const [file, time] = [join(vault.history, `known.${device}.json`), Date.now() - days * DAY]
+      await mkdir(vault.history, { recursive: true })
+      await writeFile(file, JSON.stringify({ v: 1, time, files: {}, ...more }))
+      await utimes(file, time / 1000, time / 1000)
+    }
+    const told = async () => {
+      const server = await vault.open()
+      const mine = await server.about()
+      const theirs = await Promise.all([free, ruled, claude].map(({ token }) => as(server, token).about()))
+      const app = await (await server.call('/api/vault', { headers: AI })).json()
+      await server.stop()
+      return [mine, ...theirs, app].map((about) => about.history?.older)
+    }
+    const nobody = [undefined, undefined, undefined, undefined, undefined]
+    expect(await told(), 'alone').toEqual(nobody)
+    await know(NEW, { days: 90, keeps: 1 }, 1)
+    expect(await told(), 'beside one as new').toEqual(nobody)
+    await know(OLD, {}, 40)
+    expect(await told(), 'not seen for 40 days').toEqual(nobody)
+    await know(OLD, {}, 20)
+    expect(await told(), 'seen 20 days ago').toEqual([true, true, undefined, undefined, undefined])
+  })
+})
+
+describe('how far back a history goes', { timeout: 120_000 }, () => {
+  const MINE = '1a2b3c4d'
+  const now = Date.now()
+  const daysAgo = (/** @type {number} */ days) => now - days * DAY
+
+  /**
+   * What this PC writes down of it once it has looked through the folder.
+   *
+   * @param {{ known?: Record<string, unknown>, since?: number | Record<string, unknown>, entries?: number[], other?: Record<string, unknown> }} there what an earlier start left, with times in days before now
+   * @param {number} [wanted] what it has to become; unless given, the first that is there and was not
+   */
+  async function begins({ known, since, entries = [], other }, wanted) {
+    // One note it did not know: once that is written down, it has looked through the folder.
+    const vault = await newVault({ 'Home.md': 'home\n', ...(known && { 'New.md': 'new\n' }) })
+    await mkdir(join(vault.home, 'pc'), { recursive: true })
+    await mkdir(vault.history, { recursive: true })
+    await writeFile(join(vault.home, 'pc', 'device'), MINE)
+    const file = join(vault.history, `since.${MINE}.json`)
+    const files = { 'Home.md': hashOf('home\n') }
+    if (since !== undefined) await writeFile(file, JSON.stringify(typeof since === 'number' ? { v: 1, time: since } : since))
+    if (known) await writeFile(join(vault.history, `known.${MINE}.json`), JSON.stringify({ v: 1, ...known, files }))
+    if (other) await writeFile(join(vault.history, 'known.0badcafe.json'), JSON.stringify({ v: 1, ...other, files }))
+    for (const time of entries) await vault.fromAnotherPc(MINE, { v: 1, id: idAt(time, '0000000a'), time, action: 'create', path: 'Home.md', after: hashOf('home\n'), size: 5, actor: OWNER }, ['home\n'])
+    const server = await vault.open()
+    if (known) expect(await until(async () => (await vault.lines()).some(({ path }) => path === 'New.md'), 20_000), 'it looked through the folder').toBe(true)
+    else await vault.copied()
+    const said = async () => JSON.parse(await readFile(file, 'utf8').catch(() => 'null'))
+    const before = typeof since === 'number' ? since : since?.time
+    await until(async () => {
+      const time = (await said())?.time
+      return wanted === undefined ? time !== undefined && time !== before : time === wanted
+    }, 20_000)
+    await server.stop()
+    const left = await said()
+    expect(left).toEqual({ v: 1, time: expect.any(Number) })
+    if (since === undefined && process.platform !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o600)
+    return left.time
+  }
+
+  it('is from the first look through a folder on', async () => {
+    const before = Date.now()
+    const time = await begins({})
+    expect(time).toBeGreaterThanOrEqual(before)
+    expect(time).toBeLessThanOrEqual(Date.now())
+  })
+
+  it('is as far as the entries of a history from before go, and no further than 90 days', async () => {
+    const kept = { days: 90, keeps: 1 }
+    expect(await begins({ known: { time: daysAgo(1), ...kept }, entries: [daysAgo(20), daysAgo(5)] }, daysAgo(20))).toBe(daysAgo(20))
+    expect(await begins({ known: { time: daysAgo(3), ...kept } }, daysAgo(3)), 'nothing has changed in it yet').toBe(daysAgo(3))
+    const time = await begins({ known: { time: daysAgo(1), days: 1_095, keeps: 1 }, entries: [daysAgo(200)] })
+    expect(time).toBeGreaterThanOrEqual(daysAgo(90))
+    expect(time).toBeLessThanOrEqual(Date.now() - 90 * DAY)
+  })
+
+  it('stays what it was while nothing goes, and is later once an older program was here', async () => {
+    const [long, kept] = [daysAgo(200), { days: 1_095, keeps: 1 }]
+    expect(await begins({ since: long, known: { time: daysAgo(1), ...kept } }, long)).toBe(long)
+    expect(await begins({ since: long, known: { time: daysAgo(1), ...kept }, other: { time: daysAgo(1), ...kept } }, long), 'beside one as new').toBe(long)
+    // It wrote what it knows without a word of what it keeps, and took away what was older than 90 days.
+    expect(await begins({ since: long, known: { time: daysAgo(3) } }, daysAgo(93)), 'on this PC').toBe(daysAgo(93))
+    expect(await begins({ since: long, known: { time: daysAgo(1), ...kept }, other: { time: daysAgo(5) } }, daysAgo(95)), 'on another').toBe(daysAgo(95))
+    expect(await begins({ since: daysAgo(10), known: { time: daysAgo(3) } }, daysAgo(10)), 'never earlier').toBe(daysAgo(10))
+  })
+
+  it('is never later than now, whatever a clock said that was ahead', async () => {
+    const kept = { time: daysAgo(1), days: 1_095, keeps: 1 }
+    const before = Date.now()
+    const time = await begins({ since: daysAgo(-300), known: kept })
+    expect(time).toBeGreaterThanOrEqual(before)
+    expect(time).toBeLessThanOrEqual(Date.now())
+    // Nor did an older program take away what is younger than its days.
+    const after = await begins({ since: daysAgo(200), known: kept, other: { time: daysAgo(-300) } })
+    expect(after).toBeGreaterThanOrEqual(before - 90 * DAY)
+    expect(after).toBeLessThanOrEqual(Date.now() - 90 * DAY)
+  })
+
+  it('begins anew when nobody knows any more what was there', async () => {
+    const before = Date.now()
+    const time = await begins({ since: daysAgo(200) })
+    expect(time).toBeGreaterThanOrEqual(before)
+    expect(time).toBeLessThanOrEqual(Date.now())
+  })
+
+  it('goes by nothing that no program wrote', async () => {
+    const known = { time: daysAgo(3), days: 90, keeps: 1 }
+    for (const since of [{ time: daysAgo(10) }, { v: 1, time: -5 }, { v: 1, time: '5' }, {}]) {
+      expect(await begins({ since, known }, daysAgo(3)), JSON.stringify(since)).toBe(daysAgo(3))
+    }
+  })
+})
+
 describe.skipIf(!canBeRefused)('a history that cannot be kept', { timeout: 60_000 }, () => {
   /** Take or give back the right to write, everywhere under a folder. @param {string} folder @param {boolean} writable */
   async function allow(folder, writable) {
@@ -1381,7 +1966,7 @@ describe('a vault opened by one server and then by another', { timeout: 120_000 
       ...['', 'null', '[]', '{', '{}', '{"path":5}', '{"path":""}', '{"path":"../x.md"}', '{"path":".spacelink/x"}'].map(
         (body) => /** @type {[string, RequestInit]} */ (['/api/history/forget', { method: 'POST', body }]),
       ),
-      ...['x-spacelink-undo', 'x-spacelink-restore', 'x-spacelink-proposal'].flatMap((mark) => ['', 'nonsense', ' '].map(
+      ...['x-spacelink-undo', 'x-spacelink-restore', 'x-spacelink-proposal', 'x-spacelink-why', 'x-spacelink-task'].flatMap((mark) => ['', 'nonsense', ' '].map(
         (value) => /** @type {[string, RequestInit]} */ (['/api/file?path=B.md', { method: 'PUT', body: 'a1\n', headers: { [mark]: value } }]),
       )),
       ['/api/file?path=B.md', { method: 'OPTIONS', headers: { origin: 'https://notes.example' } }],

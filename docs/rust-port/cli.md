@@ -196,8 +196,7 @@ for each account (file order, index i):
   "\n"
 ```
 
-- `plainText` strips control characters and those that turn the direction of the text
-  (accounts.md §5.3).
+- `plainText` strips control characters and others that nobody sees (accounts.md §5.3).
 - `signedInAt(s)` (IX:1673-1675) = `s.createdAt` if it is a finite JSON **number**, else 0.
 - `signedInOn(s)` (IX:1678-1680) = the UTC date `YYYY-MM-DD` of a finite numeric `createdAt`,
   else `a date this file does not say`.

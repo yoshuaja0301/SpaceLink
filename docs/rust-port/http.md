@@ -174,7 +174,7 @@ CORS headers are applied to **every** request, before anything else (static file
 ```
 access-control-allow-origin: <Origin header value, verbatim>
 vary: Origin
-access-control-allow-headers: authorization, content-type, if-match, x-spacelink-client, x-spacelink-device, x-spacelink-actor, x-spacelink-actor-name, x-spacelink-session, x-spacelink-undo, x-spacelink-restore, x-spacelink-proposal
+access-control-allow-headers: authorization, content-type, if-match, x-spacelink-client, x-spacelink-device, x-spacelink-actor, x-spacelink-actor-name, x-spacelink-session, x-spacelink-undo, x-spacelink-restore, x-spacelink-proposal, x-spacelink-why, x-spacelink-task
 access-control-allow-methods: GET, PUT, POST, DELETE, OPTIONS
 access-control-expose-headers: etag, x-spacelink-mtime, retry-after
 access-control-max-age: 600
@@ -405,7 +405,7 @@ a revoked sign-in. A 401 makes it stop reconnecting (remoteVault.ts:635-637).
    gone since the server started is said to be gone here as it is by `/api/files`. ENOENT: `503` ‹The folder this vault lives in
    is not there. It may have been moved or renamed, or its drive may not be mounted.›. ENOTDIR:
    `503` ‹The path this vault points at is not a folder.›. Any other error: 500.
-2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true, "id": <id>, "features": ["history", "proposals", "access", "meaning"], "you": {kind, id, name, via}, "history": {"working": <bool>, "days": <n>, "problem"?: <sentence>}}`.
+2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true, "id": <id>, "features": ["history", "proposals", "access", "meaning"], "you": {kind, id, name, via}, "history": {"working": <bool>, "days": <n>, "problem"?: <sentence>, "older"?: true}}`.
    `writable` is always `true`. `features` and what follows it are newer than the port (history.md §3,
    §4); a client asks nothing about what is not named there. `meaning` says that the server
    has the search, not that it is on.
@@ -701,6 +701,7 @@ The lookup key is the extension lowercased (`.PNG` gives `image/png`).
 | `X-SpaceLink-Client` | `PUT`/`DELETE /api/file`, `POST /api/rename` | copied into the event's `origin`; the client drops events carrying its own id |
 | `X-SpaceLink-Device` | `POST /api/auth/login`; the change routes with the static token | device label for the session; for the history |
 | `X-SpaceLink-Actor`, `-Actor-Name`, `-Session` | every route after identify | an AI app, its name, and what its changes are grouped by (history.md §3) |
+| `X-SpaceLink-Why`, `-Task` | the change routes | the reason, and the task it is for (history.md §3) |
 | `X-SpaceLink-Undo`, `-Restore` | the change routes | which entries a person's change takes back or puts back |
 | `Content-Type` | never | ignored |
 | `X-Forwarded-For` | never, on purpose | rate-limit keys use the socket address |

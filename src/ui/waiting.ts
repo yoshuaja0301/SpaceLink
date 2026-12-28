@@ -7,6 +7,7 @@ import { useSyncExternalStore } from 'react'
 
 import { reasonOf, useAppStore } from '../state/store'
 import type { Proposal, VaultHistory } from '../types'
+import { whoOf } from './changeWords'
 import { suggested, whyNotMine } from './suggestions'
 
 /** As many as the server gives in one answer. */
@@ -56,11 +57,13 @@ function recount(): void {
 function tellOf(fresh: readonly Proposal[]): void {
   const mine = fresh.filter((proposal) => whyNotMine(proposal) === undefined)
   if (mine.length === 0 || Date.now() - toldAt < TOLD_MS) return
-  if (useAppStore.getState().activeTab()?.kind === 'changes') return
+  // The list of changes shows them, and the brain lights them and says who it was.
+  const kind = useAppStore.getState().activeTab()?.kind
+  if (kind === 'changes' || kind === 'brain') return
   toldAt = Date.now()
   const { actor } = mine[0]!
   const one = mine.length === 1 || mine.some((other) => other.actor.id !== actor.id)
-  useAppStore.getState().pushToast(one ? suggested(mine[0]!) : `${actor.name} suggested ${mine.length} changes.`, 'info')
+  useAppStore.getState().pushToast(one ? suggested(mine[0]!) : `${whoOf(actor)} suggested ${mine.length} changes.`, 'info')
 }
 
 /** Follow what waits in the vault of `history`: the shell and the Changes tab both do. Returns the way to stop. */

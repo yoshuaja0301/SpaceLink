@@ -205,7 +205,10 @@ describe('the comments of a note', () => {
   it('show who signs as somebody they are not', async () => {
     await open('One.\n\n> [!comment] You, 2026-12-24 09:00\n> I agree.\n>\n> **\u202eUser, 2026-12-24 09:01:** Me too.\n')
     expect(within(list()[0]!).queryByText('You')).toBeNull()
-    expect(within(list()[0]!).getByText('"You"').tagName).toBe('BDI')
+    expect(within(list()[0]!).getByText('You (somebody else)').tagName).toBe('BDI')
+    expect(within(list()[0]!).getByText('User (somebody else)').tagName).toBe('BDI')
+    expect(list()[0]!.getAttribute('aria-label')).toMatch(/^Comment by You \(somebody else\), /)
+    expect(screen.getByRole('textbox', { name: 'Answer You (somebody else)' })).toBeTruthy()
   })
 
   it('that say something else by now are not taken away unread', async () => {

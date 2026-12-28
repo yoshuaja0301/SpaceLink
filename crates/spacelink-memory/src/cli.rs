@@ -26,6 +26,8 @@ pub const USAGE: &str = r#"SpaceLink's memory for AI apps, from the command line
   memory edit "Memory/About me.md" --old "text there" --new "text instead" [--replace-all]
   memory edit "Work/Offer.md" --old "text there" --comment "what you say about it"
                                            a comment under it, or an answer to the one it is in
+  memory write "Work/Plan.md" "the whole note" [--version 9f2c41d0a1b2]
+                                           a new note, or in place of the version read before
 
   memory tasks [--show mine]               the tasks the user and their AI apps share
   memory task-add "Title" "all that someone needs to know" --owner "Codex" --due 2026-12-30
@@ -44,6 +46,7 @@ Options:
   --offset 0          where to go on (read, list, table)
   --folder "Work"     look only there (recall, review); "/" is all notes. Without it
                       review looks in the memory folder
+  --why "The price rose"   the reason of a change, for the user (edit, write)
   --show waiting      open, mine, waiting, done, all, comments or checkboxes (tasks)
   --project "Shop"    only its tasks (tasks, task-claim), or what it belongs to (task-add)
   --owner, --due, --priority high, --needs "Title", --part-of "Title"   (task-add)
@@ -51,8 +54,8 @@ Options:
   --status waiting    doing, done, waiting, todo or cancelled (task-update)
   --claim             what task-claim gave; --owner is for whom it is now (task-update)
 
-The text of `remember`, `save`, `canvas`, `task-add`, `task-update` and `file-review` is read
-from standard input when it is `-`. Use that where the shell takes quotes away.
+The text of `remember`, `save`, `write`, `canvas`, `task-add`, `task-update` and `file-review`
+is read from standard input when it is `-`. Use that where the shell takes quotes away.
 Errors go to standard error, with exit code 1."#;
 
 /// A command's tool, what its words are in turn, and its options.
@@ -63,6 +66,7 @@ fn command(name: &str) -> Option<Command> {
     const FROM: (&str, &str) = ("--offset", "offset");
     const PROJECT: (&str, &str) = ("--project", "project");
     const OWNER: (&str, &str) = ("--owner", "owner");
+    const WHY: (&str, &str) = ("--why", "why");
     Some(match name {
         "overview" => ("memory_overview", &[], &[SIZE]),
         "recall" => ("recall", &["query"], &[SIZE, ("--folder", "folder")]),
@@ -75,7 +79,10 @@ fn command(name: &str) -> Option<Command> {
         }
         "canvas" => ("edit_canvas", &["path", "changes"], &[("--version", "version")]),
         "links" => ("links", &["path"], &[]),
-        "edit" => ("edit_note", &["path"], &[("--old", "old_text"), ("--new", "new_text"), ("--comment", "comment")]),
+        "edit" => {
+            ("edit_note", &["path"], &[("--old", "old_text"), ("--new", "new_text"), ("--comment", "comment"), WHY])
+        }
+        "write" => ("write_note", &["path", "content"], &[("--version", "version"), WHY]),
         "tasks" => ("tasks", &[], &[SIZE, PROJECT, ("--show", "show")]),
         "task-add" => (
             "create_task",
@@ -97,11 +104,54 @@ fn command(name: &str) -> Option<Command> {
     })
 }
 
+/// The commands whose tool has another name.
+const RENAMED: [&str; 11] = [
+    "overview",
+    "save",
+    "read",
+    "list",
+    "canvas",
+    "edit",
+    "write",
+    "task-add",
+    "task-claim",
+    "task-update",
+    "file-review",
+];
+
+/// What a tool says is wrong, for one who runs commands: it names other tools
+/// and its arguments, and here those are commands and options.
+fn in_commands(name: &str, error: &str) -> String {
+    let mut said = error
+        .replace("set `replace_all`", "add `--replace-all`")
+        .replace("recall or list_notes finds", "`memory recall` or list_notes finds");
+    for (option, argument) in command(name).map_or(&[][..], |(_, _, options)| options) {
+        said = said.replace(&format!("`{argument}`"), &format!("`{option}`"));
+    }
+    for (tool, by) in RENAMED.iter().filter_map(|by| Some((command(by)?.0, by))) {
+        let mut parts = said.split(tool);
+        let mut whole = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            // Not within the name of a note.
+            let ends = part.trim_start_matches(['`', '.', ',', ';', ':']);
+            let is_word = whole.is_empty() || whole.ends_with([' ', '`', '(']);
+            if is_word && (ends.is_empty() || ends.starts_with([' ', '\n', ')'])) {
+                let quote = if whole.ends_with('`') { "" } else { "`" };
+                whole += &format!("{quote}memory {by}{quote}");
+            } else {
+                whole += tool;
+            }
+            whole += part;
+        }
+        said = whole;
+    }
+    said
+}
+
 /// What a tool says, for one who runs commands: each is a program of its own,
 /// that knows nothing of a claim the one before it made.
 fn by_command(name: &str, answer: Answer) -> Answer {
-    // The tools name their argument, and here it is an option.
-    let answer = answer.map_err(|error| error.replace("set `replace_all`", "add `--replace-all`"))?;
+    let answer = answer.map_err(|error| in_commands(name, &error))?;
     let claim = answer.split_once("Your claim is ").and_then(|(_, rest)| rest.split_once('.')).map(|(claim, _)| claim);
     Ok(match (name, claim) {
         ("task-claim", Some(claim)) => {
@@ -173,7 +223,7 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
         // A list seldom goes through a shell whole, so it is read from there without a sign too.
         let is_list = matches!(*argument, "findings" | "changes");
         let from_input = text == "-" || (text.is_empty() && *argument == "changes" && given.contains_key("path"));
-        if from_input && (is_list || matches!(*argument, "text" | "summary" | "description")) {
+        if from_input && (is_list || matches!(*argument, "text" | "summary" | "description" | "content")) {
             let mut read = Vec::new();
             input.read_to_end(&mut read).map_err(|error| format!("Could not read the text: {error}."))?;
             text = String::from_utf8_lossy(&read).into_owned();
@@ -224,6 +274,9 @@ mod tests {
             &["edit", "A.md", "--old", "a", "--new", ""],
             &["edit", "A.md", "--old", "a", "--comment", "b"],
             &["edit", "A.md", "--replace-all", "--old", "a", "--new", "b"],
+            &["edit", "A.md", "--old", "a", "--new", "b", "--why", "it rose"],
+            &["write", "A.md", "the", "text", "--why=new", "--version", "9f2c41d0"],
+            &["write", "A.md", "-"],
             &["remember", "--", "-h"],
             &["remember", "df", "-h", "shows the space"],
             &["tasks"],
@@ -264,16 +317,18 @@ mod tests {
             (&["overview", "me"], "takes no \"me\""),
             (&["recall", "x", "--topic", "y"], "no option --topic"),
             (&["recall", "x", "--folder"], "--folder needs a value"),
-            (&["read", "A.md", "--offset", "far"], "`offset` must be a whole number"),
+            (&["read", "A.md", "--offset", "far"], "`--offset` must be a whole number"),
             (&["remember"], "text"),
             (&["save", "Title"], "summary"),
+            (&["write", "A.md"], "content"),
+            (&["save", "Title", "text", "--why", "x"], "no option --why"),
             (&["task-add"], "title"),
             (&["task-update"], "task"),
-            (&["task-claim", "x", "--hours", "a few"], "`hours` must be a whole number"),
+            (&["task-claim", "x", "--hours", "a few"], "`--hours` must be a whole number"),
             (&["task-claim", "x", "--status", "done"], "no option --status"),
             (&["tasks", "mine"], "takes no \"mine\""),
             (&["review", "all"], "takes no \"all\""),
-            (&["review", "--limit", "all"], "`limit` must be a whole number"),
+            (&["review", "--limit", "all"], "`--limit` must be a whole number"),
             (&["table"], "Give a base, a filter, or both."),
             (&["canvas"], "`path` is missing"),
             (&["canvas", "Plan"], "`changes` must be"),
@@ -286,6 +341,43 @@ mod tests {
         ] {
             let said = told(words).unwrap_err();
             assert!(said.contains(why), "{words:?}: {said}");
+        }
+        for (name, said, here) in [
+            (
+                "write",
+                "A.md exists already. Read it with read_note and pass its `version` to replace it, or change a part with edit_note.",
+                "A.md exists already. Read it with `memory read` and pass its `--version` to replace it, or change a part with `memory edit`.",
+            ),
+            (
+                "edit",
+                "`old_text` is not in the note. Copy it exactly from read_note; the note may have changed.",
+                "`--old` is not in the note. Copy it exactly from `memory read`; the note may have changed.",
+            ),
+            (
+                "edit",
+                "`old_text` is there 2 times. Take in more of the text around it, or set `replace_all`.",
+                "`--old` is there 2 times. Take in more of the text around it, or add `--replace-all`.",
+            ),
+            (
+                "read",
+                "There is no note \"read_note\" you can read. recall or list_notes finds notes.",
+                "There is no note \"read_note\" you can read. `memory recall` or `memory list` finds notes.",
+            ),
+            (
+                "write",
+                "Work/read_note.md is another. Use `edit_note`.",
+                "Work/read_note.md is another. Use `memory edit`.",
+            ),
+            (
+                "task-update",
+                "`claim` is missing: claim_task gives it.",
+                "`--claim` is missing: `memory task-claim` gives it.",
+            ),
+        ] {
+            assert_eq!(by_command(name, Err(said.into())).unwrap_err(), here);
+        }
+        for name in RENAMED {
+            assert!(command(name).unwrap().0.contains('_'), "{name}");
         }
         let claimed = "You have \"A. B\" until 18:05 (4 hours). Your claim is c3fa21b9e.\nThe rest.\n\n# A. B";
         assert_eq!(

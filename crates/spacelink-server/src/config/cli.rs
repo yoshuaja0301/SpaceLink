@@ -289,6 +289,11 @@ fn server_config(
         history: options.history,
         record_outside: true,
         meaning_dir: Some(meaning_dir),
+        models_file: None,
+        hidden_from_ais: Vec::new(),
+        readings_dir: None,
+        network_file: None,
+        memory_folder: None,
     }
 }
 

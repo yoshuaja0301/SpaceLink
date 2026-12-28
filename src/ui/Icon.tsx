@@ -52,6 +52,10 @@ export type IconName =
   | 'image'
   | 'microphone'
   | 'globe'
+  | 'brain'
+  | 'ask'
+  | 'control'
+  | 'past'
 
 export interface IconProps {
   name: IconName
@@ -118,6 +122,35 @@ const SHAPES: Record<IconName, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="8.5" />
       <path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17" />
+    </>
+  ),
+  // Seen from above: the two halves, with two folds in each.
+  brain: (
+    <>
+      <path d="M12 5.4a2.7 2.7 0 0 0-5.2-.6 3 3 0 0 0-2.7 4.3 3.3 3.3 0 0 0-.3 5.3 3.1 3.1 0 0 0 3 4.4 2.8 2.8 0 0 0 5.2-.4 2.8 2.8 0 0 0 5.2.4 3.1 3.1 0 0 0 3-4.4 3.3 3.3 0 0 0-.3-5.3 3 3 0 0 0-2.7-4.3 2.7 2.7 0 0 0-5.2.6z" />
+      <path d="M12 5.4v13M4.1 9.1c.8 1 1.8 1.4 3.1 1.2M19.9 9.1c-.8 1-1.8 1.4-3.1 1.2M8.7 14.6c-.2 1-.8 1.7-1.9 2M15.3 14.6c.2 1 .8 1.7 1.9 2" />
+    </>
+  ),
+  ask: (
+    <>
+      <path d="M6 4h12a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 18 17h-5.5L8 20.8V17H6a2.5 2.5 0 0 1-2.5-2.5v-8A2.5 2.5 0 0 1 6 4z" />
+      <path d="M10 8.6a2.05 2.05 0 1 1 3.1 1.75c-.7.42-1.1.8-1.1 1.5M12 14.1h.01" />
+    </>
+  ),
+  // A dial with its hand.
+  control: (
+    <>
+      <path d="M5.7 18.6a8.7 8.7 0 1 1 12.6 0z" />
+      <path d="m12 13.4 3.4-4.6M7.2 12.6h.01M9 8.9h.01" />
+      <circle cx="12" cy="13.4" r="1.5" fill="currentColor" stroke="none" />
+    </>
+  ),
+  // The knob of a slider, and the way back along it.
+  past: (
+    <>
+      <path d="M3.5 17.5h3.3M12.2 17.5h8.3" />
+      <circle cx="9.5" cy="17.5" r="2.7" />
+      <path d="M19.5 12A6.7 6.7 0 0 0 7.6 7.9M7.2 3.9v4.3h4.3" />
     </>
   ),
   image: (

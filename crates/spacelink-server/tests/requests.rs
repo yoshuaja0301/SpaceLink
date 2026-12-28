@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use spacelink_server::access::{Access, Rule};
 use spacelink_server::common::util::now_ms;
@@ -17,6 +17,8 @@ use tokio::net::TcpStream;
 const TOKEN: &str = "a-static-token-that-is-long-enough-to-pass";
 const EMAIL: &str = "me@example.com";
 const PASSWORD: &str = "correct horse battery";
+/// How long nothing may come before it is taken for a failure. Far more than a
+/// machine that has a lot else to do needs.
 const LONG: Duration = Duration::from_secs(60);
 
 /// A server with one account on a folder of its own, signed in on one device.
@@ -54,6 +56,11 @@ impl World {
             history: HistoryOptions::default(),
             record_outside: true,
             meaning_dir: meaning_dir.map(|name| home.path().join(name)),
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         })
         .await
         .unwrap();
@@ -111,12 +118,17 @@ impl World {
     }
 }
 
-/// Everything the server still sends, up to the end of the connection.
+/// Everything the server still sends, up to the end of the connection. However
+/// long that takes, as long as something comes.
 async fn rest(mut stream: TcpStream) -> String {
     let mut all = Vec::new();
-    // A connection broken off may end in a reset, which says the same.
-    let _ = tokio::time::timeout(LONG, stream.read_to_end(&mut all)).await.expect("the connection stayed open");
-    String::from_utf8_lossy(&all).into_owned()
+    loop {
+        let read = tokio::time::timeout(LONG, stream.read_buf(&mut all)).await.expect("the connection stayed open");
+        // A connection broken off may end in a reset, which says the same.
+        if !read.is_ok_and(|read| read > 0) {
+            return String::from_utf8_lossy(&all).into_owned();
+        }
+    }
 }
 
 /// Reads until `text` has come.
@@ -255,36 +267,46 @@ async fn a_bundle_is_broken_off_once_its_device_is_signed_out() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bundle_is_broken_off_once_its_account_has_another_folder() {
     let world = World::new().await;
-    let stalled = stalled_bundle(&world).await;
+    let begun = begun_bundle(&world).await;
     world.move_account().await;
     // From here on the caller is asked about at the next line, even if the
     // server never had to wait for the device.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_broken_off(stalled).await;
+    assert_broken_off(begun).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bundle_is_broken_off_once_its_rules_are_others() {
     let world = World::new().await;
-    let stalled = stalled_bundle(&world).await;
+    let begun = begun_bundle(&world).await;
     world.keep_private(Access::None).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_broken_off(stalled).await;
+    assert_broken_off(begun).await;
 }
 
-/// A device that stops reading, so that the server has to wait for it.
-async fn stalled_bundle(world: &World) -> TcpStream {
+/// A bundle of which a device has read no more than how its first note begins.
+async fn begun_bundle(world: &World) -> TcpStream {
     fill(&world.vault());
-    let mut stalled = world.send("GET /api/bundle").await;
-    until(&mut stalled, "\"type\":\"head\"").await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut begun = world.send("GET /api/bundle\nConnection: close").await;
+    until(&mut begun, "\"type\":\"note\"").await;
+    begun
+}
+
+/// One the server has to wait with, since the device stopped reading. It does by
+/// the time another device, which came later, has been handed all of it: that is
+/// twice as much as is sent to one that does not read.
+async fn stalled_bundle(world: &World) -> TcpStream {
+    let stalled = begun_bundle(world).await;
+    assert!(world.ask("GET /api/bundle").await.contains(BUNDLE_END));
     stalled
 }
 
-async fn assert_broken_off(stalled: TcpStream) {
-    let answer = rest(stalled).await;
-    assert!(answer.contains("\"type\":\"note\""));
-    assert!(!answer.contains("\"type\":\"end\""), "the whole vault was handed over");
+/// What a bundle ends with that was not broken off.
+const BUNDLE_END: &str = "{\"type\":\"end\"}\n";
+
+async fn assert_broken_off(bundle: TcpStream) {
+    let answer = rest(bundle).await;
+    assert!(!answer.contains(BUNDLE_END), "the whole vault was handed over");
     // Not ended either, or a device could take it for the whole vault.
     assert!(!answer.ends_with("0\r\n\r\n"), "the answer ended as if complete");
 }
@@ -293,15 +315,12 @@ async fn assert_broken_off(stalled: TcpStream) {
 async fn a_bundle_goes_on_while_its_device_is_signed_in_or_nobody_can_tell() {
     for unreadable in [false, true] {
         let world = World::new().await;
-        fill(&world.vault());
-        let mut stalled = world.send("GET /api/bundle\nConnection: close").await;
-        until(&mut stalled, "\"type\":\"head\"").await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let stalled = stalled_bundle(&world).await;
         if unreadable {
             fs::write(world.accounts(), "{").unwrap();
         }
         let answer = rest(stalled).await;
-        assert!(answer.contains("{\"type\":\"end\"}\n"), "broken off, unreadable: {unreadable}");
+        assert!(answer.contains(BUNDLE_END), "broken off, unreadable: {unreadable}");
         assert!(answer.ends_with("0\r\n\r\n"));
     }
 }
@@ -346,30 +365,44 @@ async fn half_a_save_writes_nothing_when_its_device_goes() {
 }
 
 /// The lock on the accounts file, held by "another program" until it is dropped.
-struct Held(PathBuf);
+struct Held(fs::File, PathBuf);
 
 impl Held {
     fn on(file: &Path) -> Held {
         let lock = file.with_file_name("accounts.json.lock");
-        fs::File::create_new(&lock).unwrap();
-        Held(lock)
+        Held(fs::File::create_new(&lock).unwrap(), lock)
+    }
+
+    /// Dated now, or the server would take it for one whose program is gone.
+    fn renew(&self) {
+        self.0.set_modified(SystemTime::now()).unwrap();
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.1);
     }
 }
 
 /// A sign-in whose password has been found right, and which waits for the lock.
-async fn signing_in(world: &World) -> TcpStream {
+async fn signing_in(world: &World, held: &Held) -> TcpStream {
+    // Wrong passwords from most of an hour ago keep nobody out any more, but they
+    // are remembered, and asking as if it were still then shows it. A right
+    // password is what makes the server forget them.
+    let then = now_ms() - 50 * 60_000;
+    let is_remembered = || world.server.state().sign_in.admit(EMAIL, "another address", then).is_err();
+    while !is_remembered() {}
     let body = format!(r#"{{"email":"{EMAIL}","password":"{PASSWORD}","device":"a late one"}}"#);
     let head = format!("POST /api/auth/login\nConnection: close\nContent-Length: {}", body.len());
     let mut stream = world.send(&head).await;
     stream.write_all(body.as_bytes()).await.unwrap();
-    // Far longer than the check takes, and less than the wait for a lock.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    let since = Instant::now();
+    while is_remembered() {
+        assert!(since.elapsed() < LONG, "the password was never found right");
+        held.renew();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     stream
 }
 
@@ -377,7 +410,7 @@ async fn signing_in(world: &World) -> TcpStream {
 async fn a_sign_in_that_overlaps_a_password_change_is_refused() {
     let world = World::new().await;
     let held = Held::on(&world.accounts());
-    let login = signing_in(&world).await;
+    let login = signing_in(&world, &held).await;
     // What `--set-password` writes, by a program that has the lock.
     let text = fs::read_to_string(world.accounts()).unwrap();
     let mut store: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -394,10 +427,13 @@ async fn a_sign_in_that_overlaps_a_password_change_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_waits_for_work_whose_device_has_gone() {
     let world = World::new().await;
+    // One with nothing to do, which is closed at once when the server stops.
+    let mut idle = world.send("GET /api/vault").await;
+    until(&mut idle, "\r\n\r\n").await;
     let held = Held::on(&world.accounts());
-    drop(signing_in(&world).await);
+    drop(signing_in(&world, &held).await);
     let release = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        rest(idle).await;
         drop(held);
     });
     world.server.shutdown().await;
@@ -517,8 +553,8 @@ async fn a_stream_ends_once_its_rules_are_others_and_only_then() {
     let mut stream = world.send("GET /api/events").await;
     until(&mut stream, "event: ping").await;
     world.keep_private(Access::None).await;
-    // Up to the end, which must come within seconds.
-    rest(stream).await;
+    // Up to the end. It is pinged until then, so that something always comes.
+    tokio::time::timeout(LONG, rest(stream)).await.expect("the stream went on");
     let kept = tokio::time::timeout(Duration::from_secs(6), other.read_to_end(&mut Vec::new())).await;
     assert!(kept.is_err(), "somebody else's stream was ended");
 }
@@ -634,6 +670,69 @@ async fn an_ai_suggests_and_a_person_decides() {
     assert!(home.exists());
     let text = world.ask(&format!("GET /api/proposals/text?id={id}&side=base\n{as_app}")).await;
     assert!(text.ends_with("\r\n\r\n# Home\n"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_says_why_and_for_which_task() {
+    let world = World::new().await;
+    fs::create_dir(world.vault().join("Private")).unwrap();
+    let entries = async |head: &str| json(&world.ask(head).await)["entries"].clone();
+    let newest = async |head: &str| entries(head).await[0].clone();
+    let because = "X-SpaceLink-Why: Caf%C3%A9%0Aclosed\nX-SpaceLink-Task: Private%5CT.md";
+
+    // A person's, as well as an AI's.
+    let saved = send_with(&world, &format!("PUT /api/file?path=Home.md\n{because}"), "one").await;
+    assert!(saved.starts_with("HTTP/1.1 200 "), "{saved}");
+    let entry = newest("GET /api/history").await;
+    assert_eq!((&entry["why"], &entry["task"]), (&"Caf\u{e9} closed".into(), &"Private/T.md".into()));
+    // A name no note can have is left out, and the change is made.
+    let odd = "X-SpaceLink-Actor: codex\nX-SpaceLink-Why: fine\nX-SpaceLink-Task: ..%2FT.md";
+    let saved = send_with(&world, &format!("PUT /api/file?path=Home.md\n{odd}"), "two").await;
+    assert!(saved.starts_with("HTTP/1.1 200 "), "{saved}");
+    let entry = newest("GET /api/history").await;
+    assert_eq!((&entry["why"], entry.get("task")), (&"fine".into(), None));
+    // Whoever may not read the task hears that there is a reason, and not its name.
+    world.keep_private(Access::None).await;
+    let entry = entries("GET /api/history").await[1].clone();
+    assert_eq!((&entry["why"], entry.get("task")), (&"Caf\u{e9} closed".into(), None));
+
+    // A suggestion keeps both, and gives them to the change it becomes.
+    let keys = Keys::new(Some(world.home.path().join("keys.json")));
+    let rules = [Rule { folder: String::new(), access: Access::Propose }];
+    keys.set_app("codex", "ChatGPT Codex", &rules).await.unwrap();
+    let put = format!("PUT /api/file?path=Home.md\nX-SpaceLink-Actor: codex\n{because}");
+    let asked = send_with(&world, &put, "three").await;
+    assert!(asked.starts_with("HTTP/1.1 423 "), "{asked}");
+    let id = json(&asked)["proposal"]["id"].as_str().unwrap().to_string();
+    let theirs = json(&world.ask("GET /api/proposals\nX-SpaceLink-Actor: codex").await)["proposals"][0].clone();
+    assert_eq!((&theirs["why"], theirs.get("task")), (&"Caf\u{e9} closed".into(), None));
+    world.keep_private(Access::Read).await;
+    let told = json(&world.ask("GET /api/proposals").await)["proposals"][0].clone();
+    assert_eq!((&told["why"], &told["task"]), (&"Caf\u{e9} closed".into(), &"Private/T.md".into()));
+    let other = "X-SpaceLink-Why: mine\nX-SpaceLink-Task: Mine.md";
+    let accept = format!("PUT /api/file?path=Home.md\nX-SpaceLink-Proposal: {id}\n{other}");
+    let accepted = send_with(&world, &accept, "three").await;
+    assert!(accepted.starts_with("HTTP/1.1 200 "), "{accepted}");
+    let entry = newest("GET /api/history").await;
+    assert_eq!(
+        (&entry["proposal"], &entry["why"], &entry["task"]),
+        (&id.as_str().into(), &"Caf\u{e9} closed".into(), &"Private/T.md".into())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_whoever_has_the_notes_hears_of_an_older_program() {
+    let world = World::new().await;
+    let history = async |head: &str| json(&world.ask(head).await)["history"].clone();
+    let working = serde_json::json!({ "working": true, "days": 90 });
+    assert_eq!(history("GET /api/vault").await, working);
+    let known = world.vault().join(".spacelink/history/known.0a0b0c0d.json");
+    fs::write(&known, r#"{"v":1,"time":1,"files":{}}"#).unwrap();
+    let older = serde_json::json!({ "working": true, "days": 90, "older": true });
+    assert_eq!(history("GET /api/vault").await, older);
+    assert_eq!(history("GET /api/vault\nX-SpaceLink-Actor: codex").await, working);
+    world.keep_private(Access::Read).await;
+    assert_eq!(history("GET /api/vault").await, working);
 }
 
 /// The same request with each of these bodies, all at once.

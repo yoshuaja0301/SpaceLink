@@ -14,6 +14,7 @@
 //! - `logs`: reading the logs, and what is listed of them;
 //! - `suggested`: what AIs suggested and a person has to decide on;
 //! - `files`: the folder, the texts and the ids;
+//! - `pcs`: what the other PCs on the folder keep, and since when all is there;
 //! - `sweep`: keeping it small, and erasing.
 //!
 //! Two locks, `state` before `logs` where both are taken, and never one of them
@@ -32,6 +33,7 @@ use crate::proposals::{self, Decided, Outcome, Proposal, Settled};
 mod files;
 mod logs;
 mod outside;
+mod pcs;
 mod record;
 mod suggested;
 mod sweep;
@@ -94,6 +96,9 @@ pub struct By {
     pub client: Option<String>,
     /// What an AI groups its changes by.
     pub session: Option<String>,
+    /// Why, in a few words, and the note of the task it is part of.
+    pub why: Option<String>,
+    pub task: Option<String>,
     /// The entries it takes back.
     pub undoes: Vec<String>,
     /// The entry whose old text it puts back.
@@ -134,6 +139,10 @@ pub struct Entry {
     /// All the names of a file that was forgotten.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
+    /// What there is about those that it leaves alone, by ids in pairs: all after
+    /// the first and up to the second. The empty one is before all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spares: Vec<String>,
     /// A hash, and the name of the text it is of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
@@ -148,6 +157,12 @@ pub struct Entry {
     pub actor: Actor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// Why it was made, in the words of whoever made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The note of the task it was part of. It may be gone, or never have been.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undoes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,6 +262,10 @@ pub struct Working {
     pub days: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Whether another PC on this folder has a program from before, which drops
+    /// old versions for all. For whoever has the notes to know, and nobody else.
+    #[serde(skip_serializing_if = "is_false")]
+    pub older: bool,
 }
 
 /// The history of one vault.
@@ -346,13 +365,15 @@ impl History {
         self.recorder.suggest(change, by)
     }
 
-    /// The suggestions `can` lets the caller see.
+    /// The suggestions `can` lets the caller see. `may` says which files they may
+    /// read, for somebody from whom something is hidden.
     pub fn suggestions(
         &self,
         query: &proposals::Query,
         can: &dyn Fn(&Proposal) -> bool,
+        may: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<proposals::Page, VaultError> {
-        self.recorder.suggestions(query, can)
+        self.recorder.suggestions(query, can, may)
     }
 
     /// `None` when there is no such suggestion.
@@ -360,14 +381,16 @@ impl History {
         self.recorder.suggestion(id)
     }
 
-    /// `None` when there is no such suggestion, or none `can` lets the caller see.
-    pub fn suggested_text(
-        &self,
-        id: &str,
-        side: proposals::Side,
-        can: &dyn Fn(&Proposal) -> bool,
-    ) -> Result<Option<proposals::KeptText>, VaultError> {
-        self.recorder.suggested_text(id, side, can)
+    /// Whether somebody from whom something is hidden may know of one: not when
+    /// its note is hidden from them now, whatever it was called then.
+    pub fn is_open(&self, proposal: &Proposal, may: &dyn Fn(&str) -> bool) -> Result<bool, VaultError> {
+        self.recorder.is_open(proposal, may)
+    }
+
+    /// `None` when there is no such suggestion. Whoever asks has made sure that it
+    /// is theirs to see.
+    pub fn suggested_text(&self, id: &str, side: proposals::Side) -> Result<Option<proposals::KeptText>, VaultError> {
+        self.recorder.suggested_text(id, side)
     }
 
     /// `None` when there is no such suggestion. Whoever asks has made sure that
@@ -411,9 +434,8 @@ impl History {
         self.recorder.list_for(query, can)
     }
 
-    /// Those of these entries that somebody held to rules may call undone. `can`
-    /// says which files they may change.
-    pub fn may_take_back(&self, ids: &[String], can: &dyn Fn(&str) -> bool) -> Result<Vec<String>, VaultError> {
+    /// Those of these entries that somebody held to rules may call undone.
+    pub fn may_take_back(&self, ids: &[String], can: &dyn Fn(&str, Access) -> bool) -> Result<Vec<String>, VaultError> {
         self.recorder.may_take_back(ids, can)
     }
 
@@ -423,8 +445,8 @@ impl History {
     }
 
     /// Erases what is known of a file, under every name of it the caller may
-    /// change. Returns how many entries that were, of those they may see. Called
-    /// with the file's lock held.
+    /// change, but nothing they may not see. Returns how many entries that were.
+    /// Called with the file's lock held.
     pub fn forget(&self, path: &str, by: &By, can: &dyn Fn(&str, Access) -> bool) -> Result<usize, VaultError> {
         self.recorder.forget(path, by, can)
     }
@@ -474,6 +496,7 @@ mod shapes {
             path: "A.md".into(),
             from: None,
             names: Vec::new(),
+            spares: Vec::new(),
             before: None,
             after: Some("ab".into()),
             no_before: None,
@@ -481,6 +504,8 @@ mod shapes {
             size: Some(2),
             actor,
             session: None,
+            why: None,
+            task: None,
             undoes: Vec::new(),
             restores: None,
             proposal: None,

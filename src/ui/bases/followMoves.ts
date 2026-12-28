@@ -8,7 +8,7 @@
 import { relinkBase, relinkBlocks, relinker, type FolderMove, type Relink } from '../../core/bases/relink'
 import { knownBefore, type Move } from '../../core/graph/moves'
 import { isDenied } from '../../core/vault/access'
-import { plainName, useAppStore } from '../../state/store'
+import { indexNow, plainName, useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
 import { basesIn, changeBases, withBase } from '../changeMany'
 
@@ -19,9 +19,9 @@ const isStale = (path: NotePath, relink: Relink): Promise<boolean> => withBase(p
 
 /** The moves in the order they were made. */
 export async function followMoves(moves: readonly Move[], folders: readonly FolderMove[]): Promise<void> {
-  const { vaultEpoch, attachments, adapter, notes, index, pushToast } = store()
+  const { vaultEpoch, attachments, adapter, notes, pushToast } = store()
   if (!adapter?.writable) return
-  const relink = relinker(moves, folders, knownBefore(notes, attachments, moves), { index, files: attachments })
+  const relink = relinker(moves, folders, knownBefore(notes, attachments, moves), { index: indexNow(), files: attachments })
   const isHere = (): boolean => store().vaultEpoch === vaultEpoch
   const failed: string[] = []
   let denied = 0

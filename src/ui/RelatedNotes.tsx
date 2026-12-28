@@ -3,7 +3,7 @@ import type { JSX } from 'react'
 import { useState } from 'react'
 
 import { dirName } from '../core/vault/paths'
-import { useAppStore } from '../state/store'
+import { indexNow, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { Section } from './BacklinksPanel'
 import { copyText } from './copyText'
@@ -23,7 +23,7 @@ function loadCollapsed(): boolean {
 
 /** For the reader to paste where they want it: nothing is written into the note for them. */
 async function copyLink(target: NotePath, from: NotePath): Promise<void> {
-  const copied = await copyText(`[[${shortestTarget(target, from, useAppStore.getState().index)}]]`)
+  const copied = await copyText(`[[${shortestTarget(target, from, indexNow())}]]`)
   const { pushToast } = useAppStore.getState()
   if (copied) pushToast('Link copied.', 'success')
   else pushToast('Could not reach the clipboard', 'error')

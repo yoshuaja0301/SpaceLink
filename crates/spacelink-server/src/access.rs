@@ -8,9 +8,13 @@
 
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::common::js::{js_key_order, number};
 use crate::common::{AccountsError, Actor, ActorKind};
+
+/// The longest whole number JavaScript counts exactly.
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
 /// What may be done with a file, from the least to the most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -224,6 +228,90 @@ pub(crate) fn with_the_rest(given: &[Rule], kind: ActorKind, name: &str) -> Resu
     Ok(list)
 }
 
+/// What stands in the keys and the accounts file of since when somebody may read
+/// a folder. The rules only say what holds now, and what opens for them has a
+/// past from when it was not for them.
+pub(crate) const OPENED: &str = "opened";
+
+/// What an entry says once its rules are replaced: for a folder since when it may
+/// be read, 0 being always. Of two the deeper one counts, and only what differs
+/// from the folder around it is written down. A time that stands there stays. A
+/// folder that is hidden has none: should it open again, it does so from then on.
+///
+/// `opened` is what it said until now, beside the rules `before`.
+pub(crate) fn opened_since(
+    before: Option<&Rules>,
+    opened: Option<&Value>,
+    rules: Option<&Rules>,
+    kind: ActorKind,
+    now: i64,
+) -> Option<Value> {
+    let listed = |rules: Option<&Rules>| -> Vec<(Key, String)> {
+        let folders = rules.into_iter().flat_map(|rules| rules.keys.iter().zip(&rules.list));
+        folders.map(|(key, rule)| (key.clone(), rule.folder.clone())).collect()
+    };
+    let times = opened.and_then(Value::as_object).map(js_key_order).unwrap_or_default();
+    let is_whole = |time: &i64| (0..=MAX_SAFE_INTEGER).contains(time);
+    let was: Vec<(Key, String, i64)> = times
+        .into_iter()
+        .filter_map(|(folder, time)| Some((key_of(folder)?, folder.clone(), whole(time).filter(is_whole)?)))
+        .collect();
+
+    // Each once, in the order they come in, and as the last one writes it.
+    let mut folders = vec![(Key::default(), String::new())];
+    let known = was.iter().map(|(key, folder, _)| (key.clone(), folder.clone()));
+    for (key, folder) in listed(before).into_iter().chain(listed(rules)).chain(known) {
+        match folders.iter_mut().find(|(other, _)| *other == key) {
+            Some((_, written)) if key.depth > 0 => *written = folder,
+            Some(_) => {}
+            None => folders.push((key, folder)),
+        }
+    }
+    folders.sort_by_key(|(key, _)| key.depth);
+
+    let may_read = |rules: Option<&Rules>, key: &Key| access_at(rules, kind, key) > Access::None;
+    let was: Vec<(Key, i64)> = was.into_iter().map(|(key, _, time)| (key, time)).collect();
+    let mut is: Vec<(Key, i64)> = Vec::new();
+    let mut written = Map::new();
+    for (key, folder) in folders.into_iter().filter(|(key, _)| may_read(rules, key)) {
+        let is_new = !may_read(before, &key);
+        let time = if is_new { now } else { time_at(&was, &key) };
+        if is_new || was.iter().any(|(other, _)| *other == key) || time != time_at(&is, &key) {
+            written.insert(folder, time.into());
+            is.push((key, time));
+        }
+    }
+    // The other server writes names that are whole numbers first, whatever came before them.
+    let written: Map<String, Value> =
+        js_key_order(&written).into_iter().map(|(folder, time)| (folder.clone(), time.clone())).collect();
+    Some(written).filter(|written| !written.is_empty()).map(Value::Object)
+}
+
+/// Writes that into an entry, or takes it out when all was always to be read.
+pub(crate) fn put_opened(entry: &mut Map<String, Value>, opened: Option<Value>) {
+    match opened {
+        Some(opened) => entry.insert(OPENED.to_string(), opened),
+        None => entry.shift_remove(OPENED),
+    };
+}
+
+/// What such a list says of a folder: its own time, or that of the nearest one
+/// around it. The last of two for the same folder counts.
+fn time_at(times: &[(Key, i64)], folder: &Key) -> i64 {
+    let is_around = |key: &Key| {
+        let rest = folder.text.strip_prefix(key.text.as_str());
+        key.depth == 0 || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let around = times.iter().filter(|(key, _)| is_around(key));
+    around.max_by_key(|(key, _)| key.depth).map_or(0, |(_, time)| *time)
+}
+
+/// A number of a JSON file, when it is a whole one.
+fn whole(value: &Value) -> Option<i64> {
+    let number = value.as_number().map(number)?;
+    (number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER as f64).then_some(number as i64)
+}
+
 /// The refusal of a rule as it was typed.
 pub(crate) fn not_a_rule(typed: &str) -> AccountsError {
     let message = format!("\"{typed}\" is not a rule. Use none, read, propose or write, for example Private=none.");
@@ -327,6 +415,8 @@ fn is_unseen(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use serde::Deserialize;
     use serde_json::json;
@@ -461,6 +551,64 @@ mod tests {
         let told: Vec<&str> = one.told().map(|rule| rule.folder.as_str()).collect();
         assert_eq!(told, ["", "Work", "Memory"], "a folder that is hidden is not named to whom it is hidden from");
         assert!(one.hold_below(Access::Read) && Rules::lower_of(&[(None, ActorKind::Person)]).is_none());
+    }
+
+    /// Since when a file may be read, as whoever obeys it will ask.
+    fn since(opened: Option<&Value>, path: &str) -> i64 {
+        let times = opened.and_then(Value::as_object).into_iter().flatten();
+        let times: Vec<_> = times.map(|(folder, time)| (key_of(folder).unwrap(), time.as_i64().unwrap())).collect();
+        let file = key_of(path).unwrap();
+        let around = times.iter().filter(|(folder, _)| folder.covers(&file)).max_by_key(|(folder, _)| folder.depth);
+        around.map_or(0, |(_, time)| *time)
+    }
+
+    /// `server/testing/fixtures/opened-cases.json` is what both servers are held to.
+    #[test]
+    fn what_opens_is_open_from_then_on() {
+        #[derive(Deserialize)]
+        struct Case {
+            about: String,
+            had: Value,
+            opened: Option<Value>,
+            now: Value,
+            since: BTreeMap<String, Value>,
+        }
+        const NOW: i64 = 1_790_000_000_000;
+        let cases = include_str!("../../../server/testing/fixtures/opened-cases.json");
+        for Case { about, had, opened, now, since: wanted } in serde_json::from_str::<Vec<Case>>(cases).unwrap() {
+            for kind in [ActorKind::Ai, ActorKind::Person] {
+                let (before, rules) = (list(had.clone()), list(now.clone()));
+                let given = opened_since(before.as_ref(), opened.as_ref(), rules.as_ref(), kind, NOW);
+                for (path, time) in &wanted {
+                    let time = time.as_i64().unwrap_or(NOW);
+                    assert_eq!(since(given.as_ref(), path), time, "{about}: {path} of {given:?}");
+                }
+                // The same rules once more change nothing.
+                let again = opened_since(rules.as_ref(), given.as_ref(), rules.as_ref(), kind, NOW + 1);
+                assert_eq!(again, given, "{about}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_was_opened_is_written_down_in_one_way() {
+        let now = 1_790_000_000_000;
+        let (none, read) = ("none", "read");
+        let rule = |folder: &str, access: &str| json!({ "folder": folder, "access": access });
+        let had = list(json!([rule("", none), rule("Work/Pay", none), rule("b", read), rule("Old", none)]));
+        let is = list(json!([rule("", read), rule("OLD/", read), rule("2024", none), rule("Work/pay", read)]));
+        // What is no folder, or no time, is passed over.
+        let said = json!({ "B": 5, "../x": 1, "Work": "1", "Old": -1, "2024": 7, "Half": 1.5, "Far/Off": 1e300 });
+        let opened = opened_since(had.as_ref(), Some(&said), is.as_ref(), ActorKind::Ai, now).unwrap();
+        assert_eq!(opened.to_string(), r#"{"":1790000000000,"B":5,"OLD/":1790000000000,"Work/pay":1790000000000}"#);
+        for odd in [json!(null), json!([1]), json!("x"), json!({})] {
+            assert_eq!(opened_since(None, Some(&odd), is.as_ref(), ActorKind::Ai, now), None, "{odd}");
+        }
+        // Years come first and in their order, as in the file the other server writes.
+        let had = list(json!([rule("", read), rule("Work", none), rule("2025", none), rule("2024", none)]));
+        let opened =
+            opened_since(had.as_ref(), None, list(json!([rule("", read)])).as_ref(), ActorKind::Ai, now).unwrap();
+        assert_eq!(opened.to_string(), r#"{"2024":1790000000000,"2025":1790000000000,"Work":1790000000000}"#);
     }
 
     #[test]

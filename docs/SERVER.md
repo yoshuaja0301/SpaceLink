@@ -601,8 +601,8 @@ shows it in two places, on every device that is connected:
 - **History**, a tab in the right sidebar: the changes to the note you have
   open, newest first, each with who made it and how much was added and taken
   away, and **Undo** beside it.
-- **Changes**, a tab you open with the clock in the ribbon or the command *Open
-  changes*: the changes to all notes, deleted ones included. What one AI did in
+- **Changes**, a tab you open with the clock in the ribbon (under **More** when the
+  window is low) or the command *Open changes*: the changes to all notes, deleted ones included. What one AI did in
   one session is one group, which can be undone as a whole, after you have seen
   what that will do.
 
@@ -615,6 +615,17 @@ kept**: the app takes the change out of the note as it is now, rather than
 putting an old copy back over it. Where a later change touched the very same
 lines, that cannot be worked out, and you are asked which of the two texts stays.
 An undo is a change like any other: it is in the history, and can be undone.
+
+The [living brain](BRAIN.md) shows the same changes as lights in a picture of your notes.
+
+### Why it was changed
+
+An AI app can say why it changes something, in a few words. The reason stands in quotation
+marks with the change, and with a suggestion that waits for you. When the app holds exactly
+one [task](TASKS.md) while it does so, SpaceLink adds which one, by itself.
+
+A reason is what the app says, and nobody checks it. It is up to 300 characters long, and
+always shown as plain words.
 
 ### Who a change is put down to
 
@@ -697,11 +708,22 @@ Those that were decided go after 30 days.
 | `--history-days <n>` | how long old versions are kept, 1 to 3650. The default is 90 |
 | `--history-size <MB>` | how much space they may take, 10 to 100000. The default is 1000. A MB is 1,000,000 bytes, counted compressed |
 
+**Update every PC before you keep more than 90 days**, when several keep one folder alike
+through OneDrive, Syncthing or iCloud. A SpaceLink of 0.5 or older does not know how long the
+others want to keep old versions, and drops the texts of all that are past its own limit.
+While one has looked at the folder in the last 30 days, the server says so to the app
+(`older`, in [the API](#the-api-briefly)). From this version on each PC writes down how long
+it keeps them, and no PC takes away what another still wants: the changes made on a PC with
+90 days stay for a PC that keeps three years. While the file that says so is missing or cannot be read, as
+when it has not arrived yet, that PC counts as one that keeps them the longest there is. A PC that has not
+been seen for its own limit and 30 days more no longer counts.
+
 Once a day, whatever is past either limit is dropped, oldest first. When it is
 the space that ran out, only the texts go: the entries stay, so you still see
 who changed what, without **Undo**. The texts of the last seven days are never
-dropped for space, and the text a note holds now is not counted. History cannot
-be turned off, only shortened to a day.
+dropped for space, and the text a note holds now is not counted. A clock that is suddenly
+more than 30 days later drops nothing until it has said so for a day, also when the server is
+stopped and started again meanwhile. History cannot be turned off, only shortened to a day.
 
 In the desktop app both are in the settings, under *Old versions*.
 
@@ -712,8 +734,12 @@ erases every old version of one note, under its earlier names too, and those
 other PCs wrote. Suggestions that wait for that note are turned down, with `The history of
 this note was erased.` as the reason. The note itself stays. This cannot be undone, and an AI is not
 allowed to do it. Somebody with [rules](RULES.md) can do it where they may change
-notes, and only for the names of the note they may change. Use it for a password that was pasted into a note by mistake,
+notes, and only for the names of the note they may change. What is hidden from them stays: where another note
+once had that name and is in a hidden folder now, its past is not erased with it.
+Use it for a password that was pasted into a note by mistake,
 for instance: deleting it from the note leaves it in the history for 90 days.
+The words of a reason are not part of a note's text and stay in the list of changes; the
+name of an erased note goes out of those that name it as their task.
 
 What it cannot reach is a copy somebody else made: a backup, a snapshot of the
 disk, the old versions a sync service keeps, a `git` commit. A text that another
@@ -727,7 +753,8 @@ In `.spacelink/history/` inside the folder of notes, so it moves with them:
 | --- | --- |
 | `2026-12.1a2b3c4d.ndjson` | the changes of a month, one line each: when, who, which file, and the hashes of the texts. Never any text |
 | `texts/ab/ab12….gz` | the texts, compressed, each under the hash of its content, so the same text is there once however often it comes back |
-| `known.1a2b3c4d.json` | what each note held when it was last looked at, to find what was changed while the server was not running |
+| `known.1a2b3c4d.json` | what each note held when it was last looked at, to find what was changed while the server was not running, and for how many days this PC keeps old versions. Also since when its clock is not gone by, while that is so |
+| `since.1a2b3c4d.json` | from when on the changes this PC wrote down are all there |
 | `watch.1a2b3c4d.lock` | which program is writing down the changes from outside |
 | `.gitignore` | keeps the folder out of `git`, which has a history of its own |
 
@@ -755,6 +782,12 @@ the log names.
   not known, because they are not copied in advance.
 - **Size.** Texts are compressed, and one that comes back is not kept twice. The
   room your notes take now, compressed, is about what the first copy takes.
+- **A note that was moved to a hidden folder** takes its past along. Whoever may not see
+  that folder no longer sees what happened to the note before the move either, under any of
+  its names, nor what was suggested for it. This is so for a move SpaceLink can recognise. A note that was
+  copied and deleted, or changed while another program moved it, is a new note, and its past stays to be seen
+  under the old name until it is erased with *Erase this note's history…*.
+  See [RULES.md](RULES.md#what-to-know-first).
 - **What a crash can lose** is the entry of what was typed in the last minute.
   The note itself was saved with every save.
 - **Run one server on one folder.** Two at a time, on one PC or through a shared
@@ -1204,8 +1237,7 @@ is taken in place of a command line, for a path a shell would need quoting for.
 The few tests that can only work in the test process — they call the store or
 the argument parser directly, or reach into the server's own objects — are
 skipped, each with the reason in its name. `e2e/08-sync-server.mjs`,
-and every later one that has a server (`e2e/14` to `e2e/26`), take the same
-variable.
+and every later one that has a server, take the same variable.
 
 Two more variables are for the tests of
 [search by meaning](#search-by-meaning-finding-a-note-that-uses-other-words).
@@ -1242,17 +1274,17 @@ change, whether or not there is such a file.
 | `POST /api/auth/login` | `{ email, password }` → `{ token, email, vault }`. The token is this device's session. `401` for a wrong password *and* for an address with no account — identical byte for byte, and deliberately identical in how long it takes, so neither the message nor the delay says which addresses exist. `429` after a run of wrong guesses, with `Retry-After`. `404` on a server that has no accounts |
 | `POST /api/auth/logout` | end the session in the `Authorization` header — that device only, not the account's others. Always `200`, whether or not there was one |
 | `GET /api/auth/me` | `{ signedIn, email, vault }` for whatever credential was presented |
-| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "proposals", "access", "meaning"]`: ask for each by its name; `meaning` says that the server knows the search, not that it is on), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem? }`); an older server has none of them |
+| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "proposals", "access", "meaning"]`: ask for each by its name; `meaning` says that the server knows the search, not that it is on), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem?, older? }`; `older` is `true` while another PC with SpaceLink 0.5 or older keeps the same folder, and only a person without rules is told); an older server has none of them |
 | `GET /api/files` | every file with size, mtime and a SHA-256 of its contents |
 | `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash. A session that ends meanwhile breaks the response off |
 | `GET /api/file?path=…` | the file; `ETag` is its hash |
 | `PUT /api/file?path=…` | write it → `{ path, hash, mtime, changed }`. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices. The credential is checked again once the body has arrived: `401`, and nothing written, when the session has ended meanwhile. A rename does the same |
 | `DELETE /api/file?path=…` | remove it. `If-Match: "<hash>"` makes it conditional exactly as for `PUT`: a file that no longer has that hash is left alone and the answer is `409` with the current hash. Without the header (or with `If-Match: *`) it removes whatever is there |
 | `POST /api/rename` | `{ from, to }`. `If-Match: "<hash>"` makes it conditional on what `from` holds, exactly as for `DELETE`; a file that cannot be read has no hash and is left alone. A name that is taken is a `409` first, with an empty `currentHash` |
-| `GET /api/history` | `{ entries, next }`, the changes to the vault, newest first. All of these may be left out: `path` (one file, under its earlier names too), `actor` (an `id`), `kind` (`person`, `ai` or `outside`), `session`, `since` and `until` (milliseconds), `limit` (1 to 500, default 100) and `before` (the `next` of the page before). An entry has `id`, `time`, `action` (`create`, `edit`, `remove` or `rename`), `path`, `from` for a rename, `actor`, the hashes `before` and `after`, `textKept` (whether the text before is still there) and `undone`. A question it cannot read is a `400`, a history that cannot be read a `503` |
+| `GET /api/history` | `{ entries, next }`, the changes to the vault, newest first. All of these may be left out: `path` (one file, under its earlier names too), `actor` (an `id`), `kind` (`person`, `ai` or `outside`), `session`, `since` and `until` (milliseconds), `limit` (1 to 500, default 100) and `before` (the `next` of the page before). An entry has `id`, `time`, `action` (`create`, `edit`, `remove` or `rename`), `path`, `from` for a rename, `actor`, `why` (the reason given with it) and `task` (the note of the task it was made for) where there are any, the hashes `before` and `after`, `textKept` (whether the text before is still there) and `undone`. `task` is left out for somebody who may not read that note. A question it cannot read is a `400`, a history that cannot be read a `503` |
 | `GET /api/history/text?id=…&side=before` | the text before that change, or `after` it, byte for byte. `404` when there is no such change, `410` when the text is no longer kept |
 | `POST /api/history/forget` | `{ path }` → `{ path, forgotten }`, the number of entries erased. `403` for an AI |
-| `GET /api/proposals` | `{ proposals, next, waiting }`, what AIs [suggested](RULES.md#ask-me-first), newest first, and how many wait. May be left out: `state` (`waiting` or `settled`), `path`, `limit` and `before`, as for the history. A suggestion has `id`, `time`, `action`, `path`, `from` for a rename, `actor`, `session`, `state`, and the hashes `base` (the text it was made on; for a rename what the file held, whatever its size) and `after`. One that was decided also has `result` (`accepted`, `rejected` or `withdrawn`), `settledAt`, `by`, `reason` and `entry`, the change in the history. An AI gets its own and no others |
+| `GET /api/proposals` | `{ proposals, next, waiting }`, what AIs [suggested](RULES.md#ask-me-first), newest first, and how many wait. May be left out: `state` (`waiting` or `settled`), `path`, `limit` and `before`, as for the history. A suggestion has `id`, `time`, `action`, `path`, `from` for a rename, `actor`, `session`, `why` and `task` as in the history, `state`, and the hashes `base` (the text it was made on; for a rename what the file held, whatever its size) and `after`. One that was decided also has `result` (`accepted`, `rejected` or `withdrawn`), `settledAt`, `by`, `reason` and `entry`, the change in the history. An AI gets its own and no others |
 | `GET /api/proposals/text?id=…&side=base` | the text the suggestion was made on, or `after` it, byte for byte. `404`, `There is no such suggestion.`, also for one the caller may not see |
 | `POST /api/proposals/settle` | `{ id, result, reason? }`. A person who may change the note sends `rejected`, with up to 500 characters of `reason` for the AI. The AI itself sends `withdrawn`. `409` when it was decided already. Accepting has no request of its own: see `X-SpaceLink-Proposal` below |
 | `GET /api/meaning` | [search by meaning](#search-by-meaning-finding-a-note-that-uses-other-words): `{ state, model, licence, from, bytes, mayChange }`. `state` is `off`, `downloading` (with `received`, in bytes), `building` or `ready` (with `indexed` and `total`, the notes read and all of them, but not for a caller from whom a folder is hidden), or `failed` (with `error`, a sentence). With the model there, asking starts the reading of the notes |
@@ -1269,6 +1301,8 @@ uses. These headers, sent with a change, say more:
 | `X-SpaceLink-Actor` | the id of an AI app, such as `claude-code` (small letters, digits and `-`, up to 40). It makes the change an AI's, with what that costs: an AI may not erase history, and its change is refused when it cannot be kept. It can only take rights away, never give any: the [rules](RULES.md) of that app hold on top of those of the credential. Send it with every request, reading included, since what a request does not say it is, it is not held to. With an AI's own key it is ignored: the key's name stands |
 | `X-SpaceLink-Actor-Name` | the name to show for it, percent-encoded |
 | `X-SpaceLink-Session` | anything an AI groups its changes by (letters, digits, `_` and `-`, up to 64), so that they can be undone together |
+| `X-SpaceLink-Why` | the reason, percent-encoded, up to 300 characters; more is cut, and a line break becomes a space. It is kept with the change, or with the suggestion and then with the change that comes of it. A person's too |
+| `X-SpaceLink-Task` | the path of the task it is made for, percent-encoded. Whether there is such a note is not looked at |
 | `X-SpaceLink-Device` | the name of the device, for a person's change made with the access token |
 | `X-SpaceLink-Undo`, `X-SpaceLink-Restore` | the `id` of the change this one takes back (up to 100, with commas between), or of the one whose text it puts back. The server does not undo anything itself: the app works out the new text and saves it with an ordinary `PUT`. Only a person's are heeded |
 | `X-SpaceLink-Proposal` | the `id` of the suggestion this change accepts. Send it with the change itself: a `PUT` whose body is the text you agree to, which may be another than was suggested, a `DELETE`, or a `POST /api/rename`, with `If-Match` as always. For a rename too: an AI that may write where the file is can change it while the suggestion waits, so send the hash of the text you looked at. The change is then the AI's, `approvedBy` you, and `edited` when what you saved is not word for word what was suggested. `400` when the suggestion is about another note, `409` when it was decided already; a `409` with `currentHash` is about the note, and leaves the suggestion waiting. Only a person's is heeded |

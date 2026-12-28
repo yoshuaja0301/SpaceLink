@@ -31,7 +31,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq as _;
 
-use crate::access::{Rule, with_the_rest};
+use crate::access::{OPENED, Rule, Rules, opened_since, put_opened, with_the_rest};
 use crate::common::js::{is_js_whitespace, js_len, js_string_or_empty, js_trim, parse_json, stringify_pretty};
 use crate::common::util::{fill_random, now_ms, path_text, random_base64url, random_hex, resolve_lexical};
 use crate::common::{AccountsError, ActorKind};
@@ -734,6 +734,58 @@ fn is_direction_control(c: char) -> bool {
     )
 }
 
+/// Breaks of a line, and what Unicode says is not to be drawn, without what
+/// [`is_seen_beside_another`] has.
+fn is_unseen(c: char) -> bool {
+    is_direction_control(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E00FF}'
+                | '\u{E01F0}'..='\u{E0FFF}'
+        )
+}
+
+/// The flags of England, Scotland and Wales: a black flag, `gbeng`, `gbsct` or
+/// `gbwls` in letters nobody sees, and their end. There is no other emoji of that
+/// kind, and with any other letters it would carry a text.
+const FLAGS: [&str; 3] = [
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}",
+];
+
+/// What joins characters or chooses between their forms, and is nothing alone.
+/// And the empty pattern of braille.
+fn is_seen_beside_another(c: char) -> bool {
+    matches!(
+        c,
+        '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{200C}'
+            | '\u{200D}'
+            | '\u{2800}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
 /// JavaScript's `\p{Cf}`, the format characters: nothing is drawn for them.
 /// The list is Unicode 17's, as Node 22 has it.
 fn is_format(c: char) -> bool {
@@ -1010,22 +1062,41 @@ pub async fn verify_login(accounts: &[Record], email: &str, password: &str) -> O
     found.filter(|_| matches).cloned()
 }
 
-/// `plainText`: `text` without control characters and without the characters
-/// that turn the direction of the text around (accounts.md §3.7). The other
-/// format characters stay: a joined emoji is held together by one. The caller
-/// does the `String(x ?? '')`.
+/// `plainText`: `text` without control characters, and without what nobody sees
+/// (accounts.md §3.7). The characters that turn the direction of the text around
+/// make a line read as something it does not say, and with the others two names
+/// that look the same are two, or a text says something to an AI that no person
+/// finds in it. Only the joiners stay, and what chooses between the forms of a
+/// character: emoji are held together by them, and so are some scripts. And the
+/// [`FLAGS`]. The caller does the `String(x ?? '')`.
 pub fn plain_text(text: &str) -> String {
-    text.chars().filter(|&c| !is_control(c) && !is_direction_control(c)).collect()
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let flag = FLAGS.iter().find(|flag| rest.starts_with(**flag));
+        let (next, after) = rest.split_at(flag.map_or(c.len_utf8(), |flag| flag.len()));
+        if flag.is_some() || !(is_control(c) || is_unseen(c)) {
+            plain.push_str(next);
+        }
+        rest = after;
+    }
+    plain
+}
+
+/// `isBlank`: whether there is nothing in a text that somebody could read.
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| is_control(c) || is_unseen(c) || is_seen_beside_another(c) || is_js_whitespace(c))
 }
 
 /// How much of a device's label is kept.
 pub const DEVICE_CHARS: usize = 80;
 
 /// `shortText`: a label somebody sent along, safe to print and at most `longest`
-/// characters. Cut by character, never inside one.
+/// characters. Cut by character, never inside one, and of a flag that is cut only
+/// the black flag stays. Empty when nothing of it can be seen.
 pub fn short_text(text: &str, longest: usize) -> String {
-    let short: String = plain_text(text).chars().take(longest).collect();
-    js_trim(&short).to_string()
+    let short = plain_text(&plain_text(text).chars().take(longest).collect::<String>());
+    if is_blank(&short) { String::new() } else { js_trim(&short).to_string() }
 }
 
 /// `addAccount` (accounts.md §3.11). `vault` is stored as its lexical
@@ -1184,11 +1255,16 @@ pub async fn set_access(file: &Path, email: &str, access: &[Rule]) -> Result<Opt
         }
         let index = account_meant(&named, &store.accounts, &email)?;
         let name = plain_text(&js_string_or_empty(store.accounts[index].get("email")));
-        let access = serde_json::to_value(with_the_rest(&access, ActorKind::Person, &name)?)
-            .map_err(|error| AccountsError::new(error.to_string()))?;
-        store.accounts[index].insert("access".into(), access.clone());
-        for account in store.accounts.iter_mut().filter(|account| same_email(account.get("email"), &email)) {
-            account.insert("access".into(), access.clone());
+        let rules = Rules::new(with_the_rest(&access, ActorKind::Person, &name)?);
+        let access = serde_json::to_value(rules.list()).map_err(|error| AccountsError::new(error.to_string()))?;
+        let now = now_ms();
+        for (at, account) in store.accounts.iter_mut().enumerate() {
+            if at != index && !same_email(account.get("email"), &email) {
+                continue;
+            }
+            let before = account.insert("access".into(), access.clone()).as_ref().and_then(Rules::read);
+            let opened = opened_since(before.as_ref(), account.get(OPENED), Some(&rules), ActorKind::Person, now);
+            put_opened(account, opened);
         }
         Ok(Change::Write(Some(store.accounts[index].clone())))
     })
@@ -1783,6 +1859,7 @@ impl AccountsCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Access;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const PASSWORD: &str = "correct horse battery staple";
@@ -2107,9 +2184,62 @@ mod tests {
         assert_eq!(plain_text("\u{1b}[31mred\u{1b}[0m"), "[31mred[0m");
         assert_eq!(plain_text("\u{7f}\u{80}\u{9f}\u{a0}"), "\u{a0}");
         assert_eq!(plain_text(""), "");
-        // The marks that turn text around go; the one that joins an emoji stays.
+        // The marks that turn text around go, and all else that nobody sees. A joined
+        // emoji does not come apart, nor a word of Persian.
         assert_eq!(plain_text("a\u{200e}b\u{200f}c\u{61c}d\u{202a}\u{202e}e\u{2066}\u{2069}f"), "abcdef");
-        assert_eq!(plain_text("\u{1f469}\u{200d}\u{1f4bb}"), "\u{1f469}\u{200d}\u{1f4bb}");
+        assert_eq!(plain_text("a\u{200b}b\u{2060}c\u{feff}d\u{ad}e\u{3164}f\u{e0041}\u{2028}"), "abcdef");
+        for whole in [
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}",
+            "\u{2764}\u{fe0f}",
+            "\u{845b}\u{e0100}",
+            "\u{1820}\u{180b}",
+        ] {
+            assert_eq!(plain_text(whole), whole);
+        }
+        // Node drops as many: whichever server had it, a name is the same.
+        let kept = ('\0'..=char::MAX).filter(|c| !plain_text(c.encode_utf8(&mut [0; 4])).is_empty()).count();
+        assert_eq!(char::MAX as usize + 1 - 0x800 - kept, 3_982);
+    }
+
+    /// `server/testing/fixtures/emoji-cases.json` is what both servers are held to.
+    #[test]
+    fn an_emoji_in_a_name_stays_whole_and_carries_nothing_else() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            about: String,
+            sent: String,
+            /// Without it, `sent` stays as it is.
+            kept: Option<String>,
+            /// Where it is cut.
+            longest: Option<usize>,
+        }
+        let cases = include_str!("../../../server/testing/fixtures/emoji-cases.json");
+        let cases: Vec<Case> = serde_json::from_str(cases).unwrap();
+        for Case { about, sent, kept, longest } in cases {
+            let kept = kept.as_deref().unwrap_or(&sent);
+            let got = longest.map_or_else(|| plain_text(&sent), |longest| short_text(&sent, longest));
+            assert_eq!(got, kept, "{about}");
+            assert_eq!(plain_text(kept), kept, "{about}: the second time nothing is left to take away");
+        }
+    }
+
+    #[test]
+    fn a_label_nobody_can_see_is_none() {
+        for blank in [
+            "",
+            "\u{200b}\u{200b}",
+            " \u{2060}\u{feff}\u{3164}\u{a0}",
+            "\u{200d}\u{200c}",
+            "\u{fe0f}",
+            "\u{2800}",
+            "\u{e0041}\u{e0042}",
+        ] {
+            assert_eq!(short_text(blank, 64), "", "{blank:?}");
+            assert!(is_blank(blank), "{blank:?}");
+        }
+        assert_eq!(short_text("\u{200b} You\u{200b}\u{2060} \u{feff}", 64), "You");
+        assert!(!is_blank("\u{301}"));
     }
 
     /* ---------------- the file ---------------- */
@@ -2833,6 +2963,38 @@ mod tests {
             );
         }
         assert_eq!(stamp(&file), before);
+    }
+
+    #[tokio::test]
+    async fn an_account_says_since_when_a_folder_is_open() {
+        let folder = scratch();
+        let file = folder.path().join("accounts.json");
+        let rule = |folder: &str, access: Access| Rule { folder: folder.into(), access };
+        // A file merged from two backups: the same address twice, with other rules.
+        let mut second = cheap_account("a", "anna@example.com", PASSWORD);
+        second.insert("access".into(), json!([{ "folder": "Pay", "access": "none" }]));
+        seed(
+            &file,
+            vec![
+                cheap_account("a", "anna@example.com", PASSWORD),
+                second,
+                cheap_account("b", "b@example.com", PASSWORD),
+            ],
+        );
+        let opened = || -> Vec<Option<Value>> {
+            load_accounts(&file).unwrap().accounts.iter().map(|account| account.get("opened").cloned()).collect()
+        };
+        let began = now_ms();
+        let told = set_access(&file, "anna@example.com", &[rule("Pay", Access::Read)]).await.unwrap().unwrap();
+        assert_eq!(opened()[0], None, "it could read all of it before");
+        let time = opened()[1].as_ref().unwrap()["Pay"].as_i64().unwrap();
+        assert!((began..=now_ms()).contains(&time));
+        assert_eq!((opened()[2].as_ref(), told["id"].as_str()), (None, Some("a")));
+        // It stays while the folder is open, and is gone with it.
+        set_access(&file, "anna@example.com", &[rule("Pay", Access::Write), rule("Work", Access::Read)]).await.unwrap();
+        assert_eq!(opened()[1], Some(json!({ "Pay": time })));
+        set_access(&file, "anna@example.com", &[rule("Pay", Access::None)]).await.unwrap();
+        assert_eq!(opened(), [None, None, None]);
     }
 
     #[tokio::test]

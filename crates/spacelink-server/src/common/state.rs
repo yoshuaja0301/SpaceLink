@@ -52,6 +52,17 @@ pub struct ServerConfig {
     pub record_outside: bool,
     /// Where the model for search by meaning lives. `None`: no such search.
     pub meaning_dir: Option<PathBuf>,
+    /// The model services the owner connected, with their keys. `None`: there are
+    /// none. Nothing looks at this field yet, nor at those below it.
+    pub models_file: Option<PathBuf>,
+    /// Folders that no AI gets to see, whatever its own rules say.
+    pub hidden_from_ais: Vec<String>,
+    /// Where what was read out of pictures and recordings is kept.
+    pub readings_dir: Option<PathBuf>,
+    /// The servers this one is connected to.
+    pub network_file: Option<PathBuf>,
+    /// The folder of the AI memory, where it has another name than usual.
+    pub memory_folder: Option<String>,
 }
 
 /// How long old versions are kept, and how much room they may take.
@@ -59,6 +70,10 @@ pub struct ServerConfig {
 pub struct HistoryOptions {
     pub days: u32,
     pub megabytes: u32,
+}
+
+impl HistoryOptions {
+    pub const MOST_DAYS: u32 = 3650;
 }
 
 impl Default for HistoryOptions {

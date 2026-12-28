@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -13,6 +14,9 @@ use serde::Deserialize;
 use super::*;
 use crate::common::Via;
 use crate::common::util::{now_ms, sha256_hex};
+
+mod pcs;
+mod reasons;
 
 const SECOND: i64 = 1000;
 const MINUTE: i64 = 60 * SECOND;
@@ -39,13 +43,14 @@ fn person() -> By {
         via: Some(Via::Token),
         device: None,
     };
-    By { actor, client: Some("app-1".into()), session: None, undoes: Vec::new(), restores: None, accepts: None }
+    let (client, undoes) = (Some("app-1".into()), Vec::new());
+    By { actor, client, session: None, why: None, task: None, undoes, restores: None, accepts: None }
 }
 
 fn ai() -> By {
     let actor =
         Actor { kind: ActorKind::Ai, id: "robot".into(), name: "Robot".into(), via: Some(Via::Key), device: None };
-    By { actor, client: None, session: Some("s1".into()), undoes: Vec::new(), restores: None, accepts: None }
+    By { actor, client: None, session: Some("s1".into()), ..person() }
 }
 
 fn version(text: &str) -> Version {
@@ -152,6 +157,7 @@ impl Server {
         let change =
             Change { action: Action::Rename, path: to.into(), from: Some(from.into()), before: Before::Nothing, after };
         let token = self.history.prepare(change, by).unwrap();
+        fs::create_dir_all(self.root.join(to).parent().unwrap()).unwrap();
         fs::rename(self.root.join(from), self.root.join(to)).unwrap();
         token
     }
@@ -492,12 +498,13 @@ fn a_history_that_cannot_be_kept_stops_an_ai_only_and_works_again_by_itself() {
     assert_eq!(message, "The change was not saved, because its history could not be kept. (ENOTDIR)");
     assert!(server.try_save("A.md", "1", &person()).unwrap().entry.is_none());
     let problem = "History cannot be kept (ENOTDIR). Notes are saved as usual; AI changes are refused.";
-    assert_eq!(server.history.working(), Working { working: false, days: 90, problem: Some(problem.into()) });
+    let broken = Working { working: false, days: 90, problem: Some(problem.into()), older: false };
+    assert_eq!(server.history.working(), broken);
     assert!(fs::read_dir(elsewhere.path()).unwrap().next().is_none(), "nothing is written through a link");
     assert_eq!(server.history.list(&Query::default(), &|_| true).unwrap(), Page::default());
 
     fs::remove_file(vault.history()).unwrap();
-    assert_eq!(server.history.working(), Working { working: true, days: 90, problem: None });
+    assert_eq!(server.history.working(), Working { working: true, problem: None, ..broken });
     server.save("A.md", "2", &ai());
     assert_eq!(server.story(), ["robot edit A.md"]);
 }
@@ -864,6 +871,188 @@ fn a_hidden_change_is_told_by_nothing() {
     assert!(edit.undone && edit.entry.undoes == [hidden.id.as_str()] && edit.entry.restores.is_some());
 }
 
+/// Whoever erases the history of a new note knows nothing of a hidden one that
+/// once had its name. Nobody may lose that without a word.
+#[test]
+fn a_hidden_note_keeps_its_past_when_what_is_new_under_its_name_is_erased() {
+    let may = |path: &str, _| open(path);
+    let vault = Vault::new();
+    let server = vault.open();
+    server.compare();
+    server.save("A.md", "gone", &ai());
+    server.remove("A.md", &ai());
+    let first = server.save("A.md", "secret one", &ai()).entry.unwrap();
+    server.save("A.md", "secret two", &ai());
+    let waiting = server.suggest("A.md", "secret three");
+    assert_eq!(server.history.may_take_back(std::slice::from_ref(&first.id), &may).unwrap(), [first.id.as_str()]);
+    assert!(server.history.is_open(&waiting, &open).unwrap());
+    server.rename("A.md", "Private/A.md", &person());
+    assert!(server.history.may_take_back(std::slice::from_ref(&first.id), &may).unwrap().is_empty());
+    assert_eq!(server.history.may_take_back(std::slice::from_ref(&first.id), &|_, _| true).unwrap(), [first.id]);
+    assert!(!server.history.is_open(&waiting, &open).unwrap());
+    server.save("A.md", "another", &ai());
+    let other = server.suggest("A.md", "better");
+    let whole = server.story();
+
+    assert_eq!(server.history.forget("A.md", &person(), &may).unwrap(), 3);
+    let line: Entry = serde_json::from_str(vault.lines().last().unwrap()).unwrap();
+    assert_eq!(line.spares.len(), 2, "{line:?}");
+    let left = |server: &Server| {
+        assert_eq!(server.story(), whole[2..5]);
+        assert_eq!(server.side(&waiting.id, Of::After).as_deref(), Some("secret three"));
+        assert_eq!(server.suggested(), [("A.md".to_string(), None), ("A.md".to_string(), Some(Outcome::Rejected))]);
+        assert!(vault.keeps("secret one") && vault.keeps("secret two") && !vault.keeps("gone"));
+    };
+    left(&server);
+    assert_eq!(server.side(&other.id, Of::After), None);
+    // Also after a sweep, and for a PC that reads it all anew.
+    server.history.recorder.sweep().unwrap();
+    left(&server);
+    drop(server);
+    let server = vault.open();
+    left(&server);
+    // Whoever may see it can.
+    assert_eq!(server.history.forget("Private/A.md", &person(), &|_, _| true).unwrap(), 3);
+    assert!(server.story().is_empty() && !vault.keeps("secret one") && !vault.keeps("secret three"));
+}
+
+#[derive(Deserialize)]
+struct MovedCase {
+    about: String,
+    rules: Option<serde_json::Value>,
+    lines: Vec<MovedLine>,
+    seen: Vec<usize>,
+    /// Those of them whose task may be named.
+    #[serde(default)]
+    tasks: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MovedLine {
+    action: Action,
+    path: String,
+    from: Option<String>,
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    undoes: Vec<usize>,
+    restores: Option<usize>,
+    /// Another PC saw it, and wrote it down with the texts of that line.
+    outside_of: Option<usize>,
+    #[serde(default)]
+    outside: bool,
+    /// Somebody only suggested it.
+    #[serde(default)]
+    suggested: bool,
+    task: Option<String>,
+}
+
+/// `server/testing/fixtures/moved-cases.json` is what both servers are held to.
+#[test]
+fn a_note_that_moved_is_seen_only_where_all_its_later_names_are() {
+    let cases = include_str!("../../../../server/testing/fixtures/moved-cases.json");
+    for case in serde_json::from_str::<Vec<MovedCase>>(cases).unwrap() {
+        let began = now_ms() - HOUR;
+        let mut ids = files::Ids::default();
+        let ids: Vec<_> = (0..case.lines.len()).map(|at| ids.next(began + at as i64 * MINUTE)).collect();
+        let id = |at: usize| ids[at].0.clone();
+        let hash = |text: &str| Some(sha256_hex(text.as_bytes()));
+        let mut entries: Vec<Entry> = Vec::new();
+        for (at, line) in case.lines.iter().enumerate() {
+            let is_outside = line.outside || line.outside_of.is_some();
+            let outsider = Actor { kind: ActorKind::Outside, via: None, ..person().actor };
+            let actor = if is_outside { outsider } else { person().actor };
+            let mut entry = Entry::plain(ids[at].clone(), line.action, &line.path, actor);
+            (entry.from, entry.names, entry.task) = (line.from.clone(), line.names.clone(), line.task.clone());
+            (entry.undoes, entry.restores) = (line.undoes.iter().copied().map(id).collect(), line.restores.map(id));
+            if matches!(line.action, Action::Create | Action::Edit) {
+                entry.after = hash(&format!("text {at}"));
+            }
+            if matches!(line.action, Action::Edit | Action::Remove) || (line.suggested && line.from.is_some()) {
+                entry.before = hash(&format!("text {}", at.wrapping_sub(1)));
+            }
+            if let Some(of) = line.outside_of {
+                (entry.before, entry.after) = (entries[of].before.clone(), entries[of].after.clone());
+            }
+            entries.push(entry);
+        }
+        let vault = Vault::new();
+        fs::create_dir_all(vault.history()).unwrap();
+        fs::create_dir_all(vault.proposals()).unwrap();
+        for (entry, line) in entries.iter().zip(&case.lines) {
+            if line.suggested {
+                let Entry { id, time, action, path, from, before, after, actor, task, .. } = entry.clone();
+                let one = Proposal {
+                    id,
+                    time,
+                    action,
+                    path,
+                    from,
+                    base: before,
+                    after,
+                    actor,
+                    session: None,
+                    why: None,
+                    task,
+                };
+                let file = vault.proposals().join(format!("{}.json", one.id));
+                fs::write(file, serde_json::to_vec(&one).unwrap()).unwrap();
+                continue;
+            }
+            let device = if entry.actor.kind == ActorKind::Outside { "0a0b0c0d" } else { DEVICE };
+            let log = vault.history().join(format!("{}.{device}.ndjson", files::month_of(entry.time)));
+            let mut log = fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+            writeln!(log, "{}", serde_json::to_string(entry).unwrap()).unwrap();
+        }
+        let server = vault.open();
+        let rules = case.rules.as_ref().and_then(crate::access::Rules::read);
+        let can = |path: &str| crate::access::can(rules.as_ref(), ActorKind::Person, path, crate::access::Access::Read);
+        let page = server.history.list_for(&Query { limit: 500, ..Query::default() }, &can).unwrap();
+        let whom = |one: &Proposal| can(&one.path) && one.from.as_deref().is_none_or(can);
+        let may: Option<&dyn Fn(&str) -> bool> = rules.is_some().then_some(&can as _);
+        let shelf = server.history.suggestions(&Sought { limit: 500, ..Sought::default() }, &whom, may).unwrap();
+        let at = |id: &str| entries.iter().position(|entry| entry.id == id).unwrap();
+        let of_entries = page.entries.iter().map(|listed| (at(&listed.entry.id), listed.entry.task.is_some()));
+        let of_shelf = shelf.proposals.iter().map(|one| (at(&one.proposal.id), one.proposal.task.is_some()));
+        let mut seen: Vec<(usize, bool)> = of_entries.chain(of_shelf).collect();
+        seen.sort_unstable();
+        let wanted: Vec<_> = case.seen.iter().map(|at| (*at, case.tasks.contains(at))).collect();
+        assert_eq!(seen, wanted, "{}", case.about);
+        assert_eq!(shelf.waiting, shelf.proposals.len(), "{}", case.about);
+        let is_entry = |at: usize| entries[at].action != Action::Forget && !case.lines[at].suggested;
+        for (at, entry) in entries.iter().enumerate().filter(|(at, _)| is_entry(*at)) {
+            let text = server.history.text(&entry.id, Side::After, &can).unwrap();
+            let is_told_twice = case.lines[at].outside_of.is_some_and(|of| text.is_some() && case.seen.contains(&of));
+            assert_eq!(text.is_some(), case.seen.contains(&at) || is_told_twice, "{}: the text of {at}", case.about);
+        }
+    }
+}
+
+/// The other PC's line may be the later one, and need not be a double: it saw the
+/// note long after that was made, and with another text.
+#[test]
+fn a_note_that_came_twice_is_hidden_with_all_of_its_past() {
+    let vault = Vault::new();
+    let (server, other) = (vault.open(), vault.open_as("0a0b0c0d", HistoryOptions::default()));
+    server.compare();
+    server.save("Work/A.md", "first", &person());
+    server.wait(10 * MINUTE);
+    server.save("Work/A.md", "second", &person());
+    other.wait(3 * DAY);
+    fs::write(vault.history().join("known.0a0b0c0d.json"), r#"{"v":1,"time":1,"days":90,"keeps":1,"files":{}}"#)
+        .unwrap();
+    fs::rename(vault.history().join("texts"), vault.root().join("texts")).unwrap();
+    let logs = vault.history().join(format!("{}.{DEVICE}.ndjson", files::month_of(now_ms())));
+    fs::rename(&logs, vault.root().join("log")).unwrap();
+    other.compare();
+    fs::rename(vault.root().join("log"), &logs).unwrap();
+    assert!(other.story().iter().any(|one| one.starts_with("outside create Work/A.md")), "{:?}", other.story());
+    other.rename("Work/A.md", "Private/A.md", &person());
+    let page = other.history.list_for(&Query { limit: 500, ..Query::default() }, &open).unwrap();
+    assert_eq!(page.entries.len(), 0, "{}", serde_json::to_string(&page).unwrap());
+}
+
 #[test]
 fn erasing_leaves_what_was_in_a_folder_that_may_not_be_changed() {
     let vault = Vault::new();
@@ -952,6 +1141,17 @@ fn server_after(vault: &Vault, ms: i64) -> Server {
     let server = vault.open();
     server.wait(ms);
     server
+}
+
+/// The pairs are read by both servers, and by a PC that was not there.
+#[test]
+fn what_an_erasing_spares_is_told_in_pairs() {
+    let of = |those: &[(&str, bool)]| {
+        logs::not_theirs(&those.iter().map(|(id, theirs)| (id.to_string(), *theirs)).collect::<Vec<_>>())
+    };
+    assert_eq!(of(&[("a", true), ("b", true)]), Vec::<String>::new());
+    assert_eq!(of(&[("a", false), ("b", false), ("c", true)]), ["", "b"]);
+    assert_eq!(of(&[("a", true), ("b", false), ("c", true), ("d", false), ("e", false)]), ["a", "b", "c", "e"]);
 }
 
 /// The logs are read whole first, which takes a while in an old vault.
@@ -1061,7 +1261,8 @@ fn the_sweep_takes_what_is_too_old_and_what_nothing_names() {
     server.wait(-120 * DAY);
     server.save("A.md", "old", &ai());
     server.save("A.md", "kept", &ai());
-    let other = vault.history().join("2020-01.9f8e7d6c.ndjson");
+    // Nobody knows for how long that one keeps them. Nobody keeps them for ten years.
+    let other = vault.history().join("2010-01.9f8e7d6c.ndjson");
     fs::write(&other, "\n").unwrap();
     let foreign = vault.history().join("texts").join("00");
     fs::create_dir_all(&foreign).unwrap();
@@ -1193,8 +1394,8 @@ fn an_ai_that_floods_the_history_is_stopped_soon() {
     let history = History::new(vault.root(), HistoryOptions { days: 90, megabytes: 1 }, Some(DEVICE.into()), true);
     let mut before = Before::Nothing;
     let mut made = 0;
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_secs(3) {
+    // As many as a quick PC makes in three seconds: a slow one needs longer for them.
+    while made < 60 {
         let after = version(&noise(made + 1, 300_000));
         let action = if made == 0 { Action::Create } else { Action::Edit };
         let change = Change { action, path: "A.md".into(), from: None, before, after: Some(after.clone()) };
@@ -1246,13 +1447,13 @@ impl Server {
 
     /// The path of each, and what became of it, the oldest first.
     fn suggested(&self) -> Vec<(String, Option<Outcome>)> {
-        let page = self.history.suggestions(&Sought { limit: 500, ..Sought::default() }, &|_| true).unwrap();
+        let page = self.history.suggestions(&Sought { limit: 500, ..Sought::default() }, &|_| true, None).unwrap();
         let each = page.proposals.into_iter().rev();
         each.map(|one| (one.proposal.path, one.settled.map(|settled| settled.result))).collect()
     }
 
     fn side(&self, id: &str, side: Of) -> Option<String> {
-        let kept = self.history.suggested_text(id, side, &|_| true).unwrap().expect("no such suggestion");
+        let kept = self.history.suggested_text(id, side).unwrap().expect("no such suggestion");
         kept.body.map(|body| String::from_utf8(body.to_vec()).unwrap())
     }
 
@@ -1487,7 +1688,7 @@ fn no_text_goes_while_a_suggestion_cannot_be_read() {
         // Whoever asks for that one is not told that it is not there. A list
         // goes on without it.
         assert_eq!(refusal(server.history.suggestion(&ours.id).unwrap_err()), unread);
-        let list = server.history.suggestions(&Sought::default(), &|_| true);
+        let list = server.history.suggestions(&Sought::default(), &|_| true, None);
         assert_eq!(list.as_ref().ok().map(|page| page.proposals.len()), listed);
         assert_eq!(list.err().map(refusal), listed.is_none().then(|| unread.clone()));
     }

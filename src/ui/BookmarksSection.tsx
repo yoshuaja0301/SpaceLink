@@ -33,7 +33,7 @@ function iconOf(target: BookmarkTarget | null, path: string | null): IconName {
   if (target === null) return 'folder'
   if (target.kind === 'app') {
     const open = readAppLink(target.href)?.open
-    return open === 'graph' ? 'graph' : open === 'folder' ? 'table' : 'search'
+    return open === 'graph' || open === 'brain' ? open : open === 'folder' ? 'table' : 'search'
   }
   if (target.kind !== 'file') return 'link'
   if (path && /\.base$/i.test(path)) return 'base'
@@ -63,6 +63,7 @@ const isInside = (ref: BookmarkRef, group: BookmarkRef): boolean => {
 
 export function BookmarksSection(): JSX.Element {
   const notes = useAppStore((state) => state.notes)
+  const index = useAppStore((state) => state.index)
   const attachments = useAppStore((state) => state.attachments)
   const panes = useAppStore((state) => state.panes)
   const activePaneId = useAppStore((state) => state.activePaneId)
@@ -263,7 +264,7 @@ export function BookmarksSection(): JSX.Element {
   const draw = (item: BookmarkItem): JSX.Element => {
     const { target, label, ref } = item
     const key = refKey(ref)
-    const file = target?.kind === 'file' ? fileOf(target.target) : null
+    const file = target?.kind === 'file' ? fileOf(target.target, index) : null
     const gone = isGone(target, file, folders)
     const isClosed = closed.includes(key)
     const landing = drag?.landing?.key === key ? `lands-${drag.landing.where}` : ''

@@ -10,7 +10,7 @@ import { useEffect } from 'react'
 
 import { inspect, type HasFile, type Report } from '../core/guardian'
 import { loadVaultList, saveVaultList } from '../core/vaultLists'
-import { useAppStore } from '../state/store'
+import { indexNow, useAppStore } from '../state/store'
 import type { Note, NotePath, VaultFile } from '../types'
 import { buildAttachmentIndex, resolveAttachment } from './useRenderContext'
 import { NOT_LOOKED, useReview } from './reviewState'
@@ -130,7 +130,7 @@ async function look(): Promise<void> {
     isDue = true
     return
   }
-  const { loading, notes, index, attachments } = store()
+  const { loading, notes, attachments } = store()
   since = null
   // Read anew just now: `notice` has all of it looked at when that is over.
   if (loading) {
@@ -138,6 +138,7 @@ async function look(): Promise<void> {
     return
   }
   looked = { notes, files: attachments }
+  const index = indexNow()
   const me = (current = {})
   const told = waiting.splice(0)
   try {

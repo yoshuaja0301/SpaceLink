@@ -30,13 +30,18 @@ export const AI = {
   'x-spacelink-actor-name': 'My%20Helper',
   'x-spacelink-session': 'talk-1',
 }
+/** Why a change is made, and for which task, as the memory command sends both. @param {string} [why] @param {string} [task] */
+export const because = (why, task) => ({
+  ...(why === undefined ? {} : { 'x-spacelink-why': encodeURIComponent(why) }),
+  ...(task === undefined ? {} : { 'x-spacelink-task': encodeURIComponent(task) }),
+})
 export const OWNER = { kind: 'person', id: 'owner', name: 'Owner', via: 'token', device: 'Firefox on Linux' }
 export const HELPER = { kind: 'ai', id: 'my-helper', name: 'My Helper', via: 'app' }
 export const OUTSIDE = { kind: 'outside', id: 'outside', name: 'Outside SpaceLink' }
 
 /** The keys of a line of the log, in the order both servers write them. */
 export const KEYS = [
-  'v', 'id', 'time', 'action', 'path', 'from', 'names', 'before', 'after', 'noBefore', 'noAfter', 'size', 'actor', 'session',
+  'v', 'id', 'time', 'action', 'path', 'from', 'names', 'spares', 'before', 'after', 'noBefore', 'noAfter', 'size', 'actor', 'session', 'why', 'task',
   'undoes', 'restores', 'proposal', 'approvedBy', 'edited', 'until', 'saves', 'late', 'void',
 ]
 

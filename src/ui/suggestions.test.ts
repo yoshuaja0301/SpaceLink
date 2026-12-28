@@ -445,6 +445,7 @@ describe('the words and the parts', () => {
     expect(suggested({ ...one, action: 'create', path: 'Plan.md' })).toBe('Claude Code suggested a new note, "Plan".')
     expect(suggested({ ...one, action: 'remove', path: 'Plan.md' })).toBe('Claude Code suggested deleting "Plan".')
     expect(suggested({ ...one, action: 'rename', path: 'B.md', from: 'Plan.md' })).toBe('Claude Code suggested renaming "Plan".')
+    expect(suggested({ ...one, action: 'edit', path: 'Plan.md', actor: { ...one.actor, name: 'You' } })).toBe('You (an AI) suggested a change to "Plan".')
     expect(wantsTo({ action: 'rename', path: 'B.md', from: 'Plan.md' })).toBe('Rename from "Plan"')
     expect(wantsTo({ action: 'rename', path: 'Work/B.md', from: 'B.md' })).toBe('Move from the top folder')
   })

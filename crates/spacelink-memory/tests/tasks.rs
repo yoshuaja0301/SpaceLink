@@ -71,6 +71,20 @@ impl Bench {
         self.put(path, &text.replacen(old, new, 1));
     }
 
+    /// What the history has of the notes: path, reason and task, the oldest first.
+    fn reasons(&self) -> Vec<(String, Option<String>, Option<String>)> {
+        let logs = fs::read_dir(self.at(".spacelink/history")).unwrap().map(|file| file.unwrap().path());
+        let logs = logs.filter(|path| path.extension().is_some_and(|ending| ending == "ndjson"));
+        let mut lines: Vec<serde_json::Value> = logs
+            .flat_map(|log| fs::read_to_string(log).unwrap().lines().map(str::to_string).collect::<Vec<_>>())
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_str(&line).unwrap())
+            .collect();
+        lines.sort_by_key(|line| line["id"].to_string());
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+        lines.iter().map(|line| (text(&line["path"]).unwrap(), text(&line["why"]), text(&line["task"]))).collect()
+    }
+
     fn keys(&self) -> PathBuf {
         self.folder.path().join("config/keys.json")
     }
@@ -110,6 +124,11 @@ impl Bench {
             history: HistoryOptions::default(),
             record_outside: true,
             meaning_dir: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         };
         let server = runtime.block_on(spacelink_server::start(config)).map_err(|e| e.message).unwrap();
         if let Place::Here { port, .. } = &mut self.settings.lock().unwrap().place {
@@ -341,6 +360,84 @@ fn nothing_said_at_the_same_time_is_lost() {
             assert_eq!(note.matches(&format!(": remark {n}.\n")).count(), 1, "{n}: {note}");
         }
     });
+}
+
+#[test]
+fn a_change_says_why_and_for_which_task() {
+    everywhere(|bench| {
+        let ai = bench.ai("claude-code");
+        ai.create_task(&new("Move")).unwrap();
+        ai.create_task(&new("Paint")).unwrap();
+        ai.write_note("Plan.md", "one", None).unwrap();
+        let known = bench.reasons().len();
+        // What the last change of `Plan.md` has beside it.
+        let edit = |why: Option<&str>| {
+            let text = bench.get("Plan.md");
+            ai.because(why).edit_note("Plan.md", text.trim(), &format!("{}+", text.trim()), false).unwrap();
+            let (path, why, task) = bench.reasons().pop().unwrap();
+            assert_eq!(path, "Plan.md");
+            (why, task)
+        };
+        let some = |text: &str| Some(text.to_string());
+        assert_eq!(edit(Some("  It\nrose.\r\n")), (some("It rose."), None));
+        assert_eq!(edit(Some(" \n")), (None, None));
+        assert_eq!(edit(Some(&"\u{1f4dd}".repeat(400))), (some(&"\u{1f4dd}".repeat(300)), None));
+
+        ai.claim_task(Some("Move"), None, None).unwrap();
+        assert_eq!(edit(None), (None, some(&path("Move"))));
+        assert_eq!(edit(Some("Caf\u{e9} 50% closed")), (some("Caf\u{e9} 50% closed"), some(&path("Move"))));
+        // Whoever else asks of the same app is at nothing.
+        bench.ai("claude-code").write_note("Other.md", "x", None).unwrap();
+        assert_eq!(bench.reasons().pop().unwrap(), ("Other.md".into(), None, None));
+        // What is left behind for others came up while it was done.
+        ai.remember("The house is blue.", None).unwrap();
+        assert_eq!(bench.reasons().pop().unwrap(), ("Memory/General.md".into(), None, some(&path("Move"))));
+        ai.create_task(&new("Buy tape")).unwrap();
+        assert_eq!(bench.reasons().pop().unwrap(), (path("Buy tape"), None, some(&path("Move"))));
+
+        // At two, nobody can tell which of them it is for.
+        ai.claim_task(Some("Paint"), None, None).unwrap();
+        assert_eq!(edit(None), (None, None));
+        ai.update_task("Paint", Some("Painted."), Some("done"), None, None).unwrap();
+        assert_eq!(edit(None), (None, some(&path("Move"))));
+        // The note of a task is not part of a task, be it another or itself.
+        ai.edit_note(&path("Move"), "# Move", "# Move\n\nBoxes first.", false).unwrap();
+        for (path, why, task) in &bench.reasons()[known..] {
+            assert!(!path.starts_with("Memory/Tasks/") || path.ends_with("tape.md") || (why, task) == (&None, &None));
+        }
+
+        // Its note was moved by hand, and later the user took the task back.
+        fs::rename(bench.at(&path("Move")), bench.at("Moved.md")).unwrap();
+        assert_eq!(edit(None), (None, some("Moved.md")));
+        bench.turn("Moved.md", "status: doing", "status: todo");
+        assert_eq!(edit(None), (None, None));
+    });
+}
+
+#[test]
+fn a_change_after_the_claim_has_ended_is_for_no_task() {
+    let bench = Bench::new();
+    let ai = bench.ai("codex");
+    ai.create_task(&new("Move")).unwrap();
+    ai.claim_task(Some("Move"), None, None).unwrap();
+    end_the_claim(&bench, "Move");
+    ai.write_note("Plan.md", "one", None).unwrap();
+    assert_eq!(bench.reasons().pop().unwrap(), ("Plan.md".into(), None, None));
+}
+
+/// The name of a note may be long, and in letters that take three times the room on
+/// their way. The change is worth more than what it is for.
+#[test]
+fn a_task_with_a_name_too_long_to_send_costs_no_change() {
+    let bench = Bench::new();
+    let folder = format!("{0}/{0}/{0}/{0}/{0}/{0}", "\u{3042}".repeat(80));
+    let ai = bench.ai("codex");
+    ai.create_task(&new("Move")).unwrap();
+    bench.put(&format!("{folder}/Move.md"), &bench.get(&path("Move")));
+    fs::remove_file(bench.at(&path("Move"))).unwrap();
+    ai.claim_task(Some("Move"), None, None).unwrap();
+    ai.because(Some("still said")).write_note("Plan.md", "one", None).unwrap();
+    assert_eq!(bench.reasons().pop().unwrap(), ("Plan.md".into(), Some("still said".into()), None));
 }
 
 #[test]

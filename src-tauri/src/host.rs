@@ -259,7 +259,7 @@ pub async fn ai_apps(server: &ServerState) -> Vec<AiApp> {
         let query = Query { kind: Some(ActorKind::Ai), limit: LOOKED_AT, ..Query::default() };
         let changes = history.list(&query, &|_| true)?.entries.into_iter().map(|one| (one.entry.time, one.entry.actor));
         let query = proposals::Query { limit: LOOKED_AT, ..proposals::Query::default() };
-        let suggested = history.suggestions(&query, &|_| true).unwrap_or_default().proposals.into_iter();
+        let suggested = history.suggestions(&query, &|_| true, None).unwrap_or_default().proposals.into_iter();
         let suggested = suggested.map(|one| (one.proposal.time, one.proposal.actor));
         Ok(changes.chain(suggested).collect::<Vec<_>>())
     });
@@ -304,6 +304,11 @@ async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError
         // The one of the whole PC: a server started by hand and the AI apps
         // use the same model.
         meaning_dir: Some(meaning_dir.clone()),
+        models_file: None,
+        hidden_from_ais: Vec::new(),
+        readings_dir: None,
+        network_file: None,
+        memory_folder: None,
     };
     let error = match spacelink_server::start(config(options.port)).await {
         Err(error) if options.port != 0 && may_fall_back(&error) => error,

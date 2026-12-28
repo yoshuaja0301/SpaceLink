@@ -168,6 +168,8 @@ Account record, in creation order (AC:458-466):
 | `hash` | string | The scrypt output, standard padded base64 (64 bytes: 88 chars). |
 | `kdf` | object | `{"N":32768,"r":8,"p":1,"keylen":64}`, in that order. |
 | `createdAt` | number | ms epoch. |
+| `access` | array | The person's rules, only when they were given some. See [RULES.md](../RULES.md#exactly-how-a-rule-is-read). |
+| `opened` | object | Since when they may see a folder that was hidden before, folder to ms epoch. Only when there is one. The names are in the order a JavaScript object has them: whole numbers first. Both servers are held to `server/testing/fixtures/opened-cases.json`. |
 
 Session record, in creation order (AC:526-537):
 
@@ -492,11 +494,17 @@ second in, which could not be signed in to until then (§7). The notes are not t
   answers its ordinary 401 (http.md §6.2 step 12). Without this, a sign-in that overlapped
   `--set-password` made a session with the old password after every device had been signed out.
 - Label (AC:534): `js_trim(first 80 code points of plainText(device)) || 'a device'`.
-  - `plainText(x)` (AC:402-405) = `String(x ?? '')` with every char in U+0000-U+001F and
-    U+007F-U+009F removed, and the characters that turn the direction of the text: U+061C,
-    U+200E, U+200F, U+202A-U+202E and U+2066-U+2069. The rest of `Cf` stays: a zero-width joiner
-    holds some emoji together.
-  - 80 **code points** (`[...s].slice(0, 80)`), so an emoji is never split.
+  - `plainText(x)` = `String(x ?? '')` without what nobody sees: U+0000-U+001F, U+007F-U+009F,
+    U+00AD, U+034F, U+061C, U+115F, U+1160, U+17B4, U+17B5, U+180E, U+200B, U+200E, U+200F,
+    U+2028-U+202E, U+2060-U+206F, U+3164, U+FEFF, U+FFA0, U+FFF0-U+FFFB, U+1BCA0-U+1BCA3,
+    U+1D173-U+1D17A, U+E0000-U+E00FF and U+E01F0-U+E0FFF. The joiners U+200C and U+200D stay, and the
+    variation selectors: some emoji and scripts are held together by them. Of U+E0000-U+E00FF only
+    three texts stay, the flags of England, Scotland and Wales: U+1F3F4, `gbeng`, `gbsct` or `gbwls`
+    with U+E0000 added to each letter, U+E007F. Any other of that shape would carry a text nobody
+    sees. Both servers are held to `server/testing/fixtures/emoji-cases.json`.
+  - A label of nothing but white space and those that stay is empty too.
+  - 80 **code points** (`[...s].slice(0, 80)`), so no character is split. What is cut goes through
+    `plainText` once more: of a flag that is cut only U+1F3F4 stays.
 - Inside `updateAccounts`: `sessions = [...sessions with expiresAt > now, newSession]`. This is
   the only place expired sessions are swept. The file is always written, unless the account was
   refused as above.

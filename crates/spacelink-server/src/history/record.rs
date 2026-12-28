@@ -12,6 +12,7 @@ use bytes::Bytes;
 use super::files::{Folder, Ids};
 use super::logs::Logs;
 use super::outside::Held;
+use super::pcs::{Heard, Said};
 use super::suggested::Shelf;
 use super::sweep::Room;
 use super::{Action, Before, By, Change, Entry, NoText, Token, Version, Working};
@@ -63,6 +64,10 @@ pub(super) struct Recorder {
     pub counting: Mutex<()>,
     /// The number of the known hashes that are on the disk. One writes them at a time.
     pub known_on_disk: Mutex<u64>,
+    /// What each other PC said last.
+    pub others: Mutex<HashMap<String, Heard>>,
+    /// One writes a log of this PC again at a time.
+    pub rewriting: Mutex<()>,
     wake: Condvar,
     asked: Mutex<Asked>,
     pub closed: AtomicBool,
@@ -102,8 +107,10 @@ pub(super) struct State {
     pub complete: bool,
     /// Whether all notes are in `known`, so that it may be written down.
     pub baseline: bool,
-    /// Whether `known` says something else than the file it is written to, and
-    /// when that was written last.
+    /// What the file it is written to says besides. `None` when there is none.
+    pub known_said: Option<Said>,
+    /// Whether `known` says something else than that file, and when that was
+    /// written last.
     pub known_changed: bool,
     pub known_written: i64,
     pub known_number: u64,
@@ -135,6 +142,11 @@ pub(super) struct State {
     pub proved: bool,
     pub room: Room,
     pub swept: Option<i64>,
+    /// What the clock said when this PC was last here, or the folder last swept.
+    pub seen_at: Option<i64>,
+    /// Since when it is not gone by. It is written down, or a start on the same day
+    /// would know nothing of it.
+    pub doubted_since: Option<i64>,
 }
 
 /// Saves of a person that are one entry. The newest text stays in memory until
@@ -169,6 +181,7 @@ impl Entry {
             path: path.to_string(),
             from: None,
             names: Vec::new(),
+            spares: Vec::new(),
             before: None,
             after: None,
             no_before: None,
@@ -176,6 +189,8 @@ impl Entry {
             size: None,
             actor,
             session: None,
+            why: None,
+            task: None,
             undoes: Vec::new(),
             restores: None,
             proposal: None,
@@ -271,6 +286,8 @@ impl Recorder {
             logs: Mutex::default(),
             counting: Mutex::default(),
             known_on_disk: Mutex::default(),
+            others: Mutex::default(),
+            rewriting: Mutex::default(),
             wake: Condvar::new(),
             asked: Mutex::default(),
             closed: AtomicBool::new(false),
@@ -520,7 +537,8 @@ impl Recorder {
         } else {
             None
         };
-        Working { working: problem.is_none(), days: self.options.days, problem }
+        drop(state);
+        Working { working: problem.is_none(), days: self.options.days, problem, older: self.has_older_beside() }
     }
 
     /// Keeps a text, and counts the room it takes.
@@ -686,6 +704,8 @@ impl Recorder {
         }
         // Of an app that names none all changes are together. A person has none.
         entry.session = ai.then(|| by.session.clone().unwrap_or_else(|| "none".into()));
+        entry.why = by.why.clone();
+        entry.task = by.task.clone();
         entry.undoes = by.undoes.clone();
         entry.restores = by.restores.clone();
         if let Some(accepted) = &by.accepts {
@@ -873,9 +893,15 @@ impl Drop for InHand<'_> {
     }
 }
 
-/// Whether a change says which other it is about. It is never joined.
+/// Whether a change says something of itself: which other it is about, or why it
+/// was made. It is never joined, or that would count for the others too.
 fn marked(by: &By) -> bool {
-    !by.undoes.is_empty() || by.restores.is_some() || by.accepts.is_some() || by.actor.kind != ActorKind::Person
+    !by.undoes.is_empty()
+        || by.restores.is_some()
+        || by.accepts.is_some()
+        || by.why.is_some()
+        || by.task.is_some()
+        || by.actor.kind != ActorKind::Person
 }
 
 /// `.md`, `.base`, `.canvas`: the files whose text from before is always kept.

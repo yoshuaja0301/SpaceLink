@@ -23,8 +23,8 @@ import { leadOf } from '../core/graph/index'
 import { parseNote, slugifyHeading } from '../core/markdown/parse'
 import { readAppLink } from '../core/markdown/render'
 import { parseQuery } from '../core/search/engine'
-import { basename, plainName, useAppStore } from '../state/store'
-import type { NotePath, Tab } from '../types'
+import { basename, indexNow, plainName, useAppStore } from '../state/store'
+import type { NotePath, Tab, VaultIndex } from '../types'
 import { openAppLink } from './appLinks'
 import { nameBlock } from './editor/blockName'
 import { editorOf } from './editor/activeEditor'
@@ -35,10 +35,8 @@ import { folderName, templatesIn } from './templatesIn'
 const store = () => useAppStore.getState()
 
 /** The file a bookmark leads to, or null when it is not in the vault. */
-export function fileOf(target: string, from = bookmarksPath()): NotePath | null {
-  const { index, attachments } = store()
-  return leadOf(target, from, index, attachments)
-}
+export const fileOf = (target: string, index: VaultIndex = indexNow()): NotePath | null =>
+  leadOf(target, bookmarksPath(), index, store().attachments)
 
 /** A note can be named in several ways, and is the same bookmark in all of them. */
 function keyOf(target: BookmarkTarget): string {

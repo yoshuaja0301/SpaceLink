@@ -113,7 +113,7 @@ impl Patient {
         self.ask(TYPING_WAITS, History::working).unwrap_or_else(|unanswered| {
             let code = unanswered.code();
             let problem = format!("History cannot be kept ({code}). Notes are saved as usual; AI changes are refused.");
-            Working { working: false, days: self.days, problem: Some(problem) }
+            Working { working: false, days: self.days, problem: Some(problem), older: false }
         })
     }
 }

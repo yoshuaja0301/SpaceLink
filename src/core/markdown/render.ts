@@ -1091,13 +1091,13 @@ function isExternalHref(href: string): boolean {
 const APP_LINK = /^spacelink:/i
 
 /** What a `spacelink:` link may ask of the app. It opens something, and never changes anything. */
-export type AppLink = { open: 'search'; query: string } | { open: 'folder'; path: string } | { open: 'graph' }
+export type AppLink = { open: 'search'; query: string } | { open: 'folder'; path: string } | { open: 'graph' } | { open: 'brain' }
 
-/** The three links there are, or null: `search?q=…`, `folder?path=…` and `graph`. */
+/** The four links there are, or null: `search?q=…`, `folder?path=…`, `graph` and `brain`. */
 export function readAppLink(href: string): AppLink | null {
   const [, what = '', asked = ''] = /^spacelink:([a-z]+)(?:\?(.*))?$/is.exec(href) ?? []
   const given = new URLSearchParams(asked)
-  if (what === 'graph') return { open: 'graph' }
+  if (what === 'graph' || what === 'brain') return { open: what }
   const query = given.get('q')
   if (what === 'search' && query !== null) return { open: 'search', query }
   const path = given.get('path')

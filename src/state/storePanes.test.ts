@@ -232,6 +232,18 @@ describe('after a reload of the page', () => {
     expect(store().panes.flatMap(({ tabs }) => tabs.map(({ path }) => path))).toEqual(['A.md', 'A.md', 'A.md', 'A.md'])
   })
 
+  it('without a tab that nothing here can show', async () => {
+    navigated('reload')
+    start()
+    const tab = (kind: string, path: string | null) => ({ kind, path, mode: 'preview', pinned: false })
+    const panes = [{ tabs: [tab('note', 'A.md'), tab('past', null), tab('note', 'C.md')], active: 1 }, { tabs: [tab('past', null)], active: 0 }]
+    const kept = JSON.parse(sessionStorage.getItem(OPEN_PANES_KEY)!) as object
+    sessionStorage.setItem(OPEN_PANES_KEY, JSON.stringify({ ...kept, panes, activePane: 0 }))
+    await store().openVault(vault())
+    expect(store().panes.map((pane) => pane.tabs.map(({ kind, path }) => [kind, path]))).toEqual([[['note', 'A.md'], ['note', 'C.md']], [['note', null]]])
+    expect(store().activeTab()?.path).toBe('C.md')
+  })
+
   it.each([
     ['another window', 'navigate', 'V', undefined],
     ['another vault', 'reload', 'W', undefined],

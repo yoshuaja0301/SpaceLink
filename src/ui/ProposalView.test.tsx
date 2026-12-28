@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { Proposal, VaultHistory } from '../types'
@@ -47,4 +47,13 @@ it('takes the type of a suggested picture from its name, not from what came with
   expect(made[0]!.type).toBe('image/png')
   unmount()
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:app/1')
+})
+
+it('says the reason that came with it in the words of the AI, as text and not as Markdown', () => {
+  const history = { proposalText: async () => new Blob(['x']), present: async () => null } as unknown as VaultHistory
+  const show = (proposal: Proposal) => <ProposalView history={history} proposal={proposal} waits onBack={vi.fn()} onDone={vi.fn()} />
+  const { rerender } = render(show(suggested('Plan.md', { why: 'The **contract** runs until June. <b>Now</b>' })))
+  expect(screen.getByText('Reason given: "The **contract** runs until June. <b>Now</b>"')).toBeTruthy()
+  rerender(show(suggested('Plan.md')))
+  expect(screen.queryByText(/Reason given/)).toBeNull()
 })

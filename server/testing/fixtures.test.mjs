@@ -1,7 +1,7 @@
 // @vitest-environment node
 /**
- * The log both servers are held to, looked at by itself: a hash or an id that
- * was mistyped here would be hunted for in the code of either.
+ * What both servers are held to, looked at by itself: a hash, an id or a rule
+ * that was mistyped here would be hunted for in the code of either.
  */
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -89,6 +89,56 @@ describe('the history two PCs wrote', () => {
     expect(lines.get(id)).toMatchObject(run)
     for (const { id: of, side, text, about } of expected.texts) {
       if (text !== null) expect(hashOf(text), about).toBe(lines.get(of)[side])
+    }
+  })
+})
+
+/** @param {string} name */
+const casesOf = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))
+
+describe('the notes that moved in and out of what somebody may see', () => {
+  const cases = casesOf('moved-cases.json')
+
+  it('are told of in lines that can follow each other', () => {
+    for (const { about, lines } of cases) {
+      /** @type {Set<string>} */
+      const there = new Set()
+      // A note may be older than its history, and what another PC saw is told late.
+      const [first] = lines
+      if (first.action === 'edit') there.add(first.path)
+      for (const { action, path, from, outside, outsideOf, suggested } of lines) {
+        if (outside || outsideOf !== undefined || suggested) continue
+        const what = `${about}: ${action} ${path}`
+        if (action === 'rename') expect(there.delete(from), what).toBe(true)
+        if (action === 'create' || action === 'rename') expect(there.has(path), what).toBe(false)
+        if (action === 'edit') expect(there.has(path), what).toBe(true)
+        if (action === 'remove') expect(there.delete(path), what).toBe(true)
+        if (action === 'create' || action === 'rename') there.add(path)
+      }
+    }
+  })
+
+  it('are seen only under names that may be read', () => {
+    for (const { about, rules, lines, seen, tasks = [] } of cases) {
+      expect(seen, about).toEqual([...seen].sort((a, b) => a - b))
+      for (const at of tasks) expect(seen.includes(at) && can(rules, 'person', lines[at].task, 'read'), `${about}: ${at}`).toBe(true)
+      for (const at of seen) {
+        const { path, from = path, outsideOf } = lines[at]
+        expect(outsideOf, about).toBeUndefined()
+        expect(can(rules, 'person', path, 'read') && can(rules, 'person', from, 'read'), `${about}: ${at}`).toBe(true)
+      }
+    }
+    expect(new Set(cases.map(({ about }) => about)).size).toBe(cases.length)
+  })
+})
+
+describe('the rules that were replaced', () => {
+  it('ask since when only of what may be read now, and say now only of what was hidden', () => {
+    for (const { about, had, now, since } of casesOf('opened-cases.json')) {
+      for (const [path, time] of Object.entries(since)) {
+        expect(can(now, 'ai', path, 'read'), `${about}: ${path}`).toBe(true)
+        expect(can(had, 'ai', path, 'read'), `${about}: ${path} before`).toBe(time !== 'now')
+      }
     }
   })
 })

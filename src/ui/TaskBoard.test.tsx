@@ -104,6 +104,32 @@ describe('what the board shows', () => {
     expect(card('Done', 'New thing').textContent).toContain('done yesterday by Codex')
   })
 
+  it('never calls somebody else like the reader', async () => {
+    const files = {
+      'T/A.md': task(DOING.replace('Claude Code', 'User'), 'A'),
+      'T/B.md': task(DOING.replace('Claude Code', 'You'), 'B'),
+      'T/C.md': task('status: todo\nowner: You', 'C'),
+      'T/D.md': task('status: doing\nclaimed_by: User', 'D'),
+      'T/E.md': task('status: waiting', 'E', '\n## Log\n\n- 2026-12-20 10:00 (You): Question: Blue or green?\n'),
+      'T/F.md': task(`status: done\nclaimed_by: You`, 'F', `\n## Log\n\n- ${day(-1)} 10:00 (You): Done.\n`),
+    }
+    await open(files)
+    expect(card('Doing', 'A').textContent).toContain('User (an AI), until')
+    expect(card('Doing', 'B').textContent).toContain('You (an AI), until')
+    expect(card('To do', 'C').textContent).toContain('for You (somebody else)')
+    expect(card('Doing', 'D').querySelector('.task-at-it')!.textContent).toBe('you')
+    expect(card('Needs you', 'E').textContent).toContain('You (somebody else) asks')
+    expect(card('Done', 'F').textContent).toContain('by You (somebody else)')
+    expect(within(screen.getByRole('combobox', { name: 'For' })).getAllByRole('option').map((one) => one.textContent)).toEqual(['Everyone', 'Me', 'You (somebody else)'])
+    // What an AI took under the name of the reader is not what the reader does.
+    fireEvent.change(screen.getByRole('combobox', { name: 'For' }), { target: { value: 'me' } })
+    expect(column('Doing').textContent).toContain('D')
+    expect(within(column('Doing')).queryByRole('button', { name: 'A' })).toBeNull()
+    fireEvent.change(screen.getByRole('combobox', { name: 'For' }), { target: { value: '' } })
+    choose('B', 'Take back from You (an AI)')
+    expect((await screen.findByRole('dialog')).textContent).toContain('Take "B" back from You (an AI)?')
+  })
+
   it('shows what was done long ago when it is asked for', async () => {
     await open()
     expect(within(column('Done')).queryByText('Old thing')).toBeNull()

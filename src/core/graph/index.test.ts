@@ -8,6 +8,7 @@ import {
   getTagTree,
   getUnresolvedLinks,
   isCanvasNode,
+  leadsAlike,
   resolveLinkTarget,
 } from './index'
 
@@ -279,6 +280,25 @@ describe('resolveLinkTarget', () => {
 /* ------------------------------------------------------------------ *
  * Edges
  * ------------------------------------------------------------------ */
+
+describe('leadsAlike', () => {
+  const [a, b] = [fixture('A.md', '[[B]]'), fixture('Work/B.md')]
+  const like = (...notes: Note[]): boolean => leadsAlike(buildIndex(vault(a, b)), buildIndex(vault(...notes)))
+
+  it('is so while every name is that of the same notes, whatever is in them', () => {
+    expect(like(a, b)).toBe(true)
+    expect(like(fixture('A.md', 'Other words #tag, and [[B]] twice: [[B]]'), b)).toBe(true)
+  })
+
+  it('is not so once a note comes, goes, has another name or a name of another', () => {
+    expect(like(a)).toBe(false)
+    expect(like(a, b, fixture('C.md'))).toBe(false)
+    expect(like(a, fixture('Work/C.md'))).toBe(false)
+    expect(like(a, fixture('Home/B.md'))).toBe(false)
+    expect(like(a, fixture('Work/B.md', '', { aliases: ['A'] }))).toBe(false)
+    expect(like(fixture('A.md', '', { aliases: ['Plan'] }), b)).toBe(false)
+  })
+})
 
 describe('buildIndex — edges', () => {
   it('records outgoing and incoming edges with context, line, embed and target text', () => {

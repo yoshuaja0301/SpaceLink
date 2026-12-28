@@ -14,6 +14,7 @@ import { kindOf, newCanvasId, textIn } from '../core/canvas/types'
 import type { CanvasEdge, CanvasModel, CanvasNode } from '../core/canvas/types'
 import { aboutWords, addComment, answerComment, commentNow, entryTime, readComments, removeComment, restoreComment, sourceOf } from '../core/comments'
 import type { Comment, Entry } from '../core/comments'
+import { otherName } from '../core/names'
 import { isForPerson } from '../core/tasks'
 import type { TextEdit } from '../core/tasks'
 import { plainName, useAppStore } from '../state/store'
@@ -110,12 +111,12 @@ export function turnOf({ entries }: Comment, me: string | null): Turn {
   const last = entries.at(-1)!
   const first = entries[0]!
   const asked = /(?:^|\s)@([\p{L}\p{N}][\p{L}\p{N}_-]*)/u.exec(last.text)?.[1]
-  if (isMe(last.name)) return { yours: false, words: asked && !isForPerson(asked, me!) ? `Waits for ${asked}` : 'Waits for an answer' }
-  if (asked) return me !== null && isForPerson(asked, me) ? { yours: true, words: 'Waits for you' } : { yours: false, words: `Waits for ${asked}` }
+  if (isMe(last.name)) return { yours: false, words: asked && !isForPerson(asked, me!) ? `Waits for ${otherName(asked)}` : 'Waits for an answer' }
+  if (asked) return me !== null && isForPerson(asked, me) ? { yours: true, words: 'Waits for you' } : { yours: false, words: `Waits for ${otherName(asked)}` }
   if (isMe(first.name)) return { yours: true, words: 'Answered' }
   const isIn = entries.some((entry) => isMe(entry.name))
   // Somebody else was answered: it is for them to go on.
-  if (!isIn && last.name !== first.name) return { yours: false, words: `Waits for ${first.name || 'an answer'}` }
+  if (!isIn && last.name !== first.name) return { yours: false, words: `Waits for ${otherName(first.name) || 'an answer'}` }
   return me === null ? { yours: false, words: 'Waits for an answer' } : { yours: true, words: 'Waits for you' }
 }
 

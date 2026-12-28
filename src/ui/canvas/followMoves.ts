@@ -15,7 +15,7 @@ import { textIn } from '../../core/canvas/types'
 import type { CanvasModel } from '../../core/canvas/types'
 import { isDenied } from '../../core/vault/access'
 import { documentAt, openDocument, saveDocument, setDocumentText } from '../../state/documents'
-import { plainName, useAppStore } from '../../state/store'
+import { indexNow, plainName, useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
 import { ownLinks } from '../files/unfinished'
 import { moveLock } from './lock'
@@ -28,7 +28,8 @@ type Relink = (model: CanvasModel, canvas: NotePath, haveFollowed: boolean) => C
  * whole vault as it was before, and most canvases have no link in a text.
  */
 function relinkFor(moves: readonly Move[]): Relink {
-  const { notes, index, attachments } = useAppStore.getState()
+  const { notes, attachments } = useAppStore.getState()
+  const index = indexNow()
   let relink: Relink | null = null
   return (model, canvas, haveFollowed) => {
     if (!model.nodes.some((node) => /\[\[|\]\(|\]:|^cover *:/m.test(textIn(node, 'text')))) return model

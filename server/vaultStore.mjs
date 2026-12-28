@@ -501,6 +501,14 @@ export class VaultStore {
     })
   }
 
+  /**
+   * Whether a PC with an older program looks after this folder too (`older` in
+   * the history). Nobody waits for it: what cannot be told is not said.
+   */
+  async historyOlder() {
+    return this.askHistory(TYPING_WAITS_MS, (history) => history.older()).catch(() => false)
+  }
+
   /** Whether the history is kept, as `/api/vault` says it. */
   historyWorking() {
     const said = this.history?.working()
@@ -715,13 +723,14 @@ export class VaultStore {
    * @param {string} path
    * @param {By} by
    * @param {import('./history.mjs').Can} [can] what they may do with a file
+   * @param {boolean} [restricted] whether anything is hidden from them
    * @returns {Promise<{ path: string, forgotten: number }>}
    */
-  async forget(path, by, can) {
+  async forget(path, by, can, restricted) {
     const { relative: rel, real } = await this.resolveOnDisk(path)
     return this.serialized([real], async () => {
       if (!this.history) return { path: rel, forgotten: 0 }
-      const forgotten = await this.askHistory(OTHERS_WAIT_MS, (history) => history.forget(rel, by, can)).catch((error) => {
+      const forgotten = await this.askHistory(OTHERS_WAIT_MS, (history) => history.forget(rel, by, can, restricted)).catch((error) => {
         if (!(error instanceof HistoryLateError)) throw error
         throw Object.assign(new Error(`The history of this note could not be erased. (${error.code})`), { status: 503 })
       })

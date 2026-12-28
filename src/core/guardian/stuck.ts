@@ -1,6 +1,7 @@
 /** Tasks that will not move by themselves. One that is only late is on the board, and not here. */
 import type { Note, NotePath, VaultIndex } from '../../types'
 import { resolveLinkTarget } from '../graph/index'
+import { named } from '../names'
 import { boardOf, readTasks, type Task } from '../tasks'
 import { dayAt, dayNumber, dayText, isoDay, type Day } from './dates'
 
@@ -51,7 +52,7 @@ export function stuckTasks(notes: ReadonlyMap<NotePath, Note>, index: VaultIndex
       void found.push({ task, text, about: `${about}\n${task.title}`, names })
     if (task.claimedUntil !== null && task.claimedUntil > 0 && now - task.claimedUntil > CLAIM_REST) {
       const ended = dayText(dayAt(task.claimedUntil), today)
-      add(`claim ${task.claimedUntil}`, `${task.claimedBy ?? 'An AI app'} took ${name}, and its time ended on ${ended} without a word.`)
+      add(`claim ${task.claimedUntil}`, `${named(task.claimedBy ?? 'An AI app', 'ai')} took ${name}, and its time ended on ${ended} without a word.`)
     }
     if (task.status === 'waiting') {
       const since = lastMoved(notes.get(task.path)!)

@@ -5,7 +5,7 @@
  */
 import { resolveLinkTarget } from '../core/graph/index'
 import { blockElementId, slugifyHeading } from '../core/markdown/parse'
-import { useAppStore } from '../state/store'
+import { indexNow, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { openAtLine } from './openAtLine'
 
@@ -39,7 +39,8 @@ export function ownerIn(element: Element | null, path: NotePath): NotePath {
     chain.unshift(embed)
   }
 
-  const { index } = useAppStore.getState()
+  if (chain.length === 0) return path
+  const index = indexNow()
   let owner = path
   for (const { dataset } of chain) {
     if (dataset.href) owner = resolveLinkTarget(dataset.href, owner, index) ?? owner
@@ -55,10 +56,10 @@ export function targetOf(link: HTMLElement): string {
 
 /** The note `target` leads to, and the part of it: `#Risks`, or ''. Null when it leads to none. */
 export function noteAt(target: string, from: NotePath): { path: NotePath; part: string } | null {
-  const { notes, index } = useAppStore.getState()
+  const { notes } = useAppStore.getState()
   // A path as it is: a name may have a `#` in it.
   if (notes.has(target)) return { path: target, part: '' }
-  const path = resolveLinkTarget(target, from, index)
+  const path = resolveLinkTarget(target, from, indexNow())
   if (path === null || !notes.has(path)) return null
   const hash = target.indexOf('#')
   return { path, part: hash === -1 ? '' : target.slice(hash) }

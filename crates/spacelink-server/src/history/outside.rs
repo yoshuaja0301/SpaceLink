@@ -9,10 +9,13 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::files::{DAY_MS, at, is_hash, modified, month_of, private, temporary};
+use super::pcs::{Doubted, Said};
 use super::record::{RECENT_MS, Recorder, State, WAITING_BYTES, hash_of, is_text, unkept_for, unpoisoned};
 use super::{Action, Entry, MAX_KEPT_BYTES, NoText, Version};
 use crate::common::rules::{is_hidden, is_skipped};
@@ -64,11 +67,20 @@ pub(super) struct Held {
     last: i64,
 }
 
-/// `known.<device>.json`: the hash of each note when that PC last looked.
+/// `known.<device>.json`: the hash of each note when that PC last looked, how
+/// many days it keeps the history, and that it goes by the days of the others. A
+/// program from before writes it without the last two. And while its clock is not
+/// gone by, that.
 #[derive(Serialize, Deserialize)]
 struct Known<Files> {
     v: u32,
     time: i64,
+    #[serde(default)]
+    days: Option<Value>,
+    #[serde(default)]
+    keeps: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doubted: Option<Value>,
     files: Files,
 }
 
@@ -76,11 +88,20 @@ struct Known<Files> {
 pub(super) struct KnownText {
     number: u64,
     text: Vec<u8>,
+    /// What it said until now.
+    was: Option<Said>,
 }
 
-pub(super) fn read_known(file: &Path) -> Option<(i64, HashMap<String, String>)> {
-    let known: Known<HashMap<String, String>> = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
-    Some((known.time, known.files.into_iter().filter(|(_, hash)| is_hash(hash)).collect()))
+pub(super) fn read_known<Files: DeserializeOwned>(file: &Path) -> Option<(Said, Files)> {
+    let known: Known<Files> = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    Some((Said::read(known.time, known.days.as_ref(), known.keeps.as_ref(), known.doubted), known.files))
+}
+
+/// The files a PC knew, by their hash.
+pub(super) fn files_known(file: &Path) -> Option<(Said, HashMap<String, String>)> {
+    let (said, mut files) = read_known::<HashMap<String, String>>(file)?;
+    files.retain(|_, hash| is_hash(hash));
+    Some((said, files))
 }
 
 fn outsider() -> Actor {
@@ -194,15 +215,20 @@ impl Recorder {
         }
         state.known_written = now;
         let known =
-            if self.folder.is_there() { read_known(&self.folder.known_file(&self.folder.device)) } else { None };
+            if self.folder.is_there() { files_known(&self.folder.known_file(&self.folder.device)) } else { None };
         state.baseline = known.is_some();
-        let Some((time, files)) = known else { return };
+        state.known_said = known.as_ref().map(|(said, _)| *said);
+        let Some((said, files)) = known else { return };
+        if state.seen_at.is_none() {
+            state.seen_at = Some(said.doubted.map_or(said.time, |doubted| doubted.seen));
+            state.doubted_since = said.doubted.map(|doubted| doubted.since);
+        }
         // Of the files that are no notes nothing is written down.
         state.known.retain(|path, _| !is_text(path));
         state.known.extend(files);
-        state.known_changed = false;
+        state.known_changed = said.days != Some(self.options.days) || !said.keeps;
         // What it says twice harms nothing: the last line about a file counts.
-        let since = time.min(now) - OVERLAP_MS;
+        let since = said.time.min(now) - OVERLAP_MS;
         let mut logs = unpoisoned(&self.logs);
         if let Err(error) = logs.refresh(&self.folder, &month_of(since - DAY_MS)) {
             return self.troubled(state, &error);
@@ -263,6 +289,9 @@ impl Recorder {
         // the two would never be found missing.
         let open: Vec<String> = state.runs.keys().cloned().collect();
         open.iter().for_each(|path| self.write_run(state, path, now));
+        // Or the next start would take a clock that is ahead for right.
+        state.is_clock_right(now);
+        let doubted = state.seen_at.zip(state.doubted_since).map(|(seen, since)| Doubted { seen, since });
         let mut files: BTreeMap<&str, &str> = state
             .known
             .iter()
@@ -275,26 +304,41 @@ impl Recorder {
                 _ => drop(files.remove(held.path.as_str())),
             }
         }
-        let text = serde_json::to_vec(&Known { v: 1, time: now, files }).ok()?;
+        let days = self.options.days;
+        let known = Known {
+            v: 1,
+            time: now,
+            days: Some(days.into()),
+            keeps: Some(1.into()),
+            doubted: doubted.and_then(|doubted| serde_json::to_value(doubted).ok()),
+            files,
+        };
+        let text = serde_json::to_vec(&known).ok()?;
         state.known_written = now;
         state.known_changed = false;
         state.known_number += 1;
-        Some(KnownText { number: state.known_number, text })
+        let was = state.known_said.replace(Said { time: now, days: Some(days), keeps: true, doubted });
+        Some(KnownText { number: state.known_number, text, was })
     }
 
     /// Writes them, which takes a while in a big folder: nobody's save waits for it.
     pub fn write_known(&self, known: Option<KnownText>) {
-        let Some(KnownText { number, text }) = known else { return };
+        let Some(KnownText { number, text, was }) = known else { return };
         let mut last = unpoisoned(&self.known_on_disk);
-        // A newer one was faster.
-        if number < *last {
-            return;
-        }
-        match self.folder.replace(&self.folder.known_file(&self.folder.device), &text) {
-            Ok(()) => *last = number,
+        // First from when on all is there: once this is written, nothing tells any
+        // more that a program from before was here.
+        let written = self.note_since(was).and_then(|()| {
+            // A newer one was faster.
+            if number < *last {
+                return Ok(());
+            }
+            self.folder.replace(&self.folder.known_file(&self.folder.device), &text)
+        });
+        match written {
+            Ok(()) => *last = number.max(*last),
             Err(error) => {
                 let mut state = self.state();
-                state.known_changed = true;
+                (state.known_changed, state.known_said) = (true, was);
                 self.troubled(&mut state, &error);
             }
         }
@@ -578,6 +622,7 @@ impl Recorder {
             if replaced {
                 state.start_over();
                 unpoisoned(&self.logs).clear();
+                unpoisoned(&self.others).clear();
             }
             state.watched = true;
             if !state.baseline {

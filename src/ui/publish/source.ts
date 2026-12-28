@@ -7,7 +7,7 @@ import { isOptedOut, MAX_SITE } from '../../core/publish/plan'
 import type { SiteChoices, SitePlan, SiteSource } from '../../core/publish/plan'
 import { memoryFolder } from '../../core/tasks'
 import type { AppState } from '../../state/store'
-import { resolveFileTarget, useAppStore } from '../../state/store'
+import { indexNow, resolveFileTarget, useAppStore } from '../../state/store'
 import type { Note, NotePath, VaultFile } from '../../types'
 import { bookmarksPath } from '../packs/finding'
 import { folderName } from '../templatesIn'
@@ -47,11 +47,11 @@ export function makeReader(): Reader {
 
 /** The vault as it is now. */
 export function sourceNow(reader: Reader): SiteSource {
-  const { notes, index, attachments } = store()
+  const { notes, attachments } = store()
   const files = new Map(attachments.map((file) => [file.path, file]))
   return {
     notes: new Map(notes),
-    index,
+    index: indexNow(),
     files: attachments,
     resolveFile: (target, from) => resolveFileTarget(target, from, attachments),
     read: async (path, upTo) => {
@@ -81,11 +81,15 @@ export interface Seen {
 
 type Vault = Pick<AppState, 'notes' | 'attachments'>
 
+const aliasesOf = (note: Note | undefined): string => JSON.stringify(note?.parsed.frontmatter.aliases ?? [])
+
 /** Whether what is there now could make another website than the one that was looked at. */
 export function isOutdated({ source, plan }: Seen, { notes, attachments }: Vault): boolean {
   const same = (path: NotePath): boolean => notes.get(path)?.content === source.notes.get(path)?.content
   // A link is found by its name among all notes, so a new one anywhere can take it over.
   if (notes.size !== source.notes.size || [...source.notes.keys()].some((path) => !notes.has(path))) return true
+  // And so can another name that is given to one that was there, in the website or not.
+  if ([...source.notes].some(([path, note]) => note !== notes.get(path) && aliasesOf(note) !== aliasesOf(notes.get(path)))) return true
   if (!plan.pages.every(({ from }) => same(from)) || !plan.optedOut.every(same)) return true
   if (attachments === source.files) return false
   const versions = (files: readonly VaultFile[]): Map<NotePath, string> =>

@@ -29,7 +29,6 @@ import {
   useAppStore,
 } from '../state/store'
 import { createBrowserVault, hasStoredVault, seedVault } from '../core/vault/browserVault'
-import { createDemoVault, DEMO_NOTES } from '../core/vault/demoVault'
 import { isDirectoryVaultSupported, pickDirectoryVault } from '../core/vault/directoryVault'
 import {
   accountKey,
@@ -95,7 +94,8 @@ status bar and keep your notes as ordinary Markdown files.
 `,
 }
 
-const DEMO_NOTE_COUNT = Object.keys(DEMO_NOTES).filter((path) => path.toLowerCase().endsWith('.md')).length
+/** How many the demo has. Written down, as counting them would fetch them for everybody who starts the app. */
+export const DEMO_NOTE_COUNT = 22
 
 function describeError(error: unknown): string {
   if (error instanceof Error && error.message) return error.message
@@ -410,7 +410,11 @@ export function VaultPicker({ onReady, onClose, connect = false, server }: Vault
   /** Build the adapter for a choice. `null` means the user backed out. */
   const buildAdapter = useCallback(
     async (choice: Choice): Promise<Attempt | null> => {
-      if (choice === 'demo') return { adapter: createDemoVault() }
+      if (choice === 'demo') {
+        const demo = await import('../core/vault/demoVault').catch(() => null)
+        if (!demo) throw new Error('The demo could not be loaded. Check the connection and try again.')
+        return { adapter: demo.createDemoVault() }
+      }
       if (choice === 'directory') {
         const adapter = await pickDirectoryVault()
         return adapter && { adapter }

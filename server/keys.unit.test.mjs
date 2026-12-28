@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { sessionId } from './accounts.mjs'
+import { addAccount, sessionId, setAccess } from './accounts.mjs'
 import { createKeys, isKey, KEYS_OFF, KeysError, NobodyError, wholeList } from './keys.mjs'
 
 /** @type {string} */
@@ -116,6 +116,58 @@ it('has the rules of an app, or else those of any other', async () => {
   await expect(keys.setAccess('nobody', READ)).rejects.toThrow(NobodyError)
   expect((await keys.remove('codex')).kind).toBe('app')
   expect(await keys.appRules('codex')).toEqual(await keys.appRules('ai-app'))
+})
+
+describe('since when a folder may be read', () => {
+  const TEAM = (/** @type {string} */ access) => [{ folder: '', access: 'read' }, { folder: 'Team', access }]
+  const THEN = 1_782_200_000_000
+  const opened = async () => (await inFile()).keys.map((/** @type {any} */ one) => one.opened)
+
+  it('is written down as the rules of a key are replaced, and is no news to who reads them', async () => {
+    const keys = createKeys(file)
+    await keys.add({ kind: 'ai', name: 'A', vault: home, access: TEAM('none') })
+    expect((await inFile()).keys[0]).not.toHaveProperty('opened')
+    const before = Date.now()
+    expect(await keys.setAccess('a', TEAM('read'))).not.toHaveProperty('opened')
+    const [said] = await opened()
+    expect(said).toEqual({ Team: expect.any(Number) })
+    expect(said.Team).toBeGreaterThanOrEqual(before)
+    await keys.setAccess('a', TEAM('write'))
+    expect(await opened()).toEqual([said])
+    await keys.setAccess('a', TEAM('none'))
+    expect((await inFile()).keys[0]).not.toHaveProperty('opened')
+  })
+
+  it('goes for an app by what it was held to until now: what is for all of them, or nothing', async () => {
+    await put({ id: '*', kind: 'app', name: 'Any other AI app', access: [...TEAM('none'), { folder: 'Old', access: 'read' }], opened: { Old: THEN } })
+    const keys = createKeys(file)
+    await keys.setAccess('codex', READ)
+    expect(await opened()).toEqual([{ Old: THEN }, { Old: THEN, Team: expect.any(Number) }])
+    await keys.remove('*')
+    await keys.setAccess('cursor', TEAM('none'))
+    await keys.setAccess('claude-code', READ)
+    expect((await opened()).slice(1)).toEqual([undefined, undefined])
+  })
+
+  it('counts an app that is in the file twice as held to both', async () => {
+    const app = (/** @type {any} */ more) => ({ id: 'codex', kind: 'app', name: 'Codex', ...more })
+    await put(app({ access: READ, opened: { Work: THEN } }), app({ access: TEAM('none'), opened: { Other: 5 } }))
+    await createKeys(file).setAccess('codex', READ)
+    expect(await opened()).toEqual([{ Team: expect.any(Number), Work: THEN }])
+  })
+
+  it('is written down for an account as well', async () => {
+    const accounts = join(home, 'pc', 'accounts.json')
+    const account = async () => JSON.parse(await readFile(accounts, 'utf8')).accounts[0]
+    await mkdir(join(home, 'Notes'))
+    await addAccount({ file: accounts, email: 'rina@example.com', password: 'long enough for one', vault: join(home, 'Notes') })
+    const give = (/** @type {any[]} */ access) => setAccess({ file: accounts, email: 'rina@example.com', access })
+    await give(TEAM('none'))
+    expect(await account()).not.toHaveProperty('opened')
+    await give(TEAM('read'))
+    expect((await account()).access).toEqual(TEAM('read'))
+    expect((await account()).opened).toEqual({ Team: expect.any(Number) })
+  })
 })
 
 it('sees a file that was replaced, also in the same moment and of the same size', async () => {

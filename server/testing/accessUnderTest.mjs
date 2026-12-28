@@ -50,6 +50,19 @@ export function keyFor(vault, kind, id, levels, more = {}) {
 /** The rules of an AI app. @param {string} id @param {Record<string, string>} levels */
 export const appFor = (id, levels) => ({ id, kind: 'app', name: id, access: rules(levels) })
 
+/**
+ * Since when somebody may see what is in a path: what is written down for the
+ * deepest folder that holds it, and 0 when it never was hidden from them.
+ *
+ * @param {Record<string, number> | undefined} opened
+ * @param {string} path
+ */
+export function openSince(opened = {}, path) {
+  const holds = Object.keys(opened).filter((folder) => folder === '' || path.toLowerCase().startsWith(`${folder.toLowerCase()}/`))
+  const deepest = holds.sort((a, b) => b.length - a.length)[0]
+  return deepest === undefined ? 0 : opened[deepest]
+}
+
 /** Beside the accounts, which is where a server looks for it unasked. @param {Vault} vault */
 export const keysFileOf = (vault) => join(vault.home, 'pc', 'keys.json')
 

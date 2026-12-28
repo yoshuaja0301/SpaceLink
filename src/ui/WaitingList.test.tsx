@@ -98,6 +98,21 @@ describe('what waits', { timeout: 30_000 }, () => {
     expect(await screen.findByRole('group', { name: 'Whose changes' })).toBeTruthy()
   })
 
+  it('never calls an AI like the person who decides', async () => {
+    await server.ai.write('Plan.md', PLAN.replace('two', '2'), 'You')
+    await server.ai.write('List.md', 'milk\n', 'You')
+    review()
+    const group = await screen.findByRole('region', { name: /^You \(an AI\) · today .* · 2 suggestions$/ })
+    expect(within(group).getByRole('heading').textContent).toMatch(/^You \(an AI\)/)
+    press('Reject all…')
+    expect(await screen.findByRole('dialog', { name: 'Reject 2 suggestions by You (an AI)?' })).toBeTruthy()
+    press('Cancel')
+    const detail = await open('Plan')
+    expect(detail.textContent).toContain('You (an AI)')
+    press('Reject…')
+    expect(await screen.findByRole('dialog', { name: 'Reject You (an AI)\'s change to "Plan"?' })).toBeTruthy()
+  })
+
   it('says when nothing does, and shows all changes unless it was asked for', async () => {
     show()
     expect(screen.getByRole('tab', { name: 'All changes' }).getAttribute('aria-selected')).toBe('true')
@@ -455,6 +470,35 @@ describe('the shell', { timeout: 30_000 }, () => {
     heard(two!, 'settled')
     expect(screen.queryByText(/waiting$/)).toBeNull()
     expect(store().waitingCount).toBe(0)
+  })
+
+  it('says nothing over the brain, which lights it, and tells of the next one elsewhere', async () => {
+    // More than a minute after what the tests before it were told.
+    const now = Date.now() + 120_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    render(<Shell />)
+    await waitFor(() => expect(streams).toHaveLength(1))
+    store().openView('brain')
+    await server.ai.write('Plan.md', '2\n')
+    heard((await waiting())[0]!, 'waiting')
+    await screen.findByText('1 waiting', {}, LONG)
+    expect(toasts()).toEqual([])
+    store().openView('graph')
+    await server.ai.write('List.md', 'milk\n')
+    heard((await waiting())[0]!, 'waiting')
+    await screen.findByText('2 waiting', {}, LONG)
+    await waitFor(() => expect(toasts()).toEqual(['Claude Code suggested a change to "List".']), LONG)
+  })
+
+  it('tells of several at once, and never as if the reader had suggested them', async () => {
+    const now = Date.now() + 240_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    render(<Shell />)
+    await waitFor(() => expect(streams).toHaveLength(1))
+    await server.ai.write('Plan.md', '2\n', 'You')
+    await server.ai.write('List.md', 'milk\n', 'You')
+    for (const proposal of await waiting()) heard(proposal, 'waiting')
+    await waitFor(() => expect(toasts()).toEqual(['You (an AI) suggested 2 changes.']), LONG)
   })
 
   it('has the command where the server keeps suggestions', () => {

@@ -245,6 +245,11 @@ impl Office {
                 history: HistoryOptions::default(),
                 record_outside: true,
                 meaning_dir: None,
+                models_file: None,
+                hidden_from_ais: Vec::new(),
+                readings_dir: None,
+                network_file: None,
+                memory_folder: None,
             };
             let server = runtime.block_on(spacelink_server::start(server)).map_err(|error| error.message).unwrap();
             (runtime, server)
@@ -309,6 +314,42 @@ fn of_eight_programs_that_claim_a_task_at_once_one_has_it() {
             assert!(note.contains(&format!("\nclaim: {claim}\n")), "{with:?}: {claim}\n{note}");
             assert_eq!(note.matches("): Claimed.").count(), 1, "{with:?}: {note}");
         }
+        office.close();
+    }
+}
+
+/// What is told beside a change: the reason the app gives, and by itself the task it
+/// has taken.
+#[test]
+fn a_change_has_its_reason_and_the_task_it_is_for() {
+    for with in [With::AppClosed, With::AppOpen, With::OtherPcs] {
+        let mut office = Office::new(with, &["claude-code", "codex-mcp-client"]);
+        let [ai, other] = &mut office.programs[..] else { unreachable!() };
+        ai.does("create_task", json!({ "title": "Check the contracts" })).unwrap();
+        ai.does("write_note", json!({ "path": "Memory/Prices.md", "content": "12 euro" })).unwrap();
+        ai.does("claim_task", json!({ "task": "Check the contracts" })).unwrap();
+        let edit =
+            |why: &str| json!({ "path": "Memory/Prices.md", "old_text": "euro", "new_text": "euro.", "why": why });
+        ai.does("edit_note", edit("The contract runs until June \u{2013} \"fixed\".")).unwrap();
+        other.does("write_note", json!({ "path": "Memory/Other.md", "content": "x", "reason": "Asked for." })).unwrap();
+        let logs = fs::read_dir(office.notes.join(".spacelink/history")).unwrap().map(|entry| entry.unwrap().path());
+        let logs = logs.filter(|path| path.extension().is_some_and(|end| end == "ndjson"));
+        let logs: String = logs.map(|path| fs::read_to_string(path).unwrap()).collect();
+        let entries = logs.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+        let told: Vec<_> = entries
+            .filter(|entry| !entry["path"].as_str().unwrap().contains("Tasks"))
+            .map(|entry| (entry["path"].clone(), entry["why"].clone(), entry["task"].clone()))
+            .collect();
+        let task = json!("Memory/Tasks/Check the contracts.md");
+        assert_eq!(
+            told,
+            [
+                (json!("Memory/Prices.md"), Value::Null, Value::Null),
+                (json!("Memory/Prices.md"), json!("The contract runs until June \u{2013} \"fixed\"."), task),
+                (json!("Memory/Other.md"), json!("Asked for."), Value::Null),
+            ],
+            "{with:?}"
+        );
         office.close();
     }
 }

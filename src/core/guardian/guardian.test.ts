@@ -330,7 +330,7 @@ describe('stuck tasks', () => {
 
   it('finds the four ways to get stuck', () => {
     const texts = {
-      ...task('A', `status: doing\nclaimed_by: Codex\nclaimed_until: ${new Date(2026, 11, 20, 8).toISOString().slice(0, 19)}Z\nclaim: abc`),
+      ...task('A', `status: doing\nclaimed_by: You\nclaimed_until: ${new Date(2026, 11, 20, 8).toISOString().slice(0, 19)}Z\nclaim: abc`),
       ...task('B', 'status: waiting', '\n## Log\n\n- 2026-12-14 10:00 (Claude): Question: Blue?'),
       ...task('C', 'status: todo\nneeds: ["[[D]]"]'),
       ...task('D', 'status: cancelled'),
@@ -338,7 +338,7 @@ describe('stuck tasks', () => {
       ...task('F', 'status: todo\nneeds: ["[[E]]"]'),
     }
     expect(said('stuck-task', texts)).toEqual([
-      'Codex took "A", and its time ended on 20 Dec without a word.',
+      'You (an AI) took "A", and its time ended on 20 Dec without a word.',
       '"B" has been waiting for your answer for 9 days.',
       '"C" waits for "D", which was cancelled.',
       expect.stringContaining('waits for itself'),

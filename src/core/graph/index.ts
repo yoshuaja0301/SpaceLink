@@ -394,6 +394,17 @@ export function resolveLinkTarget(target: string, fromPath: NotePath, index: Vau
   return null
 }
 
+/** Whether each link leads to the same note by both: no name came, went or is another note's now. */
+export function leadsAlike(one: VaultIndex, other: VaultIndex): boolean {
+  if (one === other) return true
+  if (one.byName.size !== other.byName.size) return false
+  for (const [name, paths] of one.byName) {
+    const others = other.byName.get(name)
+    if (others?.length !== paths.length || paths.some((path, at) => path !== others[at])) return false
+  }
+  return true
+}
+
 /**
  * Where a link in the note `from` leads: to a note, or to a file that is none.
  * `isPicture`: it shows a picture, so the files come first.

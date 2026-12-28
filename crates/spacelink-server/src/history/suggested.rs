@@ -1,6 +1,7 @@
 //! What AIs suggested, in `<vault>/.spacelink/proposals`: a file for each, and
-//! another once it is settled. Neither is ever written again. The texts are
-//! among those of the history, which keeps them while the suggestion waits.
+//! another once it is settled. Neither is ever written again, but to take out the
+//! name of a task whose history was erased. The texts are among those of the
+//! history, which keeps them while the suggestion waits.
 //!
 //! Every server and PC on a folder reads the same files, so they are looked at
 //! anew each time, and only what stands in them is remembered.
@@ -15,10 +16,10 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use super::files::{
-    DAY_MS, TEMPORARY, ignored_by_git, is_hash, is_vault_path, modified, month_of, own_folder, temporary, time_of,
-    write_new,
+    DAY_MS, TEMPORARY, ignored_by_git, is_hash, is_vault_path, modified, month_of, own_folder, take_out_tasks,
+    temporary, time_of, write_new,
 };
-use super::logs::Logs;
+use super::logs::{Erasures, Logs};
 use super::record::{InHand, Recorder, hash_of, unkept_for, unpoisoned};
 use super::{Action, Before, By, Change, Entry, NoText, Version};
 use crate::accounts::errno_name;
@@ -184,6 +185,17 @@ impl Shelf {
         self.write_once(&self.file(&proposal.id), &serde_json::to_vec(proposal)?)
     }
 
+    fn take_out_task(&self, id: &str) -> io::Result<()> {
+        let task_of = |line: &[u8]| serde_json::from_slice::<Proposal>(line).ok()?.task;
+        match take_out_tasks(&self.file(id), &task_of) {
+            // Another PC's sweep was sooner.
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        unpoisoned(&self.read).proposals.remove(id);
+        Ok(())
+    }
+
     /// `AlreadyExists` when somebody was sooner.
     fn settle(&self, id: &str, settled: &Settled) -> io::Result<()> {
         self.write_once(&self.settled_file(id), &serde_json::to_vec(settled)?)
@@ -293,16 +305,25 @@ impl Found {
             End::Unknown => return None,
         };
         let counts = erased.is_none_or(|erased| settled.as_ref().is_some_and(|settled| settled.time >= erased));
-        counts.then_some(Listed { proposal: self.proposal, settled })
+        let mut proposal = self.proposal;
+        proposal.task = proposal.task.filter(|task| logs.erased_by(&proposal.id, &[task]).is_none());
+        counts.then_some(Listed { proposal, settled })
     }
 }
 
 impl Recorder {
     /// The logs, read as far back as these suggestions go.
     fn logs_since(&self, found: &[Found]) -> io::Result<MutexGuard<'_, Logs>> {
+        match found.first() {
+            Some(oldest) => self.logs_back_to(&oldest.proposal.id),
+            None => Ok(unpoisoned(&self.logs)),
+        }
+    }
+
+    fn logs_back_to(&self, id: &str) -> io::Result<MutexGuard<'_, Logs>> {
         let mut logs = unpoisoned(&self.logs);
-        if let Some(oldest) = found.first().and_then(|first| time_of(&first.proposal.id)) {
-            logs.refresh(&self.folder, &month_of(oldest))?;
+        if let Some(made) = time_of(id) {
+            logs.refresh(&self.folder, &month_of(made))?;
         }
         Ok(logs)
     }
@@ -377,6 +398,8 @@ impl Recorder {
             after,
             actor: by.actor.clone(),
             session: by.session.clone(),
+            why: by.why.clone(),
+            task: by.task.clone(),
         };
         let is_same = |one: &Proposal| {
             (one.action, &one.path, &one.from, &one.base, &one.after)
@@ -430,10 +453,28 @@ impl Recorder {
         Ok(())
     }
 
-    /// Newest first, and only what `can` lets the caller see.
-    pub fn suggestions(&self, query: &Query, can: &dyn Fn(&Proposal) -> bool) -> Result<Page, VaultError> {
+    /// Newest first, and only what `can` lets the caller see. `may` says which files
+    /// they may read, where something is hidden from them.
+    pub fn suggestions(
+        &self,
+        query: &Query,
+        can: &dyn Fn(&Proposal) -> bool,
+        may: Option<&dyn Fn(&str) -> bool>,
+    ) -> Result<Page, VaultError> {
         let mut all = self.suggested().map_err(|error| unread(&errno_name(&error)))?;
         all.retain(|one| can(&one.proposal));
+        if let (Some(may), Some(oldest)) = (may, all.first().map(|one| one.proposal.id.clone())) {
+            let those: Vec<Proposal> = all.iter().map(|one| one.proposal.clone()).collect();
+            let logs = self.logs_back_to(&oldest).map_err(|error| Self::unread(&error))?;
+            let open = logs.open_to(&those, may);
+            all.retain_mut(|one| match open.get(one.proposal.id.as_str()) {
+                Some(is_task_open) => {
+                    one.proposal.task = one.proposal.task.take().filter(|_| *is_task_open);
+                    true
+                }
+                None => false,
+            });
+        }
         let waiting = all.iter().filter(|one| one.settled.is_none()).count();
         let asked_for = |one: &Listed| {
             query.waiting.is_none_or(|waiting| waiting == one.settled.is_none())
@@ -455,15 +496,13 @@ impl Recorder {
         find().map_err(|error| unread(&errno_name(&error)))
     }
 
-    pub fn suggested_text(
-        &self,
-        id: &str,
-        side: Side,
-        can: &dyn Fn(&Proposal) -> bool,
-    ) -> Result<Option<KeptText>, VaultError> {
-        let Some(Listed { proposal, .. }) = self.suggestion(id)?.filter(|one| can(&one.proposal)) else {
-            return Ok(None);
-        };
+    pub fn is_open(&self, one: &Proposal, may: &dyn Fn(&str) -> bool) -> Result<bool, VaultError> {
+        let logs = self.logs_back_to(&one.id).map_err(|error| Self::unread(&error))?;
+        Ok(!logs.open_to([one], may).is_empty())
+    }
+
+    pub fn suggested_text(&self, id: &str, side: Side) -> Result<Option<KeptText>, VaultError> {
+        let Some(Listed { proposal, .. }) = self.suggestion(id)? else { return Ok(None) };
         let is_erased = unpoisoned(&self.logs).erased_by(id, &names_of(&proposal)).is_some();
         let hash = match side {
             Side::Base => &proposal.base,
@@ -512,26 +551,35 @@ impl Recorder {
      * Erasing, and the sweep
      * -------------------------------------------------------------- */
 
-    /// The id of the newest about a file by one of these names. Nobody may be
-    /// suggesting meanwhile. Fails when one cannot be read: it may be about it.
-    pub fn newest_suggested(&self, names: &[String]) -> io::Result<Option<String>> {
+    /// The ids of those about a file by one of these names, and whether somebody
+    /// may see them who `may` read some files. Nobody may be suggesting meanwhile.
+    /// Fails when one cannot be read: it may be about it.
+    pub fn suggested_about(&self, names: &[String], may: &dyn Fn(&str) -> bool) -> io::Result<Vec<(String, bool)>> {
         let (mut found, unread) = self.shelf.all()?;
         if let Some(error) = unread {
             return Err(error);
         }
-        found.retain(|one| is_about(&one.proposal, names));
-        Ok(found.pop().map(|one| one.proposal.id))
+        found.retain(|one| names_of(&one.proposal).iter().any(|name| names.iter().any(|erased| erased == name)));
+        let logs = self.logs_since(&found)?;
+        let open = logs.open_to(found.iter().map(|one| &one.proposal), may);
+        let with_theirs = |one: &Found| (one.proposal.id.clone(), open.contains_key(one.proposal.id.as_str()));
+        Ok(found.iter().map(with_theirs).collect())
     }
 
-    /// Turns down what waits of a file that `erasing` erased, and gives the texts
-    /// of all that was about it.
-    pub fn erase_suggested(&self, names: &[String], erasing: &Entry) -> io::Result<HashSet<String>> {
-        let (mut found, _) = self.shelf.all()?;
-        found.retain(|one| one.proposal.id < erasing.id && is_about(&one.proposal, names));
+    /// Turns down what waits of a file whose history was erased, and gives the
+    /// texts of all that was about it. None names it as its task any more.
+    pub fn erase_suggested(&self, erased: &Erasures) -> io::Result<HashSet<String>> {
+        let (found, _) = self.shelf.all()?;
         let mut texts = HashSet::new();
         for one in &found {
-            texts.extend(texts_of(&one.proposal).cloned());
-            self.turn_down(one, erasing)?;
+            let Proposal { id, task, .. } = &one.proposal;
+            if task.as_ref().is_some_and(|task| erased.of(task, id).is_some()) {
+                self.shelf.take_out_task(id)?;
+            }
+            if let Some(erasing) = names_of(&one.proposal).iter().find_map(|name| erased.of(name, id)) {
+                texts.extend(texts_of(&one.proposal).cloned());
+                self.turn_down(one, erasing)?;
+            }
         }
         Ok(texts)
     }
@@ -596,8 +644,4 @@ impl Recorder {
         }
         Ok(())
     }
-}
-
-fn is_about(proposal: &Proposal, names: &[String]) -> bool {
-    names_of(proposal).iter().any(|name| names.iter().any(|erased| erased == name))
 }

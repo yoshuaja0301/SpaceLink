@@ -49,6 +49,10 @@ const NAME_MAP: Record<IconName, true> = {
   image: true,
   microphone: true,
   globe: true,
+  brain: true,
+  ask: true,
+  control: true,
+  past: true,
 }
 
 const NAMES = Object.keys(NAME_MAP) as IconName[]
@@ -65,7 +69,7 @@ describe('Icon', () => {
 
   it('covers every name in the union', () => {
     // Guards against the map above drifting out of sync with the real set.
-    expect(NAMES).toHaveLength(40)
+    expect(NAMES).toHaveLength(44)
   })
 
   it('renders an svg with drawable geometry for every name', () => {

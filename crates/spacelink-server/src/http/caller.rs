@@ -11,10 +11,10 @@ use super::auth::{Identity, identify, keys_unread};
 use super::headers::joined;
 use super::response::ApiError;
 use crate::access::{self, Access, Rules, may_be_second_name};
-use crate::accounts::{DEVICE_CHARS, short_text};
+use crate::accounts::{DEVICE_CHARS, is_blank, plain_text, short_text};
 use crate::common::{Actor, ActorKind, ServerState, VaultError, Via};
 use crate::feed::VaultContext;
-use crate::history::By;
+use crate::history::{By, History};
 use crate::proposals::Proposal;
 use crate::vault::How;
 
@@ -22,6 +22,10 @@ use crate::vault::How;
 const NAME_CHARS: usize = 64;
 /// How many changes one save may take back.
 const MOST_UNDOES: usize = 100;
+/// How much is kept of why a change was made.
+const WHY_CHARS: usize = 300;
+/// A task with a longer path is passed over: half of it would name another note.
+const TASK_CHARS: usize = 1_000;
 
 /// Why a stream or a bundle ends when what its caller may see is not what it was.
 /// Nobody reads it: the connection ends, and the device asks again.
@@ -159,6 +163,15 @@ impl access::Caller {
         is_theirs && self.may_read_both(&proposal.path, proposal.from.as_deref())
     }
 
+    /// The same, and whether its note is hidden from them now, whatever it was
+    /// called then.
+    pub(super) fn may_know(&self, proposal: &Proposal, history: &History) -> Result<bool, VaultError> {
+        if !self.may_see(proposal) {
+            return Ok(false);
+        }
+        Ok(!self.is_restricted() || history.is_open(proposal, &|path| self.may(path, Access::Read))?)
+    }
+
     /// The suggestion a person says yes to with this change. An AI's word for
     /// that is no word.
     pub(super) fn accepts(&self, headers: &HeaderMap) -> Result<Option<String>, VaultError> {
@@ -172,7 +185,8 @@ impl access::Caller {
     pub(super) fn by(&self, headers: &HeaderMap) -> Result<By, VaultError> {
         let client = joined(headers, "x-spacelink-client").filter(|client| !client.is_empty());
         let actor = self.actor.clone();
-        let nothing = By { actor, client, session: None, undoes: Vec::new(), restores: None, accepts: None };
+        let (undoes, why, task) = (Vec::new(), None, None);
+        let nothing = By { actor, client, session: None, why, task, undoes, restores: None, accepts: None };
         if self.actor.kind != ActorKind::Person {
             let session = joined(headers, "x-spacelink-session")
                 .filter(|session| is_word(session, 64, |b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')));
@@ -212,14 +226,46 @@ fn changes_named(headers: &HeaderMap, name: &str, most: usize) -> Result<Vec<Str
     Ok(ids)
 }
 
-/// A name sent as percent-encoded UTF-8, read as strictly as
-/// `decodeURIComponent` does. `None` when it is not that.
+/// Why a change is made, as the request says it. What cannot be read is as if it
+/// was not sent: nobody's save is refused for its reason.
+pub(super) fn why_of(headers: &HeaderMap) -> Option<String> {
+    let sent = decoded(&joined(headers, "x-spacelink-why")?)?;
+    let mut line = String::with_capacity(sent.len());
+    let mut is_broken = false;
+    // Two lines become one, and their words stay two.
+    for c in sent.chars() {
+        match (breaks_a_line(c), std::mem::replace(&mut is_broken, breaks_a_line(c))) {
+            (true, true) => {}
+            (true, false) => line.push(' '),
+            (false, _) => line.push(c),
+        }
+    }
+    Some(short_text(&line, WHY_CHARS)).filter(|why| !why.is_empty())
+}
+
+/// The note of the task a change is part of, as it was sent. None with something
+/// in it that nobody sees.
+pub(super) fn task_of(headers: &HeaderMap) -> Option<String> {
+    let task = decoded(&joined(headers, "x-spacelink-task")?)?;
+    (task.chars().count() <= TASK_CHARS && plain_text(&task) == task && !is_blank(&task)).then_some(task)
+}
+
+fn breaks_a_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// What an app calls itself.
 fn app_name(sent: &str) -> Option<String> {
+    Some(short_text(&decoded(sent)?, NAME_CHARS))
+}
+
+/// Percent-encoded UTF-8, read as strictly as `decodeURIComponent` does. `None`
+/// when it is not that.
+fn decoded(sent: &str) -> Option<String> {
     let bytes = sent.as_bytes();
     let whole = |at: usize| bytes.get(at + 1..at + 3).is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit));
     let encoded = bytes.iter().enumerate().all(|(at, b)| matches!(b, 0x20..=0x7e) && (*b != b'%' || whole(at)));
-    let name = encoded.then(|| percent_decode_str(sent).decode_utf8().ok()).flatten()?;
-    Some(short_text(&name, NAME_CHARS))
+    encoded.then(|| percent_decode_str(sent).decode_utf8().ok()).flatten().map(|text| text.into_owned())
 }
 
 #[cfg(test)]
@@ -271,6 +317,36 @@ mod tests {
     }
 
     #[test]
+    fn the_reason_of_a_change_is_one_short_line() {
+        let why = |sent: &str| why_of(&headers(&[("x-spacelink-why", sent)]));
+        assert_eq!(why_of(&headers(&[])), None);
+        assert_eq!(why("Caf%C3%A9 moved"), Some("Caf\u{e9} moved".into()));
+        assert_eq!(why("%20 one%0D%0A%09two%00three%C2%85%E2%80%A8four "), Some("one two three four".into()));
+        assert_eq!(why(&"%F0%9F%93%9D".repeat(301)), Some("\u{1f4dd}".repeat(300)));
+        // What cannot be read, or says nothing, is as if it was not sent.
+        for nothing in ["", " ", "%0A%0D", "%", "50% off", "%zz", "%ff", "%ED%A0%80"] {
+            assert_eq!(why(nothing), None, "{nothing:?}");
+        }
+        assert_eq!(why("100%25"), Some("100%".into()));
+        assert_eq!(why("%E2%80%8B%E2%81%A0%EF%BB%BF"), None);
+        assert_eq!(why("Mo%E2%80%8Bved%E2%80%8B"), Some("Moved".into()));
+    }
+
+    #[test]
+    fn the_task_of_a_change_is_taken_as_it_was_sent() {
+        let task = |sent: &str| task_of(&headers(&[("x-spacelink-task", sent)]));
+        assert_eq!(task_of(&headers(&[])), None);
+        assert_eq!(task("Tasks/Caf%C3%A9%20one.md"), Some("Tasks/Caf\u{e9} one.md".into()));
+        assert_eq!(task(&"a".repeat(1000)), Some("a".repeat(1000)));
+        for nothing in [&"a".repeat(1001), "a%0Ab.md", "a%00.md", "a%E2%80%A8.md", "%ff.md", "100%.md"] {
+            assert_eq!(task(nothing), None, "{nothing:?}");
+        }
+        for unseen in ["a%E2%80%8B.md", "%E2%80%8D", "%20"] {
+            assert_eq!(task(unseen), None, "{unseen:?}");
+        }
+    }
+
+    #[test]
     fn what_says_it_is_an_app_and_cannot_be_read_is_an_app_all_the_same() {
         let nameless = app("ai-app", "An AI app");
         let long = "a".repeat(41);
@@ -280,7 +356,7 @@ mod tests {
         }
         assert_eq!(actor(&[("x-spacelink-actor", "a"), ("x-spacelink-actor", "b")]), nameless);
         assert_eq!(actor(&[("x-spacelink-client", "assistant")]), nameless);
-        for name in ["%", "%4", "%zz", "%ff", "%ED%A0%80", "%00%20"] {
+        for name in ["%", "%4", "%zz", "%ff", "%ED%A0%80", "%00%20", "%E2%80%8B%E2%80%8D"] {
             assert_eq!(actor(&[("x-spacelink-actor", "h"), ("x-spacelink-actor-name", name)]), app("h", "h"), "{name}");
         }
     }

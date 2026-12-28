@@ -6,7 +6,10 @@
  *
  *   2026-12.<device>.ndjson   the log: one line of JSON for each change
  *   texts/ab/ab12….gz         a text, by the hash of its bytes
- *   known.<device>.json       the hash of every note when this PC last looked
+ *   known.<device>.json       the hash of every note when this PC last looked,
+ *                             and for how many days it keeps old versions;
+ *                             also since when its clock is not gone by
+ *   since.<device>.json       from when on nothing is left out of this PC's log
  *   watch.<device>.lock       which process of this PC records outside changes
  *
  * and keeps the texts of what an AI only suggested as well (`proposals.mjs`).
@@ -61,6 +64,8 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
  * @property {Actor} actor
  * @property {string} [client] the open app it came from; a person's saves are joined only within one
  * @property {string} [session] what an AI groups its changes by
+ * @property {string} [why] the reason they gave, on one line
+ * @property {string} [task] the note of the task it is for, as a listing names it
  * @property {string[]} [undoes] the entries it takes back
  * @property {string} [restores]
  * @property {boolean} [suggests]
@@ -87,6 +92,8 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
  * @property {number} [size]
  * @property {Actor} actor
  * @property {string} [session]
+ * @property {string} [why]
+ * @property {string} [task]
  * @property {string[]} [undoes]
  * @property {string} [restores]
  * @property {string} [proposal]
@@ -100,8 +107,10 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
 
 /**
  * Any line of the log. From a `forget` on, nothing older is known of the files
- * in `names`, whichever PC wrote it.
- * @typedef {Omit<Entry, 'action'> & { action: Entry['action'] | 'forget', names?: string[] }} Line
+ * in `names`, whichever PC wrote it. But for what it `spares`: ids in pairs, all
+ * after the first and up to the second, of entries that whoever erased could not
+ * see. `''` is before them all.
+ * @typedef {Omit<Entry, 'action'> & { action: Entry['action'] | 'forget', names?: string[], spares?: string[] }} Line
  */
 
 /**
@@ -144,19 +153,25 @@ import { MAX_FILE_BYTES, MAX_KEPT_BYTES, VaultStore, hashOf } from './vaultStore
  *   The same, and let another process of this PC look after the folder.
  * @property {(query: Query, can: Can, restricted?: boolean) => Promise<Page>} list
  *   Newest first, and only what `can` lets the caller read. For one from whom
- *   something is hidden (`restricted`), an entry names no other they cannot see.
- * @property {(id: string, side: 'before' | 'after', can?: Can) => Promise<{ entry: Entry, body: Buffer | null } | null>} text
+ *   something is hidden (`restricted`), a note that is hidden now is so under its
+ *   older names too (`pastOf`), and an entry names no other they cannot see.
+ * @property {(id: string, side: 'before' | 'after', can?: Can, restricted?: boolean) => Promise<{ entry: Entry, body: Buffer | null } | null>} text
  *   Null when there is no such change, or none the caller may see; a null
  *   `body` is a version no longer kept.
- * @property {(ids: string[], can: Can) => Promise<string[]>} mayTakeBack
+ * @property {(ids: string[], can: Can, restricted?: boolean) => Promise<string[]>} mayTakeBack
  *   Those of these entries that somebody held to rules may call undone: each is
- *   a change they could have made themselves. Rejects when the logs cannot be read.
- * @property {(path: string, by: By, can?: Can) => Promise<number>} forget
+ *   a change they may see, and could have made themselves. Rejects when the logs
+ *   cannot be read.
+ * @property {(path: string, by: By, can?: Can, restricted?: boolean) => Promise<number>} forget
  *   Erase what is known of a file, with its lock held, under every name of it
- *   the caller may change; how many entries that were, of those they may see.
+ *   the caller may change; how many entries that were. One from whom something
+ *   is hidden (`restricted`) erases only what they may see.
  * @property {import('./proposals.mjs').Proposals} proposals
  *   what waits for a person to decide. Its texts are kept with these
  * @property {() => { working: boolean, days: number, problem?: string }} working as `/api/vault` says it
+ * @property {() => Promise<boolean>} older
+ *   whether another PC has looked at this folder lately with a program that says
+ *   nothing of how long it keeps old versions, and goes by its own days for all
  * @property {() => Promise<void>} sweep what is done once a day; here for the tests
  */
 
@@ -199,6 +214,13 @@ const ALWAYS_KEPT_MS = 7 * DAY
 const UNNAMED_KEPT_MS = 2 * DAY
 /** Another PC's files are its own to clear, until this long after they should have been. */
 const OTHERS_KEPT_MS = 30 * DAY
+/** What a PC keeps that does not say it: programs from before they did kept this much, unless told otherwise. */
+const UNSAID_DAYS = 90
+const MOST_DAYS = 3650
+/** A PC that nobody can tell the days of counts as one that is still used until this long after the last sign of it. */
+const UNREAD_USED_MS = UNSAID_DAYS * DAY + OTHERS_KEPT_MS
+/** A clock that says so much later than when this PC was last here may be wrong. */
+const CLOCK_JUMP_MS = 30 * DAY
 /** How long an outside entry is held against another PC's log, which may come after its notes. */
 const SAME_CHANGE_MS = DAY
 
@@ -206,7 +228,8 @@ const HASH = /^[0-9a-f]{64}$/
 const ID = /^[0-9a-z]{9}-[0-9a-f]{8}$/
 const LOG_NAME = /^(\d{4}-(?:0[1-9]|1[0-2]))\.([0-9a-f]{8})\.ndjson$/
 const KNOWN_NAME = /^known\.([0-9a-f]{8})\.json$/
-const LOCK_NAME = /^watch\.([0-9a-f]{8})\.lock$/
+/** What else a PC writes about itself. */
+const OWN_NAME = /^(?:watch\.([0-9a-f]{8})\.lock|since\.([0-9a-f]{8})\.json)$/
 /** Half-written files, and a text on its way out. None ends as a finished one does. */
 const TEMP_PREFIX = '.tmp-'
 
@@ -230,6 +253,7 @@ const monthOf = (time) => new Date(time).toISOString().slice(0, 7)
 /** The first moment after a month. @param {string} month */
 const endOf = (month) => Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 1)
 const isMissing = (/** @type {any} */ error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
+const isFull = (/** @type {any} */ error) => error?.code === 'ENOSPC' || error?.code === 'EDQUOT'
 const temporaryName = () => `${TEMP_PREFIX}${randomBytes(8).toString('hex')}`
 
 /** A refusal the caller is meant to read. */
@@ -243,6 +267,15 @@ export class HistoryRefusal extends Error {
     this.name = 'HistoryRefusal'
     this.status = status
   }
+}
+
+/**
+ * Not for git, which would keep the text of every note for good. Another program
+ * may have made the folder, or taken this file away. Without it all goes on.
+ * @param {string} folder
+ */
+export async function ignoredByGit(folder) {
+  await writeFile(join(folder, '.gitignore'), '*\n', { mode: 0o600, flag: 'wx' }).catch(() => {})
 }
 
 /** @param {string} code */
@@ -279,6 +312,7 @@ const LINE_KEYS = [
   ['path', isString, true],
   ['from', isString],
   ['names', isStrings],
+  ['spares', isStrings],
   ['before', isString],
   ['after', isString],
   ['noBefore', oneOf('unknown', 'too-big')],
@@ -286,6 +320,8 @@ const LINE_KEYS = [
   ['size', isCount],
   ['actor', isActor, true],
   ['session', isString],
+  ['why', isString],
+  ['task', isString],
   ['undoes', isStrings],
   ['restores', isString],
   ['proposal', isString],
@@ -498,6 +534,38 @@ function openTexts(folder) {
  */
 
 /**
+ * Take the name of a task out of a file with a line of JSON, or more, by
+ * writing spaces over the key where it stands: the file is as long as before,
+ * and each line says what it said without it.
+ * @param {string} file
+ * @param {(line: string) => string | undefined} taskOf the name that is to go from a line, if one is. May throw for one that is torn
+ */
+export async function blankIn(file, taskOf) {
+  const handle = await open(file, 'r+')
+  try {
+    const whole = await handle.readFile()
+    for (let start = 0, end = 0; start < whole.length; start = end + 1) {
+      end = whole.indexOf(0x0a, start)
+      if (end === -1) end = whole.length
+      const line = whole.subarray(start, end)
+      if (!line.includes('"task":')) continue
+      let task
+      try {
+        task = taskOf(line.toString('utf8'))
+      } catch {
+        continue
+      }
+      // Within a text its quotes would have a stroke before them, so this is the key.
+      const key = Buffer.from(`,"task":${JSON.stringify(task)}`)
+      const at = task === undefined ? -1 : line.indexOf(key)
+      if (at !== -1) await handle.write(Buffer.alloc(key.length, ' '), 0, key.length, start + at)
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
  * The logs of all PCs, read together. What was read stays in memory, and only
  * what was added since is read again.
  * @param {string} folder
@@ -607,7 +675,12 @@ function openLogs(folder) {
    */
   const linesOf = (month) =>
     inTurn(async () => {
-      for (const name of await names()) if (name.startsWith(month)) await readOn(name)
+      const there = (await names()).filter((name) => name.startsWith(month))
+      // One that went while another PC's of that month stays: its lines went with it.
+      for (const name of [...logs.keys()]) {
+        if (name.startsWith(month) && !there.includes(name) && logs.delete(name)) months.delete(month)
+      }
+      for (const name of there) await readOn(name)
       let lines = months.get(month)
       if (!lines) {
         lines = [...logs].flatMap(([name, log]) => (name.startsWith(month) ? [...log.lines.values()] : []))
@@ -659,7 +732,61 @@ function openLogs(folder) {
   }
 }
 
-/** @typedef {{ entry: Entry, undone: boolean, hidden: boolean }} Seen `hidden`: listed already, as what another PC did */
+/**
+ * What a line that erases is to leave alone (`spares`), of all there is about its names.
+ * @param {{ id: string, isTheirs: boolean }[]} those oldest first
+ */
+function notTheirs(those) {
+  /** @type {string[]} */
+  const pairs = []
+  for (const [at, { id, isTheirs }] of those.entries()) {
+    if (isTheirs) continue
+    if (at === 0 || those[at - 1].isTheirs) pairs.push(those[at - 1]?.id ?? '', id)
+    else pairs[pairs.length - 1] = id
+  }
+  return pairs
+}
+
+/** Whether a line that erases leaves alone what has this id. @param {Line} line @param {string} id */
+function spares({ spares = [] }, id) {
+  for (let at = 1; at < spares.length; at += 2) if (id > spares[at - 1] && id <= spares[at]) return true
+  return false
+}
+
+/**
+ * The names whose history was erased, and by which lines.
+ * @param {Line[]} [lines]
+ */
+export function erasures(lines = []) {
+  /** @type {Map<string, Line[]>} */
+  const byName = new Map()
+  const add = (/** @type {Line} */ line) => {
+    for (const name of new Set([line.path, ...(line.names ?? [])])) byName.set(name, [...(byName.get(name) ?? []), line])
+  }
+  lines.forEach(add)
+  return {
+    add,
+    /**
+     * The last line that erased what was known of a name, of those that count
+     * for what has this id. Undefined when none does.
+     * @param {string | undefined} name
+     * @param {string} id
+     */
+    of(name, id) {
+      /** @type {Line | undefined} */
+      let last
+      for (const line of byName.get(name ?? '') ?? []) if (id < line.id && !(last && line.id < last.id) && !spares(line, id)) last = line
+      return last
+    },
+  }
+}
+/** @typedef {ReturnType<typeof erasures>} Erasures */
+
+/**
+ * `hidden`: listed already, as what another PC did. `tellsTask`: whether the
+ * note its task is may be named, asked only of what is given out.
+ * @typedef {{ entry: Entry, undone: boolean, hidden: boolean, tellsTask: () => boolean }} Seen
+ */
 
 /**
  * What the lines come to, newest first: without those that did not happen, are
@@ -668,11 +795,11 @@ function openLogs(folder) {
  * @param {number} oldest
  * @param {(entry: Line) => boolean} [visible] whether whoever asks may see it.
  *   One they may not is given all the same, but makes no difference to another
+ * @param {ReturnType<typeof pastOf>} [past] what `visible` goes by, when it has to be shown the lines first
  * @returns {AsyncGenerator<Iterable<Seen>>} a month at a time
  */
-async function* newestFirst(logs, oldest, visible = () => true) {
-  /** The names that were erased, and by which line. @type {Map<string, string>} */
-  const erased = new Map()
+async function* newestFirst(logs, oldest, visible = () => true, past) {
+  const erased = erasures()
   /** @type {Set<string>} */
   const undone = new Set()
 
@@ -708,17 +835,18 @@ async function* newestFirst(logs, oldest, visible = () => true) {
     for (let at = lines.length - 1; at >= 0; at -= 1) {
       const line = lines[at]
       if (line.action === 'forget') {
-        for (const name of [line.path, ...(line.names ?? [])]) if (!erased.has(name)) erased.set(name, line.id)
+        erased.add(line)
         continue
       }
       if (line.void || (line.until ?? line.time) < oldest) continue
-      if (erased.has(line.path) || (line.from !== undefined && erased.has(line.from))) continue
+      if (erased.of(line.path, line.id) || erased.of(line.from, line.id)) continue
       const takenBack = undone.has(line.id)
       if (!takenBack && visible(line)) for (const id of line.undoes ?? []) undone.add(id)
       yield {
         entry: /** @type {Entry} */ (line),
         undone: takenBack,
         hidden: line.actor.kind === 'outside' && madeByOther(line, around),
+        tellsTask: () => !erased.of(line.task, line.id) && (!past || past.tellsTask(line)),
       }
     }
   }
@@ -733,6 +861,8 @@ async function* newestFirst(logs, oldest, visible = () => true) {
     const from = Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1)
     const reachesBack = lines.some((line) => line.actor.kind === 'outside' && line.time < from + SAME_CHANGE_MS)
     if (reachesBack && index + 1 < months.length) older = await logs.linesOf(months[index + 1])
+    await past?.look(lines)
+    if (older) await past?.look(older)
     yield seen(lines, older ? [newer, lines, older] : [newer, lines])
     paths.delete(newer)
     newer = lines
@@ -741,11 +871,106 @@ async function* newestFirst(logs, oldest, visible = () => true) {
 }
 
 /**
+ * An entry or a suggestion as somebody is told of it who may not know of the note its task is.
+ * @template {{ task?: string }} T
+ * @param {T} said
+ * @returns {T}
+ */
+export function withoutTask(said) {
+  const told = { ...said }
+  delete told.task
+  return told
+}
+
+/**
  * Whether an entry may be seen: both names of a rename, or it would tell of a
  * file in a folder that is hidden.
  * @param {Can} can
  */
 const seenBy = (can) => (/** @type {Pick<Entry, 'path' | 'from'>} */ { path, from }) => can(path) && (from === undefined || can(from))
+
+/**
+ * What somebody may see of the past from whom something is hidden. An entry has
+ * the name its note had then, and a note that was moved into a hidden folder
+ * would go on telling under that name. So an entry is seen only when every name
+ * its note has had from then on may be read, too.
+ *
+ * What it cannot tell apart it hides: where a file went, hiding ends for the
+ * older ones of its name, but not where one came. Two PCs on one folder may
+ * both have written down that a note came, days apart. Nor does what was only
+ * noticed outside end it, which may be late, or by a clock that is behind.
+ *
+ * A suggestion is asked for in the same way, at its place among the lines.
+ * @param {Can} can
+ */
+function pastOf(can) {
+  /** What was answered about each name: finding its rule takes a while, and there are many lines about each. @type {Map<string, boolean>} */
+  const answers = new Map()
+  /** @param {string} path */
+  const may = (path) => {
+    let answer = answers.get(path)
+    if (answer === undefined) answers.set(path, (answer = can(path)))
+    return answer
+  }
+  const fits = seenBy(may)
+  /** Names under which there was a note that is hidden now, in whatever is older. @type {Set<string>} */
+  const closed = new Set()
+  /** Names of notes that were brought back: what went before is the same note. @type {Set<string>} */
+  const broughtBack = new Set()
+  const erased = erasures()
+  /** @type {Set<object>} */
+  const looked = new Set()
+  /** @type {Set<object>} */
+  const seen = new Set()
+  /** Those of whose task nothing hidden is known. @type {Set<object>} */
+  const tasks = new Set()
+
+  /** @param {Line} line */
+  function lookAt(line) {
+    const { id, action, path, from, task, actor, undoes, restores } = line
+    if (action === 'forget') return erased.add(line)
+    if (line.void) return
+    const isSure = actor.kind !== 'outside' && !erased.of(path, id) && !erased.of(from, id)
+    if (action === 'create' && actor.kind !== 'outside') {
+      if (undoes?.length || restores !== undefined) broughtBack.add(path)
+      else broughtBack.delete(path)
+    }
+    if (action === 'remove' && isSure && !broughtBack.has(path)) closed.delete(path)
+    if (fits(line) && !closed.has(path)) seen.add(line)
+    if (task !== undefined && !closed.has(task)) tasks.add(line)
+    if (from === undefined) return
+    if (!may(path) || closed.has(path)) closed.add(from)
+    else if (isSure) closed.delete(from)
+  }
+
+  return {
+    may,
+    lookAt,
+    /** Go through the lines of a month, oldest first in it. The newest month is to be the first. @param {Line[]} lines */
+    async look(lines) {
+      if (looked.has(lines)) return
+      looked.add(lines)
+      for (let at = lines.length - 1; at >= 0; at -= 1) {
+        lookAt(lines[at])
+        // Everybody else is served in between, as they are while the logs are read.
+        if (at % 1000 === 0) await nextTurn()
+      }
+    },
+    /** Whether they may see a line that was gone through. @param {object} line */
+    sees: (line) => seen.has(line),
+    /** Whether they may be told which task it was for. @param {{ task?: string }} line */
+    tellsTask: (line) => tasks.has(line) && line.task !== undefined && may(line.task),
+    /** Whether they may read each of its names. @param {Pick<Entry, 'path' | 'from'>} said */
+    fits,
+    /**
+     * Whether they may know of a suggestion that is older than every line gone
+     * through, and newer than all others. @param {Pick<Entry, 'path' | 'from'>} said
+     */
+    isOpen: (said) => fits(said) && !closed.has(said.path) && (said.from === undefined || !closed.has(said.from)),
+    /** Whether they may be told of the task of one. @param {string} task */
+    isTaskOpen: (task) => may(task) && !closed.has(task),
+  }
+}
 
 /**
  * The entries about one path, back through its earlier names. A name it was
@@ -808,11 +1033,12 @@ function followed(path, mayFollow = () => true) {
  * @returns {History}
  */
 export function createHistory(root, options = {}) {
-  const { days = 90, megabytes = 1000, recordOutside = true, answering = async () => {}, onEntry, onSettled } = options
+  const { days = UNSAID_DAYS, megabytes = 1000, recordOutside = true, answering = async () => {}, onEntry, onSettled } = options
   const store = options.store ?? new VaultStore(root)
   const device = /^[0-9a-f]{8}$/.test(options.device ?? '') ? /** @type {string} */ (options.device) : randomBytes(4).toString('hex')
   const folder = join(store.root, '.spacelink', 'history')
   const knownFile = join(folder, `known.${device}.json`)
+  const sinceFile = join(folder, `since.${device}.json`)
   const lockFile = join(folder, `watch.${device}.lock`)
   const lockId = randomBytes(8).toString('hex')
   const limit = megabytes * 1_000_000
@@ -873,26 +1099,20 @@ export function createHistory(root, options = {}) {
         if (error?.code === 'ENOENT') return null
         throw error
       })
-      if (info) {
-        if (!info.isDirectory()) throw Object.assign(new Error(`${place} is not a folder`), { code: 'ENOTDIR' })
-        continue
-      }
-      if (!make) return
-      if (index === 2) break // made with the first text
-      // Where a drive was unmounted an empty folder is left. A history begun
-      // there would say that every note had been deleted.
-      if (had && (await readdir(store.root)).length === 0) {
-        throw Object.assign(new Error(`${store.root} is empty`), { code: 'ENOENT' })
-      }
-      await mkdir(place, { mode: 0o700 }).catch((error) => {
-        if (error?.code !== 'EEXIST') throw error
-      })
-      if (index === 1) {
-        // Not for git, whose history is another.
-        await writeFile(join(folder, '.gitignore'), '*\n', { mode: 0o600, flag: 'wx' }).catch((error) => {
+      if (info && !info.isDirectory()) throw Object.assign(new Error(`${place} is not a folder`), { code: 'ENOTDIR' })
+      if (!info) {
+        if (!make) return
+        if (index === 2) break // made with the first text
+        // Where a drive was unmounted an empty folder is left. A history begun
+        // there would say that every note had been deleted.
+        if (had && (await readdir(store.root)).length === 0) {
+          throw Object.assign(new Error(`${store.root} is empty`), { code: 'ENOENT' })
+        }
+        await mkdir(place, { mode: 0o700 }).catch((error) => {
           if (error?.code !== 'EEXIST') throw error
         })
       }
+      if (make && index === 1) await ignoredByGit(folder)
     }
     had = true
   }
@@ -984,24 +1204,55 @@ export function createHistory(root, options = {}) {
   const erasings = new WeakMap()
 
   /**
-   * The names that were erased since a time, each by the last line that did.
-   * Asked with every list of the suggestions, so a month is gone through once.
+   * The names that were erased since a time. Asked with every list of the
+   * suggestions, so a month is gone through once.
    * @param {number} since
    */
   async function erasedSince(since) {
-    /** @type {Map<string, import('./proposals.mjs').Erasing>} */
-    const erased = new Map()
+    const erased = erasures()
     if (!(await readable())) return erased
     for (const month of await logs.all()) {
       if (endOf(month) <= since) break
       const lines = await logs.linesOf(month)
       let those = erasings.get(lines)
       if (!those) erasings.set(lines, (those = lines.filter(({ action }) => action === 'forget')))
-      for (const { id, time, actor, path, names = [] } of those) {
-        for (const name of [path, ...names]) if ((erased.get(name)?.id ?? '') < id) erased.set(name, { id, time, actor })
-      }
+      those.forEach(erased.add)
     }
     return erased
+  }
+
+  /**
+   * Which suggestions somebody may know of from whom something is hidden: like
+   * an entry, not one about a note that is hidden now, whatever it was called then.
+   * @param {Pick<Entry, 'id' | 'path' | 'from' | 'task'>[]} those
+   * @param {Can} can
+   * @returns {Promise<Map<string, boolean>>} by their ids, and whether the task of each may be named
+   */
+  async function openTo(those, can) {
+    /** @type {Map<string, boolean>} */
+    const seen = new Map()
+    const past = pastOf(can)
+    const left = those.filter(past.fits).sort((a, b) => (a.id < b.id ? -1 : 1))
+    if (left.length === 0 || !(await readable())) return seen
+    const ask = () => {
+      const { id, task, ...said } = /** @type {typeof those[number]} */ (left.pop())
+      if (past.isOpen(said)) seen.set(id, task !== undefined && past.isTaskOpen(task))
+    }
+    try {
+      search: for (const month of await logs.all()) {
+        const lines = await logs.linesOf(month)
+        for (let at = lines.length - 1; at >= 0; at -= 1) {
+          while (left.length > 0 && left[left.length - 1].id > lines[at].id) ask()
+          if (left.length === 0) break search
+          past.lookAt(lines[at])
+          if (at % 1000 === 0) await nextTurn()
+        }
+      }
+    } catch (error) {
+      throw notRead(error)
+    }
+    while (left.length > 0) ask()
+    return seen
   }
 
   const proposals = createProposals(store.root, {
@@ -1009,6 +1260,7 @@ export function createHistory(root, options = {}) {
     stamp: () => ({ id: nextId(Date.now()), time: lastMs }),
     texts: { has: texts.has, keep: (hash, body) => keepText(hash, body, true), read: texts.read, hold: texts.hold },
     erased: erasedSince,
+    openTo,
     isPath(path) {
       try {
         return store.resolvePath(path).relative === path
@@ -1075,15 +1327,24 @@ export function createHistory(root, options = {}) {
   }
 
   /**
-   * The hashes a PC knew of when it last looked.
+   * What a PC knew when it last looked: the hash of each file, and how many
+   * days it keeps old versions. One from before it said so has no `days`, and
+   * does not go by what the others keep (`keeps`). `doubted` is there while the
+   * PC does not go by its clock: what that said when it last did, and since then.
    * @param {string} file
-   * @returns {Promise<{ time: number, files: [string, string][] } | null>}
+   * @returns {Promise<{ time: number, files: [string, string][], days: number | undefined, keeps: boolean, doubted?: { seen: number, since: number } } | null>}
    */
   async function readKnown(file) {
     try {
       const said = JSON.parse(await readFile(file, 'utf8'))
       if (typeof said?.files !== 'object' || said.files === null || !isCount(said.time)) return null
-      return { time: said.time, files: Object.entries(said.files).filter(([, hash]) => typeof hash === 'string' && HASH.test(hash)) }
+      return {
+        time: said.time,
+        files: Object.entries(said.files).filter(([, hash]) => typeof hash === 'string' && HASH.test(hash)),
+        days: isWhole(said.days) && said.days >= 1 && said.days <= MOST_DAYS ? said.days : undefined,
+        keeps: said.keeps !== undefined && said.keeps !== null,
+        ...(isCount(said.doubted?.seen) && isCount(said.doubted.since) ? { doubted: said.doubted } : {}),
+      }
     } catch {
       return null // not there, or torn: the folder is gone through as the first time
     }
@@ -1091,19 +1352,183 @@ export function createHistory(root, options = {}) {
 
   async function writeKnown() {
     if (!holding || !walked || !knownBehind) return
-    knownBehind = false
     knownAt = performance.now()
+    // First, or nothing would say any more that an older program was here.
+    if (!lookedBack) await lookBack()
+    if (!lookedBack) throw Object.assign(new Error(`${sinceFile} is not written yet`), { code: 'ENOSPC' })
+    // Or the next start would take a clock that is ahead for right.
+    isClockRight()
+    const doubted = doubt ? { seen: seenAt, since: doubt.since } : undefined
+    knownBehind = false
     const texted = [...files].filter(([path]) => isTextFile(path))
-    const text = JSON.stringify({ v: 1, time: Date.now(), files: Object.fromEntries(texted) })
-    const temporary = join(folder, temporaryName())
     try {
-      await inFolder(() => writeFile(temporary, text, { mode: 0o600, flag: 'wx' }))
-      await rename(temporary, knownFile)
+      await writeWhole(knownFile, { v: 1, time: Date.now(), days, keeps: 1, doubted, files: Object.fromEntries(texted) })
     } catch (error) {
       knownBehind = true
+      throw error
+    }
+  }
+
+  /**
+   * A file of this PC's own, there whole or not at all.
+   * @param {string} file
+   * @param {object} content
+   */
+  async function writeWhole(file, content) {
+    const temporary = join(folder, temporaryName())
+    try {
+      await inFolder(() => writeFile(temporary, JSON.stringify(content), { mode: 0o600, flag: 'wx' }))
+      await rename(temporary, file)
+    } catch (error) {
       await unlink(temporary).catch(() => {})
       throw error
     }
+  }
+
+  // --- How far back it goes ---
+
+  /** Whether that was made sure of since the folder is looked after here. */
+  let lookedBack = false
+
+  /** From when on nothing was left out, as this PC wrote it down; null when it did not. */
+  async function readSince() {
+    try {
+      const { v, time } = JSON.parse(await readFile(sinceFile, 'utf8'))
+      return isCount(v) && isCount(time) ? /** @type {number} */ (time) : null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Asked when room is to be made, too, and then there may be none for a second
+   * file: this one is written where it stands. Where there is none yet it is
+   * left for later, which says nothing that is not so.
+   * @param {number} time
+   * @returns {Promise<boolean>} whether it says so now
+   */
+  async function writeSince(time) {
+    const content = { v: 1, time }
+    try {
+      await writeWhole(sinceFile, content)
+      return true
+    } catch (error) {
+      if (!isFull(error)) throw error
+    }
+    try {
+      await writeFile(sinceFile, JSON.stringify(content), { flag: 'r+' })
+      return true
+    } catch (error) {
+      if (!isFull(error) && !isMissing(error)) throw error
+      return false
+    }
+  }
+
+  /** What is older than this went, or was never there. @param {number} time */
+  async function goesBackTo(time) {
+    if (((await readSince()) ?? -Infinity) < time) await writeSince(time)
+  }
+
+  /**
+   * Write down from when on the history is whole, as far as it can be told: the
+   * log of a day on which nothing happened looks like one of a day on which
+   * nobody looked.
+   * @param {boolean} [first] whether nothing was known here until now
+   */
+  async function lookBack(first = false) {
+    const now = Date.now()
+    if (first) lookedBack = await writeSince(now)
+    else {
+      const mine = await readKnown(knownFile)
+      const said = await readSince()
+      // What was saved before the first look was done is later than what was known by then.
+      const oldest = Math.min((await oldestOwn()) ?? Infinity, mine?.time ?? now)
+      // Written while the clock was ahead, it would never be so.
+      let since = Math.min(said ?? Math.max(oldest, now - UNSAID_DAYS * DAY), now)
+      // An older program takes the texts of all away by its own days.
+      for (const one of [mine, ...(await otherPcs()).values()]) {
+        if (one?.time !== undefined && !one.keeps) since = Math.max(since, Math.min(one.time, now) - UNSAID_DAYS * DAY)
+      }
+      lookedBack = since === said || (await writeSince(since))
+    }
+  }
+
+  /** When the oldest change was made that this PC wrote down. */
+  async function oldestOwn() {
+    for (const month of (await logs.all()).reverse()) {
+      const line = (await logs.linesBy(month, device)).find((one) => !one.void && one.action !== 'forget')
+      if (line) return line.time
+    }
+    return undefined
+  }
+
+  // --- The other PCs on this folder ---
+
+  /**
+   * What another PC says of itself in the list of the notes it knew: when it
+   * wrote that, by its own clock (`time`), for how many days it keeps old
+   * versions, and whether it goes by what the others keep. One that does not say
+   * its days keeps as much as they all did once, or as this one.
+   *
+   * That list may be on its way, or torn. Then `time` is left out, and it counts
+   * as one that keeps what it said last here, or the most there is: what goes is
+   * gone, and it may want it.
+   *
+   * `at` is when it was last here, as far as its files tell, and `isUsed` whether
+   * that is not longer ago than it keeps anything. `writes` when there are logs of it.
+   * @typedef {{ at: number, days: number, isUsed: boolean, writes: boolean, time?: number, keeps: boolean }} OtherPc
+   */
+
+  /** What each said last: read once for each time it is written. @type {Map<string, { stamp: string, time: number, days: number, keeps: boolean }>} */
+  const pcsRead = new Map()
+
+  /** All that have been here, by their names. @returns {Promise<Map<string, OtherPc>>} */
+  async function otherPcs() {
+    const now = Date.now()
+    /** @type {Map<string, OtherPc>} */
+    const found = new Map()
+    const names = await readdir(folder).catch((error) => {
+      if (isMissing(error)) return /** @type {string[]} */ ([])
+      throw error
+    })
+    // The list last, which says more than the others.
+    for (const name of names.sort((a, b) => Number(KNOWN_NAME.test(a)) - Number(KNOWN_NAME.test(b)))) {
+      const [, month, writer] = LOG_NAME.exec(name) ?? []
+      const owner = writer ?? KNOWN_NAME.exec(name)?.[1] ?? OWN_NAME.exec(name)?.slice(1).find(Boolean)
+      if (owner === undefined || owner === device) continue
+      const last = pcsRead.get(owner)
+      const one = found.get(owner) ?? { at: -Infinity, days: last?.days ?? MOST_DAYS, isUsed: false, writes: false, keeps: false }
+      found.set(owner, one)
+      if (writer) one.writes = true
+      const info = writer ? null : await stat(join(folder, name)).catch(() => null)
+      one.at = Math.max(one.at, writer ? endOf(month) : (info?.mtimeMs ?? now))
+      if (!KNOWN_NAME.test(name) || !info) continue
+      const stamp = `${info.ino} ${info.mtimeMs} ${info.size}`
+      const said = last?.stamp === stamp ? last : await readKnown(join(folder, name))
+      if (!said) continue
+      const { time, keeps, days: most = Math.max(UNSAID_DAYS, days) } = said
+      pcsRead.set(owner, { stamp, time, keeps, days: most })
+      Object.assign(one, { at: info.mtimeMs, time, keeps, days: most })
+    }
+    for (const one of found.values()) {
+      one.isUsed = now - one.at <= (one.time === undefined ? UNREAD_USED_MS : one.days * DAY + OTHERS_KEPT_MS)
+    }
+    return found
+  }
+
+  /** The longest anybody who uses this folder keeps old versions: until then nobody takes any away. */
+  const longestDays = (/** @type {Map<string, OtherPc>} */ pcs) =>
+    Math.max(days, ...[...pcs.values()].flatMap((one) => (one.isUsed ? one.days : [])))
+
+  /** The same, also for what is left of a PC that may come back and that nobody knows the days of: its lines still name texts. */
+  const namedDays = (/** @type {Map<string, OtherPc>} */ pcs) =>
+    Math.max(longestDays(pcs), ...[...pcs.values()].flatMap((one) => (one.writes && one.time === undefined ? one.days : [])))
+
+  /** @type {History['older']} */
+  async function older() {
+    if (!(await readable())) return false
+    const now = Date.now()
+    return [...(await otherPcs()).values()].some(({ at, time, keeps }) => time !== undefined && !keeps && now - at <= OTHERS_KEPT_MS)
   }
 
   /** @param {Map<string, string>} known @param {Line} line */
@@ -1128,6 +1553,11 @@ export function createHistory(root, options = {}) {
     if (!said) {
       walked = false
       return
+    }
+    if (seenAt === null) {
+      const { seen = said.time, since } = said.doubted ?? {}
+      seenAt = seen
+      if (since !== undefined) doubt = { since, until: performance.now() + DAY - (Date.now() - since) }
     }
     const known = new Map(said.files)
     /** By which line. @type {Map<string, string>} */
@@ -1156,7 +1586,8 @@ export function createHistory(root, options = {}) {
     }
     files = known
     // Killed before it was written down: the next start would read it all again.
-    if (learned.size) knownBehind = true
+    // And the others go by what it says of the days.
+    if (learned.size || said.days !== days || !said.keeps) knownBehind = true
     walked = true
   }
 
@@ -1264,7 +1695,7 @@ export function createHistory(root, options = {}) {
         if (now - knownAt >= KNOWN_WRITE_MS) await writeKnown()
         if (now >= resumeAt && trouble === null) void catchUp()
         // Not waited for: the lock is to be touched while it goes on.
-        if (now >= nextSweep) void sweep().catch(troubled)
+        if (now >= nextSweep && isClockRight()) void sweep().catch(troubled)
       } else if (await takeLock()) {
         // What the one before wrote down is news here.
         beginAgain()
@@ -1351,7 +1782,8 @@ export function createHistory(root, options = {}) {
   }
 
   /** Whether a change may stand in one entry with others: a mark is about this one alone. @param {By} by */
-  const joinable = (by) => by.actor.kind === 'person' && !by.undoes?.length && !by.restores && !by.accepts
+  const joinable = (by) =>
+    by.actor.kind === 'person' && !by.undoes?.length && !by.restores && !by.accepts && by.why === undefined && by.task === undefined
 
   // --- What is changed outside ---
 
@@ -1575,6 +2007,10 @@ export function createHistory(root, options = {}) {
       compareAgain = false
       logs = openLogs(folder)
       young = null
+      lookedBack = false
+      pcsRead.clear()
+      seenAt = null
+      doubt = null
       holding = false
       era += 1
       beginAgain()
@@ -1596,6 +2032,8 @@ export function createHistory(root, options = {}) {
         } catch (error) {
           if (started !== era) return
           resumeAt = performance.now() + MINUTE
+          // To clear up is what makes room to write down what was found.
+          if (isFull(error)) nextSweep = Math.min(nextSweep, Math.max(resumeAt, sweptAt + 60 * MINUTE))
           troubled(error)
         }
       } while (compareAgain && !closed && started === era)
@@ -1661,6 +2099,8 @@ export function createHistory(root, options = {}) {
       }),
     )
     if (closed || !(await stillHolding()) || mine !== era) return
+    if (first || !lookedBack) await lookBack(first)
+    if (mine !== era) return
     walked = true
     knownBehind = knownBehind || first
 
@@ -1800,7 +2240,7 @@ export function createHistory(root, options = {}) {
       }
       await noteUnseen(path, action === 'rename' ? null : (change.before ?? null))
       await endRun(path)
-      const { actor, session, undoes, restores, accepts } = by
+      const { actor, session, why, task, undoes, restores, accepts } = by
       const entry = /** @type {Entry} */ (
         newLine({
           action,
@@ -1813,6 +2253,8 @@ export function createHistory(root, options = {}) {
           size: action === 'rename' ? undefined : change.after ? is.size : was.none === 'too-big' ? was.size : undefined,
           actor,
           session: actor.kind === 'ai' ? (session ?? 'none') : undefined,
+          why,
+          task,
           undoes,
           restores,
           proposal: accepts?.proposal,
@@ -1949,9 +2391,10 @@ export function createHistory(root, options = {}) {
   async function presentTexts(/** @type {Set<string>} */ without = new Set()) {
     /** @type {Set<string>} */
     const present = new Set(files.values())
+    const pcs = await otherPcs()
     for (const name of await readdir(folder).catch(() => /** @type {string[]} */ ([]))) {
       const [, owner] = KNOWN_NAME.exec(name) ?? []
-      if (!owner || (owner === device && walked)) continue
+      if (!owner || (owner === device ? walked : pcs.get(owner)?.isUsed === false)) continue
       for (const [path, hash] of (await readKnown(join(folder, name)))?.files ?? []) if (!without.has(path)) present.add(hash)
     }
     for (const run of runs.values()) for (const hash of [run.entry.before, run.entry.after]) if (hash) present.add(hash)
@@ -1960,10 +2403,13 @@ export function createHistory(root, options = {}) {
     return present
   }
 
-  /** The texts that entries and settled suggestions name, and when the last of these was made. */
+  /**
+   * The texts that entries and settled suggestions name, and when the last of
+   * these was made. Also those that only another PC still keeps.
+   */
   async function namedTexts() {
     const named = (await proposals.texts()).settled
-    for await (const month of newestFirst(logs, Date.now() - days * DAY)) {
+    for await (const month of newestFirst(logs, Date.now() - namedDays(await otherPcs()) * DAY)) {
       let seen = 0
       for (const { entry } of month) {
         const time = entry.until ?? entry.time
@@ -2008,6 +2454,35 @@ export function createHistory(root, options = {}) {
   /** When the folder is next cleared; not before it has been gone through. */
   let nextSweep = Infinity
   let sweptAt = -Infinity
+  /** What the clock said when this PC was last here, or the folder last cleared. @type {number | null} */
+  let seenAt = null
+  /**
+   * Since when it is not gone by, and until when, by one that only goes forward.
+   * It is written down, or a start on the same day would know nothing of it.
+   * @type {{ since: number, until: number } | null}
+   */
+  let doubt = null
+
+  /**
+   * Whether to go by the clock, asked before a clearing. One that is far ahead,
+   * if only for a minute, would make everything too old. So where it has gone on
+   * by a month since this PC was last here nothing goes yet, but a day later, if
+   * it still says so.
+   */
+  function isClockRight() {
+    const now = Date.now()
+    if (seenAt === null || now - seenAt <= CLOCK_JUMP_MS) {
+      if (doubt) knownBehind = true
+      doubt = null
+      return true
+    }
+    // Set back or on again since then, it says something else.
+    if (!doubt || now < doubt.since || now - doubt.since > CLOCK_JUMP_MS) {
+      doubt = { since: now, until: performance.now() + DAY }
+      knownBehind = true
+    }
+    return performance.now() >= doubt.until
+  }
   /** @type {Promise<void> | null} */
   let sweeping = null
 
@@ -2029,36 +2504,71 @@ export function createHistory(root, options = {}) {
     sweptAt = performance.now()
     nextSweep = sweptAt + DAY
     const now = Date.now()
-    const oldest = now - days * DAY
+    seenAt = now
+    isClockRight() // which from here on it is
+    await lookBack()
 
-    /** Which line erased each name. @type {Map<string, string>} */
-    const erased = new Map()
+    const pcs = await otherPcs()
+    // What was changed here may be wanted by whoever keeps it longer.
+    const longest = longestDays(pcs) * DAY
+    const oldest = now - longest
+    const erased = erasures()
+    /** When the last line that erases something was written in each log. @type {Map<string, number>} */
+    const erasedIn = new Map()
     for (const month of await logs.all()) {
-      for (const line of await logs.linesOf(month)) {
-        if (line.action !== 'forget') continue
-        for (const name of [line.path, ...(line.names ?? [])]) if ((erased.get(name) ?? '') < line.id) erased.set(name, line.id)
+      for (const line of await logs.linesOf(month)) if (line.action === 'forget') erased.add(line)
+    }
+    const logNames = await logs.names()
+    for (const name of logNames) {
+      const [, month, owner] = /** @type {RegExpExecArray} */ (LOG_NAME.exec(name))
+      const times = (await logs.linesBy(month, owner)).flatMap(({ action, time }) => (action === 'forget' ? [time] : []))
+      if (times.length > 0) erasedIn.set(name, Math.max(...times))
+    }
+
+    // What was erased stays so for whoever still keeps lines from before.
+    const erasedUntil = now - namedDays(pcs) * DAY
+    /** What there was no room for. @type {(() => Promise<void>)[]} */
+    const left = []
+    const ifRoom = (/** @type {() => Promise<void>} */ work) =>
+      work().catch((error) => {
+        if (!isFull(error)) throw error
+        left.push(work)
+      })
+    for (const name of logNames) {
+      const [, month, owner] = /** @type {RegExpExecArray} */ (LOG_NAME.exec(name))
+      const erases = (erasedIn.get(name) ?? -Infinity) >= erasedUntil
+      const file = join(folder, name)
+      if (owner !== device) {
+        const { days: most, isUsed, time } = pcs.get(owner) ?? { days: MOST_DAYS, isUsed: true }
+        // One that was not here for longer than it keeps anything wants nothing any more.
+        const kept = Math.max(longest, isUsed || time === undefined ? most * DAY : 0) + OTHERS_KEPT_MS
+        if (endOf(month) < now - kept && !erases) await unlink(file).catch(() => {})
+      } else if (endOf(month) < oldest - RUN_LONGEST_MS && !erases) {
+        await goesBackTo(endOf(month))
+        await unlink(file).catch(() => {})
+      } else {
+        await takeOutTasks(name, erased)
+        // Not while a run that began in it may still be written down.
+        if (endOf(month) + 2 * RUN_LONGEST_MS < now) await ifRoom(() => clearLog(name, oldest, erased, erasedUntil))
       }
     }
+    // A PC says nothing any more once all it wrote is gone.
+    const writers = new Set((await logs.names()).map((name) => LOG_NAME.exec(name)?.[2]))
     for (const name of await readdir(folder)) {
       const file = join(folder, name)
-      const [, month, owner] = LOG_NAME.exec(name) ?? []
-      if (month) {
-        const own = owner === device
-        if (endOf(month) < oldest - (own ? RUN_LONGEST_MS : OTHERS_KEPT_MS)) await unlink(file).catch(() => {})
-        // Not while a run that began in it may still be written down.
-        else if (own && endOf(month) + 2 * RUN_LONGEST_MS < now) await clearLog(name, oldest, erased)
-        continue
-      }
-      const other = KNOWN_NAME.exec(name)?.[1] ?? LOCK_NAME.exec(name)?.[1]
-      const most = name.startsWith(TEMP_PREFIX) ? DAY : other !== undefined && other !== device ? days * DAY + OTHERS_KEPT_MS : Infinity
-      const info = most === Infinity ? null : await stat(file).catch(() => null)
-      if (info && now - info.mtimeMs > most) await unlink(file).catch(() => {})
+      const other = KNOWN_NAME.exec(name)?.[1] ?? OWN_NAME.exec(name)?.slice(1).find(Boolean)
+      const isLeft = name.startsWith(TEMP_PREFIX)
+        ? now - ((await stat(file).catch(() => null))?.mtimeMs ?? now) > DAY
+        : other !== undefined && pcs.get(other)?.isUsed === false && !writers.has(other)
+      if (isLeft) await unlink(file).catch(() => {})
     }
 
-    await proposals.sweep(now)
+    await ifRoom(() => proposals.sweep(now))
     await counting
     await takeStock()
     await dropUnnamed(now)
+    // Now that old texts went there may be.
+    for (const work of left) await work()
     logs.letGo(monthOf(now))
   }
 
@@ -2066,9 +2576,10 @@ export function createHistory(root, options = {}) {
    * Write a month that is over again without what no reader shows.
    * @param {string} name
    * @param {number} oldest
-   * @param {Map<string, string>} erased
+   * @param {Erasures} erased
+   * @param {number} erasedUntil a line that erases something is needed until it is older than this
    */
-  async function clearLog(name, oldest, erased) {
+  async function clearLog(name, oldest, erased, erasedUntil) {
     const file = join(folder, name)
     const whole = (await readFile(file, 'utf8')).split('\n').filter(Boolean)
     /** @type {Map<string, number>} */
@@ -2085,17 +2596,49 @@ export function createHistory(root, options = {}) {
       if (line) last.set(line.id, index)
       return { text, line, value }
     })
+    /** The youngest that goes for its age. */
+    let aged = -Infinity
     const kept = lines.filter(({ line, value }, index) => {
       // Not to be read here, a newer version may have written it.
       if (!line) return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value.time < oldest)
-      if (last.get(line.id) !== index || line.void || (line.until ?? line.time) < oldest) return false
-      if (line.action === 'forget') return true
-      return ![line.path, line.from].some((path) => path !== undefined && line.id < (erased.get(path) ?? ''))
+      if (last.get(line.id) !== index || line.void) return false
+      if (line.action === 'forget') return line.time >= erasedUntil
+      const time = line.until ?? line.time
+      if (time < oldest) {
+        aged = Math.max(aged, time)
+        return false
+      }
+      return !erased.of(line.path, line.id) && !erased.of(line.from, line.id)
     })
     if (kept.length === whole.length) return
+    if (aged !== -Infinity) await goesBackTo(aged + 1)
     const temporary = join(folder, temporaryName())
-    await writeFile(temporary, kept.map(({ text }) => `\n${text}\n`).join(''), { mode: 0o600, flag: 'wx' })
-    await rename(temporary, file)
+    try {
+      await writeFile(temporary, kept.map(({ text }) => `\n${text}\n`).join(''), { mode: 0o600, flag: 'wx' })
+      await rename(temporary, file)
+    } catch (error) {
+      // What was written of it takes room that others need.
+      await unlink(temporary).catch(() => {})
+      throw error
+    }
+  }
+
+  /**
+   * Take the names of tasks whose history was erased out of a log of this PC's
+   * own. Spaces are written over them where they stand, so that nothing moves for
+   * whoever adds a line at that moment.
+   * @param {string} name
+   * @param {Erasures} erased
+   */
+  async function takeOutTasks(name, erased) {
+    const [, month, owner] = /** @type {RegExpExecArray} */ (LOG_NAME.exec(name))
+    const isErased = (/** @type {Line} */ { id, task }) => erased.of(task, id) !== undefined
+    if (!(await logs.linesBy(month, owner)).some(isErased)) return
+    const file = join(folder, name)
+    await blankIn(file, (text) => {
+      const line = lineOf(JSON.parse(text))
+      return line && isErased(line) ? line.task : undefined
+    })
   }
 
   /**
@@ -2110,6 +2653,8 @@ export function createHistory(root, options = {}) {
     })
     try {
       if (!(await proposals.texts()).isWhole) return
+      // Nor while nobody can read which texts one of them knew the notes by.
+      if ([...(await otherPcs()).values()].some(({ isUsed, time }) => isUsed && time === undefined)) return
       const wanted = await presentTexts()
       for (const hash of (await namedTexts()).keys()) wanted.add(hash)
       since.clear()
@@ -2153,7 +2698,8 @@ export function createHistory(root, options = {}) {
 
   /** @type {History['list']} */
   async function list(query, can, restricted = false) {
-    const visible = seenBy(can)
+    const past = restricted ? pastOf(can) : undefined
+    const visible = past?.sees ?? seenBy(can)
     const { path, actor, kind, session, since = -Infinity, until = Infinity, before, limit: most = 100 } = query
     /** @type {{ entry: Entry, undone: boolean }[]} */
     const found = []
@@ -2161,8 +2707,8 @@ export function createHistory(root, options = {}) {
     if (await readable()) {
       const about = path === undefined ? null : followed(path, visible)
       try {
-        search: for await (const month of newestFirst(logs, Math.max(Date.now() - days * DAY, since), visible)) {
-          for (const { entry: said, undone, hidden } of month) {
+        search: for await (const month of newestFirst(logs, Math.max(Date.now() - days * DAY, since), visible, past)) {
+          for (const { entry: said, undone, hidden, tellsTask } of month) {
             // Asked of every entry, also one that is not listed: it may tell an earlier name.
             if (about && !about.isAbout(said)) continue
             if (hidden || (before !== undefined && said.id >= before) || said.time < since || said.time > until) continue
@@ -2173,14 +2719,15 @@ export function createHistory(root, options = {}) {
               more = true
               break search
             }
-            found.push({ entry: current(said), undone })
+            const entry = current(said)
+            found.push({ entry: entry.task === undefined || tellsTask() ? entry : withoutTask(entry), undone })
           }
         }
       } catch (error) {
         throw notRead(error)
       }
     }
-    const names = restricted ? await marksFor(found.map(({ entry }) => entry), visible) : (/** @type {Entry} */ entry) => entry
+    const names = past ? await marksFor(found.map(({ entry }) => entry), past.may) : (/** @type {Entry} */ entry) => entry
     const entries = await Promise.all(
       found.map(async ({ entry, undone }) => ({
         ...names(entry),
@@ -2197,12 +2744,14 @@ export function createHistory(root, options = {}) {
    * Entries as somebody is told of them from whom something is hidden: one that
    * undoes a change in a folder they cannot see does not say that there is one.
    * @param {Entry[]} entries
-   * @param {ReturnType<typeof seenBy>} visible
+   * @param {Can} can
    */
-  async function marksFor(entries, visible) {
+  async function marksFor(entries, can) {
+    const past = pastOf(can)
     const known = await thoseOf(
       new Set(entries.flatMap(({ undoes = [], restores }) => (restores === undefined ? undoes : [...undoes, restores]))),
-      visible,
+      past.sees,
+      past,
     )
     return (/** @type {Entry} */ { undoes, restores, ...entry }) => {
       const seen = undoes?.filter((id) => known.has(id)) ?? []
@@ -2215,25 +2764,32 @@ export function createHistory(root, options = {}) {
   }
 
   /** @type {History['mayTakeBack']} */
-  async function mayTakeBack(ids, can) {
-    const theirs = await thoseOf(new Set(ids), seenBy((path) => can(path, 'write')))
-    return ids.filter((id) => theirs.has(id))
+  async function mayTakeBack(ids, can, restricted = false) {
+    const theirs = seenBy((path) => can(path, 'write'))
+    const past = restricted ? pastOf(can) : undefined
+    const known = await thoseOf(new Set(ids), (line) => theirs(line) && (!past || past.sees(line)), past)
+    return ids.filter((id) => known.has(id))
   }
 
   /**
    * Which of the entries named are there, and fit.
    * @param {Set<string>} named
-   * @param {ReturnType<typeof seenBy>} fits
+   * @param {(line: Line) => boolean} fits
+   * @param {ReturnType<typeof pastOf>} [past] what `fits` goes by, when it has to be shown every line first
    */
-  async function thoseOf(named, fits) {
+  async function thoseOf(named, fits, past) {
     /** @type {Set<string>} */
     const known = new Set()
     try {
       // An entry is of the month its id says.
       const months = new Set([...named].map((id) => monthOf(parseInt(id.slice(0, 9), 36))))
+      const last = [...months].sort()[0]
       for (const month of months.size > 0 ? await logs.all() : []) {
-        if (!months.has(month)) continue
-        for (const line of await logs.linesOf(month)) if (named.has(line.id) && !line.void && fits(line)) known.add(line.id)
+        if (month < last) break
+        if (!past && !months.has(month)) continue
+        const lines = await logs.linesOf(month)
+        await past?.look(lines)
+        for (const line of lines) if (named.has(line.id) && !line.void && fits(line)) known.add(line.id)
       }
     } catch (error) {
       throw notRead(error)
@@ -2242,21 +2798,23 @@ export function createHistory(root, options = {}) {
   }
 
   /** @type {History['text']} */
-  async function text(id, side, can = () => true) {
+  async function text(id, side, can = () => true, restricted = false) {
     if (!ID.test(id) || !(await readable())) return null
+    const past = restricted ? pastOf(can) : undefined
+    const visible = past?.sees ?? seenBy(can)
     /** @type {Entry | null} */
     let entry = null
     try {
-      search: for await (const month of newestFirst(logs, Date.now() - days * DAY)) {
+      search: for await (const month of newestFirst(logs, Date.now() - days * DAY, visible, past)) {
         for (const { entry: said } of month) {
-          if (said.id === id) entry = current(said)
+          if (said.id === id && visible(said)) entry = current(said)
           if (said.id <= id) break search
         }
       }
     } catch (error) {
       throw notRead(error)
     }
-    if (!entry || !seenBy(can)(entry)) return null
+    if (!entry) return null
     const hash = entry[side]
     if (!hash) return { entry, body: null }
     const run = runs.get(entry.path)
@@ -2282,8 +2840,9 @@ export function createHistory(root, options = {}) {
   }
 
   /** @type {History['forget']} */
-  async function forget(path, by, can = () => true) {
-    const visible = seenBy(can)
+  async function forget(path, by, can = () => true, restricted = false) {
+    const past = restricted ? pastOf(can) : undefined
+    const visible = past?.sees ?? seenBy(can)
     if (by.actor.kind !== 'person') throw new HistoryRefusal(403, 'Only a person can erase history.')
     try {
       await begin()
@@ -2298,28 +2857,32 @@ export function createHistory(root, options = {}) {
       // A folder they may not change keeps its history, whatever was moved out of it.
       const about = followed(path, seenBy((name) => can(name, 'write')))
       let count = 0
-      /** Another PC's clock may be ahead of this one's. @type {string | undefined} */
-      let newest
-      for await (const month of newestFirst(logs, -Infinity)) {
+      /** What there is about them, and whether they may see it. @type {{ id: string, isTheirs: boolean }[]} */
+      const those = []
+      for await (const month of newestFirst(logs, -Infinity, undefined, past)) {
         for (const { entry } of month) {
           if (!about.isAbout(entry)) continue
-          if (visible(entry)) count += 1
-          newest ??= entry.id
+          const isTheirs = visible(entry)
+          if (isTheirs) count += 1
+          those.push({ id: entry.id, isTheirs })
         }
       }
       const names = [...about.names.keys()]
-      const suggested = await proposals.newestAbout(new Set(names))
-      if (suggested !== undefined && suggested > (newest ?? '')) newest = suggested
-      const line = newLine({ action: 'forget', path, names, actor: by.actor }, newest)
+      const suggested = await proposals.about(new Set(names))
+      const seen = past && (await openTo(suggested, can))
+      for (const { id } of suggested) those.push({ id, isTheirs: !seen || seen.has(id) })
+      those.sort((a, b) => (a.id < b.id ? -1 : 1))
+      // Another PC's clock may be ahead of this one's.
+      const line = newLine({ action: 'forget', path, names, spares: notTheirs(those), actor: by.actor }, those.at(-1)?.id)
       await append(line)
 
       // Every line counts here, also one another took the place of: the texts
       // of a run's earlier minutes are there too.
-      const erased = new Set(names)
-      const texted = await proposals.erase(erased, line)
-      const isErased = (/** @type {Line} */ one) =>
-        one.id < line.id && (erased.has(one.path) || (one.from !== undefined && erased.has(one.from)))
+      const byThis = erasures([line])
+      const texted = await proposals.erase(byThis)
+      const isErased = (/** @type {Line} */ one) => Boolean(byThis.of(one.path, one.id) ?? byThis.of(one.from, one.id))
       for (const name of await logs.names()) {
+        if (LOG_NAME.exec(name)?.[2] === device) await takeOutTasks(name, byThis)
         const whole = await readFile(join(folder, name), 'utf8')
         for (const [index, said] of whole.split('\n').entries()) {
           if (index % 1000 === 999) await nextTurn()
@@ -2340,7 +2903,7 @@ export function createHistory(root, options = {}) {
         if (!isErased(one)) for (const hash of [one.before, one.after]) if (hash) since.add(hash)
       })
       try {
-        const wanted = await presentTexts(erased)
+        const wanted = await presentTexts(new Set(names))
         for (const hash of (await namedTexts()).keys()) wanted.add(hash)
         const named = async (/** @type {string} */ hash) => {
           await logs.readSince(line.time)
@@ -2390,7 +2953,7 @@ export function createHistory(root, options = {}) {
   }
 
   return {
-    prepare, failed, outside, catchUp, flush, close, list, text, mayTakeBack, forget, sweep, proposals,
+    prepare, failed, outside, catchUp, flush, close, list, text, mayTakeBack, forget, sweep, older, proposals,
     working() {
       if (trouble !== null) {
         if (!closed && performance.now() - probedAt > SECOND) void probe()

@@ -1018,6 +1018,7 @@ describe('FileExplorer — context menu', () => {
       'Open',
       'Open in new tab',
       'Open to the right',
+      'Show in the brain',
       'Copy link to this note',
       'Make a copy',
       'Move to…',

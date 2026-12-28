@@ -392,5 +392,5 @@ fn an_app_comments_on_a_text_and_answers_what_is_there() {
         bench.runs(&["edit", "Work/Offer.md", "--old", "Bye.", "--comment", "Bye", "--as", "Codex"], "").unwrap();
     assert_eq!(told.trim_end(), "Commented in Work/Offer.md.");
     let both = ["edit", "Work/Offer.md", "--old", "Bye.", "--comment", "Bye", "--new", "x"];
-    assert_eq!(bench.runs(&both, "").unwrap_err().trim_end(), "Give `new_text` or `comment`, not both.");
+    assert_eq!(bench.runs(&both, "").unwrap_err().trim_end(), "Give `--new` or `--comment`, not both.");
 }

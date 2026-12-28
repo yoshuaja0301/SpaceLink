@@ -19,9 +19,9 @@ import { join } from 'node:path'
 
 import { accessFor } from './access.mjs'
 import {
-  NOT_ALLOWED, NOT_THERE, PROGRAMS, app, appFor, as, keyFor, keysCommand, keysFileOf, newToken, owner, readKeys, refusal, rules, slowly, whole, writeKeys,
+  NOT_ALLOWED, NOT_THERE, PROGRAMS, app, appFor, as, keyFor, keysCommand, keysFileOf, newToken, openSince, owner, readKeys, refusal, rules, slowly, whole, writeKeys,
 } from './testing/accessUnderTest.mjs'
-import { AI, AS_A_USER, HELPER, PERSON, TOKEN, canBeRefused, hashOf, sleep, until, vaultWith } from './testing/historyUnderTest.mjs'
+import { AI, AS_A_USER, HELPER, OUTSIDE, OWNER, PERSON, TOKEN, because, canBeRefused, hashOf, idAt, sleep, until, vaultWith } from './testing/historyUnderTest.mjs'
 
 /** @typedef {import('./testing/historyUnderTest.mjs').Vault} Vault */
 /** @typedef {import('./testing/historyUnderTest.mjs').Opened} Opened */
@@ -699,23 +699,249 @@ describe('a note that crosses the border of a hidden folder', { timeout: 60_000 
     expect(named(mine, both).undoes).toEqual([hidden, first])
     expect(named(mine, restored).restores).toBe(hidden)
 
+    // What it was before it went away is gone with it, also under the name they knew.
     const theirs = await caller.history()
-    expect(theirs.map(({ id }) => id)).toEqual([onlyHidden, restored, both, second, first])
-    expect(named(theirs, second).undone, 'by a change they cannot see').toBe(false)
-    expect(named(theirs, first).undone, 'by one they can').toBe(true)
-    expect(named(theirs, both).undoes).toEqual([first])
-    expect(named(theirs, onlyHidden)).not.toHaveProperty('undoes')
-    expect(named(theirs, restored)).not.toHaveProperty('restores')
-    for (const { id } of mine.filter((entry) => /zebra/i.test(`${entry.path} ${entry.from}`))) expect(JSON.stringify(theirs)).not.toContain(id)
+    expect(theirs.map(({ id }) => id)).toEqual([onlyHidden, restored, both])
+    for (const entry of theirs) {
+      expect(entry).not.toHaveProperty('undoes')
+      expect(entry).not.toHaveProperty('restores')
+      expect(entry.undone).toBe(false)
+    }
+    for (const id of mine.map((entry) => entry.id).filter((id) => !theirs.some((entry) => entry.id === id))) {
+      expect(JSON.stringify(theirs)).not.toContain(id)
+      for (const side of /** @type {const} */ (['before', 'after'])) expect(await refusal(caller.text(id, side))).toEqual(NO_CHANGE)
+    }
     // By either of its names, no further than they can see.
     expect((await caller.history({ path: 'Work/Back.md' })).map(({ id }) => id)).toEqual([onlyHidden, restored, both])
+    expect(await caller.history({ path: 'Work/Note.md' })).toEqual([])
     expect((await me.history({ path: 'Work/Back.md' })).length).toBe(mine.length)
-    expect(JSON.stringify(await caller.history({ path: 'Work/Note.md' }))).not.toMatch(/zebra/i)
 
     // A mark for a change they cannot see is answered like one for none at all.
     const marks = [hidden, '000000001-00000001'].map((id) => caller.put(`Work/Marked ${id === hidden}.md`, 'x\n', { 'x-spacelink-undo': id }))
     const [seen, unseen] = await Promise.all(marks.map(whole))
     expect(seen.status).toBe(unseen.status)
+  })
+
+  it('names no task that somebody may not read, and still says why', async () => {
+    const vault = await newVault({ 'Home.md': 'home\n', 'Zebra/Task.md': 'quagga\n', 'Work/Task.md': 'task\n' })
+    const rina = keyFor(vault, 'person', 'rina', { '': 'write', Zebra: 'none' })
+    await writeKeys(vault, [rina.entry, appFor('my-helper', { '': 'propose' }), appFor('free', { '': 'write' }), appFor('kept-out', { '': 'read', Zebra: 'none' })])
+    const server = await vault.open()
+    await vault.copied()
+    const free = app(server, { ...AI, 'x-spacelink-actor': 'free' })
+    const [me, theirs] = [owner(server), as(server, rina.token, PERSON)]
+    const streams = await Promise.all([me.stream(), theirs.stream()])
+    await fine(free.put('Home.md', 'one\n', because('Asked for.', 'Zebra/Task.md')))
+    await fine(free.put('Home.md', 'two\n', because('Asked for too.', 'Work/Task.md')))
+    const asked = await app(server).put('Home.md', 'three\n', because('And this.', 'Zebra/Task.md'))
+    expect(asked.status).toBe(423)
+    const { id } = (await asked.json()).proposal
+
+    const told = async (/** @type {Caller} */ caller) => [
+      ...(await caller.history()).map(({ why, task }) => [why, task]),
+      ...(await caller.suggestions()).proposals.map(({ why, task }) => [why, task]),
+    ]
+    expect(await told(me)).toEqual([['Asked for too.', 'Work/Task.md'], ['Asked for.', 'Zebra/Task.md'], ['And this.', 'Zebra/Task.md']])
+    expect(await told(theirs)).toEqual([['Asked for too.', 'Work/Task.md'], ['Asked for.', undefined], ['And this.', undefined]])
+    const keptOut = await app(server, { ...AI, 'x-spacelink-actor': 'kept-out' }).history()
+    expect(keptOut.map(({ task }) => task)).toEqual(['Work/Task.md', undefined])
+    expect(JSON.stringify([await theirs.history(), await theirs.suggestions(), keptOut])).not.toMatch(TELLTALE)
+
+    // Nor by what comes on its own, nor by the change that it becomes.
+    await fine(theirs.put('Home.md', 'three\n', { 'x-spacelink-proposal': id }))
+    expect((await me.history())[0]).toMatchObject({ why: 'And this.', task: 'Zebra/Task.md', proposal: id })
+    expect(await told(theirs)).toEqual([['And this.', undefined], ['Asked for too.', 'Work/Task.md'], ['Asked for.', undefined], ['And this.', undefined]])
+    await until(() => streams.every((stream) => stream.history().length >= 3))
+    expect(streams[1].blocks.join('\n')).not.toMatch(TELLTALE)
+    for (const stream of streams) await stream.close()
+
+    // What a caller sends is asked for by nobody: it is not told whether that task is there.
+    const answers = await Promise.all(['Zebra/Task.md', 'Zebra/Never.md'].map((task, at) => whole(theirs.put(`Work/${at}.md`, 'x\n', because('x', task)))))
+    expect(answers.map(({ status }) => status)).toEqual([200, 200])
+  })
+
+  it('has the past that every name it has had since lets somebody see', async () => {
+    const cases = JSON.parse(await readFile(new URL('./testing/fixtures/moved-cases.json', import.meta.url), 'utf8'))
+    for (const { about, rules: ruled, lines, seen, tasks = [] } of cases) {
+      const vault = await newVault({})
+      const rina = keyFor(vault, 'person', 'rina', undefined, ruled ? { access: ruled } : {})
+      await writeKeys(vault, [rina.entry])
+      const folder = join(vault.root, '.spacelink', 'proposals')
+      for (const place of [vault.history, folder]) await mkdir(place, { recursive: true })
+      const start = Date.now() - 86_400_000
+      /** @type {string[]} */
+      const ids = []
+      for (const index of lines.keys()) ids.push(idAt(start + index * 60_000, '0000000a'))
+      const isSuggested = (/** @type {number} */ index) => lines[index].suggested === true
+      for (const [index, { outside, outsideOf, undoes, restores, suggested, ...line }] of lines.entries()) {
+        const text = (/** @type {number} */ at) => `quagga ${about} ${at}`
+        if (suggested) {
+          const base = ['edit', 'remove', 'rename'].includes(line.action) ? { base: hashOf(text(0)) } : {}
+          const after = ['create', 'edit'].includes(line.action) ? { after: hashOf(text(0)) } : {}
+          const said = { id: ids[index], time: start + index * 60_000, ...line, ...base, ...after, actor: HELPER, session: 'none' }
+          await writeFile(join(folder, `${ids[index]}.json`), JSON.stringify(said))
+          continue
+        }
+        const last = outsideOf ?? index
+        const sides = { create: { after: last }, edit: { before: last - 1, after: last }, remove: { before: last }, rename: { after: last }, forget: {} }[/** @type {'edit'} */ (line.action)]
+        const hashes = Object.fromEntries(Object.entries(sides).map(([side, at]) => [side, hashOf(text(at))]))
+        const marks = { ...(undoes ? { undoes: undoes.map((/** @type {number} */ at) => ids[at]) } : {}), ...(restores === undefined ? {} : { restores: ids[restores] }) }
+        // What another PC sees done to its folder by a sync program, it writes down as from outside.
+        const by = outsideOf === undefined && !outside ? { device: '0badcafe', actor: OWNER } : { device: 'deadbeef', actor: OUTSIDE }
+        await vault.fromAnotherPc(by.device, { v: 1, id: ids[index], time: start + index * 60_000, ...line, ...hashes, actor: by.actor, ...marks }, Object.values(sides).map(text))
+      }
+      const server = await vault.open()
+      const caller = as(server, rina.token)
+      const wanted = seen.filter((/** @type {number} */ index) => !isSuggested(index)).map((/** @type {number} */ index) => ids[index])
+      const theirs = await caller.history()
+      expect(theirs.map(({ id }) => id).reverse(), about).toEqual(wanted)
+      const open = seen.filter(isSuggested).map((/** @type {number} */ index) => ids[index])
+      const { proposals, waiting } = await caller.suggestions()
+      expect(proposals.map(({ id }) => id).reverse(), about).toEqual(open)
+      expect(waiting, about).toBe(open.length)
+      const named = [...theirs, ...proposals].filter(({ task }) => task !== undefined).map(({ id }) => ids.indexOf(id))
+      expect(named.sort((a, b) => a - b), about).toEqual(tasks)
+      const all = await owner(server).suggestions()
+      expect(all.waiting, about).toBe(lines.filter((/** @type {any} */ { suggested }) => suggested).length)
+      for (const [index, { action }] of lines.entries()) {
+        if (!isSuggested(index) || action === 'rename') continue
+        const { status } = await caller.suggestion(ids[index], action === 'create' ? 'after' : 'base')
+        expect(status, `${about}: ${index}`).toBe(open.includes(ids[index]) ? 200 : 404)
+      }
+      // Nor by asking for one name, one page or one text at a time.
+      for (const path of new Set(lines.flatMap((/** @type {any} */ line) => [line.path, line.from ?? line.path]))) {
+        const known = (await caller.history({ path: String(path) })).map(({ id }) => id)
+        expect(known.filter((id) => !wanted.includes(id)), `${about}: ${path}`).toEqual([])
+      }
+      const pages = []
+      for (let before = ''; pages.length < 20; before = pages.at(-1)) {
+        const { entries, next } = await caller.json(`/api/history?limit=1${before ? `&before=${before}` : ''}`)
+        pages.push(...entries.map((/** @type {any} */ { id }) => id))
+        if (!next) break
+      }
+      expect(pages.reverse(), about).toEqual(wanted)
+      for (const [index, id] of ids.entries()) {
+        if (isSuggested(index)) continue
+        // Asked for by its id it may be there: it is told once, and not hidden.
+        if (lines[index].outsideOf !== undefined && wanted.length) continue
+        const { status } = await caller.text(id, lines[index].action === 'remove' ? 'before' : 'after')
+        expect(status, `${about}: ${index}`).toBe(wanted.includes(id) ? 200 : 404)
+      }
+      await server.stop()
+    }
+  })
+
+  it('takes what an AI suggested for it along, and tells nobody of it whom it is hidden from', async () => {
+    const vault = await newVault({ 'Work/Plan.md': 'plan\n', 'Work/Other.md': 'other\n', 'Work/Task.md': 'task\n' })
+    const rina = keyFor(vault, 'person', 'rina', { '': 'write', Zebra: 'none' })
+    await writeKeys(vault, [rina.entry, appFor('my-helper', { '': 'propose' })])
+    const server = await vault.open()
+    await vault.copied()
+    const [me, caller, ai] = [owner(server), as(server, rina.token, PERSON), app(server)]
+    const suggest = async (/** @type {string} */ path, /** @type {string} */ text, /** @type {string} */ task) => {
+      const answer = await ai.put(path, text, because(`For ${text}`, task))
+      expect(answer.status).toBe(423)
+      return (await answer.json()).proposal.id
+    }
+    const NONE = { status: 404, error: 'There is no such suggestion.' }
+    const first = await suggest('Work/Plan.md', 'quagga\n', 'Work/Task.md')
+    const settled = await suggest('Work/Plan.md', 'quagga too\n', 'Work/Task.md')
+    const other = await suggest('Work/Other.md', 'other two\n', 'Work/Plan.md')
+    expect((await caller.suggestions()).waiting).toBe(3)
+    expect((await caller.suggestions()).proposals[0]).toMatchObject({ id: other, task: 'Work/Plan.md' })
+    expect((await caller.suggestion(first, 'after')).status).toBe(200)
+
+    await fine(me.rename('Work/Plan.md', 'Zebra/Plan.md'))
+    const streams = await Promise.all([me.stream(), caller.stream()])
+    const theirs = await caller.suggestions()
+    expect(theirs).toMatchObject({ proposals: [{ id: other }], waiting: 1, next: null })
+    expect(theirs.proposals).toHaveLength(1)
+    expect(theirs.proposals[0]).not.toHaveProperty('task')
+    expect((await me.suggestions()).waiting).toBe(3)
+    for (const query of [{ path: 'Work/Plan.md' }, { state: 'waiting', limit: 1, before: other }]) {
+      expect((await caller.suggestions(query)).proposals).toEqual([])
+    }
+    for (const id of [first, settled]) {
+      for (const side of /** @type {const} */ (['base', 'after'])) expect(await refusal(caller.suggestion(id, side))).toEqual(NONE)
+      expect(await refusal(caller.settle(id, 'rejected'))).toEqual(NONE)
+    }
+    // Nor by agreeing to it, whatever has come to be under that name.
+    await fine(me.put('Work/Plan.md', 'plan\n'))
+    expect(await refusal(caller.put('Work/Plan.md', 'quagga\n', { 'x-spacelink-proposal': first }))).toEqual(NONE)
+    expect(await (await caller.get('Work/Plan.md')).text()).toBe('plan\n')
+    const later = await suggest('Work/Plan.md', 'later\n', 'Work/Task.md')
+    expect((await caller.suggestions()).proposals.map(({ id }) => id)).toEqual([later, other])
+
+    // What comes on its own says nothing of it either, and still tells of the others in turn.
+    await fine(me.settle(settled, 'rejected', 'No.'))
+    await fine(caller.settle(later, 'rejected'))
+    await fine(me.settle(other, 'rejected'))
+    await until(() => streams.every((stream) => stream.proposals().some(({ id, state }) => id === other && state === 'settled')))
+    const told = streams.map((stream) => stream.proposals().map(({ id, state }) => `${[first, settled, other, later].indexOf(id)} ${state}`))
+    expect(told).toEqual([['3 waiting', '1 settled', '3 settled', '2 settled'], ['3 waiting', '3 settled', '2 settled']])
+    expect(streams[1].blocks.join('\n')).not.toMatch(TELLTALE)
+    for (const stream of streams) await stream.close()
+    expect(JSON.stringify(await caller.suggestions())).not.toContain(settled)
+    expect((await me.suggestions()).proposals.map(({ id }) => id)).toEqual([later, other, settled, first])
+  })
+
+  it('keeps its past when somebody it is hidden from erases a new one of its name', async () => {
+    const vault = await newVault({})
+    const rina = keyFor(vault, 'person', 'rina', { '': 'write', Zebra: 'none' })
+    await writeKeys(vault, [rina.entry, appFor('my-helper', { '': 'propose' }), appFor('free', { '': 'write' })])
+    const server = await vault.open()
+    const [me, caller, ai, free] = [owner(server), as(server, rina.token, PERSON), app(server), app(server, { ...AI, 'x-spacelink-actor': 'free' })]
+    const texts = ['quagga one\n', 'quagga two\n']
+    for (const text of texts) await fine(free.put('Work/Plan.md', text))
+    expect((await ai.put('Work/Plan.md', 'quagga three\n')).status).toBe(423)
+    await fine(me.rename('Work/Plan.md', 'Zebra/Plan.md'))
+    const before = await me.history()
+    await fine(free.put('Work/Plan.md', 'new\n'))
+    await fine(free.put('Work/Plan.md', 'newer\n'))
+    expect((await ai.put('Work/Plan.md', 'newest\n')).status).toBe(423)
+
+    expect(await (await fine(caller.forget('Work/Plan.md'))).json()).toEqual({ path: 'Work/Plan.md', forgotten: 2 })
+    expect(await caller.history()).toEqual([])
+    expect(await me.history()).toEqual(before)
+    expect(before.map(({ action, path }) => [action, path])).toEqual([['rename', 'Zebra/Plan.md'], ['edit', 'Work/Plan.md'], ['create', 'Work/Plan.md']])
+    for (const [at, text] of texts.entries()) expect(await (await fine(me.text(before[2 - at].id, 'after'))).text()).toBe(text)
+    const suggested = (await me.suggestions()).proposals
+    expect(suggested).toMatchObject([{ state: 'settled', reason: 'The history of this note was erased.' }, { state: 'waiting' }])
+    expect(await (await fine(me.suggestion(suggested[1].id, 'after'))).text()).toBe('quagga three\n')
+    const line = (await vault.lines()).find(({ action }) => action === 'forget')
+    expect(Object.keys(line)).toEqual(['v', 'id', 'time', 'action', 'path', 'names', 'spares', 'actor'])
+    // What was there first, up to the last of it: how it went.
+    expect(line.spares).toEqual(['', before[0].id])
+
+    // A server that starts later reads it the same, whichever it is.
+    await server.stop()
+    for (const command of PROGRAMS) {
+      const again = await vault.open({ command })
+      expect(await owner(again).history()).toEqual(before)
+      expect(await as(again, rina.token).history()).toEqual([])
+      expect((await owner(again).suggestions()).waiting).toBe(1)
+      await again.stop()
+    }
+    // The owner erases all of it.
+    const last = await vault.open()
+    expect((await (await fine(owner(last).forget('Zebra/Plan.md'))).json()).forgotten).toBe(3)
+    expect(await owner(last).history()).toEqual([])
+    expect((await vault.lines()).at(-1)).not.toHaveProperty('spares')
+  })
+
+  it('is not called undone by somebody it is hidden from now', async () => {
+    const vault = await newVault({})
+    const rina = keyFor(vault, 'person', 'rina', { '': 'write', Zebra: 'none' })
+    await writeKeys(vault, [rina.entry])
+    const server = await vault.open()
+    const [me, caller, ai] = [owner(server), as(server, rina.token, PERSON), app(server)]
+    for (const path of ['Work/Plan.md', 'Work/Other.md']) await fine(ai.put(path, 'one\n'))
+    const [other, plan] = (await caller.history()).map(({ id }) => id)
+    await fine(me.rename('Work/Plan.md', 'Zebra/Plan.md'))
+    await fine(caller.put('Work/Mine.md', 'mine\n', { 'x-spacelink-undo': `${plan},${other}` }))
+    const [mine, , ...rest] = await me.history()
+    expect(mine).toMatchObject({ path: 'Work/Mine.md', undoes: [other] })
+    expect(rest.map(({ id, undone }) => [id, undone])).toEqual([[other, true], [plan, false]])
   })
 
   it('has nothing undone by somebody who could not have undone it', async () => {
@@ -1598,6 +1824,68 @@ describe('the commands for keys', { timeout: 120_000 }, () => {
     const refused = await run('--set-access', 'rina@example.com', '--access', 'propose')
     expect({ code: refused.code, out: refused.out, err: refused.err.trim() }).toEqual({ code: 1, out: '', err: 'Only an AI can suggest changes. Give rina@example.com read or write.' })
     expect((await run('--list-accounts')).out).toContain('not see Private')
+  })
+
+  it('write down since when a folder is open, for keys, apps and accounts', async () => {
+    const cases = JSON.parse(await readFile(new URL('./testing/fixtures/opened-cases.json', import.meta.url), 'utf8'))
+    const { vault, run, root } = await stage()
+    for (const { about, had, opened, now, since } of cases) {
+      const levels = now.flatMap((/** @type {any} */ { folder, access }) => ['--access', folder ? `${folder}=${access}` : access])
+      const written = []
+      for (const program of PROGRAMS) {
+        const more = { ...(had ? { access: had } : {}), ...(opened ? { opened } : {}) }
+        const claude = keyFor(vault, 'ai', 'claude', undefined, more)
+        const ana = keyFor(vault, 'person', 'ana', undefined, more)
+        const other = keyFor(vault, 'ai', 'other', { '': 'none' })
+        await writeKeys(vault, [claude.entry, { id: 'codex', kind: 'app', name: 'codex', ...more }, ana.entry, other.entry])
+        const began = Date.now()
+        for (const who of ['claude', 'codex', 'ana']) {
+          const { code, err } = await keysCommand(vault, ['--set-access', who, ...levels], program)
+          expect(code, err).toBe(0)
+        }
+        const { keys } = await readKeys(vault)
+        expect(keys[3], 'whoever was not named').toEqual(other.entry)
+        for (const key of keys.slice(0, 3)) {
+          for (const [path, always] of Object.entries(since)) {
+            // Without rules everything is open to a person, and nothing to an AI.
+            const time = !had && key.kind !== 'person' ? 'now' : always
+            const said = openSince(key.opened, path)
+            const what = `${about}: ${path} for ${key.id}, of ${JSON.stringify(key.opened)}`
+            if (time !== 'now') expect(said, what).toBe(time)
+            else expect(said >= began && said <= Date.now(), what).toBe(true)
+          }
+        }
+        written.push(JSON.stringify(keys.slice(0, 3).map((/** @type {any} */ key) => key.opened)).replace(/\d{13}/g, (time) => (Number(time) >= began ? 'now' : time)))
+      }
+      expect(written, about).toEqual(written.map(() => written[0]))
+    }
+
+    // An app that had no rules of its own was held to those of all the others.
+    for (const program of PROGRAMS) {
+      await writeKeys(vault, [{ ...appFor('*', { '': 'read', Team: 'none', Old: 'read' }), opened: { Old: 1782200000000 } }])
+      const began = Date.now()
+      expect((await keysCommand(vault, ['--set-access', 'codex', '--access', 'read'], program)).code).toBe(0)
+      const [all, codex] = (await readKeys(vault)).keys
+      expect(all.opened).toEqual({ Old: 1782200000000 })
+      expect(openSince(codex.opened, 'Team/A.md')).toBeGreaterThanOrEqual(began)
+      expect(openSince(codex.opened, 'Old/A.md')).toBe(1782200000000)
+      expect(openSince(codex.opened, 'Home.md')).toBe(0)
+    }
+
+    // A new one has none: nothing was ever hidden from it.
+    expect((await run('--add-ai', 'Fresh', '--vault', root, '--access', 'read', '--access', 'Team=none')).code).toBe(0)
+    expect((await readKeys(vault)).keys.at(-1)).not.toHaveProperty('opened')
+
+    expect((await run('--add-account', 'rina@example.com', '--password', PASSWORD, '--vault', root)).code).toBe(0)
+    const account = async () => JSON.parse(await readFile(join(vault.home, 'pc', 'accounts.json'), 'utf8')).accounts[0]
+    for (const program of PROGRAMS) {
+      expect((await keysCommand(vault, ['--set-access', 'rina@example.com', '--access', 'write', '--access', 'Team=none'], program)).code).toBe(0)
+      expect(openSince((await account()).opened, 'Team/A.md')).toBe(0)
+      const began = Date.now()
+      expect((await keysCommand(vault, ['--set-access', 'rina@example.com', '--access', 'write', '--access', 'Team=read'], program)).code).toBe(0)
+      expect(openSince((await account()).opened, 'Team/A.md')).toBeGreaterThanOrEqual(began)
+      expect(openSince((await account()).opened, 'Home.md')).toBe(0)
+    }
   })
 
   it('leave what they do not know in the file as it was', async () => {

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { checkboxes, edits } from '../core/tasks'
 import type { Checkbox } from '../core/tasks'
 import { whyNot } from '../core/vault/access'
-import { linkResolver, useAppStore } from '../state/store'
+import { indexNow, linkResolver, useAppStore } from '../state/store'
 import { nameOf } from './changeWords'
 import { openAtLine } from './openAtLine'
 import { changeIt, dueWords, linkTo } from './taskWords'
@@ -62,7 +62,7 @@ export function TaskBoxes({ now, today, writable, mayMake, onSaid }: TaskBoxesPr
       const made = await store.createTask({ title, due: due && `${due.date}${due.time === null ? '' : `T${due.time}`}` })
       if (made === null) return
       // The task first: should the line have changed, there is a task too many, and nothing is lost.
-      if (await changeIt(path, nameOf(path), edits.linkBox(line, text, linkTo(made, path, linkResolver(useAppStore.getState().index))))) {
+      if (await changeIt(path, nameOf(path), edits.linkBox(line, text, linkTo(made, path, linkResolver(indexNow()))))) {
         onSaid(`"${title}" is a task now.`)
       }
     })

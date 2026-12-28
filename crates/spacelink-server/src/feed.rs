@@ -2545,6 +2545,8 @@ pub(crate) mod tests {
             actor: Actor { kind: ActorKind::Ai, id: "h".into(), name: "H".into(), via: None, device: None },
             client: None,
             session: None,
+            why: None,
+            task: None,
             undoes: Vec::new(),
             restores: None,
             accepts: None,

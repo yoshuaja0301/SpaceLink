@@ -2,6 +2,61 @@
 
 [Bahasa Indonesia](#bahasa-indonesia)
 
+## 0.6.0
+
+Your notes as a living brain, in which you see who changes what while it happens.
+
+### After updating
+
+- **Update every PC that keeps the same folder** through OneDrive, Syncthing or iCloud. One
+  with 0.5 still drops the old versions the others want to keep.
+- Close your AI apps and open them again, so that they can say why they change something.
+- Notes, accounts, keys and rules stay as they are.
+- Should you go back to 0.5, close the living brain first. 0.5 does not know that tab, and
+  would open with none of your tabs. Your notes are not touched.
+
+### The living brain
+
+- **Living brain**, in the bar on the left: every note is a neuron, every link a fibre, every
+  folder a region.
+- What is changed lights up in the colour of who did it: Claude, ChatGPT, Gemini, another
+  person, you. An amber ring stays where a suggestion waits for you.
+- Go near, and a note is a nerve cell with a body and arms, between smooth folds. Coming near
+  leads you to one, however many notes you have.
+- When you open it, it plays what happened today.
+- It turns without a graphics card too. Turned by hand it follows smoothly; by itself it
+  moves fewer times a second.
+- Nothing glows that did not happen, and nothing of a folder somebody may not see is in it.
+  What you read is told to nobody.
+- By mouse, by finger, by keyboard, held still, or as a plain list. The guide is
+  [docs/BRAIN.md](docs/BRAIN.md).
+
+### Who changed what
+
+- **An AI can say why.** The reason stands with the change and with the suggestion, and
+  SpaceLink adds the task it was working on.
+- A note that is moved to a hidden folder takes its past along: what happened to it before
+  is hidden too. People and AIs with rules can therefore see fewer old changes than in 0.5.
+- PCs that share a folder keep old versions for as long as the one that wants them longest,
+  also of what was changed on the others. On those the history can take more room than before.
+  *Changes* and the *History* of a note say when another PC there still has an older SpaceLink.
+
+### Also
+
+- The app needs a little less from the network when it starts: the notes of the demo are
+  fetched only when you open it.
+- In a low window the bar on the left no longer hides its last buttons. They stand under
+  **More**.
+- A PC whose clock is suddenly far ahead no longer clears old versions at once. It waits a day
+  for the clock to be right again.
+- An AI or a person called "You" is marked as somebody else wherever the app names them.
+
+### Known limits
+
+- The brain shows what was changed, not yet what an AI reads.
+- Tried in Chromium without a graphics card of its own. Not yet tried on a real phone, nor
+  with NVDA or VoiceOver.
+
 ## 0.5.0
 
 People and several AIs work in the same notes, on a server of your own. What an AI
@@ -70,6 +125,64 @@ changes can be seen, held back until you say yes, and undone.
   tried by hand on a real Windows PC, Mac or phone.
 
 ## Bahasa Indonesia
+
+### 0.6.0
+
+Catatan Anda sebagai otak yang hidup: terlihat siapa mengubah apa, tepat saat terjadi.
+
+**Setelah memperbarui**
+
+- **Perbarui semua PC yang memakai folder yang sama** lewat OneDrive, Syncthing, atau iCloud.
+  PC dengan 0.5 masih membuang versi lama yang ingin disimpan PC lain.
+- Tutup aplikasi AI Anda, lalu buka lagi, supaya bisa menyebutkan alasan perubahannya.
+- Catatan, akun, kunci, dan aturan tidak berubah.
+- Kalau ingin kembali ke 0.5, tutup dulu otaknya. 0.5 tidak mengenal tab itu, dan akan terbuka
+  tanpa satu pun tab Anda. Catatan Anda tidak tersentuh.
+
+**Otak yang hidup**
+
+- **Living brain**, di bilah kiri: setiap catatan satu sel saraf, setiap tautan satu serat,
+  setiap folder satu wilayah.
+- Yang diubah menyala dengan warna pengubahnya: Claude, ChatGPT, Gemini, orang lain, atau
+  Anda. Lingkaran kuning tua tetap ada di tempat usulan yang menunggu Anda.
+- Dari dekat terlihat badan sel dan cabang-cabangnya, di antara lipatan yang halus. Saat
+  mendekat, Anda diantar ke salah satunya, berapa pun jumlah catatan Anda.
+- Saat dibuka, otak memutar ulang apa yang terjadi hari ini.
+- Tanpa kartu grafis pun otak tetap berputar. Kalau diputar dengan tangan gerakannya mulus;
+  kalau berputar sendiri, gerakannya lebih sedikit per detik.
+- Tidak ada yang menyala tanpa sebab, dan folder yang tidak boleh dilihat seseorang tidak ada
+  di sana. Yang Anda baca tidak diberitahukan kepada siapa pun.
+- Dengan tetikus, jari, papan ketik, tanpa gerakan, atau sebagai daftar biasa. Panduannya:
+  [docs/BRAIN.md](docs/BRAIN.md#panduan-singkat-bahasa-indonesia).
+
+**Siapa mengubah apa**
+
+- **AI bisa menyebutkan alasannya.** Alasan itu tampil bersama perubahan dan usulannya, dan
+  SpaceLink menambahkan tugas yang sedang dikerjakannya.
+- Catatan yang dipindahkan ke folder tersembunyi ikut membawa masa lalunya: yang terjadi
+  sebelumnya juga tersembunyi. Karena itu, orang dan AI yang diberi aturan bisa melihat lebih
+  sedikit perubahan lama daripada di 0.5.
+- Beberapa PC dengan satu folder menyimpan versi lama selama yang diinginkan PC yang paling
+  lama menyimpannya, termasuk perubahan yang dibuat di PC lain. Riwayat di PC lain itu bisa
+  memakan tempat lebih banyak daripada sebelumnya. *Changes* dan *History* sebuah catatan
+  memberi tahu kalau masih ada PC lain dengan SpaceLink lama di folder itu.
+
+**Lainnya**
+
+- Saat dimulai, aplikasi mengambil sedikit lebih sedikit dari jaringan: catatan demo baru
+  diambil saat Anda membukanya.
+- Di jendela yang pendek, tombol terakhir di bilah kiri tidak lagi hilang, tetapi ada di
+  **More**.
+- PC yang jamnya tiba-tiba jauh di depan tidak lagi langsung membuang versi lama. SpaceLink
+  menunggu sehari sampai jamnya benar lagi.
+- AI atau orang yang bernama "You" diberi tanda bahwa itu bukan Anda, di mana pun namanya
+  disebut.
+
+**Batas yang diketahui**
+
+- Otak menunjukkan apa yang diubah, belum apa yang dibaca AI.
+- Dicoba di Chromium tanpa kartu grafis. Belum dicoba di ponsel sungguhan, atau dengan NVDA
+  dan VoiceOver.
 
 ### 0.5.0
 

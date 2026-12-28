@@ -1,4 +1,5 @@
 /** SpaceLink — a task in words, and the few things that are done to one from the screen. */
+import { named } from '../core/names'
 import { isForPerson } from '../core/tasks'
 import type { Due, Resolve, Task, TextEdit } from '../core/tasks'
 import { useAppStore } from '../state/store'
@@ -21,10 +22,14 @@ export function momentWords(time: number, now: number): string {
   return day === 'today' ? clockOf(time) : `${day} ${clockOf(time)}`
 }
 
-/** Who is at a task, or did it. Nobody named: a person, as an AI app always gives its name. */
-export function whoIs(name: string | null, me: string): string {
+/**
+ * Who is at a task, or did it. Nobody named: a person, as an AI app always gives
+ * its name. `isAi`: it is known to be one, which is never the reader, whatever it is called.
+ */
+export function whoIs(name: string | null, me: string, isAi = false): string {
   if (name === null) return 'the user'
-  return isForPerson(name, me) ? 'you' : name
+  if (isAi) return named(name, 'ai')
+  return isForPerson(name, me) ? 'you' : named(name)
 }
 
 /** `YYYY-MM-DD` */

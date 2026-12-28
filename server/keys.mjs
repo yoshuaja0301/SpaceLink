@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-import { LEVELS, lowerOf, rulesOf } from './access.mjs'
+import { LEVELS, lowerOf, openedSince, rulesOf } from './access.mjs'
 import { foldEmail, holdingFile, plainText, sessionId, shortText, writePrivately } from './accounts.mjs'
 
 /** @typedef {import('./access.mjs').Rule} Rule */
@@ -309,14 +309,26 @@ export function createKeys(file) {
       if (!file) throw new NobodyError(who)
       return change((content, entries) => {
         const found = meant(entries, who)
+        /** What counted for an app until now: all it has when it is written twice. @param {string} id */
+        const ofApp = (id) => {
+          const those = entries.filter(({ key }) => key.kind === 'app' && key.id === id)
+          return { rules: lowerOf(those.map(({ key }) => ({ rules: key.access, kind: 'ai' }))), opened: those[0]?.entry.opened }
+        }
         if (found) {
-          found.entry.access = wholeList(given, found.key.kind, found.key.name)
+          const { key, entry } = found
+          const before = key.kind === 'app' ? { ...ofApp(key.id), opened: entry.opened } : { rules: key.access, opened: entry.opened }
+          entry.access = wholeList(given, key.kind, key.name)
+          entry.opened = openedSince(before, entry.access, key.kind === 'person' ? 'person' : 'ai', Date.now())
           if (found.key.kind === 'app') dropApp(content, entries, found.key, found.entry)
           return /** @type {Key} */ (keyOf(found.entry))
         }
         const name = APPS.get(who)
         if (name === undefined) throw new NobodyError(who)
-        const entry = { id: who, kind: 'app', name, access: wholeList(given, 'app', name), createdAt: Date.now() }
+        const access = wholeList(given, 'app', name)
+        const now = Date.now()
+        // Until now it was held to what counts for every app, or to nothing.
+        const opened = openedSince(ofApp('*'), access, 'ai', now)
+        const entry = { id: who, kind: 'app', name, access, createdAt: now, opened }
         content.keys.push(entry)
         return /** @type {Key} */ (keyOf(entry))
       })

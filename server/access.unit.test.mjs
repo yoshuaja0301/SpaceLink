@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
-import { accessFor, can, isRestricted, lowerOf, mayBeSecondName, mayLookInto, rulesOf, sameActor, toldOf } from './access.mjs'
+import { accessFor, can, isRestricted, lowerOf, mayBeSecondName, mayLookInto, openedSince, rulesOf, sameActor, toldOf } from './access.mjs'
 
 const LEVELS = ['none', 'read', 'propose', 'write']
 
@@ -134,6 +134,60 @@ describe('somebody held to two lists', () => {
   it('has rules when nobody made any only as an AI', () => {
     expect([rulesOf('person', undefined), rulesOf('person', null), rulesOf('ai', undefined), rulesOf('ai', null)]).toEqual([null, null, [], []])
     expect(rulesOf('person', 'none')).toBe('none')
+  })
+})
+
+describe('since when a folder may be read', () => {
+  const NOW = 1_796_400_000_000
+  const THEN = 1_782_200_000_000
+  const [ALL, NOTHING] = [{ folder: '', access: 'write' }, { folder: '', access: 'none' }]
+  const team = (/** @type {string} */ access, folder = 'Team') => ({ folder, access })
+  /** @param {any} had @param {any} opened @param {any} is @param {'person' | 'ai'} [kind] */
+  const after = (had, opened, is, kind = 'person') => openedSince({ rules: had, opened }, is, kind, NOW)
+
+  /** @type {{ about: string, had: any, opened?: any, now: any, since: Record<string, 'now' | number> }[]} */
+  const shared = JSON.parse(readFileSync(new URL('./testing/fixtures/opened-cases.json', import.meta.url), 'utf8'))
+  it.each(shared.map((one) => [one.about, one]))('%s', (_name, one) => {
+    const { had, opened, now, since } = /** @type {(typeof shared)[number]} */ (one)
+    const said = after(had, opened, now) ?? {}
+    for (const [path, time] of Object.entries(since)) {
+      const holds = Object.keys(said).filter((folder) => folder === '' || path.toLowerCase().startsWith(`${folder.toLowerCase()}/`))
+      expect(said[holds.sort((a, b) => b.length - a.length)[0]] ?? 0, path).toBe(time === 'now' ? NOW : time)
+    }
+  })
+
+  it('says only what differs from the folder around it, and nothing when nothing was hidden', () => {
+    expect(after([ALL, team('none')], undefined, [ALL, team('read')])).toEqual({ Team: NOW })
+    expect(after([ALL, team('read')], undefined, [ALL])).toBeUndefined()
+    expect(after(null, undefined, [ALL, team('none')])).toBeUndefined()
+    expect(after([NOTHING, team('read')], undefined, [ALL])).toEqual({ '': NOW, Team: 0 })
+    expect(after([ALL, team('read')], { Team: THEN }, [ALL, team('read'), team('write', 'Team/Pay')])).toEqual({ Team: THEN })
+    expect(after([ALL, team('read')], { Team: THEN }, [ALL, team('none')])).toBeUndefined()
+    expect(after([ALL, team('read')], { Team: THEN }, [ALL, team('none'), team('read', 'Team/Pay')])).toEqual({ 'Team/Pay': THEN })
+  })
+
+  it('is asked in the same words again and stays as it was', () => {
+    const rules = [ALL, team('read'), team('none', 'Team/Pay')]
+    const first = after([ALL, team('none')], undefined, rules)
+    expect(openedSince({ rules, opened: first }, rules, 'person', NOW + 5)).toEqual({ Team: NOW })
+  })
+
+  it('goes from the outer folder to the inner one, in the letters it was written in first', () => {
+    const said = after([NOTHING], { TEAM: 5 }, [ALL, team('read', 'Z/Deep/er'), team('read', 'team'), team('none', 'Z/Deep'), team('read', 'A')])
+    expect(JSON.stringify(said)).toBe(JSON.stringify({ '': NOW, A: NOW, 'Z/Deep/er': NOW, TEAM: NOW }).replace(/"A".*/, `"team":${NOW},"A":${NOW},"Z/Deep/er":${NOW}}`).replace('"team"', '"TEAM"'))
+  })
+
+  it('takes an AI without a list for one that could read nothing', () => {
+    expect(after(rulesOf('ai', undefined), undefined, [{ folder: '', access: 'read' }], 'ai')).toEqual({ '': NOW })
+    expect(after(rulesOf('person', undefined), undefined, [{ folder: '', access: 'read' }])).toBeUndefined()
+  })
+
+  it('passes over what somebody wrote in it by hand that is none', () => {
+    const rules = [ALL, team('read')]
+    for (const opened of [null, 'Team', 7, [5], { Team: 'soon' }, { Team: -1 }, { Team: 1.5 }, { Team: null }, { '..': 5 }]) {
+      expect(after(rules, opened, rules), JSON.stringify(opened)).toBeUndefined()
+    }
+    expect(after([ALL, null, { access: 'read' }, { folder: 7, access: 'read' }], { Team: THEN }, rules)).toEqual({ '': NOW, Team: NOW })
   })
 })
 

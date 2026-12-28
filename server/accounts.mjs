@@ -25,6 +25,7 @@ import { open, readFile, readlink, realpath, rename, rm, stat, writeFile } from 
 import { dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
+import { openedSince, rulesOf } from './access.mjs'
 import { makeFolder } from './vaultStore.mjs'
 
 /**
@@ -77,6 +78,8 @@ export const MIN_PASSWORD_LENGTH = 8
  * @property {number} createdAt
  * @property {import('./access.mjs').Rule[]} [access] What this account may see
  *   and change. Left out: everything.
+ * @property {import('./access.mjs').Opened} [opened] Since when they may see
+ *   what was hidden from them before. Left out: nothing was.
  */
 
 /**
@@ -545,28 +548,50 @@ export async function verifyLogin(accounts, email, password) {
  * was printed on. Control characters are dropped rather than escaped: nothing
  * of value is ever lost, because nothing of value was ever in them.
  *
- * The characters that turn the direction of writing round go too: with one of
- * them a line reads as something it does not say. The other invisible ones
- * stay, because an emoji made of several is held together by one.
+ * What nobody sees goes too. The characters that turn the direction of writing
+ * round make a line read as something it does not say, and with the others two
+ * names that look the same are two, or a text says something to an AI that no
+ * person finds in it. Only the joiners stay, and what chooses between the forms
+ * of a character: emoji are held together by them, and so are some scripts. And
+ * three flags.
  *
  * @param {unknown} text
  */
 export function plainText(text) {
-  // eslint-disable-next-line no-control-regex
-  return String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+  return String(text ?? '').replace(UNSEEN, '$1')
 }
 
 /**
+ * Control characters, breaks of a line, and what Unicode says is not to be drawn.
+ *
+ * Before them, to be kept, the flags of England, Scotland and Wales: a black flag,
+ * `gbeng`, `gbsct` or `gbwls` in letters nobody sees, and their end. There is no
+ * other emoji of that kind, and with any other letters it would carry a text.
+ */
+const UNSEEN =
+  // eslint-disable-next-line no-control-regex, no-misleading-character-class
+  /(\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f})|[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e00ff}\u{e01f0}-\u{e0fff}]/gu
+/** The same, with what is only seen beside another character, and what is empty. */
+// eslint-disable-next-line no-misleading-character-class
+const EMPTY = /^[\s\u180b-\u180d\u180f\u200c\u200d\u2800\ufe00-\ufe0f\u{e0100}-\u{e01ef}]*$/u
+
+/** Whether there is nothing in a text that somebody could read. @param {string} text */
+export const isBlank = (text) => EMPTY.test(plainText(text))
+
+/**
  * A label somebody sent along, safe to print and at most `longest` characters.
+ * Empty when nothing of it can be seen.
  *
  * Cut by character, not by code unit: a label of emoji cut at eighty units was
  * stored with half a surrogate pair on the end, and the listing printed a
- * replacement mark where the last one should be.
+ * replacement mark where the last one should be. Of a flag that is cut, only the
+ * black flag stays.
  * @param {unknown} text
  * @param {number} longest
  */
 export function shortText(text, longest) {
-  return [...plainText(text)].slice(0, longest).join('').trim()
+  const short = plainText([...plainText(text)].slice(0, longest).join('')).trim()
+  return isBlank(short) ? '' : short
 }
 
 /**
@@ -728,7 +753,11 @@ export async function setVault({ file, email, vault }) {
 export async function setAccess({ file, email, access }) {
   return updateAccounts(file, (store) => {
     const meant = accountsMeant(store.accounts, email, file)
-    for (const account of meant) account.access = access
+    for (const account of meant) {
+      const before = { rules: rulesOf('person', account.access), opened: account.opened }
+      account.access = access
+      account.opened = openedSince(before, access, 'person', Date.now())
+    }
     return meant[0]
   })
 }

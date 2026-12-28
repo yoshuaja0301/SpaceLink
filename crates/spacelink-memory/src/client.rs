@@ -65,6 +65,20 @@ pub enum Over<'a> {
     Version(&'a str),
 }
 
+/// What the history keeps beside a change, for whoever looks at it later. A server
+/// from before it kept them passes them over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Because<'a> {
+    /// The reason, in a few words.
+    pub why: Option<&'a str>,
+    /// The note of the task the change is part of.
+    pub task: Option<&'a str>,
+}
+
+/// As much as is sent of either, in bytes. All that comes before a request's body
+/// has to fit into 16 KB, and a save is worth more than its reason.
+const LONGEST: usize = 4000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VaultError {
     /// The note changed since, or was made or removed meanwhile.
@@ -341,18 +355,23 @@ impl Vault {
     }
 
     /// Returns the hash of what was written.
-    pub fn write(&self, path: &str, text: &str, over: Over<'_>) -> Result<String, VaultError> {
+    pub fn write(&self, path: &str, text: &str, over: Over<'_>, because: Because<'_>) -> Result<String, VaultError> {
         let condition = match over {
             Over::Nothing => "*".to_string(),
             Over::Version(hash) => format!("\"{hash}\""),
         };
-        let answer = self
+        let mut request = self
             .signed(self.agent.put(format!("{}{}", self.base, file(path))))
             .header("content-type", kind_of(path))
             .header("x-spacelink-client", CLIENT)
-            .header("if-match", condition)
-            .send(text.as_bytes())
-            .map_err(unreachable)?;
+            .header("if-match", condition);
+        for (name, said) in [("x-spacelink-why", because.why), ("x-spacelink-task", because.task)] {
+            let said = said.map(|said| utf8_percent_encode(said, NON_ALPHANUMERIC).to_string());
+            if let Some(said) = said.filter(|said| !said.is_empty() && said.len() <= LONGEST) {
+                request = request.header(name, said);
+            }
+        }
+        let answer = request.send(text.as_bytes()).map_err(unreachable)?;
         let answer = self.accept(answer)?;
         Ok(answer
             .headers()
@@ -534,7 +553,9 @@ mod tests {
     fn a_change_that_waits_for_a_person_is_no_refusal() {
         let why = "\"A.md\" was not changed. The change is waiting for the user's approval.";
         let body = serde_json::json!({ "error": why, "proposal": { "id": "0mk3" } }).to_string();
-        let write = |head: &str, body: &str| answering(head, body).write("A.md", "x", Over::Nothing).unwrap_err();
+        let write = |head: &str, body: &str| {
+            answering(head, body).write("A.md", "x", Over::Nothing, Because::default()).unwrap_err()
+        };
         assert_eq!(write("423 Locked", &body), VaultError::Waiting { why: why.into(), id: "0mk3".into() });
         assert_eq!(write("423 Locked", &body).to_string(), why);
         // Too many wait already: this one does not.

@@ -76,6 +76,18 @@ fn framed(item: &FeedItem, caller: &Caller) -> Option<Bytes> {
     }
 }
 
+/// Whether they may still hear of it. For somebody from whom something is hidden
+/// the note of a suggestion may have been moved to where it is since.
+async fn is_open(item: &FeedItem, who: &Opened) -> bool {
+    let News::Suggestion(proposal) = &item.news else { return true };
+    if !who.caller.is_restricted() {
+        return true;
+    }
+    let (proposal, caller) = (proposal.clone(), who.caller.clone());
+    let asked = who.context.store().ask_history(move |history| caller.may_know(&proposal, history));
+    asked.await.is_ok_and(|open| open == Some(true))
+}
+
 /// How often a stream pings and re-checks. Node's values everywhere but in
 /// the tests, which shorten them because tokio's paused clock is not built in.
 #[derive(Debug, Clone, Copy)]
@@ -132,8 +144,8 @@ async fn run(
             _ = sender.closed() => return,
             event = subscription.next() => match event {
                 Some(item) => match framed(&item, &who.caller) {
-                    Some(framed) => framed,
-                    None => continue,
+                    Some(framed) if is_open(&item, &who).await => framed,
+                    _ => continue,
                 },
                 None => return,
             },
@@ -171,7 +183,7 @@ async fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::access::Rules;
     use crate::common::{Actor, ActorKind, HistoryOptions, ServerConfig, ServerState, Via, WatchMode};
@@ -182,7 +194,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    fn state() -> Arc<ServerState> {
+    pub(in crate::http) fn state() -> Arc<ServerState> {
         ServerState::new(&ServerConfig {
             vault: PathBuf::from("/nowhere/vault"),
             token: "t".repeat(43),
@@ -197,6 +209,11 @@ mod tests {
             history: HistoryOptions::default(),
             record_outside: false,
             meaning_dir: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         })
     }
 
@@ -208,7 +225,7 @@ mod tests {
         )
     }
 
-    fn opened(state: &Arc<ServerState>, context: &Arc<VaultContext>, credential: &str) -> Opened {
+    pub(in crate::http) fn opened(state: &Arc<ServerState>, context: &Arc<VaultContext>, credential: &str) -> Opened {
         Opened {
             state: Arc::clone(state),
             context: Arc::clone(context),
@@ -288,6 +305,8 @@ mod tests {
                 after: None,
                 actor: ai("helper"),
                 session: None,
+                why: None,
+                task: None,
             };
             FeedItem { json: "{}".into(), news: News::Suggestion(Box::new(proposal)) }
         };
@@ -361,6 +380,11 @@ mod tests {
             history: HistoryOptions::default(),
             record_outside: false,
             meaning_dir: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         });
         let account = accounts::add_account(&file, "me@example.com", "correct horse", &old).await.unwrap();
         let session = accounts::create_session(&file, &account, "a device", crate::common::util::now_ms());

@@ -48,6 +48,14 @@ beforeEach(async () => {
 afterEach(cleanup)
 
 describe('a new task', () => {
+  it('is not taken to be for the reader when it is for one who is only called so', async () => {
+    await act(async () => void (await store().changeNote('T/Buy.md', (now) => now.replace('owner: Claude', 'owner: You'))))
+    await open('T/Buy.md')
+    const choice = field('For') as unknown as HTMLSelectElement
+    expect([...choice.options].map(({ textContent }) => textContent)).toEqual(['Anyone', 'Me', 'You (somebody else)', 'Another name…'])
+    expect(choice.selectedOptions[0]?.textContent).toBe('You (somebody else)')
+  })
+
   it('is written with all that was filled in', async () => {
     await open()
     await waitFor(() => expect(document.activeElement).toBe(field('Title')))

@@ -482,6 +482,11 @@ describe('edits', () => {
     const day = `${clock.getFullYear()}-${two(clock.getMonth() + 1)}-${two(clock.getDate())}`
     const refused = `"X" is being done by Claude Code until ${day} ${two(clock.getHours())}:${two(clock.getMinutes())}.`
     expect(edits.take('User', NOW, null)(text)).toEqual({ refused })
+    expect(edits.take('User', NOW, null)(text.replace('claimed_by: Claude Code', 'claimed_by: You'))).toEqual({ refused: refused.replace('Claude Code', 'You (an AI)') })
+    // One that does not end is that of a person.
+    const theirs = (name: string) => edits.release('Ana', NOW, null)(task(`status: doing\nclaimed_by: ${name}`, '# X\n'))
+    expect(theirs('You')).toEqual({ refused: '"X" is being done by You (somebody else).' })
+    expect(theirs('User')).toEqual({ refused: '"X" is being done by User.' })
     expect(edits.release('User', NOW, 'Gemini')(text)).toEqual({ refused })
     // The time alone while it is still that day.
     expect(edits.release('User', until, null)(text)).toEqual({ refused: refused.replace(`${day} `, '') })
@@ -510,6 +515,7 @@ describe('edits', () => {
     const done = task('status: done\nclaimed_by: Gemini', '# X\n\n## Log\n\n- 2026-12-22 10:00 (Gemini): Done.\n')
     expect(edits.take('User', NOW)(done)).toEqual({ refused: '"X" is done already (Gemini, 2026-12-22).' })
     expect(edits.cancel('User', NOW)(done)).toEqual({ refused: '"X" is done already (Gemini, 2026-12-22).' })
+    expect(edits.take('User', NOW)(done.replace('claimed_by: Gemini', 'claimed_by: You'))).toEqual({ refused: '"X" is done already (You (somebody else), 2026-12-22).' })
     expect(edits.take('User', NOW)(task('status: cancelled', '# X'))).toEqual({
       refused: '"X" was cancelled. Reopen it first.',
     })

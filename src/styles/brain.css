@@ -1,0 +1,360 @@
+/* SpaceLink — the living brain: what stands around the picture, and the list. */
+
+.brain {
+  --glass: rgba(255, 255, 255, 0.82);
+  --sky-1: #ffffff;
+  --sky-2: #f1eef8;
+  --sky-3: #e7e3f1;
+  --waits: #8a5400;
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  /* Everything has its place in it, and only where it is very low do they stand one below the other. */
+  overflow: hidden auto;
+  background: radial-gradient(ellipse 62% 66% at 50% 45%, var(--sky-1), var(--sky-2) 62%, var(--sky-3));
+  container: brain / size;
+}
+:root[data-theme='dark'] .brain {
+  --glass: rgba(24, 22, 33, 0.78);
+  --sky-1: #1d1931;
+  --sky-2: #121019;
+  --sky-3: #0b0a0f;
+  --waits: #ffc04d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .brain {
+    --glass: rgba(24, 22, 33, 0.78);
+    --sky-1: #1d1931;
+    --sky-2: #121019;
+    --sky-3: #0b0a0f;
+    --waits: #ffc04d;
+  }
+}
+.brain.is-list { background: var(--bg-primary); }
+
+/* A thick frame around so large a thing is louder than what is in it. */
+.brain-stage:focus-visible { outline: none; }
+/* On a layer of its own: an outline of the picture itself is drawn anew with each of its frames. */
+.brain-stage:focus-visible::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--accent-text); pointer-events: none; will-change: transform; }
+.brain-picture { position: absolute; inset: 0; overflow: hidden; transition: opacity 0.6s ease; }
+.brain.is-away .brain-picture { opacity: 0.72; }
+
+.brain-card {
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--glass);
+  color: var(--text-normal);
+  font-size: var(--font-size-ui);
+  line-height: 1.5;
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+.brain-card h2 { margin: 0; font-size: 14px; line-height: 1.35; }
+.brain-card p { margin: 0; }
+/* Without the blur what lies behind would run into the words. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .brain-card { background: var(--bg-modal); }
+}
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .brain-card { background: var(--bg-modal); }
+}
+
+.brain :is(button, summary, [role='link']):focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+.brain-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.brain-close:hover { background: var(--bg-hover); color: var(--text-normal); }
+
+/* ---- the field ----------------------------------------------------------- */
+
+.brain-top {
+  position: absolute;
+  z-index: 3;
+  top: 14px;
+  left: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: min(340px, calc(100% - 32px));
+  pointer-events: none;
+}
+.brain-top > * { pointer-events: auto; }
+.brain-find { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: 38px; padding: 0 var(--space-2) 0 var(--space-3); }
+.brain-find .icon { flex: none; color: var(--text-faint); }
+.brain-find input { flex: 1; min-width: 0; height: 28px; border: 0; background: none; color: inherit; font: inherit; }
+.brain-find input:focus { outline: none; }
+.brain-find input::placeholder { color: var(--text-muted); }
+.brain-find:focus-within { border-color: var(--accent); outline: 2px solid transparent; box-shadow: 0 0 0 3px var(--accent-soft); }
+.brain-found, .brain-away { max-width: 100%; padding: 5px 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.brain-away { color: var(--waits); }
+
+/* ---- today, and the note that is chosen ---------------------------------- */
+
+.brain-over {
+  position: absolute;
+  z-index: 2;
+  inset: 14px 16px 66px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.brain-over > :is(.brain-today, .brain-note), .brain-line { pointer-events: auto; }
+.brain-over > :is(.brain-today, .brain-note) { width: 262px; }
+.brain-today { flex: 0 1 auto; min-height: 0; padding: 10px 6px 6px; overflow-y: auto; }
+.brain-today h2 { margin: 0 8px 4px; color: var(--text-muted); font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; }
+.brain-today > p { margin: 0 8px 6px; color: var(--text-muted); }
+.brain-who { margin: 0; padding: 0; list-style: none; }
+.brain-who :is(button, li > div) {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 9px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.brain-who button { cursor: pointer; }
+.brain-who button:hover { background: var(--bg-hover); }
+.brain-who :is(button, li > div)::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--who); box-shadow: 0 0 8px var(--who); }
+.brain-who b { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.brain-who time { color: var(--text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.brain-who span { grid-column: 2 / 4; overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.brain-more { padding: 4px 8px 4px 26px; color: var(--text-muted); }
+.brain-waits { display: block; width: calc(100% - 4px); margin: 2px; padding: 6px 8px; border-radius: 7px; color: var(--waits); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.brain-waits:hover { background: var(--bg-hover); }
+
+.brain-note { position: relative; flex: none; max-height: 100%; padding: 11px 13px 13px; overflow-y: auto; }
+.brain-note h2 { margin-right: 22px; }
+.brain-note h2 button { padding: 0; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.brain-note h2 button:hover { text-decoration: underline; }
+.brain-note p { margin-top: 3px; color: var(--text-muted); overflow-wrap: anywhere; }
+.brain-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: 10px; }
+.brain-buttons .btn { padding: 0 var(--space-3); }
+
+/* ---- what is played, and the small buttons ------------------------------- */
+
+/* Beside the buttons. */
+.brain-below { position: absolute; bottom: -50px; left: 50%; max-width: calc(100% - 348px); transform: translateX(-50%); }
+.brain-line { display: flex; align-items: center; gap: var(--space-3); max-width: 100%; padding: 5px 6px 5px 14px; }
+.brain-line p { min-width: 0; overflow-wrap: anywhere; line-height: 1.4; padding: 5px 0; font-variant-numeric: tabular-nums; }
+.brain-line p:last-child { padding-right: 8px; }
+.brain-line .btn { flex: none; padding: 0 var(--space-3); }
+.brain-line .brain-close { position: static; flex: none; }
+
+.brain-tools { position: absolute; z-index: 4; right: 16px; bottom: 16px; display: flex; gap: 6px; }
+.brain-button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--glass);
+  color: var(--text-muted);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.brain-button:hover, .brain-button[aria-expanded='true'] { background: var(--bg-modal); color: var(--text-normal); }
+.brain-more-holder { position: relative; }
+.brain-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  max-width: min(280px, calc(100cqw - 32px));
+  max-height: calc(100cqh - 80px);
+  padding: var(--space-1);
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-modal);
+  box-shadow: var(--shadow-lg);
+}
+.brain-menu > button { display: flex; gap: var(--space-2); width: 100%; padding: 7px 14px 7px 8px; border-radius: var(--radius-sm); color: var(--text-normal); font-size: var(--font-size-ui); line-height: 1.4; text-align: left; cursor: pointer; }
+.brain-menu > button:is(:hover, :focus) { background: var(--accent-soft); }
+.brain-menu > button[aria-disabled='true'] { color: var(--text-faint); cursor: default; }
+.brain-menu small { display: block; color: var(--text-muted); font-size: 12px; }
+.brain-check { flex: none; width: 16px; padding-top: 2px; color: var(--accent-text); }
+
+/* ---- what the lights mean ------------------------------------------------ */
+
+.brain-help {
+  position: absolute;
+  z-index: 5;
+  right: 16px;
+  bottom: 62px;
+  width: min(380px, calc(100% - 32px));
+  max-height: calc(100% - 78px);
+  padding: 13px 16px 14px;
+  overflow-y: auto;
+  background: var(--bg-modal);
+  box-shadow: var(--shadow-lg);
+}
+.brain-help:focus { outline: none; }
+.brain-help h2 { margin: 0 24px 6px 0; }
+.brain-help p { margin: 0 0 8px; }
+.brain-help p:last-child { margin: 0; color: var(--text-muted); }
+.brain-help kbd { padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 4px; font: 12px var(--font-mono); }
+/* It came by itself, and there is a brain to be seen. */
+.brain-help.is-short > :not(h2, .brain-close, h2 ~ p:not(p ~ p), .brain-all) { display: none; }
+.brain-all { margin: 0; }
+.brain-help ul { margin: 0 0 8px; padding: 0; list-style: none; }
+.brain-help li { display: grid; grid-template-columns: 22px 1fr; gap: 10px; padding: 4px 0; }
+.brain-help i { position: relative; width: 20px; height: 20px; margin-top: 1px; }
+.brain-help i::before, .brain-help i::after { content: ''; position: absolute; border-radius: 50%; }
+.brain-help i::before { inset: 6px; background: var(--who); }
+.brain-help .is-glow::before { box-shadow: 0 0 8px 2px var(--who); }
+.brain-help .is-glow::after { inset: 1px; border: 1px solid var(--who); }
+.brain-help .is-link::before { inset: 9px 0; border-radius: 1px; box-shadow: 0 0 6px var(--who); }
+.brain-help .is-fade::before { opacity: 0.35; }
+.brain-help .is-waits::before { background: var(--text-faint); }
+.brain-help .is-waits::after { inset: 1px; border: 2px solid var(--waits); }
+.brain-help .is-took::before { background: var(--text-faint); }
+.brain-help .is-took::after { inset: 1px; border: 2px solid var(--who); }
+.brain-colours { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.brain-colours span::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--who); }
+
+/* ---- nothing to see yet --------------------------------------------------- */
+
+.brain-coming {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  color: var(--text-muted);
+  text-align: center;
+  pointer-events: none;
+}
+.brain-coming > * { pointer-events: auto; }
+.brain-coming p { max-width: 34em; margin: 0; }
+.brain-picture ~ .brain-coming:not(:has(svg)) { justify-content: flex-end; padding-bottom: 76px; }
+.brain-outline { width: min(300px, 60%); height: auto; fill: none; stroke: var(--border-strong); stroke-width: 1.5; }
+
+/* ---- the list ------------------------------------------------------------- */
+
+/* Below the field, so that nothing passes behind it. */
+.brain-list { position: absolute; inset: 60px 0 0; padding: 0 var(--space-6) 70px; overflow: hidden auto; overscroll-behavior: contain; background: var(--bg-primary); }
+.brain-list:focus { outline: none; }
+.brain-list > div { max-width: 680px; margin: 0 auto; font-size: 14px; line-height: 1.55; }
+.brain-list h2 { margin: var(--space-6) 0 6px; font-size: 16px; line-height: 1.35; }
+.brain-list h3 { margin: var(--space-4) 0 4px; color: var(--text-muted); font-size: 13px; font-weight: 600; }
+.brain-list p { margin: 0; color: var(--text-muted); }
+.brain-list ul { margin: 0; padding: 0; list-style: none; }
+.brain-list li { padding: 2px 0; overflow-wrap: anywhere; }
+.brain-list .brain-who { max-width: 460px; margin: 0 -8px; }
+.brain-happened li { display: grid; grid-template-columns: 9px max-content minmax(0, 1fr); align-items: baseline; gap: 10px; }
+.brain-happened li::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--who); }
+.brain-happened time { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.brain-link { color: var(--link); border-radius: 3px; overflow-wrap: anywhere; text-decoration: underline 1px; text-underline-offset: 0.2em; cursor: pointer; }
+.brain-link:hover { text-decoration-thickness: 2px; }
+.brain-happened .brain-left { display: block; margin-top: var(--space-2); }
+.brain-happened .brain-left::before { content: none; }
+.brain-list summary { padding: 4px 0; cursor: pointer; }
+.brain-list summary small { margin-left: 4px; color: var(--text-muted); font-size: 12px; }
+.brain-list details > ul { padding: 0 0 var(--space-2) 18px; }
+.brain-list details > .btn { margin: 0 0 var(--space-3) 18px; }
+
+.brain-spoken { position: absolute; top: 0; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---- a narrow pane, and a phone ------------------------------------------- */
+
+@container brain (max-width: 760px) {
+  .brain-top { top: 10px; left: 12px; width: calc(100% - 24px); }
+  .brain-list { inset: 56px 0 0; padding: 0 var(--space-4) 70px; }
+  .brain-over { inset: 58px 12px 62px; align-items: stretch; }
+  .brain-over > :is(.brain-today, .brain-note) { width: auto; }
+  /* Whoever did something, as a row that is pushed sideways. */
+  .brain-today, .brain-today > .brain-who { display: flex; flex: none; gap: 6px; }
+  /* It goes on past the edge, and fades there: the room at its end is for the last of them. */
+  .brain-today { margin: 0 -12px; padding: 0 28px 0 12px; border: 0; border-radius: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; overflow: auto hidden; scrollbar-width: none; }
+  .brain-over > .brain-today { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+  .brain-today::-webkit-scrollbar { display: none; }
+  .brain-today.is-quiet > p { display: none; }
+  /* Not to be seen, and read out all the same. */
+  .brain-today > h2, .brain-today .brain-who :is(span, time) { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+  .brain-today .brain-who > li { position: relative; }
+  .brain-today .brain-who > li, .brain-today > .brain-waits { flex: none; }
+  .brain-today .brain-who :is(button, li > div), .brain-today > .brain-waits, .brain-today .brain-more { width: auto; min-height: var(--row, 32px); margin: 0; padding: 4px 12px; border: 1px solid var(--border-strong); border-radius: 22px; background: var(--glass); white-space: nowrap; }
+  .brain-today .brain-who :is(button, li > div) { grid-template-columns: 8px auto; }
+  .brain-today > .brain-waits { order: -1; }
+  .brain-top:has(> :nth-child(2)) ~ .brain-over > .brain-today { visibility: hidden; }
+  /* Above the buttons and the note, as there is no room beside them. */
+  .brain-below { position: static; display: flex; justify-content: center; max-width: none; margin-top: auto; transform: none; }
+  .brain-tools { right: 12px; bottom: 12px; }
+  .brain-help { right: 12px; bottom: 60px; width: calc(100% - 24px); max-height: calc(100% - 72px); }
+}
+/* Low as well, as on a phone that lies on its side: the note that is chosen has the room for itself. */
+@container brain (max-width: 760px) and (max-height: 460px) {
+  .brain-over:has(> .brain-note) > :is(.brain-today, .brain-below) { display: none; }
+  .brain-note { margin-top: auto; }
+}
+/* A finger needs more room than a mouse. */
+@media (max-width: 800px), (pointer: coarse) {
+  .brain { --row: 44px; }
+  .brain-button, .brain-close { width: 44px; height: 44px; }
+  .brain-find { height: 46px; }
+  .brain-find input { height: 44px; font-size: 16px; }
+  .brain .btn, .brain-menu > button, .brain-list summary { min-height: 44px; }
+  .brain-who button, .brain-waits { min-height: 44px; }
+  /* The room around a name is its own as well, and the lines stay as close as those of any text. */
+  .brain-list .brain-link { padding: 14px 0; }
+  .brain-list li { padding: 11px 0; }
+  .brain-list li > .brain-link { display: block; margin: -11px 0; padding: 11px 0; }
+  .brain-list .brain-who li { padding: 0; }
+  .brain-note h2 { margin-right: 40px; }
+  .brain-note h2 button { min-width: 44px; min-height: 44px; margin: -12px 0; }
+  .brain-help h2 { margin-right: 40px; }
+}
+@media (max-width: 800px), (pointer: coarse) {
+  @container brain (max-width: 760px) {
+    .brain-over { inset: 64px 12px 68px; }
+    .brain-list { inset: 62px 0 0; }
+    .brain-help { bottom: 66px; }
+  }
+}
+/* So low that they would lie over each other, as when the page is made four times as large: one below the other, and one goes through them. */
+@container brain (max-width: 760px) and (max-height: 320px) {
+  .brain-tools { top: 64px; right: auto; bottom: auto; left: 12px; }
+  .brain-menu { top: calc(100% + 8px); right: auto; bottom: auto; left: 50%; max-height: none; transform: translateX(-50%); }
+  .brain-picture { position: relative; inset: auto; height: max(120px, 100cqh - 116px); margin-top: 116px; }
+  .brain-list { position: static; margin-top: 116px; padding-bottom: var(--space-4); overflow: visible; }
+  .brain-coming { position: relative; padding: 0 var(--space-4) var(--space-4); }
+  .brain-over { position: static; padding: 8px 12px 12px; }
+  .brain-below { margin: 0; }
+  .brain-note { max-height: none; margin: 0; }
+  .brain-help { top: 8px; bottom: auto; max-height: calc(100% - 16px); }
+}
+
+/* What is said over the page stands above the buttons of the brain. */
+:root { --brain-tools: 42px; }
+@media (max-width: 800px), (pointer: coarse) { :root { --brain-tools: 52px; } }
+:root:where(:has(.brain-tools)) .toast-stack { bottom: calc(var(--statusbar-height) + var(--recorder-height, 0px) + var(--space-4) + var(--brain-tools)); }
+
+/* Colours of one's own are left to the text, and these say who it was: there is a name beside each of them. */
+@media (forced-colors: active) {
+  .brain-who :is(button, li > div)::before, .brain-happened li::before, .brain-colours span::before, .brain-help i { forced-color-adjust: none; }
+}
+
+@media print {
+  .brain-top, .brain-tools, .brain-over { display: none; }
+}

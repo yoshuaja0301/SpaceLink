@@ -842,10 +842,19 @@ Arrows
     /// when it is built for use. Here it is not, so there is more room.
     #[test]
     fn hostile_canvases_cost_little() {
+        use std::time::{Duration, Instant};
+        // What the processor spent on it, where the system says so: on a busy PC the
+        // clock counts the work of others too.
+        let began = Instant::now();
+        let spent = || {
+            let said = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
+            let time = said.and_then(|said| said.split(' ').next()?.parse().ok());
+            time.map_or_else(|| began.elapsed(), Duration::from_nanos)
+        };
         let quick = |what: &str, run: &dyn Fn()| {
-            let start = std::time::Instant::now();
+            let start = spent();
             run();
-            let took = start.elapsed();
+            let took = spent() - start;
             println!("{what}: {took:?}");
             assert!(took.as_secs() < 20, "{what}: {took:?}");
         };

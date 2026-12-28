@@ -319,6 +319,8 @@ export interface ChangeMarks {
   restore?: string
   /** The suggestion this change carries out. */
   proposal?: string
+  /** The reason, in the words of whoever makes the change. */
+  why?: string
 }
 
 /* ------------------------------------------------------------------ *
@@ -335,6 +337,8 @@ export interface Actor {
   via?: 'token' | 'account' | 'key' | 'app'
   /** People only: a label for the device it was made on. */
   device?: string
+  /** The connection to another server it came through, by its id. Without it, it was made at this one. */
+  at?: string
 }
 
 export type ChangeAction = 'create' | 'edit' | 'remove' | 'rename'
@@ -360,6 +364,9 @@ export interface ChangeEntry {
   undoes?: string[]
   restores?: string
   proposal?: string
+  /** The reason, as whoever made the change gave it, and the task it was made for. */
+  why?: string
+  task?: NotePath
   /** The person who agreed to an AI's suggestion. */
   approvedBy?: Actor
   /** The person changed the suggestion before agreeing to it. */
@@ -401,6 +408,9 @@ export interface Proposal {
   after?: string
   actor: Actor
   session?: string
+  /** The reason that came with it, and the task it is for. */
+  why?: string
+  task?: NotePath
   state: 'waiting' | 'settled'
   result?: 'accepted' | 'rejected' | 'withdrawn'
   settledAt?: number
@@ -422,8 +432,12 @@ export interface HistoryState {
   working: boolean
   /** How long old versions are kept. */
   days: number
+  /** Since when changes are written down, as far as the server knows. An older one does not say. */
+  from?: number
   /** Why it is not working, in the server's words. */
   problem?: string
+  /** Another PC on this folder has an older program, which drops old versions after its own time. Only the owner is told. */
+  older?: boolean
 }
 
 /** What is told of an entry as it is written. All of it is in `list`. */
@@ -555,7 +569,8 @@ export type ViewMode = 'edit' | 'preview' | 'split'
  *
  * `'base'`, `'canvas'` and `'file'` show one file that is not a note, opened
  * with `openFile`. The rest are views of the whole vault, opened with
- * `openView`.
+ * `openView`. A name can be here before its view: `core/tabKinds.ts` says
+ * which of them can be shown.
  */
 export type TabKind =
   | 'note'
@@ -568,6 +583,10 @@ export type TabKind =
   | 'changes'
   | 'tasks'
   | 'review'
+  | 'brain'
+  | 'ask'
+  | 'control'
+  | 'past'
 
 export interface Tab {
   id: string

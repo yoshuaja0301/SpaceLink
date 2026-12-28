@@ -127,6 +127,11 @@ impl Bench {
             history: HistoryOptions::default(),
             record_outside: true,
             meaning_dir: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         };
         let server = runtime.block_on(spacelink_server::start(config)).map_err(|e| e.message).unwrap();
         self.set_port(server.local_addr().port());
@@ -297,8 +302,10 @@ fn nothing_is_lost_while_the_app_starts_and_stops() {
             })
             .collect();
         let (mut typed, mut by_hand) = (Vec::new(), 0);
-        let until = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < until {
+        // By what was done and not by the clock, or a busy PC would try too little.
+        let mut starts = 0;
+        while (starts < 20 || typed.len() <= 30) && starts < 200 {
+            starts += 1;
             let held = turn::take(&lock, Duration::from_secs(30)).unwrap().unwrap();
             let app = bench.app();
             drop(held);

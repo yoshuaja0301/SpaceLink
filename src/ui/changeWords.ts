@@ -4,6 +4,7 @@
  */
 import type { Actor, ChangeEntry, NotePath } from '../types'
 import { endOf, sameActor } from '../core/history/changes'
+import { named } from '../core/names'
 import { serverSays } from '../core/vault/remoteVault'
 import { isMarkdown } from '../core/vault/paths'
 import { dirname, plainName, useAppStore } from '../state/store'
@@ -15,18 +16,21 @@ export function isYou(actor: Actor): boolean {
 }
 
 /** `You`, `Claude Code`, `Outside SpaceLink`. */
-export const whoOf = (actor: Actor): string => (isYou(actor) ? 'You' : actor.name)
+export const whoOf = (actor: Actor): string => (isYou(actor) ? 'You' : named(actor.name, actor.kind))
+
+/** The same inside a sentence: `you`. */
+export const whoIn = (actor: Actor): string => (isYou(actor) ? 'you' : named(actor.name, actor.kind))
 
 /** `Undid Claude Code's change to "Plan".` */
 export function undidIt(actor: Actor, name: string): string {
   if (actor.kind === 'outside') return `Undid the change made to "${name}" outside SpaceLink.`
-  return `Undid ${isYou(actor) ? 'your' : `${actor.name}'s`} change to "${name}".`
+  return `Undid ${isYou(actor) ? 'your' : `${whoIn(actor)}'s`} change to "${name}".`
 }
 
 /** `Claude Code made it`, at the end of a sentence. */
 export function madeIt(actor: Actor): string {
   if (actor.kind === 'outside') return 'it was made outside SpaceLink'
-  return `${isYou(actor) ? 'you' : actor.name} made it`
+  return `${whoIn(actor)} made it`
 }
 
 /** What a file is called on the screen: a note without its `.md`, any other file with its ending. */

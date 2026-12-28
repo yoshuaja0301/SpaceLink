@@ -47,6 +47,7 @@ export function HistoryPanel(): JSX.Element {
         <span>History</span>
       </div>
       {state && !state.working && <HistoryOff problem={state.problem} />}
+      {state?.older && <OlderPc />}
       {list.error && (
         <p className="changes-note" role="alert">
           {list.error}{' '}
@@ -90,5 +91,12 @@ export function HistoryOff({ problem }: { problem?: string }): JSX.Element {
     </div>
   )
 }
+
+/** Beside every number of days, which is not true while this is so. */
+export const OlderPc = (): JSX.Element => (
+  <p className="changes-note" role="status">
+    Another PC on this folder has an older SpaceLink. It drops old versions after 90 days, for all. Update it there.
+  </p>
+)
 
 export default HistoryPanel

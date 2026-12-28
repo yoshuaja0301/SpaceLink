@@ -1,7 +1,7 @@
 //! The folder a history is kept in, its texts, and the names of its entries.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -31,11 +31,26 @@ pub(super) struct Folder {
     pub device: String,
     /// Whether it was there before.
     had: AtomicBool,
+    /// Nothing more fits on its disk until a text goes.
+    #[cfg(test)]
+    pub full: AtomicBool,
 }
 
 impl Folder {
     pub fn new(root: PathBuf, device: String) -> Folder {
-        Folder { history: root.join(".spacelink").join("history"), root, device, had: AtomicBool::new(false) }
+        Folder {
+            history: root.join(".spacelink").join("history"),
+            root,
+            device,
+            had: AtomicBool::new(false),
+            #[cfg(test)]
+            full: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(test)]
+    fn has_room(&self) -> io::Result<()> {
+        if self.full.load(Ordering::Relaxed) { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) }
     }
 
     /// Makes what is missing of it, but never the folder of notes itself: that
@@ -77,6 +92,10 @@ impl Folder {
         self.history.join(format!("known.{device}.json"))
     }
 
+    pub fn since_file(&self, device: &str) -> PathBuf {
+        self.history.join(format!("since.{device}.json"))
+    }
+
     pub fn lock_file(&self) -> PathBuf {
         self.history.join(format!("watch.{}.lock", self.device))
     }
@@ -85,6 +104,8 @@ impl Folder {
     /// write, with a line break before it too, so that half a line of a process
     /// that was killed costs only itself.
     pub fn append(&self, entry: &Entry, sync: bool) -> io::Result<()> {
+        #[cfg(test)]
+        self.has_room()?;
         let name = format!("{}.{}.ndjson", month_of(entry.time), self.device);
         let line = format!("\n{}\n", serde_json::to_string(entry)?);
         let mut file = private(OpenOptions::new().append(true).create(true)).open(self.history.join(name))?;
@@ -94,6 +115,8 @@ impl Folder {
 
     /// Writes a file of the history in one piece.
     pub fn replace(&self, file: &Path, content: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        self.has_room()?;
         let temporary = temporary(&self.history);
         write_new(&temporary, content, true)
             .and_then(|()| fs::rename(&temporary, file))
@@ -117,6 +140,8 @@ impl Folder {
         if renew(&file, now) {
             return Ok(0);
         }
+        #[cfg(test)]
+        self.has_room()?;
         let packed = pack(body)?;
         let folder = file.parent().unwrap_or(&self.history);
         let temporary = temporary(folder);
@@ -158,6 +183,8 @@ impl Folder {
             let _ = fs::rename(&aside, file);
             return false;
         }
+        #[cfg(test)]
+        self.full.store(false, Ordering::Relaxed);
         fs::remove_file(&aside).is_ok()
     }
 
@@ -288,6 +315,41 @@ fn pack(body: &[u8]) -> io::Result<Vec<u8>> {
     let mut encoder = GzEncoder::new(Vec::with_capacity(body.len() / 2 + 64), level);
     encoder.write_all(body)?;
     encoder.finish()
+}
+
+/// Whether there is no room on the disk for what was to be written.
+pub(super) fn is_full(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
+}
+
+/// Whether a PC may be called this in the names of its files.
+pub(super) fn is_device(name: &str) -> bool {
+    name.len() == 8 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Takes the name of a task out of a file with a line of JSON, or more. `goes`
+/// gives the one that is to go from a line, if one is. Spaces take its place: the
+/// file stays as long as it is, and whoever adds a line to it meanwhile, or reads
+/// on where it ended, notices nothing.
+pub(super) fn take_out_tasks(file: &Path, goes: &dyn Fn(&[u8]) -> Option<String>) -> io::Result<()> {
+    let text = fs::read(file)?;
+    let mut open = None;
+    let mut next = 0;
+    for line in text.split(|&b| b == b'\n') {
+        let start = next;
+        next += line.len() + 1;
+        let Some(task) = goes(line) else { continue };
+        // Within a text a quotation mark has a stroke before it, so this is the key.
+        let key = format!(",\"task\":{}", serde_json::to_string(&task)?);
+        let Some(at) = line.windows(key.len()).position(|part| part == key.as_bytes()) else { continue };
+        let open = match &mut open {
+            Some(open) => open,
+            none => none.insert(OpenOptions::new().write(true).open(file)?),
+        };
+        open.seek(SeekFrom::Start((start + at) as u64))?;
+        open.write_all(&vec![b' '; key.len()])?;
+    }
+    open.map_or(Ok(()), |file| file.sync_data())
 }
 
 pub(super) fn is_hash(text: &str) -> bool {

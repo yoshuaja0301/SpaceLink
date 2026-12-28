@@ -530,6 +530,47 @@ describe('the texts', () => {
   })
 })
 
+describe('why something is suggested', () => {
+  const WHY = { why: 'It is due in June.', task: 'Tasks/Rent.md' }
+
+  it('is kept with it, after the session, and is that of the first when it is made again', async () => {
+    const { id } = await suggest('Plan.md', 'one', { ...AI, ...WHY })
+    expect(await suggest('Plan.md', 'one', { ...AI, why: 'Another.' })).toMatchObject({ id, ...WHY })
+    const [name] = await files()
+    const kept = JSON.parse(await readFile(own('proposals', name), 'utf8'))
+    expect(Object.keys(kept).slice(-3)).toEqual(['session', 'why', 'task'])
+    expect(await list()).toMatchObject([WHY])
+  })
+
+  it('names no task whose history was erased, in the files as well', async () => {
+    const { id } = await suggest('Plan.md', 'one', { ...AI, ...WHY })
+    const other = await suggest('Other.md', 'one', { ...AI, ...WHY, task: 'Tasks/Other.md' })
+    await history.proposals.settle(other.id, REJECTED)
+    const before = JSON.stringify(await list())
+    const size = (await stat(own('proposals', `${id}.json`))).size
+    await store.forget('Tasks/Rent.md', ME)
+    expect(await list()).toEqual(JSON.parse(before, (_, value) => (value?.task === WHY.task ? { ...value, task: undefined } : value)))
+    const file = await readFile(own('proposals', `${id}.json`), 'utf8')
+    expect(file).not.toContain(WHY.task)
+    expect(JSON.parse(file)).toMatchObject({ id, why: WHY.why })
+    expect(file).toHaveLength(size)
+    expect(await list({ state: 'waiting' })).toMatchObject([{ id }])
+    // Made since, for a new task of that name.
+    expect(await suggest('Third.md', 'one', { ...AI, ...WHY })).toMatchObject(WHY)
+    expect((await list()).filter(({ task }) => task === WHY.task)).toHaveLength(1)
+  })
+
+  it('names none either when it comes from another PC afterwards', async () => {
+    const time = Date.now() - 1000
+    await store.forget('Tasks/Rent.md', ME)
+    await fromAnotherPc(said({ ...WHY }, time), undefined, ['theirs'])
+    const [one] = await list()
+    expect(one).toMatchObject({ state: 'waiting', why: WHY.why })
+    expect(one).not.toHaveProperty('task')
+    expect(await history.proposals.find(idAt(time))).not.toHaveProperty('task')
+  })
+})
+
 describe('erasing the history of a note', () => {
   it('turns down what waits about it, with its texts, and tells why', async () => {
     await put('Plan.md', 'one')
@@ -566,6 +607,25 @@ describe('erasing the history of a note', () => {
     await history.sweep()
     expect(settledUnasked).toMatchObject([{ id: idAt(time), result: 'rejected', reason: ERASED }])
     expect(await list({ state: 'waiting' })).toEqual([])
+  })
+
+  it('leaves what waits about another note alone that once had its name, and is hidden from whoever erases', async () => {
+    const may = (/** @type {string} */ path) => !path.startsWith('Hidden/')
+    const theirs = async () => (await history.proposals.list({}, EVERY, may)).proposals.map(({ id }) => id)
+    await put('Plan.md', 'one')
+    const hidden = await suggest('Plan.md', 'secret')
+    expect(await history.proposals.isOpen(hidden, may)).toBe(true)
+    await store.rename('Plan.md', 'Hidden/Plan.md', ME)
+    expect([await theirs(), await history.proposals.isOpen(hidden, may)]).toEqual([[], false])
+    await save('Plan.md', 'another')
+    const { id } = await suggest('Plan.md', 'better')
+    expect(await theirs()).toEqual([id])
+    await store.forget('Plan.md', ME, may, true)
+    expect(await history.proposals.find(id)).toMatchObject({ state: 'settled', reason: ERASED })
+    expect(await history.proposals.find(hidden.id)).toMatchObject({ state: 'waiting' })
+    expect((await history.proposals.text(hidden.id, 'after'))?.body?.toString()).toBe('secret')
+    expect(existsSync(textFile('better'))).toBe(false)
+    expect((await list({ state: 'waiting' })).map((one) => one.id)).toEqual([hidden.id])
   })
 
   it('reaches one from a PC whose clock is ahead', async () => {

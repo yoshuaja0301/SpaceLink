@@ -1676,6 +1676,7 @@ describe('spacelink: links', () => {
     ['spacelink:search?q=tag%3Aidea%20red', { open: 'search', query: 'tag:idea red' }],
     ['spacelink:folder?path=Books%2FNew', { open: 'folder', path: 'Books/New' }],
     ['SpaceLink:graph', { open: 'graph' }],
+    ['spacelink:brain', { open: 'brain' }],
   ])('%s opens something', (href, asked) => {
     const link = render(`[go](${href})`).querySelector<HTMLElement>('a')!
     expect(link.getAttribute('href')).toBe('#')

@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import {
   NOT_ALLOWED, NOT_THERE, PROGRAMS, app, appFor, as, keyFor, keysCommand, owner, refusal, rules, slowly, whole, writeKeys,
 } from './testing/accessUnderTest.mjs'
-import { AI, AS_A_USER, HELPER, OWNER, PERSON, TOKEN, canBeRefused, hashOf, idAt, sleep, until, vaultWith } from './testing/historyUnderTest.mjs'
+import { AI, AS_A_USER, HELPER, OWNER, PERSON, TOKEN, because, canBeRefused, hashOf, idAt, sleep, until, vaultWith } from './testing/historyUnderTest.mjs'
 
 /** @typedef {import('./testing/historyUnderTest.mjs').Vault} Vault */
 /** @typedef {import('./testing/historyUnderTest.mjs').Opened} Opened */
@@ -632,6 +632,82 @@ describe('a suggestion that a person agrees to', { timeout: 60_000 }, () => {
     // It is undone as any other.
     await fine(me.put('Home.md', 'home\n', { 'x-spacelink-undo': entries[3].id }))
     expect((await me.history({ path: 'Home.md' })).map(({ undone, actor }) => [undone, actor.kind])).toEqual([[false, 'person'], [true, 'ai']])
+  })
+
+  it('says why it was suggested and for which task, and so does the change it becomes', async () => {
+    const { vault, server, me, ai } = await stage({ 'Home.md': 'home\n', 'Work/Plan.md': 'plan\n', 'Work/Old.md': 'old\n' })
+    const [WHY, TASK] = ['The contract runs until June — says Ana 茶.', 'Memory/Tasks/Rent.md']
+    const said = because(WHY, TASK)
+    const ids = {
+      edit: (await waits(ai.put('Home.md', 'better\n', said))).id,
+      create: (await waits(ai.put('New.md', 'new\n', said))).id,
+      remove: (await waits(ai.remove('Work/Old.md', said))).id,
+      move: (await waits(ai.rename('Work/Plan.md', 'Plan.md', said))).id,
+    }
+    const silent = (await waits(ai.put('Home.md', 'best\n'))).id
+    const long = (await waits(ai.put('Home.md', 'longest\n', because(`one\n${'x'.repeat(400)}`)))).id
+    const torn = (await waits(ai.put('Home.md', 'torn\n', { 'x-spacelink-why': '%FF', 'x-spacelink-task': '%' }))).id
+    for (const [action, id] of Object.entries(ids)) expect(await oneOf(me, id), action).toMatchObject({ why: WHY, task: TASK })
+    // The same change asked for again is the one that waits, whatever is said of it.
+    expect((await waits(ai.put('Home.md', 'better\n', because('Another reason.')))).id).toBe(ids.edit)
+    expect(await oneOf(me, ids.edit)).toMatchObject({ why: WHY, task: TASK })
+    expect((await oneOf(me, long))?.why).toBe(`one ${'x'.repeat(296)}`)
+    for (const id of [silent, torn]) {
+      expect(await oneOf(me, id)).not.toHaveProperty('why')
+      expect(await oneOf(me, id)).not.toHaveProperty('task')
+    }
+    // For whoever opens the folder next, too.
+    const written = JSON.parse(await readFile(join(folderOf(vault), `${ids.edit}.json`), 'utf8'))
+    expect(written).toMatchObject({ why: WHY, task: TASK })
+    expect(Object.keys(written).slice(-3)).toEqual(['session', 'why', 'task'])
+
+    // Whoever agrees gives no reason of their own; what they send is not the AI's.
+    await fine(me.put('Home.md', 'better, said the person\n', { ...agreed(ids.edit), ...because('Another reason.', 'Another task.md') }))
+    await fine(me.put('New.md', 'new\n', agreed(ids.create)))
+    await fine(me.remove('Work/Old.md', agreed(ids.remove)))
+    await fine(me.rename('Work/Plan.md', 'Plan.md', agreed(ids.move)))
+    await fine(me.put('Home.md', 'best\n', agreed(silent)))
+    const [best, ...entries] = await me.history()
+    expect(entries.map(({ action }) => action)).toEqual(['rename', 'remove', 'create', 'edit'])
+    for (const entry of entries) expect(entry, entry.action).toMatchObject({ why: WHY, task: TASK, actor: HELPER, approvedBy: OWNER })
+    expect(entries.at(-1)).toMatchObject({ edited: true })
+    expect(best).toMatchObject({ proposal: silent, approvedBy: OWNER })
+    expect(best).not.toHaveProperty('why')
+    expect(best).not.toHaveProperty('task')
+    await server.stop()
+    for (const command of PROGRAMS) {
+      const again = await vault.open({ command })
+      expect(await owner(again).history()).toEqual([best, ...entries])
+      expect(await oneOf(owner(again), ids.edit)).toMatchObject({ why: WHY, task: TASK, state: 'settled' })
+      await again.stop()
+    }
+  })
+
+  it('no longer names a task whose history was erased, and still says why', async () => {
+    const { vault, server, me, ai } = await stage()
+    const { id } = await waits(ai.put('Home.md', 'better\n', because('Asked for.', 'Secret task.md')))
+    const other = await waits(ai.put('Work/Plan.md', 'better\n', because('Asked for too.', 'Work/Plan 2.md')))
+    const before = JSON.parse(await readFile(join(folderOf(vault), `${id}.json`), 'utf8'))
+    await fine(me.forget('Secret task.md'))
+    const told = async (/** @type {Caller} */ caller) => (await caller.suggestions()).proposals.map((one) => [one.id, one.why, one.task])
+    const wanted = [[other.id, 'Asked for too.', 'Work/Plan 2.md'], [id, 'Asked for.', undefined]]
+    expect(await told(me)).toEqual(wanted)
+    // One that comes late from another PC names it still, and no PC took that out.
+    const late = { ...before, id: `${id.slice(0, 10)}00000000`, why: 'Came late.' }
+    expect(late.task).toBe('Secret task.md')
+    await writeFile(join(folderOf(vault), `${late.id}.json`), JSON.stringify(late))
+    wanted.push([late.id, 'Came late.', undefined])
+    expect(await told(me)).toEqual(wanted)
+    await fine(me.put('Home.md', 'better\n', agreed(id)))
+    const [entry] = await me.history()
+    expect(entry).toMatchObject({ why: 'Asked for.', proposal: id })
+    expect(entry).not.toHaveProperty('task')
+    await server.stop()
+    for (const command of PROGRAMS) {
+      const again = await vault.open({ command })
+      expect(await told(owner(again))).toEqual(wanted)
+      await again.stop()
+    }
   })
 
   it('may be edited first, and the history says so', async () => {
@@ -1650,9 +1726,9 @@ describe.skipIf(PROGRAMS.length < 2)('two programs asked the same about suggesti
       /** @type {Record<string, string>} */
       const ids = { never: NEVER }
       ids.edit = (await waits(ai.put('Home.md', 'better\n'))).id
-      ids.create = (await waits(ai.put('New.md', 'new\n'))).id
-      ids.remove = (await waits(ai.remove('Work/Old.md'))).id
-      ids.move = (await waits(ai.rename('Work/Plan.md', 'Plan.md'))).id
+      ids.create = (await waits(ai.put('New.md', 'new\n', because('Asked\nfor.', 'Memory/Tasks/Rent.md')))).id
+      ids.remove = (await waits(ai.remove('Work/Old.md', because('Nobody reads it.')))).id
+      ids.move = (await waits(ai.rename('Work/Plan.md', 'Plan.md', because(undefined, 'Memory/Tasks/Rent.md')))).id
       ids.no = (await waits(ai.put('Home.md', 'no\n'))).id
       ids.back = (await waits(other.put('Home.md', 'back\n'))).id
       await fine(me.settle(ids.no, 'rejected', ' \u0007No\t\n\u200b'))

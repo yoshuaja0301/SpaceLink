@@ -21,11 +21,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::auth::{Identity, identify, last_segment, parse_object, refuse_a_silent_drive};
 use super::body::{BodyError, read_body};
-use super::caller::{Opened, is_entry_id};
+use super::caller::{Opened, is_entry_id, task_of, why_of};
 use super::response::{ApiError, ChannelBody, content_type_for, error_body, extname, quote, respond, send_json};
 use super::router::Target;
 use super::{BoxError, MAX_BODY_BYTES, REVOCATION_CHECK_MS, ResponseBody, headers};
 use crate::access::{self, Access, Rule, Rules};
+use crate::accounts::is_blank;
 use crate::common::js::{js_string_or_empty, js_trim};
 use crate::common::util::{path_text, sha256_hex};
 use crate::common::{Actor, ActorKind, ChangeEvent, ServerState, VaultError};
@@ -90,8 +91,8 @@ fn refuse_while_stopping(stopping: &CancellationToken) -> Result<(), ApiError> {
 /// not there, and when nobody can tell. The change itself is made.
 ///
 /// With a suggestion it accepts, `change` has to be that one, and it is that AI's
-/// change. `X-SpaceLink-Undo` and `-Restore` beside it say nothing: the AI took
-/// nothing back.
+/// change, for its reason and its task. `X-SpaceLink-Undo` and `-Restore` beside it
+/// say nothing: the AI took nothing back.
 async fn marked(
     now: &access::Caller,
     headers: &HeaderMap,
@@ -102,12 +103,15 @@ async fn marked(
     if let Some(id) = now.accepts(headers)? {
         return accepting(now, id, store, change).await;
     }
+    by.why = why_of(headers);
+    // Only as a listing has it does a rule find the folder it is in.
+    by.task = task_of(headers).and_then(|task| store.resolve_path(&task).ok()).map(|task| task.relative);
     if by.undoes.is_empty() || now.rules.is_none() {
         return Ok(by);
     }
     let (ids, who) = (std::mem::take(&mut by.undoes), now.clone());
     let theirs =
-        store.ask_history(move |history| history.may_take_back(&ids, &|path| who.may(path, Access::Write))).await;
+        store.ask_history(move |history| history.may_take_back(&ids, &|path, level| who.may(path, level))).await;
     by.undoes = theirs.ok().flatten().unwrap_or_default();
     Ok(by)
 }
@@ -145,14 +149,18 @@ async fn accepting(now: &access::Caller, id: String, store: &VaultStore, change:
     }
     let edited = change.is_edited(&proposal);
     let accepts = Some(Accepted { proposal: proposal.id, by: now.actor.clone(), edited });
-    let (actor, session) = (proposal.actor, proposal.session);
-    Ok(By { actor, client: None, session, undoes: Vec::new(), restores: None, accepts })
+    let Proposal { actor, session, why, task, .. } = proposal;
+    Ok(By { actor, client: None, session, why, task, undoes: Vec::new(), restores: None, accepts })
 }
 
 /// One they may see. Another is one that is not there, in the same words.
 async fn suggestion(now: &access::Caller, store: &VaultStore, id: String) -> Result<Listed, VaultError> {
-    let found = store.ask_history(move |history| history.suggestion(&id)).await?.flatten();
-    found.filter(|one| now.may_see(&one.proposal)).ok_or_else(proposals::no_such)
+    let who = now.clone();
+    let found = store.ask_history(move |history| match history.suggestion(&id)? {
+        Some(one) if who.may_know(&one.proposal, history)? => Ok(Some(one)),
+        _ => Ok(None),
+    });
+    found.await?.flatten().ok_or_else(proposals::no_such)
 }
 
 /// The answer to an AI whose change waits for the user now, if that is so.
@@ -218,7 +226,7 @@ fn reason_of(sent: Option<&Value>) -> Result<Option<String>, VaultError> {
         return Err(bad());
     }
     let kept: String = text.chars().filter(|c| matches!(c, '\n' | '\r' | '\t') || !c.is_control()).collect();
-    Ok(Some(kept).filter(|text| !text.is_empty()))
+    Ok(Some(kept).filter(|text| !is_blank(text)))
 }
 
 /// `refuseIfTooLate()`: refuses a change whose body has arrived after its device
@@ -371,7 +379,12 @@ where
             let name = last_segment(&path_text(store.root()));
             let id = store.id().await.map(|id| format!(",\"id\":\"{id}\"")).unwrap_or_default();
             let you = Actor { device: None, ..caller.actor };
-            let history = store.history_working().await?;
+            let mut history = store.history_working().await?;
+            // For whoever has the notes, and nobody who is held to something.
+            let is_owner = caller.actor.kind == ActorKind::Person && caller.rules.is_none();
+            if let Some(history) = history.as_mut().filter(|_| !is_owner) {
+                history.older = false;
+            }
             let everything = Rules::new(vec![Rule { folder: String::new(), access: Access::Write }]);
             let rules = caller.rules.unwrap_or(everything);
             let writable = rules.list().iter().any(|rule| rule.access == Access::Write);
@@ -563,9 +576,12 @@ where
         ("/api/proposals", &Method::GET) => {
             let query = proposals_query(request.target, store)?;
             wait_for_the_drive(&request, context).await?;
-            let list = store.ask_history(move |history| history.suggestions(&query, &|one| caller.may_see(one)));
-            let page: proposals::Page = list.await?.unwrap_or_default();
-            send_json(200, json(&page)?, &[])
+            let list = store.ask_history(move |history| {
+                let may_read = |path: &str| caller.may(path, Access::Read);
+                let may: Option<&dyn Fn(&str) -> bool> = if caller.is_restricted() { Some(&may_read) } else { None };
+                history.suggestions(&query, &|one| caller.may_see(one), may)
+            });
+            send_json(200, json(&list.await?.unwrap_or_default())?, &[])
         }
 
         ("/api/proposals/text", &Method::GET) => {
@@ -576,7 +592,10 @@ where
             };
             let id = request.target.get("id").unwrap_or("").to_string();
             wait_for_the_drive(&request, context).await?;
-            let found = store.ask_history(move |history| history.suggested_text(&id, side, &|one| caller.may_see(one)));
+            let found = store.ask_history(move |history| match history.suggested_text(&id, side)? {
+                Some(found) if caller.may_know(&found.proposal, history)? => Ok(Some(found)),
+                _ => Ok(None),
+            });
             let KeptText { proposal, body } = found.await?.flatten().ok_or_else(proposals::no_such)?;
             let hash = match side {
                 proposals::Side::Base => proposal.base,
@@ -858,6 +877,7 @@ fn bundle(files: Vec<VaultEntry>, reader: Reader) -> Response<ResponseBody> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::events::tests::{opened, state};
     use super::super::router::parse_target;
     use super::*;
     use hyper::header::HeaderValue;
@@ -949,7 +969,7 @@ mod tests {
     fn a_reason_is_a_short_text_or_none() {
         let reason = |sent: Value| reason_of(Some(&sent)).map_err(|error| error.message().to_string());
         assert_eq!(reason_of(None), Ok(None));
-        for none in [Value::Null, "".into(), " \u{feff}\n".into(), "\u{0}".into()] {
+        for none in [Value::Null, "".into(), " \u{feff}\n".into(), "\u{0}".into(), "\u{200b}\u{2060}".into()] {
             assert_eq!(reason(none), Ok(None));
         }
         assert_eq!(reason(" No,\r\n\tnot\u{1b}[2J this\u{85}. ".into()), Ok(Some("No,\r\n\tnot[2J this.".into())));
@@ -982,5 +1002,30 @@ mod tests {
             "{\"type\":\"note\",\"path\":\"a\u{2028}.md\",\"mtime\":10,\"hash\":\"h\",\"text\":\"\u{feff}# A\\r\\n\\u0001\u{7f}\\\"\\\\/\"}\n"
         );
         assert_eq!(END_LINE, "{\"type\":\"end\"}\n");
+    }
+
+    #[tokio::test]
+    async fn a_bundle_asks_whether_to_go_on_after_every_wait_and_now_and_then_without_one() {
+        const NEVER: Duration = Duration::from_secs(3600);
+        let state = state();
+        let context = Arc::clone(state.vaults.primary());
+        for (credential, goes_on) in [(state.token.as_str(), true), ("one that was signed out", false)] {
+            let begun = |every: Duration| {
+                let (sender, receiver) = mpsc::channel(1);
+                let who = opened(&state, &context, credential);
+                (BundleLines { sender, reader: Reader { who, asked: Instant::now(), every } }, receiver)
+            };
+            let (mut lines, mut sent) = begun(NEVER);
+            assert!(lines.send("first".into()).await, "it was asked too soon");
+            // The queue is full, so that the next one waits until this is read.
+            let (went_on, first) = tokio::join!(lines.send("second".into()), sent.recv());
+            assert_eq!(first.unwrap().unwrap(), "first");
+            assert_eq!(went_on, goes_on, "after a wait");
+            assert_eq!(sent.recv().await.unwrap().is_ok(), goes_on);
+
+            let (mut lines, mut sent) = begun(Duration::ZERO);
+            assert_eq!(lines.send("first".into()).await, goes_on, "without a wait");
+            assert_eq!(sent.recv().await.unwrap().is_ok(), goes_on);
+        }
     }
 }

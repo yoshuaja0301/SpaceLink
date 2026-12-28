@@ -141,7 +141,11 @@ async function walk({ listening, deaf }, { name, width, height, touch }) {
       await page.getByRole('option', { name: label }).first().click()
     }
     /** A browser that was never here is asked first whose notes these are. */
-    const demo = (page) => page.getByRole('button', { name: 'Look at the demo' }).click()
+    const demo = async (page) => {
+      await page.getByRole('button', { name: 'Look at the demo' }).click()
+      // Its notes are fetched now, and until they are there the question stays open and keeps the keys.
+      await page.locator('.vault-picker').waitFor({ state: 'detached' })
+    }
     const openNote = async (page, note) => {
       await page.keyboard.press('Control+p')
       const field = page.locator('.palette-input, .command-palette input').first()

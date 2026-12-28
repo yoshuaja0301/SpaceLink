@@ -4,7 +4,8 @@
  *
  * They live in `<vault>/.spacelink/proposals/`:
  *
- *   <id>.json           what is suggested, never written again
+ *   <id>.json           what is suggested, never written again but to take out
+ *                       the name of a task whose history was erased
  *   <id>.settled.json   what became of it. Made once: whoever makes it settles it
  *
  * The texts are with those of the history, which keeps them for as long as a
@@ -18,7 +19,7 @@ import { dirname, join } from 'node:path'
 
 import { sameActor } from './access.mjs'
 // The history makes this and is imported by it: only what is used later may come from there.
-import { ACTOR_KEYS, HistoryRefusal, isActor, shaped, sideOf } from './history.mjs'
+import { ACTOR_KEYS, HistoryRefusal, blankIn, erasures, ignoredByGit, isActor, shaped, sideOf, withoutTask } from './history.mjs'
 
 /** @typedef {import('./access.mjs').Actor} Actor */
 /** @typedef {import('./history.mjs').Change} Change */
@@ -37,6 +38,8 @@ import { ACTOR_KEYS, HistoryRefusal, isActor, shaped, sideOf } from './history.m
  * @property {string} [after] the hash of the text suggested
  * @property {Actor} actor
  * @property {string} [session]
+ * @property {string} [why] the reason the AI gave, on one line
+ * @property {string} [task] the note of the task it is for. Whoever asks may not know of it: see `maySee`
  * @property {'waiting' | 'settled'} state
  * @property {'accepted' | 'rejected' | 'withdrawn'} [result]
  * @property {number} [settledAt]
@@ -49,16 +52,21 @@ import { ACTOR_KEYS, HistoryRefusal, isActor, shaped, sideOf } from './history.m
 /** @typedef {{ proposals: Proposal[], next: string | null, waiting: number }} Page */
 /** @typedef {{ result: 'accepted' | 'rejected' | 'withdrawn', by: Actor, reason?: string, entry?: string }} Decision */
 /** What the file of a settled one says. @typedef {Decision & { time: number }} Settled */
-/** The line of the history that erased what was known of a name. @typedef {{ id: string, time: number, actor: Actor }} Erasing */
+/** @typedef {import('./history.mjs').Erasures} Erasures */
 
 /**
  * @typedef {object} Proposals
  * @property {(change: Change, by: By) => Promise<{ proposal: Proposal, isNew: boolean }>} keep
- *   Throws when it cannot be kept. The same suggestion made again is the same one.
+ *   Throws when it cannot be kept. The same suggestion made again is the same
+ *   one, and keeps the reason it was first made for.
  * @property {(id: string) => Promise<Proposal | null>} find
  *   As it is on the disk now. The caller asks whether it may be seen.
- * @property {(query: Query, can: (proposal: Proposal) => boolean) => Promise<Page>} list
- *   Only what `can` lets the caller see, and `waiting` counts only those.
+ * @property {(query: Query, can: (proposal: Proposal) => boolean, may?: import('./history.mjs').Can) => Promise<Page>} list
+ *   Only what `can` lets the caller see, and `waiting` counts only those. For one
+ *   from whom something is hidden, `may` says what they may do with a file (`isOpen`).
+ * @property {(proposal: Proposal, may: import('./history.mjs').Can) => Promise<boolean>} isOpen
+ *   Whether somebody from whom something is hidden may know of it: not when it is
+ *   about a note that is hidden now, whatever that was called then.
  * @property {(id: string, side: 'base' | 'after') => Promise<{ proposal: Proposal, body: Buffer | null } | null>} text
  *   Null when there is no such suggestion; the caller asks whether it may be seen.
  * @property {(id: string, decision: Decision) => Promise<{ proposal: Proposal, already: boolean } | null>} settle
@@ -66,12 +74,13 @@ import { ACTOR_KEYS, HistoryRefusal, isActor, shaped, sideOf } from './history.m
  *   the proposal as that one left it.
  * @property {(id: string, entry: string | undefined) => Promise<void>} reopen
  *   The change it was accepted for, with this entry if it got one, was not made after all.
- * @property {(names: Set<string>) => Promise<string | undefined>} newestAbout
- *   The id of the newest about one of these names. Throws where one may be
- *   that cannot be read: nobody could say that all of them are erased.
- * @property {(names: Set<string>, erasing: Erasing) => Promise<Set<string>>} erase
- *   What was known of these names has been erased: those that wait are turned
- *   down. Gives the texts of all that were about them.
+ * @property {(names: Set<string>) => Promise<Said[]>} about
+ *   All about one of these names. Throws where one may be that cannot be read:
+ *   nobody could say that all of them are erased.
+ * @property {(erased: Erasures) => Promise<Set<string>>} erase
+ *   What was known of some names has been erased: those that wait are turned
+ *   down, and none names one of them as its task any more. Gives the texts of
+ *   all that were about them.
  * @property {() => Promise<{ waiting: Set<string>, settled: Map<string, number>, isWhole: boolean }>} texts
  *   The texts that are in use, and when each of the settled ones was settled.
  *   Not `isWhole` when a file could not be read now: no text is to go then.
@@ -114,6 +123,8 @@ const PROPOSAL_KEYS = [
   ['after', isHash],
   ['actor', (value) => isActor(value), true],
   ['session', isString],
+  ['why', isString],
+  ['task', isString],
 ]
 
 /** @type {import('./history.mjs').Key[]} */
@@ -162,7 +173,9 @@ function whole(said, settled) {
  * @property {() => { id: string, time: number }} stamp a name that sorts after all before it, and its time
  * @property {{ has: (hash: string) => Promise<boolean>, keep: (hash: string, body: Buffer) => Promise<void>, read: (hash: string) => Promise<Buffer | null>, hold: (hashes: (string | undefined)[]) => () => void }} texts
  *   `keep` has the text on the disk itself when it is done
- * @property {(since: number) => Promise<Map<string, Erasing>>} erased the names erased since then, by the last line that did
+ * @property {(since: number) => Promise<Erasures>} erased the names erased since then
+ * @property {(those: Said[], may: import('./history.mjs').Can) => Promise<Map<string, boolean>>} openTo
+ *   the ids of those somebody may know of from whom something is hidden, each with whether its task may be named
  * @property {(path: string) => boolean} isPath whether this is a file of the vault, as a listing names it
  * @property {(proposal: Proposal) => void} [onSettled] told of each that nobody's request settled
  */
@@ -172,7 +185,7 @@ function whole(said, settled) {
  * @param {Lent} lent
  * @returns {Proposals}
  */
-export function createProposals(root, { ready, stamp, texts, erased, isPath, onSettled }) {
+export function createProposals(root, { ready, stamp, texts, erased, openTo, isPath, onSettled }) {
   const folder = join(root, '.spacelink', 'proposals')
   const fileOf = (/** @type {string} */ id) => join(folder, `${id}.json`)
   const settledFileOf = (/** @type {string} */ id) => join(folder, `${id}.settled.json`)
@@ -198,14 +211,13 @@ export function createProposals(root, { ready, stamp, texts, erased, isPath, onS
 
   async function makeFolder() {
     await ready()
-    if (await isThere(true)) return
-    await mkdir(folder, { mode: 0o700 }).catch((error) => {
-      if (error?.code !== 'EEXIST') throw error
-    })
-    // Not for git: what an AI only suggested is nobody's change yet.
-    await writeFile(join(folder, '.gitignore'), '*\n', { mode: 0o600, flag: 'wx' }).catch((error) => {
-      if (error?.code !== 'EEXIST') throw error
-    })
+    if (!(await isThere(true))) {
+      await mkdir(folder, { mode: 0o700 }).catch((error) => {
+        if (error?.code !== 'EEXIST') throw error
+      })
+    }
+    // Neither for git: what an AI only suggested is nobody's change yet.
+    await ignoredByGit(folder)
   }
 
   /**
@@ -325,28 +337,31 @@ export function createProposals(root, { ready, stamp, texts, erased, isPath, onS
   /**
    * The erasing that counts for a suggestion: what came before it is not known any more.
    * @param {Said} said
-   * @param {Map<string, Erasing>} lines
+   * @param {Erasures} lines
    */
   function erasingOf({ id, path, from }, lines) {
-    const [a, b] = [lines.get(path), from === undefined ? undefined : lines.get(from)].filter((line) => line && id < line.id)
-    return a && b ? (a.time > b.time ? a : b) : (a ?? null)
+    const [a, b] = [lines.of(path, id), lines.of(from, id)]
+    return a && b ? (a.time > b.time ? a : b) : (a ?? b ?? null)
   }
 
   /** @param {Found[]} found */
   const erasedFor = async (found) =>
-    found.length === 0 ? new Map() : erased(Math.min(...found.map(({ said }) => parseInt(said.id.slice(0, 9), 36))))
+    found.length === 0 ? erasures() : erased(Math.min(...found.map(({ said }) => parseInt(said.id.slice(0, 9), 36))))
+
+  /** Whether the task it is for was erased since: another PC may have made it. @param {Said} said @param {Erasures} lines */
+  const isTaskErased = ({ id, task }, lines) => lines.of(task, id) !== undefined
 
   /**
    * One as somebody may be told of it, or null. One that was settled when its
    * note's history was erased, or since, stays: that is how the AI hears why.
    * @param {Found} found
-   * @param {Map<string, Erasing>} lines
+   * @param {Erasures} lines
    */
   function toldOf({ said, settled }, lines) {
     if (settled === 'unknown') return null
     const line = erasingOf(said, lines)
     if (line !== null && (settled === null || settled.time < line.time)) return null
-    return { proposal: whole(said, settled), isErased: line !== null }
+    return { proposal: whole(isTaskErased(said, lines) ? withoutTask(said) : said, settled), isErased: line !== null }
   }
 
   /** @param {any} error */
@@ -424,6 +439,8 @@ export function createProposals(root, { ready, stamp, texts, erased, isPath, onS
               id, time, action, path, from, base: was.hash, after: is.hash,
               actor: { kind, id: name, name: label, ...(via === undefined ? {} : { via }) },
               session: by.session ?? 'none',
+              why: by.why,
+              task: by.task,
             },
             PROPOSAL_KEYS,
           )
@@ -528,13 +545,14 @@ export function createProposals(root, { ready, stamp, texts, erased, isPath, onS
   // --- Asked about them ---
 
   /** @type {Proposals['list']} */
-  async function list({ state, path, limit = 100, before }, can) {
+  async function list({ state, path, limit = 100, before }, can, may) {
     try {
       const found = await all()
       const lines = await erasedFor(found)
-      const theirs = found
-        .flatMap((some) => toldOf(some, lines)?.proposal ?? [])
-        .filter(can)
+      const told = found.flatMap((some) => toldOf(some, lines)?.proposal ?? []).filter(can)
+      const seen = may && (await openTo(told, may))
+      const theirs = told
+        .flatMap((one) => (!seen || seen.get(one.id) ? one : seen.has(one.id) ? withoutTask(one) : []))
         .sort((a, b) => (a.id < b.id ? 1 : -1))
       const fits = theirs.filter(
         (one) =>
@@ -565,13 +583,11 @@ export function createProposals(root, { ready, stamp, texts, erased, isPath, onS
 
   /** @param {Said} said */
   const hashesOf = ({ base, after }) => [base, after].filter((hash) => hash !== undefined)
-  /** @param {Said} said @param {Set<string>} names */
-  const isAbout = ({ path, from }, names) => names.has(path) || (from !== undefined && names.has(from))
 
   /**
    * Those that wait and are erased: their AI is told that they were turned down.
    * @param {Found[]} found
-   * @param {Map<string, Erasing>} lines
+   * @param {Erasures} lines
    */
   async function turnDown(found, lines) {
     for (const { said, settled } of found) {
@@ -586,20 +602,28 @@ export function createProposals(root, { ready, stamp, texts, erased, isPath, onS
   return {
     keep, list, text, settle, reopen,
 
+    isOpen: async (proposal, may) => (await openTo([proposal], may)).has(proposal.id),
+
     async find(id) {
       return (await known(id))?.proposal ?? null
     },
 
-    async newestAbout(names) {
+    async about(names) {
       const found = await all((error) => {
         throw error
       })
-      return found.flatMap(({ said }) => (isAbout(said, names) ? [said.id] : [])).sort().at(-1)
+      return found.flatMap(({ said }) => (names.has(said.path) || names.has(said.from ?? '') ? [said] : []))
     },
 
-    async erase(names, erasing) {
-      const found = (await all()).filter(({ said }) => isAbout(said, names) && said.id < erasing.id)
-      await turnDown(found, new Map([...names].map((name) => [name, erasing])))
+    async erase(gone) {
+      const those = await all()
+      const found = those.filter(({ said }) => erasingOf(said, gone))
+      await turnDown(found, gone)
+      for (const { said } of those) {
+        if (!isTaskErased(said, gone)) continue
+        await blankIn(fileOf(said.id), () => said.task).catch(unlessGone)
+        read.said.delete(said.id)
+      }
       return new Set(found.flatMap(({ said }) => hashesOf(said)))
     },
 

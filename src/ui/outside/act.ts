@@ -13,7 +13,7 @@ import { slugifyHeading } from '../../core/markdown/parse'
 import { mayMakeIn } from '../../core/vault/access'
 import { fingerprint } from '../../core/vault/fingerprint'
 import { accountKey, connectionOf, serverSays } from '../../core/vault/remoteVault'
-import { dirname, formatDate, joinPath, plainName, resolveFileTarget, useAppStore } from '../../state/store'
+import { dirname, formatDate, indexNow, joinPath, plainName, resolveFileTarget, useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
 import { searchFromLink } from '../appLinks'
 import { askToSave, takeLookOff } from '../ask'
@@ -56,10 +56,10 @@ export function dailyPath(): NotePath {
 
 /** The note `path` names, as a link in a note does. A name may have a `#` in it, which such a link has not. */
 export function noteNamed(path: string): NotePath | null {
-  const { notes, index } = store()
+  const { notes } = store()
   const whole = [path, `${path}.md`].find((one) => notes.has(one))
   if (whole !== undefined) return whole
-  const found = path.includes('#') ? null : resolveLinkTarget(path, '', index)
+  const found = path.includes('#') ? null : resolveLinkTarget(path, '', indexNow())
   return found !== null && notes.has(found) ? found : null
 }
 

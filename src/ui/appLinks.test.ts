@@ -12,6 +12,14 @@ describe('a link into the app', () => {
     expect(useAppStore.getState().sidebarPanel).toBe('search')
   })
 
+  it('opens the views of all notes', () => {
+    expect(openAppLink('spacelink:brain')).toBe(true)
+    expect(useAppStore.getState().activeTab()?.kind).toBe('brain')
+    expect(openAppLink('spacelink:graph')).toBe(true)
+    expect(useAppStore.getState().activeTab()?.kind).toBe('graph')
+    expect(useAppStore.getState().searchQuery).toBe('')
+  })
+
   it('does not run a pattern somebody wrote into a note', async () => {
     expect(openAppLink(`spacelink:search?q=${encodeURIComponent('plan /(a+)+$/')}`)).toBe(true)
     await vi.waitFor(() =>

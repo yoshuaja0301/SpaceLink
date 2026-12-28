@@ -8,12 +8,12 @@
  * session that outlived its password, a script guessing.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, removeAccount, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setAccess, setPassword, shortText, signedInWith, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
+import { accountForSession, accountProblems, addAccount, createAttemptLimiter, createSession, findAccount, hashPassword, isBlank, loadAccounts, MAX_SESSIONS_PER_ACCOUNT, MIN_PASSWORD_LENGTH, plainText, removeAccount, revokeSession, sameEmail, saveAccounts, SESSION_DAYS, sessionId, setAccess, setPassword, shortText, signedInWith, updateAccounts, verifyLogin, verifyPassword } from './accounts.mjs'
 
 /** @type {string} */
 let home
@@ -368,6 +368,15 @@ describe('who a request is from, for the history', () => {
     expect(shortText('ab cd', 3)).toBe('ab')
     expect(shortText(undefined, 64)).toBe('')
   })
+
+  it('is none when nobody can see anything of it', () => {
+    for (const blank of ['\u200b\u200b', ' \u2060\ufeff\u3164\u00a0', '\u200d\u200c', '\ufe0f', '\u2800', '\u{e0041}\u{e0042}']) {
+      expect(shortText(blank, 64), JSON.stringify(blank)).toBe('')
+      expect(isBlank(blank)).toBe(true)
+    }
+    expect(shortText('\u200b You\u200b\u2060 \ufeff', 64)).toBe('You')
+    expect(isBlank('\u0301')).toBe(false)
+  })
 })
 
 describe('signing in to an account that is changing', () => {
@@ -453,10 +462,29 @@ describe('text that came from somewhere else', () => {
     expect(plainText('one\ntwo')).toBe('onetwo')
     expect(plainText('\u001b[31mred\u001b[0m')).toBe('[31mred[0m')
     expect(plainText(undefined)).toBe('')
-    // The ones that turn the direction of writing round, and only those of the
-    // invisible ones: a joined emoji must not come apart.
+    // The ones that turn the direction of writing round, and every other that
+    // nobody sees, but a joined emoji must not come apart, nor a word of Persian.
     expect(plainText('a\u202eb\u2066c\u2069\u200e\u200f\u061c')).toBe('abc')
-    expect(plainText('\u{1f469}\u200d\u{1f4bb}')).toBe('\u{1f469}\u200d\u{1f4bb}')
+    for (const whole of ['\u{1f469}\u200d\u{1f4bb}', '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '\u2764\ufe0f', '\u845b\u{e0100}', '\u1820\u180b']) {
+      expect(plainText(whole)).toBe(whole)
+    }
+    let kept = ''
+    for (let code = 0; code <= 0x10ffff; code++) {
+      const character = String.fromCodePoint(code)
+      if (/\p{Default_Ignorable_Code_Point}/u.test(character) && plainText(character)) kept += character
+    }
+    expect(kept).toMatch(/^\u180b\u180c\u180d\u180f\u200c\u200d[\ufe00-\ufe0f]{16}[\u{e0100}-\u{e01ef}]{240}$/u)
+  })
+})
+
+describe('an emoji in a name', () => {
+  /** Without `kept` it stays as it is, and with `longest` it is cut. Both servers are held to these. @type {{ about: string, sent: string, kept?: string, longest?: number }[]} */
+  const cases = JSON.parse(readFileSync(new URL('./testing/fixtures/emoji-cases.json', import.meta.url), 'utf8'))
+
+  it.each(cases)('$about', ({ sent, kept = sent, longest }) => {
+    expect(longest === undefined ? plainText(sent) : shortText(sent, longest)).toBe(kept)
+    // The second time nothing is left to take away.
+    expect(plainText(kept)).toBe(kept)
   })
 })
 

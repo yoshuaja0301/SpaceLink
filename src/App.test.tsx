@@ -304,6 +304,48 @@ describe('the first visit', () => {
     await inTheDemo()
   })
 
+  it('says that the demo cannot be fetched, and has a way on', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.doMock('./core/vault/demoVault', () => {
+      throw new TypeError('Failed to fetch dynamically imported module')
+    })
+    try {
+      await boot()
+      await waitFor(() => expect(toasts()).toEqual(['The demo could not be loaded. Check the connection and try again.']))
+      expect(vault()).toBe('')
+      // The form to choose a vault needs none of its notes.
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Open a vault' })).toBeTruthy())
+    } finally {
+      vi.doUnmock('./core/vault/demoVault')
+    }
+  })
+
+  it('opens no demo any more that came after the app was gone', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
+    let come = (): void => {}
+    let isAsked = false
+    const came = new Promise<void>((done) => (come = done))
+    vi.doMock('./core/vault/demoVault', async (real) => {
+      isAsked = true
+      await came
+      return real()
+    })
+    try {
+      await act(async () => void render(<App />))
+      await waitFor(() => expect(isAsked).toBe(true))
+      cleanup()
+      come()
+      // The app had asked for it first, and so it has its answer before this one.
+      await import('./core/vault/demoVault')
+      await new Promise((done) => setTimeout(done, 0))
+      expect(vault()).toBe('')
+      expect(useAppStore.getState()).toMatchObject({ loading: false, adapter: null })
+    } finally {
+      vi.doUnmock('./core/vault/demoVault')
+    }
+  })
+
   it('waits no longer than a second and a half for an answer', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined))
     const start = Date.now()

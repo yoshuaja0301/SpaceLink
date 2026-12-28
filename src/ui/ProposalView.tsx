@@ -12,13 +12,13 @@ import { isImageAttachment } from '../core/vault/attachments'
 import { isMarkdown } from '../core/vault/paths'
 import { dirname, reasonOf, useAppStore } from '../state/store'
 import type { Proposal, VaultHistory } from '../types'
-import { MOST_SHOWN, Names, Places } from './ChangeDetail'
+import { MOST_SHOWN, Names, Places, Reason } from './ChangeDetail'
 import { LineCounts, Who } from './ChangeRow'
 import { DiffView } from './DiffView'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 import { copyText } from './copyText'
-import { count, nameOf, stretchOf } from './changeWords'
+import { count, nameOf, stretchOf, whoOf } from './changeWords'
 import {
   accept,
   keepOwnText,
@@ -257,7 +257,7 @@ function Question({
       }
       return box(
         'Before this is accepted',
-        `${name} was changed after ${actor.name} suggested this.`,
+        `${name} was changed after ${whoOf(actor)} suggested this.`,
         <>
           {action === 'remove'
             ? button('Delete it', () => onReply({ to: 'later', hash: verdict.hash }), 'btn-danger')
@@ -465,6 +465,7 @@ export function ProposalView({ history, proposal, waits, onBack, onDone }: Propo
             </>
           )}
         </p>
+        <Reason why={proposal.why} />
         {shown?.changed && own === null && (
           <p className="changes-note">
             The {kindOf(path)} was changed after this was suggested.{' '}
@@ -588,7 +589,7 @@ export function ProposalView({ history, proposal, waits, onBack, onDone }: Propo
       {rejecting && (
         <RejectDialog
           about={id}
-          title={`Reject ${actor.name}'s change to "${nameOf(path)}"?`}
+          title={`Reject ${whoOf(actor)}'s change to "${nameOf(path)}"?`}
           yes="Reject"
           onReject={turnDown}
           onClose={() => setRejecting(false)}

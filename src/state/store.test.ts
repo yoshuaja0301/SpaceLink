@@ -20,10 +20,11 @@ import { createSyncServer } from '../../server/index.mjs'
 
 import type { Note, NotePath, Pane, VaultAdapter, VaultChange } from '../types'
 import { buildIndex, resolveLinkTarget } from '../core/graph/index'
+import { KINDS } from '../core/tabKinds'
 import { createDemoVault } from '../core/vault/demoVault'
 import { createMemoryVault } from '../core/vault/memoryVault'
 import { createRemoteVault, RemoteConflict, RemoteDeleteConflict } from '../core/vault/remoteVault'
-import type { AppState } from './store'
+import type { AppState, ViewKind } from './store'
 import { documentAt, openDocument, saveDocument, setDocumentText } from './documents'
 import {
   DEFAULT_SETTINGS,
@@ -34,6 +35,7 @@ import {
   folderOfNewNotes,
   formatDate,
   joinPath,
+  linksFollow,
   makeNote,
   rewriteLinksTo,
   sanitizeFileName,
@@ -45,7 +47,7 @@ import {
  * boundary because the point of the debounce is *how many* rebuilds happen,
  * not how long one takes — a wall-clock assertion would only be flaky.
  */
-const indexBuilds = vi.hoisted(() => ({ count: 0 }))
+const indexBuilds = vi.hoisted(() => ({ count: 0, takes: () => {} }))
 
 vi.mock('../core/graph/index', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../core/graph/index')>()
@@ -53,6 +55,7 @@ vi.mock('../core/graph/index', async (importOriginal) => {
     ...actual,
     buildIndex: (notes: Map<NotePath, Note>) => {
       indexBuilds.count += 1
+      indexBuilds.takes()
       return actual.buildIndex(notes)
     },
   }
@@ -2697,6 +2700,228 @@ describe('a toast that is already on screen', () => {
   })
 })
 
+describe('many changes from elsewhere in one go', () => {
+  const names = Array.from({ length: 60 }, (_, place) => `Many/${place}.md`)
+  const arrive = async (path: NotePath, text: string) => {
+    await useAppStore.getState().adapter!.write(path, text)
+    await useAppStore.getState().applyVaultChange({ type: 'upsert', path })
+  }
+  const linked = (path: NotePath) => useAppStore.getState().index.outgoing.get(path)?.map(({ to }) => to)
+
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    await openSeededVault({ 'A.md': 'a\n', 'B.md': 'b\n' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    indexBuilds.count = 0
+  })
+  afterEach(() => {
+    indexBuilds.takes = () => {}
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  it('one that comes by itself is in the index at once', async () => {
+    await arrive('A.md', '[[B]]\n')
+    expect(linked('A.md')).toEqual(['B.md'])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(indexBuilds.count).toBe(1)
+  })
+
+  it('have the index built a few times and not for each, and all are in it soon after', async () => {
+    for (const path of names) await arrive(path, '[[B]]\n')
+    expect(useAppStore.getState().notes.size).toBe(62)
+    expect(indexBuilds.count).toBe(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(names.map(linked)).toEqual(names.map(() => ['B.md']))
+    expect(indexBuilds.count).toBe(2)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(indexBuilds.count).toBe(2)
+  })
+
+  it('are in it while they are still coming', async () => {
+    for (const path of names) {
+      await arrive(path, '[[B]]\n')
+      await vi.advanceTimersByTimeAsync(50)
+    }
+    // Of three seconds of changes only the last few are not in it.
+    expect(names.slice(0, 50).map(linked)).toEqual(names.slice(0, 50).map(() => ['B.md']))
+    expect(indexBuilds.count).toBeLessThan(15)
+  })
+
+  it('are known at once to whoever needs to know now', async () => {
+    for (const path of names) await arrive(path, '[[B]]\n')
+    expect(useAppStore.getState().backlinksFor('B.md')).toHaveLength(60)
+    await useAppStore.getState().applyVaultChange({ type: 'remove', path: names[0]! })
+    expect(useAppStore.getState().backlinksFor('B.md')).toHaveLength(59)
+  })
+
+  it('are in it also when something is typed among them', async () => {
+    await arrive('Many/0.md', '[[B]]\n')
+    await arrive('Many/1.md', '[[B]]\n')
+    useAppStore.getState().setNoteContent('A.md', 'a few words\n')
+    await arrive('Many/2.md', '[[B]]\n')
+    useAppStore.getState().setNoteContent('A.md', 'a few words, and a link: [[B]]\n')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(['Many/0.md', 'Many/1.md', 'Many/2.md', 'A.md'].map(linked)).toEqual([['B.md'], ['B.md'], ['B.md'], ['B.md']])
+  })
+
+  it('leave the page more time when the vault is so big that the index takes long', async () => {
+    let spent = 0
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + spent)
+    indexBuilds.takes = () => (spent += 500)
+    for (const path of names) {
+      await arrive(path, '[[B]]\n')
+      await vi.advanceTimersByTimeAsync(50)
+    }
+    // Three seconds of changes: at once, and then every two seconds.
+    expect(indexBuilds.count).toBe(2)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(names.map(linked)).toEqual(names.map(() => ['B.md']))
+    expect(indexBuilds.count).toBe(3)
+  })
+
+  describe('while they are coming', () => {
+    const store = () => useAppStore.getState()
+    const textOf = (path: NotePath): string | undefined => store().notes.get(path)?.content
+    /** These come behind another one, so that the index in the store does not know of them. */
+    const behind = async (files: Record<NotePath, string>): Promise<void> => {
+      await arrive('First.md', 'x\n')
+      for (const [path, text] of Object.entries(files)) await arrive(path, text)
+      expect(store().index).not.toEqual(buildIndex(store().notes))
+    }
+
+    it('a rename takes along the links that have just come', async () => {
+      await behind({ 'New.md': 'x\n', 'C.md': '[[New]]\n' })
+      await store().renameNote('New.md', 'Newer.md')
+      expect(textOf('C.md')).toBe('[[Newer]]\n')
+    })
+
+    it('a link opens the note it leads to now, and makes none that has just come', async () => {
+      await behind({ 'Work/B.md': 'x\n', 'Work/New.md': 'x\n' })
+      await store().openLink('B', 'Work/Home.md')
+      expect(store().activeTab()?.path).toBe('Work/B.md')
+      await store().openLink('New', 'A.md')
+      expect(store().activeTab()?.path).toBe('Work/New.md')
+      expect([...store().notes.keys()].filter((path) => path.endsWith('New.md'))).toEqual(['Work/New.md'])
+    })
+
+    it('links that follow a move go on leading there, though a note of that name has just come', async () => {
+      await openSeededVault({ 'Old/Home.md': '[[Plan]]\n', 'New/Plan.md': 'x\n' })
+      await vi.advanceTimersByTimeAsync(10_000)
+      await behind({ 'Plan.md': 'x\n' })
+      await linksFollow([{ from: 'Old/Plan.md', to: 'New/Plan.md', joined: false }])
+      const [, target] = /\[\[(.+)\]\]/.exec(textOf('Old/Home.md')!)!
+      expect(resolveLinkTarget(target!, 'Old/Home.md', buildIndex(store().notes))).toBe('New/Plan.md')
+    })
+
+    it('a file that is renamed keeps the links of a note that has just come, and has its name', async () => {
+      await openSeededVault({ 'C.md': 'See [[plan.pdf]].\n', 'plan.pdf': 'x' })
+      await vi.advanceTimersByTimeAsync(10_000)
+      await behind({ 'plan.pdf.md': 'x\n' })
+      expect(await store().renameFile('plan.pdf', 'other.pdf')).toBe(true)
+      expect(textOf('C.md')).toBe('See [[plan.pdf]].\n')
+    })
+
+    it('one that goes again is in no link', async () => {
+      await behind({ 'New.md': 'x\n', 'C.md': '[[New]]\n' })
+      await store().adapter!.remove('New.md')
+      await store().applyVaultChange({ type: 'remove', path: 'New.md' })
+      await store().openLink('New', 'C.md')
+      expect(store().activeTab()?.path).toBe('New.md')
+      expect(store().toasts.map(({ message }) => message)).toContain('Created New.md')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(linked('C.md')).toEqual(['New.md'])
+    })
+  })
+
+  it('are read a few at a time, or the answers would keep the page from everything else', async () => {
+    const store = () => useAppStore.getState()
+    /** The vault answers when it is told to. */
+    const hold = (): (() => void)[] => {
+      const adapter = store().adapter!
+      const real = adapter.read.bind(adapter)
+      const answers: (() => void)[] = []
+      vi.spyOn(adapter, 'read').mockImplementation(async (path) => {
+        await new Promise<void>((go) => answers.push(go))
+        return real(path)
+      })
+      return answers
+    }
+    const all = Array.from({ length: 100 }, (_, i) => `Many/${i}.md`)
+    for (const path of all) await store().adapter!.write(path, `${path}\n`)
+    const answers = hold()
+    const done = Promise.all(all.map((path) => store().applyVaultChange({ type: 'upsert', path })))
+    await vi.advanceTimersByTimeAsync(10)
+    expect(answers.length).toBeGreaterThan(5)
+    expect(answers.length).toBeLessThan(40)
+    // Each answer lets the next one ask.
+    const first = answers.length
+    answers[0]!()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(answers).toHaveLength(first + 1)
+
+    // This vault does not answer any more. Another one does not wait for it.
+    const slow = store().adapter!
+    await openSeededVault({ 'A.md': 'x\n' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    await arrive('Here.md', 'x\n')
+    expect(store().notes.has('Here.md')).toBe(true)
+
+    for (let i = 1; i < all.length; i++) {
+      answers[i]!()
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    await done
+    expect(vi.mocked(slow.read)).toHaveBeenCalledTimes(all.length)
+    // Nor does what comes late from there get into it.
+    expect(store().notes.has(all[50]!)).toBe(false)
+  })
+
+  it('all arrive in the end, however many they are, also when some cannot be read', async () => {
+    const store = () => useAppStore.getState()
+    const adapter = store().adapter!
+    const all = Array.from({ length: 200 }, (_, i) => `Many/${i}.md`)
+    for (const path of all) await adapter.write(path, `${path}\n`)
+    const real = adapter.read.bind(adapter)
+    vi.spyOn(adapter, 'read').mockImplementation(async (path) => {
+      if (/\/\d?7\.md$/.test(path)) throw new Error('away')
+      return real(path)
+    })
+    await Promise.all(all.map((path) => store().applyVaultChange({ type: 'upsert', path })))
+    expect(all.filter((path) => !store().notes.has(path))).toEqual(all.filter((path) => /\/\d?7\.md$/.test(path)))
+  })
+
+  it('end the same as if the index were built at every one', async () => {
+    /** A run of changes, the same for the same `seed`, and what the notes are then. */
+    const run = async (seed: number, waits: number): Promise<Record<string, string>> => {
+      let last = seed
+      const next = (below: number): number => (last = (last * 48_271) % 2_147_483_647) % below
+      const folders = ['', 'Work/', 'Ideas/']
+      const name = (): string => `${folders[next(3)]}N${next(6)}.md`
+      const text = (): string => `${next(4) === 0 ? `---\naliases: [N${next(6)}]\n---\n` : ''}[[N${next(6)}]] ![[${folders[next(3)]}N${next(6)}]]\n`
+      useAppStore.setState({ ...PRISTINE, askConfirm: async () => true }, true)
+      await openSeededVault(Object.fromEntries(Array.from({ length: 8 }, () => [name(), text()])))
+      await vi.advanceTimersByTimeAsync(10_000)
+      for (let step = 0; step < 40; step += 1) {
+        const [what, to, words] = [next(10), name(), text()]
+        const paths = [...store().notes.keys()].sort()
+        const some = paths[next(paths.length)]!
+        if (what < 6) await arrive(to, words)
+        else if (what < 8) await store().renameNote(some, to).catch(() => {})
+        else if (what < 9) await store().openLink(to.replace(/.*\/|\.md$/g, ''), some)
+        else if (paths.length > 1) await store().deleteNote(some)
+        await vi.advanceTimersByTimeAsync(waits)
+      }
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(store().index).toEqual(buildIndex(store().notes))
+      return Object.fromEntries([...store().notes].map(([path, { content }]) => [path, content]).sort(([a], [b]) => (a! < b! ? -1 : 1)))
+    }
+    const store = () => useAppStore.getState()
+    for (let seed = 1; seed <= 12; seed += 1) expect(await run(seed, 20), `run ${seed}`).toEqual(await run(seed, 5_000))
+  })
+})
+
 describe('a slow read of an announced note', () => {
   /** Reads answer when told to, with what the file held when they were asked for. */
   async function slowReads(): Promise<{ adapter: VaultAdapter; answers: Array<() => void> }> {
@@ -3055,6 +3280,15 @@ describe('openView', () => {
     // Read again, the vault is still shown the same way.
     await useAppStore.getState().reloadVault()
     expect(useAppStore.getState().activeTab()?.kind).toBe('changes')
+  })
+
+  it('opens nothing for a kind that has no view yet, and leaves what is open as it is', async () => {
+    await openSeededVault()
+    const { openView } = useAppStore.getState()
+    openView('graph')
+    const { panes } = useAppStore.getState()
+    for (const kind of Object.keys(KINDS) as ViewKind[]) if (!KINDS[kind]) openView(kind)
+    expect(useAppStore.getState().panes).toBe(panes)
   })
 })
 

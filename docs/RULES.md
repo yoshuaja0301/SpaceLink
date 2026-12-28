@@ -282,6 +282,14 @@ write.`, and in a file it counts as `read`.
   its new name. So is the second note that is made when two people change it at the
   same moment, `Salaries (conflict …).md`. What nobody may see is safest in a folder
   that nobody may see.
+- **A note moved to a hidden folder is hidden with its past.** Whoever may not see the
+  new place no longer sees what happened to the note before the move, neither in the history
+  nor by asking for an old version, nor what an AI suggested for it. Move it out again, and
+  they see what happens from then on, and not what was before. Somebody who read it earlier has read it, of course:
+  for a password that was in a note, *Erase this note's history…* and a new password are
+  what helps. This is so for a move SpaceLink can recognise. A note that was copied and
+  deleted, or changed while another program moved it, is a new note, and its past stays to
+  be seen under the old name until it is erased with *Erase this note's history…*.
 - **What an AI reads goes to the company that runs it.** *Only read* does not keep
   a note private. *No access* does.
 - **Whoever can open the notes folder itself reads all of it**, its history
@@ -430,6 +438,12 @@ PC tempat AI bekerja.
 - **Pencarian berdasarkan makna mengikuti aturan ini.** Catatan yang tidak boleh dilihat
   seseorang tidak ditemukan, tidak dihitung, dan tidak disebut. Hanya Anda, dengan *access
   token*, yang bisa menyalakan atau mematikannya.
+- **Catatan yang dipindahkan ke folder tersembunyi ikut tersembunyi bersama masa lalunya.**
+  Orang yang tidak boleh melihat tempat barunya juga tidak lagi melihat apa yang terjadi
+  pada catatan itu sebelum dipindahkan, dan apa yang disarankan AI untuk catatan itu. Ini
+  berlaku kalau SpaceLink mengenali perpindahannya. Catatan yang disalin lalu dihapus, atau
+  diubah saat program lain memindahkannya, dianggap catatan baru: masa lalunya tetap terlihat
+  di nama lama sampai dihapus dengan *Erase this note's history…*.
 - **Yang dibaca AI dikirim ke perusahaan pembuatnya.** *Only read* tidak membuat
   catatan tetap pribadi. Untuk itu, pilih *No access*.
 
@@ -459,6 +473,10 @@ desktop app.
   The id `*` stands for every AI app without an entry. With neither, an app may do
   what the switches of the AI memory allow.
 - **`hash`** is the SHA-256 of the key. The key itself is written nowhere.
+- **`opened`** may stand beside `access`, here and in the accounts file: since when somebody
+  may read a folder that was hidden from them before, as `{ "Private": 1782200000000 }`.
+  SpaceLink writes it when the rules change. Nothing goes by it yet: whoever may read a
+  note may read its whole history.
 - **`folder`** is named from the folder of notes, `""` is everything not named.
   There are no wildcards. The deepest rule that fits counts, and of two for the same
   folder the lower. It may name one file.

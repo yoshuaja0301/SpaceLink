@@ -27,7 +27,7 @@ import type { Extension } from '@codemirror/state'
 import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
-import { resolveLinkTarget } from '../core/graph/index'
+import { leadsAlike, resolveLinkTarget } from '../core/graph/index'
 import { plainAddress, resolveFileTarget } from '../core/graph/paths'
 import { isDenied } from '../core/vault/access'
 import { useAppStore } from '../state/store'
@@ -216,7 +216,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     )
     let counting: ReturnType<typeof setTimeout> | undefined
     const stopWatching = useAppStore.subscribe((state, previous) => {
-      if (state.attachments !== previous.attachments || state.notes.size !== previous.notes.size) redraw()
+      if (state.attachments !== previous.attachments || !leadsAlike(state.index, previous.index)) redraw()
     })
     const extensions = createEditorExtensions({
       // These two read the store at call time rather than closing over a

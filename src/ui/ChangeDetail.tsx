@@ -18,7 +18,7 @@ import { DiffView } from './DiffView'
 import { Icon } from './Icon'
 import { whyNot } from './changeList'
 import { endOf } from '../core/history/changes'
-import { isYou, lostBefore, madeIt, mayBeText, nameOf, stretchOf, whatOf } from './changeWords'
+import { lostBefore, madeIt, mayBeText, nameOf, stretchOf, whatOf, whoIn } from './changeWords'
 import { putVersionBack, restoredName, sayPutBack, sayUndone, sinceThen, undoChange } from './undo'
 import type { Answer, Outcome } from './undo'
 
@@ -205,6 +205,11 @@ function Question({ entry, asked, onAnswer, onCancel }: { entry: ChangeEntry; as
   }
 }
 
+/** The reason, in the words of whoever made the change: what they say of it, and nothing the app knows. */
+export function Reason({ why }: { why?: string }): JSX.Element | null {
+  return why ? <p className="change-about change-reason">Reason given: "{why}"</p> : null
+}
+
 /** The old name and the new one of a file, as the lines of a text are shown. */
 export function Names({ from, to, label }: { from?: string; to: string; label: string }): JSX.Element {
   return (
@@ -318,9 +323,10 @@ export function ChangeDetail({ history, entry, undoNow, onBack }: ChangeDetailPr
             </>
           )}
         </p>
+        <Reason why={entry.why} />
         {entry.approvedBy && (
           <p className="change-about">
-            Suggested, and accepted by {isYou(entry.approvedBy) ? 'you' : entry.approvedBy.name}
+            Suggested, and accepted by {whoIn(entry.approvedBy)}
             {entry.edited && ', not word for word'}
           </p>
         )}

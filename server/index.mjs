@@ -38,6 +38,7 @@ import {
   createAttemptLimiter,
   createSession,
   foldEmail,
+  isBlank,
   loadAccounts,
   plainText,
   removeAccount,
@@ -648,6 +649,8 @@ const ALLOW_HEADERS = [
   'x-spacelink-undo',
   'x-spacelink-restore',
   'x-spacelink-proposal',
+  'x-spacelink-why',
+  'x-spacelink-task',
 ].join(', ')
 
 /** The features `GET /api/vault` names: only what this version really does. */
@@ -665,6 +668,9 @@ const ENTRY_ID = /^[0-9a-z]{9}-[0-9a-f]{8}$/
 
 /** The longest reason somebody can give an AI, in characters. */
 const LONGEST_REASON = 500
+/** How much is kept of the reason for a change, and the longest name of its task. */
+const LONGEST_WHY = 300
+const LONGEST_TASK = 1000
 
 /** A refusal with its status. @param {number} status @param {string} message */
 const refusal = (status, message) => Object.assign(new Error(message), { status })
@@ -703,13 +709,39 @@ function actorOf(request, credential) {
   return { kind: 'ai', id, name: appName(headerOf(request, 'x-spacelink-actor-name')) || id, via: 'app' }
 }
 
-/** @param {string} [sent] percent-encoded UTF-8 */
-function appName(sent = '') {
+/** What a header says, or nothing where that cannot be read. @param {string} [sent] percent-encoded UTF-8 */
+function decoded(sent = '') {
   if (!/^[\x20-\x7e]*$/.test(sent)) return ''
   try {
-    return shortText(decodeURIComponent(sent), 64)
+    return decodeURIComponent(sent)
   } catch {
     return ''
+  }
+}
+
+/** @param {string} [sent] */
+const appName = (sent) => shortText(decoded(sent), 64)
+
+/** Line breaks, and everything else that is no character to read. */
+// eslint-disable-next-line no-control-regex
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g
+
+/**
+ * Why a change is made, on one line, and the task it is for. Neither ever stops
+ * a save: what cannot be read is left out, and so is a task that is no name of
+ * a file here, or one with something in it that nobody sees. Half a name would
+ * be another note, so that is not cut.
+ * @param {import('node:http').IncomingMessage} request
+ * @param {(path: string) => string} pathOf the name a listing has for a path
+ */
+function reasonsOf(request, pathOf) {
+  const why = shortText(decoded(headerOf(request, 'x-spacelink-why')).replace(CONTROLS, ' '), LONGEST_WHY) || undefined
+  const sent = decoded(headerOf(request, 'x-spacelink-task'))
+  if (isBlank(sent) || plainText(sent) !== sent || [...sent].length > LONGEST_TASK) return { why }
+  try {
+    return { why, task: pathOf(sent) || undefined }
+  } catch {
+    return { why }
   }
 }
 
@@ -731,17 +763,20 @@ function changesNamed(request, name, most) {
  * Who asks for a change, and what the request says about it, for the history.
  * @param {import('node:http').IncomingMessage} request
  * @param {Actor} actor
+ * @param {(path: string) => string} pathOf
  * @returns {By}
  */
-function byOf(request, actor) {
+function byOf(request, actor, pathOf) {
   const client = headerOf(request, 'x-spacelink-client') || undefined
+  const reasons = reasonsOf(request, pathOf)
   if (actor.kind === 'ai') {
     const session = headerOf(request, 'x-spacelink-session') ?? ''
-    return { actor, client, session: SESSION_ID.test(session) ? session : 'none' }
+    return { actor, client, session: SESSION_ID.test(session) ? session : 'none', ...reasons }
   }
   return {
     actor,
     client,
+    ...reasons,
     undoes: changesNamed(request, 'X-SpaceLink-Undo', 100),
     restores: changesNamed(request, 'X-SpaceLink-Restore', 1)?.[0],
   }
@@ -843,7 +878,8 @@ function reasonOf(typed) {
     throw new VaultPathError(`reason must be a text of at most ${LONGEST_REASON} characters.`)
   }
   // eslint-disable-next-line no-control-regex
-  return reason.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '') || undefined
+  const said = reason.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
+  return isBlank(said) ? undefined : said
 }
 
 /** Addresses this machine can be reached on, for the startup banner. */
@@ -858,7 +894,7 @@ function localAddresses() {
   return found
 }
 
-/** @typedef {{ mayRead: (path: string) => boolean, maySee: (proposal: Proposal) => boolean }} Reader */
+/** @typedef {{ mayRead: (path: string) => boolean, maySee: (proposal: Proposal) => boolean, isRestricted: boolean }} Reader */
 
 /**
  * @param {{ vault: string, token: string, distDir?: string }} options
@@ -1006,6 +1042,9 @@ function createVault(root, onLook = () => {}, kept = {}, onChange = () => {}) {
     send((reader) => (reader?.mayRead(path) && (from === undefined || reader.mayRead(from)) ? payload : null))
   }
 
+  /** What is told only once the history was asked, one after another. */
+  let telling = Promise.resolve()
+
   /**
    * Tell of a suggestion that waits, or that somebody settled.
    * @param {Proposal | null | undefined} proposal
@@ -1014,7 +1053,15 @@ function createVault(root, onLook = () => {}, kept = {}, onChange = () => {}) {
     if (!proposal) return
     const { id, path, state } = proposal
     const payload = `event: proposal\ndata: ${JSON.stringify({ id, path, state })}\n\n`
-    send((reader) => (reader?.maySee(proposal) ? payload : null))
+    send((reader) => (reader?.maySee(proposal) && !reader.isRestricted ? payload : null))
+    // For anybody else its note may have been moved to where it is hidden since.
+    for (const listener of listeners) {
+      const reader = readers.get(listener)
+      if (!reader?.isRestricted || !reader.maySee(proposal)) continue
+      telling = telling
+        .then(() => store.readHistory((history) => history.proposals.isOpen(proposal, reader.mayRead)))
+        .then((isOpen) => void (isOpen && write(listener, payload)), () => {})
+    }
   }
 
   /**
@@ -1023,26 +1070,33 @@ function createVault(root, onLook = () => {}, kept = {}, onChange = () => {}) {
    */
   function send(payloadFor) {
     for (const listener of listeners) {
-      /*
-       * A listener the server has ended itself — a stream dropped because the
-       * credential behind it stopped holding — stays in this set until its
-       * connection's `close` fires, which is a later tick. Writing to it in
-       * between does not fail where a caller could see it: `write()` returns
-       * false and raises an `error` event with nothing listening, and that
-       * ends the process. One reader losing its stream at the wrong moment
-       * must not take everyone else's sync down with it.
-       */
-      if (listener.writableEnded || listener.destroyed) {
-        listeners.delete(listener)
-        continue
-      }
       const payload = payloadFor(readers.get(listener))
-      if (payload === null) continue
-      try {
-        listener.write(payload)
-      } catch {
-        listeners.delete(listener)
-      }
+      if (payload !== null) write(listener, payload)
+    }
+  }
+
+  /**
+   * @param {import('node:http').ServerResponse} listener
+   * @param {string} payload
+   */
+  function write(listener, payload) {
+    /*
+     * A listener the server has ended itself — a stream dropped because the
+     * credential behind it stopped holding — stays in this set until its
+     * connection's `close` fires, which is a later tick. Writing to it in
+     * between does not fail where a caller could see it: `write()` returns
+     * false and raises an `error` event with nothing listening, and that
+     * ends the process. One reader losing its stream at the wrong moment
+     * must not take everyone else's sync down with it.
+     */
+    if (listener.writableEnded || listener.destroyed) {
+      listeners.delete(listener)
+      return
+    }
+    try {
+      listener.write(payload)
+    } catch {
+      listeners.delete(listener)
     }
   }
 
@@ -2263,6 +2317,9 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
      */
     const may = (file, level, who = caller) => can(who.rules, who.actor.kind, file, level)
 
+    /** The name a listing has for a path. Throws for one that is none of a file here. @param {string} asked */
+    const listed = (asked) => context.store.resolvePath(asked).relative
+
     /**
      * Who asks for the change, and which it takes back. Somebody held to rules
      * calls no change undone that they could not have made: the mark would tell
@@ -2273,11 +2330,13 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
      * @returns {Promise<By>}
      */
     const marked = async (now) => {
-      const by = byOf(request, now.actor)
+      const by = byOf(request, now.actor, listed)
       if (!by.undoes?.length || !now.rules) return by
       const { undoes } = by
       const theirs = await context.store
-        .readHistory((history) => history.mayTakeBack(undoes, (file, level = 'read') => may(file, level, now)))
+        .readHistory((history) =>
+          history.mayTakeBack(undoes, (file, level = 'read') => may(file, level, now), isRestricted(now.rules, now.actor.kind)),
+        )
         .catch(() => undefined)
       return { ...by, undoes: theirs?.length ? theirs : undefined }
     }
@@ -2290,6 +2349,17 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
      */
     const maySee = ({ path: file, from, actor }, who = caller) =>
       may(file, 'read', who) && (from === undefined || may(from, 'read', who)) && (who.actor.kind === 'person' || sameActor(actor, who.actor))
+
+    /**
+     * The same, and whether its note is hidden from them now, whatever it was
+     * called then.
+     * @param {Proposal} proposal
+     * @param {Caller} [who]
+     */
+    const mayKnow = async (proposal, who = caller) =>
+      maySee(proposal, who) &&
+      (!isRestricted(who.rules, who.actor.kind) ||
+        context.store.readHistory((history) => history.proposals.isOpen(proposal, (name) => may(name, 'read', who))))
 
     /**
      * Who asks for a change to these files, all of which they may at least
@@ -2308,12 +2378,14 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       const id = changesNamed(request, 'X-SpaceLink-Proposal', 1)?.[0]
       if (id === undefined) return by
       const proposal = await context.store.readHistory((history) => history.proposals.find(id))
-      if (!proposal || !maySee(proposal, now)) throw new VaultNotFoundError(NO_SUGGESTION)
+      if (!proposal || !(await mayKnow(proposal, now))) throw new VaultNotFoundError(NO_SUGGESTION)
       if (!actions.includes(proposal.action) || proposal.path !== file || proposal.from !== from) {
         throw new VaultPathError('That suggestion is about another note.')
       }
       const edited = body !== undefined && hashOf(body) !== proposal.after
-      return { actor: proposal.actor, session: proposal.session, accepts: { proposal: id, by: by.actor, edited } }
+      // The reason is the AI's as well: whoever agrees gives none of their own.
+      const { actor, session, why, task } = proposal
+      return { actor, session, why, task, accepts: { proposal: id, by: by.actor, edited } }
     }
 
     /**
@@ -2381,6 +2453,9 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       await answering()
       await context.store.checkRoot()
       const { actor, rules } = caller
+      // Whoever may do everything here is the one who can update that PC.
+      const older = actor.kind === 'person' && !rules && (await context.store.historyOlder())
+      const working = context.store.historyWorking()
       sendJson(response, 200, {
         name: context.store.root.split(/[\\/]/).pop() || 'vault',
         writable: rules === null || rules.some(({ access }) => access === 'write'),
@@ -2388,7 +2463,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         features: FEATURES,
         you: { kind: actor.kind, id: actor.id, name: actor.name, via: actor.via },
         access: toldOf(rules),
-        history: context.store.historyWorking(),
+        history: working && older ? { ...working, older } : working,
       })
       return
     }
@@ -2570,7 +2645,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     }
 
     if (url.pathname === '/api/history' && request.method === 'GET') {
-      const query = historyQuery(url.searchParams, (asked) => context.store.resolvePath(asked).relative)
+      const query = historyQuery(url.searchParams, listed)
       await answering()
       const page = await context.store.readHistory((history) => history.list(query, (file) => may(file, 'read'), sees !== undefined))
       sendJson(response, 200, page)
@@ -2581,7 +2656,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       const side = url.searchParams.get('side')
       if (side !== 'before' && side !== 'after') throw new VaultPathError('side must be before or after.')
       await answering()
-      const found = await context.store.readHistory((history) => history.text(url.searchParams.get('id') ?? '', side, (file) => may(file, 'read')))
+      const found = await context.store.readHistory((history) => history.text(url.searchParams.get('id') ?? '', side, (file) => may(file, 'read'), sees !== undefined))
       // One that may not be seen is one that is not there, in the same words.
       if (!found) {
         sendJson(response, 404, { error: 'There is no such change.' })
@@ -2604,16 +2679,17 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       }
       const { relative: file } = context.store.resolvePath(textOf(body.path ?? ''))
       refuseUnlessTheirs(file, now)
-      const by = byOf(request, now.actor)
-      sendJson(response, 200, await context.store.forget(file, by, (name, level = 'read') => may(name, level, now)))
+      const by = byOf(request, now.actor, listed)
+      const restricted = isRestricted(now.rules, now.actor.kind)
+      sendJson(response, 200, await context.store.forget(file, by, (name, level = 'read') => may(name, level, now), restricted))
       return
     }
 
     if (url.pathname === '/api/proposals' && request.method === 'GET') {
-      const query = proposalsQuery(url.searchParams, (asked) => context.store.resolvePath(asked).relative)
+      const query = proposalsQuery(url.searchParams, listed)
       await answering()
-      const page = await context.store.readHistory((history) => history.proposals.list(query, (proposal) => maySee(proposal)))
-      sendJson(response, 200, page)
+      const mayRead = sees && ((/** @type {string} */ file) => may(file, 'read'))
+      sendJson(response, 200, await context.store.readHistory((history) => history.proposals.list(query, (proposal) => maySee(proposal), mayRead)))
       return
     }
 
@@ -2622,7 +2698,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       if (side !== 'base' && side !== 'after') throw new VaultPathError('side must be base or after.')
       await answering()
       const found = await context.store.readHistory((history) => history.proposals.text(url.searchParams.get('id') ?? '', side))
-      if (!found || !maySee(found.proposal)) throw new VaultNotFoundError(NO_SUGGESTION)
+      if (!found || !(await mayKnow(found.proposal))) throw new VaultNotFoundError(NO_SUGGESTION)
       if (!found.body) throw refusal(410, 'That version is no longer kept.')
       sendText(response, found.proposal.path, found.body, found.proposal[side])
       return
@@ -2638,7 +2714,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       const person = now.actor.kind === 'person'
       if (!person && result === 'rejected') throw refusal(403, 'Only a person can decide on a suggestion.')
       const proposal = await context.store.readHistory((history) => history.proposals.find(id))
-      if (!proposal || !maySee(proposal, now)) throw new VaultNotFoundError(NO_SUGGESTION)
+      if (!proposal || !(await mayKnow(proposal, now))) throw new VaultNotFoundError(NO_SUGGESTION)
       if (person) {
         if (result === 'withdrawn') throw refusal(403, 'Only the AI that made a suggestion can take it back.')
         for (const file of [proposal.from, proposal.path]) if (file !== undefined) refuseUnlessTheirs(file, now)
@@ -2674,7 +2750,9 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         response.end()
         return
       }
-      context.readers.set(response, { mayRead: (file) => may(file, 'read'), maySee: (proposal) => maySee(proposal) })
+      context.readers.set(response, {
+        mayRead: (file) => may(file, 'read'), maySee: (proposal) => maySee(proposal), isRestricted: sees !== undefined,
+      })
       context.listeners.add(response)
       // A heartbeat every 25s keeps proxies and phone radios from closing an
       // idle stream, and lets the client notice one that died (SSE_PING_MS).

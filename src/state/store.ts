@@ -38,6 +38,7 @@ import { pathIn, wholePaths } from '../core/graph/paths'
 import { paneToGoTo, withNewPane, withTabSplitOff, withoutPane } from '../core/panes'
 import type { PaneSide } from '../core/panes'
 import { attachmentFolder, newNoteFolder } from '../core/places'
+import { KINDS } from '../core/tabKinds'
 import { isDenied, whyNot, whyNotMake } from '../core/vault/access'
 import { extensionOf, mimeTypeOf, toVaultFile } from '../core/vault/paths'
 import { downloadFile } from '../core/download'
@@ -732,6 +733,30 @@ async function readVault(adapter: VaultAdapter, path: NotePath): Promise<string 
   }
 }
 
+/**
+ * So many notes that changed elsewhere are read at the same time. A thousand
+ * answers at once would stand in one line in the page, and all else that
+ * arrives there waited behind them: for seconds no timer went off.
+ */
+const READS_AT_ONCE = 24
+/** Whose turn it is not yet, and how many are being read. Each vault has its own: one that does not answer holds up no other. */
+const readers = new WeakMap<VaultAdapter, { now: number; next: (() => void)[] }>()
+
+async function readInTurn(adapter: VaultAdapter, path: NotePath): Promise<string | null> {
+  let turns = readers.get(adapter)
+  if (!turns) readers.set(adapter, (turns = { now: 0, next: [] }))
+  const { next } = turns
+  if (turns.now < READS_AT_ONCE) turns.now++
+  else await new Promise<void>((go) => next.push(go))
+  try {
+    return await readVault(adapter, path)
+  } finally {
+    const go = next.shift()
+    if (go) go()
+    else turns.now--
+  }
+}
+
 /** Unsubscribes the current vault's change feed; replaced when another vault opens. */
 let detachVaultWatch: (() => void) | null = null
 
@@ -1079,6 +1104,18 @@ let pendingNotes: Map<NotePath, Note> | null = null
 let pendingIndex: VaultIndex | null = null
 /** The note being typed in, so a burst in one note cannot slow an edit to another. */
 let burstPath: NotePath | null = null
+
+/**
+ * How long the index may be behind while one change after the other arrives, and
+ * at least so many times as long as it takes to build it: the rest of the time
+ * is for the reader.
+ */
+const ARRIVED_MS = 300
+const ARRIVED_REST = 4
+/** When it was last built for what arrived, and for how long it then rests. */
+let arrivedAt = -Infinity
+let arrivedRest = 0
+let arrivedTimer: ReturnType<typeof setTimeout> | null = null
 
 /** What every adapter says when asked for a file that is not there. */
 export function isNotFound(error: unknown): boolean {
@@ -2028,7 +2065,10 @@ function settleParses(notes: Map<NotePath, Note>): Map<NotePath, Note> {
 /** Drop a queued index rebuild; the caller is committing a fresh index itself. */
 function clearPendingIndex(): void {
   if (indexTimer) clearTimeout(indexTimer)
+  if (arrivedTimer) clearTimeout(arrivedTimer)
   indexTimer = null
+  arrivedTimer = null
+  arrivedAt = -Infinity
   pendingNotes = null
   pendingIndex = null
   burstPath = null
@@ -2075,6 +2115,53 @@ function currentIndex(state: AppState): VaultIndex {
   if (!pendingIndex) pendingIndex = buildIndex(state.notes)
   return pendingIndex
 }
+
+/** Builds the index, and sees to it that the next is not built right after it. */
+function arrivedIndex(build: () => VaultIndex): VaultIndex {
+  const from = performance.now()
+  const index = build()
+  arrivedAt = performance.now()
+  arrivedRest = Math.max(ARRIVED_MS, (arrivedAt - from) * ARRIVED_REST)
+  return index
+}
+
+/**
+ * The index of `notes`, which the vault has just told of. A change that comes by
+ * itself is in it at once. When an app changes a whole folder they come on each
+ * other's heels, and an index for each would leave the page no time for anything
+ * else: it is then built every so often for all that have come, and until it is,
+ * it is owed as it is behind typing.
+ */
+function whenArrived(notes: Map<NotePath, Note>): { index?: VaultIndex } {
+  const past = performance.now() - arrivedAt
+  const wait = past < 0 ? 0 : arrivedRest - past
+  if (wait <= 0 && !arrivedTimer) return { index: arrivedIndex(() => buildIndex(notes)) }
+  pendingNotes = notes
+  pendingIndex = null
+  arrivedTimer ??= setTimeout(() => {
+    arrivedTimer = null
+    const latest = useAppStore.getState()
+    // Built meanwhile, by whoever changed the notes after that.
+    if (pendingNotes !== latest.notes) return
+    const index = arrivedIndex(() => currentIndex(latest))
+    // What was typed is still owed its own turn, which finds this index then.
+    if (!indexTimer) pendingNotes = pendingIndex = null
+    useAppStore.setState({ index })
+  }, Math.max(0, wait))
+  return {}
+}
+
+/**
+ * The index of the notes as they are now, also while the one in the store is
+ * behind them. Whatever is done with a link outside this file asks here: opened
+ * by the other one, a link leads to another note than it does a moment later,
+ * and written by it, it stays wrong.
+ *
+ * Only what is drawn goes by the one in the store, and is drawn again when that
+ * is another: this one is built for whoever asks, which is too slow for every
+ * key and for every note that arrives. `indexReaders.test.ts` holds both to it.
+ */
+export const indexNow = (): VaultIndex => currentIndex(useAppStore.getState())
 
 function makeTab(kind: TabKind, path: NotePath | null, mode: ViewMode, subpath?: string): Tab {
   return { id: newId('tab'), kind, path, ...(subpath === undefined ? {} : { subpath }), mode, pinned: false }
@@ -2694,7 +2781,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const left = [...notes.keys(), ...attachments.map((file) => file.path)]
         return {
           notes,
-          index: buildIndex(notes),
+          ...whenArrived(notes),
           attachments,
           // A tab left on a note that no longer exists keeps rendering it and
           // swallows every keystroke — there is no note to put them in. Blank
@@ -2735,8 +2822,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     // What the note was before the read, to tell afterwards whether anything
     // here changed it while the read was on its way.
     const before = get().notes.get(path)
-    const text = await readVault(adapter, path).catch(() => undefined)
-    if (get().adapter !== adapter) return
+    let text: string | null | undefined
+    let landed: number | undefined
+    // Asked here once more, with nothing between the answer and its use: a save
+    // that lands in that moment would be taken off the screen again.
+    do {
+      landed = saveLanded.get(path)
+      text = await readInTurn(adapter, path).catch(() => undefined)
+      if (get().adapter !== adapter) return
+    } while (saveLanded.get(path) !== landed)
     // The read failed: it is made again when the vault can be reached. Nothing
     // may be heard of the note until then; what was, brought this read.
     if (text === undefined) {
@@ -2786,7 +2880,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       replacedHere.set(path, (replacedHere.get(path) ?? 0) + 1)
       const notes = new Map(s.notes)
       notes.set(path, makeNote(path, text, Date.now()))
-      return { notes, index: buildIndex(notes), revision: s.revision + 1 }
+      return { notes, ...whenArrived(notes), revision: s.revision + 1 }
     })
   },
 
@@ -3841,6 +3935,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   openView(kind, options = {}) {
     // A tab of one of these is about a file, and there is none here.
     if (kind === 'base' || kind === 'canvas' || kind === 'file') return
+    // Nothing here can show it.
+    if (!KINDS[kind]) return
     set((state) => {
       const paneId = options.paneId ?? state.activePaneId
       const panes = state.panes.map((pane) => {

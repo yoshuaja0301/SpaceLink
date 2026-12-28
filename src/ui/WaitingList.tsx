@@ -153,7 +153,7 @@ function Group({
       {rejecting && (
         <RejectDialog
           about={about}
-          title={`Reject ${count(rejecting.length, 'suggestion')} by ${group.actor.name}?`}
+          title={`Reject ${count(rejecting.length, 'suggestion')} by ${whoOf(group.actor)}?`}
           yes="Reject all"
           onReject={async (reason) => {
             const settled = await run('Rejected', rejecting.length, (options) => rejectAll(history, rejecting, reason, options))

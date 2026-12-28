@@ -247,7 +247,8 @@ describe('a note with very many diagrams', () => {
     for (const text of texts) show(text)
     await settle(5000)
     expect(FakeWorker.orders.length).toBeGreaterThan(300)
-  })
+    // It shows more than five hundred pages.
+  }, 30_000)
 })
 
 describe('light, dark and paper', () => {

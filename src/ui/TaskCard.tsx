@@ -5,7 +5,6 @@
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { memo, useId } from 'react'
 
-import { isForPerson } from '../core/tasks'
 import type { Card } from '../core/tasks'
 import { useAppStore } from '../state/store'
 import { count } from './changeWords'
@@ -111,13 +110,13 @@ function Who({ card, me, today }: Pick<TaskCardProps, 'card' | 'me' | 'today'>):
           : `, ${card.claimEnded ? 'claim ended' : 'until'} ${momentWords(claimedUntil, today)}`
     return (
       <span className={card.claimEnded ? 'task-stopped' : 'task-at-it'}>
-        <b>{whoIs(claimedBy, me)}</b>
+        <b>{whoIs(claimedBy, me, claimedUntil !== null)}</b>
         {until}
       </span>
     )
   }
   if (owner === null) return null
-  return <span>for {isForPerson(owner, me) ? 'you' : owner}</span>
+  return <span>for {whoIs(owner, me)}</span>
 }
 
 function View(props: TaskCardProps): JSX.Element {

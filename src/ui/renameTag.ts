@@ -26,7 +26,7 @@ import {
 import type { TagPlan } from '../core/tagRename'
 import { isDenied } from '../core/vault/access'
 import { anyCanvas } from '../state/canvasLinks'
-import { useAppStore } from '../state/store'
+import { indexNow, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { alone, basesIn, basesWith, changeBases, changeNotes, isChanging, saidBases, withBase } from './changeMany'
 import type { Changes } from './changeMany'
@@ -218,7 +218,7 @@ export async function askForTagToRename(): Promise<void> {
   const name = tagName(tag).replace(/\/+$/, '')
   if (name === '') return
   // In the letters it has, whatever was typed.
-  const known = [...store().index.tags.keys()].find((one) => isTagOrBelow(one, name))
+  const known = [...indexNow().tags.keys()].find((one) => isTagOrBelow(one, name))
   if (known === undefined) return store().pushToast(`No note has #${name}.`, 'info')
   await askToRenameTag(known.slice(0, name.length))
 }

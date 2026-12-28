@@ -251,8 +251,23 @@ describe('a change made by another program', () => {
 
 it('erases the history of a file that is there no more', async () => {
   const can = () => true
-  expect(await store.forget('Work\\Plan.md', PERSON, can)).toEqual({ path: 'Work/Plan.md', forgotten: 3 })
-  expect(history.forget).toHaveBeenCalledWith('Work/Plan.md', PERSON, can)
+  expect(await store.forget('Work\\Plan.md', PERSON, can, true)).toEqual({ path: 'Work/Plan.md', forgotten: 3 })
+  expect(history.forget).toHaveBeenCalledWith('Work/Plan.md', PERSON, can, true)
+})
+
+it('says that a PC has an older program, and nothing when that cannot be told', async () => {
+  history.older = vi.fn(async () => true)
+  expect(await store.historyOlder()).toBe(true)
+  history.older = vi.fn(async () => { throw new Error('a drive that is away') })
+  expect(await store.historyOlder()).toBe(false)
+  vi.useFakeTimers()
+  history.older = vi.fn(() => new Promise(() => {}))
+  const asked = store.historyOlder()
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(await asked).toBe(false)
+  vi.useRealTimers()
+  store.history = null
+  expect(await store.historyOlder()).toBe(false)
 })
 
 it('lists what somebody may see, and does not even look at the rest', async () => {

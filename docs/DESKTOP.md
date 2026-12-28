@@ -671,7 +671,7 @@ changed by it. [TASKS.md](TASKS.md#the-review) has the rest.
 | `remember` | Adds one dated line to a topic, such as *About me* |
 | `save_conversation` | Saves a summary in `Memory/Conversations/` |
 | `read_note`, `list_notes`, `links` | Read a note, list notes, follow `[[links]]` both ways |
-| `edit_note`, `write_note` | Change a piece of a note, or put a [comment](COMMENTS.md) on it or an answer to one; create a note, or replace one. A base too |
+| `edit_note`, `write_note` | Change a piece of a note, or put a [comment](COMMENTS.md) on it or an answer to one; create a note, or replace one. A base too. With either it can [say why](SERVER.md#why-it-was-changed) |
 | `edit_canvas` | Puts cards, arrows and comments on a [canvas](CANVAS.md), changes them, or takes them away. `read_note` reads one |
 | `tasks` | Lists the [tasks](TASKS.md) that are open, taken, waiting for you or done, the open checkboxes in the notes, and the [comments](COMMENTS.md) that wait for an answer |
 | `create_task` | Leaves a task for another AI app, for you or for anyone |
@@ -738,6 +738,8 @@ spacelink-desktop memory recall "shop login" --as "OpenBot"
 spacelink-desktop memory table "Work/Invoices.base#Open" --as "OpenBot"
 spacelink-desktop memory table --filter "status == 'open'" --columns "status, due" --sort "due desc" --as "OpenBot"
 spacelink-desktop memory read "Work/Plan.canvas" --as "OpenBot"
+spacelink-desktop memory edit "Work/Plan.md" --old "12 euro" --new "14 euro" --why "The price rose" --as "OpenBot"
+spacelink-desktop memory write "Work/Prices.md" "The whole note." --why "Asked for" --as "OpenBot"
 echo '[{"do": "add", "text": "Call the hall"}]' | spacelink-desktop memory canvas "Work/Plan.canvas" - --as "OpenBot"
 spacelink-desktop memory remember "Pays by card" --topic "About me" --as "OpenBot"
 spacelink-desktop memory save "Shop" "Login works. Open: payment." --as "OpenBot"
@@ -757,6 +759,11 @@ command is a program of its own and remembers nothing of the one before it, so
 `read` gave, to change or remove a card that is there. `canvas` and `file-review` take their list from
 standard input, as above: PowerShell on Windows takes the quotation marks out of a list
 that is written behind the command.
+
+`write` makes a new note. To replace one that is there it needs `--version`, which `read`
+gave. `--why` is the reason, for you: it stands beside the change in the history, and beside
+the suggestion when the app may only suggest. A light in the [living brain](BRAIN.md) shows
+where the change was made.
 
 The switches, the hidden folders and what each app may do count here too. Answers go to
 standard output; errors go to standard error, with exit code 1. In PowerShell on
@@ -1167,6 +1174,18 @@ digeser. Kartu yang Anda ubah sesudah AI membacanya tidak ditimpa: AI harus memb
 canvas itu lagi. Minta juga "Jawab komentar yang menunggu", dan AI menjawab
 [komentar](COMMENTS.md) di catatan dan canvas. Aplikasi tanpa MCP memakai perintah
 `memory table`, `memory canvas`, dan `memory tasks --show comments`.
+
+**Mengubah catatan tanpa MCP.** Perintahnya `memory edit` dan `memory write`:
+
+```
+spacelink-desktop memory edit "Kerja/Rencana.md" --old "12 euro" --new "14 euro" --why "Harganya naik" --as "OpenBot"
+spacelink-desktop memory write "Kerja/Harga.md" "Seluruh isi catatan." --why "Diminta" --as "OpenBot"
+```
+
+`write` membuat catatan baru. Untuk mengganti catatan yang sudah ada, perlu `--version`, yang
+diberikan oleh `read`. `--why` adalah alasannya, dan tampil di samping perubahan itu di
+riwayat. Di [otak yang hidup](BRAIN.md#panduan-singkat-bahasa-indonesia) terlihat catatan
+mana yang diubah.
 
 Di PC yang memakai catatan PC lain, isi juga alamat dan token PC itu di bagian
 yang sama. Ingatannya berupa file Markdown biasa di folder `Memory`, bisa Anda

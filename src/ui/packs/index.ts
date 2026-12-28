@@ -5,6 +5,7 @@
  */
 import type { TabKind } from '../../types'
 import { bases } from './bases'
+import { brain } from './brain'
 import { canvas } from './canvas'
 import { changes } from './changes'
 import { comments } from './comments'
@@ -26,10 +27,17 @@ import type { Pack, PackPanel, PackSettings, PackTab } from './types'
 import { writing } from './writing'
 
 export const packs: readonly Pack[] = [
-  changes, comments, tasks, review, meaning, bases, media, canvas, writing, finding, reading, look, outside, publish, recorder,
+  changes, comments, tasks, review, meaning, bases, media, canvas, writing, finding, brain, reading, look, outside, publish, recorder,
   // Last, so that what they add to the menu of a file stands with "Rename" and "Delete".
   editing, tables, panes, files,
 ]
+
+/**
+ * The same, in the order of their buttons in the bar at the left. Those of the
+ * first stand right after the graph and are always there; what there is no room
+ * for goes into "More" from the end.
+ */
+export const packsOfBar: readonly Pack[] = [brain, ...packs.filter((pack) => pack !== brain)]
 
 /** Who draws tabs of this kind, if a pack does. */
 export function packTab(kind: TabKind): PackTab | undefined {

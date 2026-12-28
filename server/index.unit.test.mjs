@@ -161,6 +161,60 @@ it('tells of a suggestion only those who may see it, and nothing to one that nob
   }
 })
 
+it('says nothing of a note that is hidden now under the name it had, and names no task that is', async () => {
+  const [vault, keysFile] = [join(home, 'Notes'), join(home, 'keys.json')]
+  const { token } = await createKeys(keysFile).add({
+    kind: 'person', name: 'Rina', vault, access: [{ folder: '', access: 'write' }, { folder: 'Hidden', access: 'none' }],
+  })
+  const theirs = createSyncServer({ vault, token: TOKEN, keysFile, device: '0123abcd', recordOutside: false })
+  listener.removeAllListeners('request')
+  listener.on('request', (request, response) => void theirs.handle(request, response))
+  const rina = { authorization: `Bearer ${token}` }
+  try {
+    await save('Plan.md', 'one')
+    await ask('/api/file?path=Open.md', { method: 'PUT', body: 'x', headers: { 'x-spacelink-actor': 'codex', 'x-spacelink-why': 'Asked%20for.', 'x-spacelink-task': 'Plan.md' } })
+    const [open, made] = await entries()
+    expect(open).toMatchObject({ why: 'Asked for.', task: 'Plan.md' })
+    const text = `/api/history/text?id=${made.id}&side=after`
+    expect((await ask(text, { headers: rina })).status).toBe(200)
+    await ask('/api/rename', { method: 'POST', body: '{"from":"Plan.md","to":"Hidden/Plan.md"}' })
+    const seen = await (await ask('/api/history', { headers: rina })).json()
+    expect(seen.entries).toEqual([{ ...open, task: undefined }])
+    const refused = await ask(text, { headers: rina })
+    expect([refused.status, (await refused.json()).error]).toEqual([404, 'There is no such change.'])
+    // Nor is it told how much there was of it, as its history is erased.
+    const forget = await ask('/api/history/forget', { method: 'POST', headers: rina, body: '{"path":"Plan.md"}' })
+    expect(await forget.json()).toEqual({ path: 'Plan.md', forgotten: 0 })
+  } finally {
+    theirs.endStreams()
+    await theirs.closeHistory()
+  }
+})
+
+it('tells the owner alone that another PC has an older program', async () => {
+  const [vault, keysFile] = [join(home, 'Notes'), join(home, 'keys.json')]
+  const keys = createKeys(keysFile)
+  const everything = [{ folder: '', access: /** @type {const} */ ('write') }]
+  const rina = (await keys.add({ kind: 'person', name: 'Rina', vault, access: everything })).token
+  const helper = (await keys.add({ kind: 'ai', name: 'Helper', vault, access: everything })).token
+  const theirs = createSyncServer({ vault, token: TOKEN, keysFile, device: '0123abcd', recordOutside: false })
+  listener.removeAllListeners('request')
+  listener.on('request', (request, response) => void theirs.handle(request, response))
+  try {
+    await save('Plan.md', 'one')
+    const told = async (/** @type {Record<string, string>} */ headers = {}) => (await (await ask('/api/vault', { headers })).json()).history
+    expect(await told()).toEqual({ working: true, days: 90 })
+    await writeFile(join(vault, '.spacelink/history/known.0badcafe.json'), JSON.stringify({ v: 1, time: Date.now(), files: {} }))
+    expect(await told()).toEqual({ working: true, days: 90, older: true })
+    for (const headers of [{ authorization: `Bearer ${rina}` }, { authorization: `Bearer ${helper}` }, { 'x-spacelink-actor': 'codex' }]) {
+      expect(await told(/** @type {any} */ (headers))).toEqual({ working: true, days: 90 })
+    }
+  } finally {
+    theirs.endStreams()
+    await theirs.closeHistory()
+  }
+})
+
 it('goes by no second name of Windows, for those who may not change everything', async () => {
   const vault = join(home, 'Notes')
   const keysFile = join(home, 'keys.json')

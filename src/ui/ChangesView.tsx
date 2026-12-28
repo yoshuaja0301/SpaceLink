@@ -15,7 +15,7 @@ import { useAppStore } from '../state/store'
 import type { Actor, ChangeEntry, ChangeQuery, Proposal, VaultHistory } from '../types'
 import { ChangeDetail } from './ChangeDetail'
 import { ChangeRow, Who } from './ChangeRow'
-import { HistoryOff } from './HistoryPanel'
+import { HistoryOff, OlderPc } from './HistoryPanel'
 import { ProposalView } from './ProposalView'
 import { WaitingList } from './WaitingList'
 import { isDeletion, useChangeList, whyNot } from './changeList'
@@ -309,6 +309,7 @@ function Changes({ history }: { history: VaultHistory }): JSX.Element {
         </p>
       )}
       {state && !state.working && <HistoryOff problem={state.problem} />}
+      {state?.older && <OlderPc />}
       {changes.error && (
         <p className="changes-note" role="alert">
           {changes.error}{' '}

@@ -4,6 +4,7 @@
  */
 import type { NotePath } from '../../types'
 import { formatMoment } from '../dates'
+import { otherName } from '../names'
 import type { Board, Card } from '../tasks'
 import { quoteOf } from './blocks'
 import { linkTo } from './reviewNote'
@@ -57,7 +58,7 @@ export function weekNote({ week, board, findings, now }: WeekInput): string | nu
   const due = ({ task, overdue }: Card): string => (overdue && task.due ? `, due ${task.due.date}` : '')
   const ended = done.filter(({ task }) => task.status === 'done' && task.done !== null && task.done >= week.first && task.done <= week.last)
   const lines = [
-    ...section('Done', ended.map(({ task }) => `${linkTo(task.path)} (${task.claimedBy === null ? '' : `${plain(task.claimedBy)}, `}${task.done})`)),
+    ...section('Done', ended.map(({ task }) => `${linkTo(task.path)} (${task.claimedBy === null ? '' : `${plain(otherName(task.claimedBy))}, `}${task.done})`)),
     ...section(
       'Needs you',
       needsYou.map((card) => `${linkTo(card.task.path)}${due(card)}${card.task.question ? `: "${plain(card.task.question.text)}"` : ''}`),

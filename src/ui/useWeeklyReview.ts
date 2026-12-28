@@ -9,7 +9,7 @@ import type { Finding } from '../core/guardian'
 import { weekAt, weekNote, weekPath, type Week } from '../core/guardian/week'
 import { loadVaultList, saveVaultList } from '../core/vaultLists'
 import { whyNotMake } from '../core/vault/access'
-import { linkResolver, makeOnce, personName, useAppStore } from '../state/store'
+import { indexNow, linkResolver, makeOnce, personName, useAppStore } from '../state/store'
 import { useReview } from './reviewState'
 import { lookAgain, watch } from './useGuardian'
 
@@ -28,8 +28,8 @@ function dealtWith(week: Week): void {
 }
 
 function textFor(week: Week, findings: readonly Finding[], now: number): string | null {
-  const { notes, index, adapter } = store()
-  const board = boardOf(readTasks(notes), now, linkResolver(index), personName(adapter))
+  const { notes, adapter } = store()
+  const board = boardOf(readTasks(notes), now, linkResolver(indexNow()), personName(adapter))
   return weekNote({ week, board, findings, now })
 }
 

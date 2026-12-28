@@ -16,7 +16,7 @@ import { whyNot as whyMayNot } from '../core/vault/access'
 import { isMarkdown } from '../core/vault/paths'
 import { isSettled } from '../core/vault/remoteVault'
 import { dirname, useAppStore } from '../state/store'
-import { count, nameOf } from './changeWords'
+import { count, nameOf, whoOf } from './changeWords'
 import { formDraft, keepForm } from './taskDrafts'
 import { ATTEMPTS, asksTheSame, bytesOf, failed, listAll, renameTo, retypeIn, saveTyping } from './undo'
 
@@ -63,10 +63,10 @@ export function suggested({ actor, action, path, from }: Proposal): string {
     remove: `deleting "${nameOf(path)}"`,
     rename: `renaming "${nameOf(from ?? path)}"`,
   }[action]
-  return `${actor.name} suggested ${what}.`
+  return `${whoOf(actor)} suggested ${what}.`
 }
 
-const changeOf = (actor: Actor, path: NotePath): string => `${actor.name}'s change to "${nameOf(path)}"`
+const changeOf = (actor: Actor, path: NotePath): string => `${whoOf(actor)}'s change to "${nameOf(path)}"`
 
 /** Why the reader may not decide on it, or undefined when they may. Whoever asks draws again with `accessEpoch`. */
 export function whyNotMine({ path, from }: Pick<Proposal, 'path' | 'from'>): string | undefined {

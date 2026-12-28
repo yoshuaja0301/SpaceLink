@@ -6,6 +6,8 @@ console.log('== 1. explorer, tabs, editor ==')
 const FIRST_LINE = { position: { x: 60, y: 12 } }
 
 await step('boots with the demo vault loaded', async () => {
+  // Its notes are a file of their own, fetched once it is clear that nothing else is opened.
+  await page.locator('.statusbar-item', { hasText: /^\d+ notes$/ }).waitFor()
   const notes = await page.locator('.statusbar').innerText()
   must(/22 notes/.test(notes), 'status bar: ' + notes)
   return notes.split('\n').slice(0,2).join(' / ')

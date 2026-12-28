@@ -35,6 +35,7 @@ import { comparePaths } from './paths'
 // @ts-expect-error — plain JavaScript, typed by JSDoc rather than declarations
 import { addAccount, setPassword } from '../../../server/accounts.mjs'
 import {
+  awaySince,
   clientId,
   connectionOf,
   createRemoteVault,
@@ -54,6 +55,7 @@ import {
   signOut,
   STALE_AFTER_MS,
   watchAccess,
+  watchReach,
 } from './remoteVault'
 
 const TOKEN = 'b'.repeat(43)
@@ -1005,6 +1007,36 @@ describe('the change stream, when the connection drops', () => {
     } finally {
       sources.restore()
     }
+  })
+
+  it('says since when the server is away, once, until it is back', async () => {
+    const sources = fakeEventSource()
+    try {
+      const remote = await connect()
+      const said: (number | null)[] = []
+      const deaf = watchReach(remote, () => said.push(awaySince(remote)))
+      const stop = remote.watch!(() => {})
+      expect(awaySince(remote), 'it was called away before it was asked').toBeNull()
+      const from = Date.now()
+      sources.opened[0].fail()
+      const since = awaySince(remote)!
+      expect(since).toBeGreaterThanOrEqual(from)
+
+      await pastTheReconnect()
+      sources.opened[1].fail()
+      expect(awaySince(remote), 'the next failure is no new absence').toBe(since)
+      await vi.waitFor(() => expect(sources.opened).toHaveLength(3), { timeout: 4000 })
+      sources.opened[2].open()
+      expect(said).toEqual([since, null])
+      deaf()
+      sources.opened[2].fail()
+      expect(said).toHaveLength(2)
+      stop()
+      expect(awaySince(remote), 'nobody listens any more, so nobody knows').toBeNull()
+    } finally {
+      sources.restore()
+    }
+    expect(awaySince(null)).toBeNull()
   })
 
   it('does come back after a drop, which is the point of reconnecting at all', async () => {
@@ -3095,7 +3127,7 @@ describe('a change that is not typing', () => {
   })
 
   describe('and what is sent along with it', () => {
-    const sentBy = async (features: unknown): Promise<Record<string, string>[]> => {
+    const sentBy = async (features: unknown, history?: object): Promise<Record<string, string>[]> => {
       const sent: Record<string, string>[] = []
       await writeFile(join(vault, 'Home.md'), HOME)
       await withFetch(
@@ -3107,13 +3139,14 @@ describe('a change that is not typing', () => {
           const response = await real(url, { ...init, headers })
           if (!url.endsWith('/api/vault')) return response
           const { features: _, you: __, ...said } = (await response.json()) as Record<string, unknown>
-          return new Response(JSON.stringify({ ...said, ...(features === undefined ? {} : { features }) }))
+          return new Response(JSON.stringify({ ...said, ...(features === undefined ? {} : { features }), ...(history ? { history } : {}) }))
         },
         async () => {
           const remote = await connect()
           await remote.list()
           const base = await remote.read('Home.md')
-          const marks = { undo: ['0mk3a0000-00000001', '0mk3a0000-00000002'], restore: '0mk3a0000-00000003', proposal: 'p' }
+          const why = `  Der Vertrag läuft\nbis Juni. ${'ü'.repeat(400)}`
+          const marks = { undo: ['0mk3a0000-00000001', '0mk3a0000-00000002'], restore: '0mk3a0000-00000003', proposal: 'p', why }
           await remote.change!({ kind: 'write', path: 'Home.md', data: 'a', base }, marks)
           await remote.change!({ kind: 'rename', from: 'Home.md', to: 'House.md' }, { undo: [] })
           await remote.change!({ kind: 'remove', path: 'House.md', base: 'a' }, { restore: marks.restore })
@@ -3123,7 +3156,7 @@ describe('a change that is not typing', () => {
       return sent
     }
     const marksOf = (sent: Record<string, string>): string[] =>
-      Object.keys(sent).filter((name) => /^x-spacelink-(undo|restore|proposal)$/.test(name))
+      Object.keys(sent).filter((name) => /^x-spacelink-(undo|restore|proposal|why)$/.test(name))
 
     it('names the changes it takes back, to a server that keeps a history', async () => {
       const sent = await sentBy(['history'])
@@ -3138,6 +3171,17 @@ describe('a change that is not typing', () => {
       // would then not send the change at all.
       for (const features of [undefined, [], 'history', null]) {
         expect((await sentBy(features)).map(marksOf)).toEqual([[], [], [], []])
+      }
+    })
+
+    it('gives the reason as one line, only to a server that keeps reasons', async () => {
+      const [first, ...others] = await sentBy(['history'], { working: true, days: 90, from: 1 })
+      const why = decodeURIComponent(first!['x-spacelink-why']!)
+      expect(why).toMatch(/^Der Vertrag läuft bis Juni\. ü+$/)
+      expect(why).toHaveLength(300)
+      for (const sent of others) expect(marksOf(sent)).not.toContain('x-spacelink-why')
+      for (const history of [{ working: true, days: 90 }, { working: true, days: 90, from: 'long ago' }]) {
+        expect((await sentBy(['history'], history)).flatMap(marksOf)).not.toContain('x-spacelink-why')
       }
     })
 
@@ -3217,6 +3261,17 @@ describe('the history of the vault', () => {
     expect(await remote.history!.check()).toEqual({ working: true, days: 90 })
     expect(serverSays(remote).history).toEqual({ working: true, days: 90 })
     expect((await opened({})).history).toBeUndefined()
+  })
+
+  it('says that another PC has an older program, and nothing of it otherwise', async () => {
+    const said = (older: unknown) => ({ features: ['history'], history: { working: true, days: 400, older } })
+    await opened(said(true), async ({ history }) => {
+      expect(history!.state).toEqual({ working: true, days: 400, older: true })
+      expect(await history!.check()).toEqual({ working: true, days: 400, older: true })
+    })
+    for (const older of [undefined, false, 'yes']) {
+      expect((await opened(said(older))).history!.state).toEqual({ working: true, days: 400 })
+    }
   })
 
   it('has suggestions only where the server keeps them, and names one to no other', async () => {

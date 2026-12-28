@@ -5,7 +5,7 @@
  * has to talk over pipes: that it starts, remembers into a real folder, and
  * recalls it again; that it takes a task and finishes it; that it judges notes
  * that contradict each other; that it shows notes as a table and puts a card on
- * a canvas; that the history says which app did it; that a folder its rules hide
+ * a canvas; that the history says which app did it, why and for which task; that a folder its rules hide
  * stays hidden while the app is closed, and that a change it may only suggest
  * waits; and that the `memory` command tells the same.
  *
@@ -77,12 +77,12 @@ function memory(program, words) {
   return answers
 }
 
-/** Who changed what, as the history in the notes folder has it. */
+/** Every change, as the history in the notes folder has it. */
 function history(notes) {
   const folder = join(notes, '.spacelink', 'history')
   const logs = readdirSync(folder).filter((name) => name.endsWith('.ndjson'))
   const lines = logs.flatMap((name) => readFileSync(join(folder, name), 'utf8').split('\n')).filter(Boolean)
-  return lines.map((line) => JSON.parse(line)).map(({ actor, path }) => `${actor.kind} ${actor.id}: ${path}`)
+  return lines.map((line) => JSON.parse(line))
 }
 
 for (const given of process.argv.slice(2)) {
@@ -130,7 +130,7 @@ for (const given of process.argv.slice(2)) {
     const finished = readFileSync(join(notes, 'Memory', 'Tasks', 'Sort the photos.md'), 'utf8')
     if (!/^status: done$/m.test(finished) || !finished.includes('Sorted.')) throw new Error(finished)
     memory(program, ['remember', 'Built the login.', '--topic', 'Shop', '--as', 'Smoke'])
-    const changes = history(notes).filter((change) => !change.includes('/Tasks/'))
+    const changes = history(notes).map(({ actor, path }) => `${actor.kind} ${actor.id}: ${path}`).filter((change) => !change.includes('/Tasks/'))
     // The command was run more than once, in each shell of this system.
     if (changes[0] !== 'ai smoke-test: Memory/About me.md' || changes[1] !== 'ai smoke: Memory/Shop.md') {
       throw new Error(`the history has ${JSON.stringify(changes)}`)
@@ -145,6 +145,22 @@ for (const given of process.argv.slice(2)) {
       if (!answer.includes('Sort the photos')) throw new Error(`tasks said ${JSON.stringify(answer)}`)
     }
     // From here on, so that the history above is not longer for it.
+    const reason = 'Asked for on "Monday" \u2013 in a hurry'
+    const [, ...reasoned] = await talk(program, [
+      ['initialize', hello],
+      ['notifications/initialized', undefined],
+      ['tools/call', { name: 'create_task', arguments: { title: 'Plan the trip' } }],
+      ['tools/call', { name: 'claim_task', arguments: { task: 'Plan the trip' } }],
+      ['tools/call', { name: 'write_note', arguments: { path: 'Memory/Trip.md', content: 'To Rome', why: reason } }],
+    ])
+    if (reasoned.some((answer) => answer.result.isError !== false)) throw new Error(JSON.stringify(reasoned))
+    for (const answer of memory(program, ['edit', 'Memory/Trip.md', '--old', 'Rome', '--new', 'Rome and Rome', '--replace-all', '--why', 'We go twice'])) {
+      if (!answer.includes('Memory/Trip.md')) throw new Error(`edit said ${JSON.stringify(answer)}`)
+    }
+    const [written, ...edited] = history(notes).filter(({ path }) => path === 'Memory/Trip.md')
+    if (written.why !== reason || written.task !== 'Memory/Tasks/Plan the trip.md') throw new Error(JSON.stringify(written))
+    // A command knows of no task: each is a run of its own.
+    if (!edited.length || edited.some(({ why, task }) => why !== 'We go twice' || task !== undefined)) throw new Error(JSON.stringify(edited))
     const invoice = '---\nstatus: open\namount: 450\n---\n'
     writeFileSync(join(notes, 'Memory', 'Invoice.md'), invoice)
     writeFileSync(join(notes, 'Private', 'Invoice.md'), invoice)
@@ -190,7 +206,7 @@ for (const given of process.argv.slice(2)) {
     const input = JSON.stringify([{ notes: ['Servers'], verdict: 'outdated', why: 'It moved again.' }])
     const piped = execFileSync(program, ['memory', 'file-review', '-', '--as', 'Smoke'], { input, encoding: 'utf8', timeout: PATIENCE, windowsHide: true })
     if (piped.trim() !== 'Filed 1: 1 outdated.') throw new Error(`file-review said ${JSON.stringify(piped)}`)
-    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a table, a canvas, a contradiction filed, a hidden folder kept, a change waiting, by commands too.`)
+    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a reason kept, a table, a canvas, a contradiction filed, a hidden folder kept, a change waiting, by commands too.`)
   } finally {
     rmSync(join(settings, '..'), { recursive: true, force: true })
     rmSync(notes, { recursive: true, force: true })

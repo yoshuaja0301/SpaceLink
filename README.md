@@ -22,6 +22,10 @@ Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
 [src-tauri](src-tauri/README.md). What each version brings is in
 [CHANGELOG.md](CHANGELOG.md).
 
+**The living brain** shows your notes as a brain that turns: a note is a neuron, a link is a
+fibre, and what is changed lights up in the colour of whoever changed it, you or one of your
+AIs. [docs/BRAIN.md](docs/BRAIN.md) says what each light means, and what is never shown.
+
 AI apps on the PC (Claude, ChatGPT with Codex, Gemini, OpenClaw, Cursor and
 others) can use the notes as one shared memory, and go on where another stopped:
 turn on **AI memory** in the app's settings, and see
@@ -140,6 +144,10 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - Clicking an unresolved link creates the note
 
 **Seeing the whole vault**
+- **The living brain**: notes as neurons, links as fibres, and a light where something was
+  just changed, in the colour of whoever did it. It plays what happened today when you open
+  it. By mouse, by finger, by keyboard, or as a plain list. Guide, also in Bahasa Indonesia:
+  [docs/BRAIN.md](docs/BRAIN.md)
 - Force-directed graph view — pan, zoom, drag, pin, focus on a local
   neighbourhood at any depth, with unresolved links and tags as optional nodes
 - Outline panel, note info panel (word count, reading time, link counts,
@@ -179,6 +187,7 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   SpaceLink
 - *History* in the right sidebar shows the changes to the open note, *Changes*
   those to all notes, deleted ones included
+- An AI can say why it made a change, and the task it was working on stands beside it
 - **Undo** takes one change back and keeps what was written since, also in the
   same note; everything an AI did in a session goes back in one go
 - An AI's change whose old text cannot be kept is refused. Your own saves always
@@ -364,7 +373,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 9665 unit and component tests
+npm test         # vitest — 10439 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -402,7 +411,7 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 886 real
+`npm run e2e` starts the preview server, opens a real browser and walks 932 real
 user flows in Chromium, on a desktop and on phone-sized screens (Pixel 7 and one
 390 px wide), and more in Firefox and WebKit where they are installed.
 They expand folders, type, format, complete wiki-links, click links and tags,
@@ -489,8 +498,14 @@ that a picture out of a formula asks its website for nothing before it is clicke
 and that sound, film and PDF play where they are embedded while no script in any of
 them runs.
 
-One reads the built bundle off disk and fails if the editor, KaTeX or
-the graph reappear in the chunk the first screen has to download, or if it grows
+One looks at the **living brain** and holds its pixels against the server's own history:
+a change lights one place and then the picture is the same again, to the byte; a suggestion
+keeps its ring over a reload; and a change in a folder somebody may not see alters not one
+pixel, and not a word of the list, for them. It counts the frames as well: none in a hidden
+tab, and none at rest for somebody who wants no motion.
+
+One reads the built bundle off disk and fails if the editor, KaTeX, the graph,
+the living brain or the demo reappear in the chunk the first screen has to download, or if it grows
 past its stated budget — one ordinary looking import would otherwise undo the
 code splitting silently. It then opens a note for editing, opens the graph, and
 renders an equation, each of which has to wait for a chunk to arrive.

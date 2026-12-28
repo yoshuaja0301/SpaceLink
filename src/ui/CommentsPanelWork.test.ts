@@ -83,6 +83,11 @@ describe('whose turn it is', () => {
     expect(turn(said('**Budi, 2026-12-24 10:00:** Write to you@example.com.'))).toEqual({ yours: true, words: 'Answered' })
   })
 
+  it('is not said of somebody else as if it was the reader', () => {
+    expect(turn(said('**Rina, 2026-12-24 09:05:** @You go on.')).words).toBe('Waits for You (somebody else)')
+    expect(turn(said('**Budi, 2026-12-24 09:05:** Yes.').replace('Rina', 'Me'), 'Ana').words).toBe('Waits for Me (somebody else)')
+  })
+
   it('is never that of somebody who cannot answer', () => {
     expect(turn(said(), null)).toEqual({ yours: false, words: 'Waits for an answer' })
     expect(turn(said('**Budi, 2026-12-24 10:00:** Yes.'), null)).toEqual({ yours: false, words: 'Waits for Rina' })

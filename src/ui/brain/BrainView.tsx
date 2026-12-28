@@ -1,0 +1,565 @@
+/**
+ * SpaceLink — the living brain, over the whole tab: the notes as a brain that
+ * turns, and every change as a light where it happened. The picture itself is
+ * in `scene.ts`; this is what stands around it.
+ */
+import type { JSX, KeyboardEvent, RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import { paneBeside, whyNotSplit } from '../../core/panes'
+import { whyNotMake } from '../../core/vault/access'
+import { displayName } from '../../core/vault/paths'
+import { folderOfNewNotes, useAppStore } from '../../state/store'
+import type { NotePath, Tab } from '../../types'
+import { clockOf, count, dayOf } from '../changeWords'
+import { focusIsInsideModal, mayTakeFocusOnMount } from '../focus'
+import { NOTHING_FOLDED, foldedPanels, setFoldedPanels } from '../foldedPanels'
+import { Icon } from '../Icon'
+import { fetched } from '../lazy'
+import { useNow, useWakeAt } from '../useBoard'
+import { isNarrowViewport } from '../useNarrowLayout'
+import { resolveTheme } from '../useTheme'
+import { BrainCard, asSpoken } from './BrainCard'
+import { BrainHelp } from './BrainHelp'
+import { BrainMenu } from './BrainMenu'
+import { HereNow, noteOf } from './HereNow'
+import { fetchFlat, openScene } from './scene'
+import type { Scene } from './scene'
+import { helpIsNew, helpWasSeen, useBrain, useChoices } from './useBrain'
+import '../../styles/brain.css'
+
+/** Fetched once the brain is on the screen, so that the picture does not wait for it. */
+const BrainList = fetched(null, async () => ({ default: (await import('./BrainList')).BrainList }))
+
+/** A note that is to be shown, until it is: the brain may be opened only for it. */
+let asked: NotePath | null = null
+const askedHere = new Set<() => void>()
+export function showNote(path: NotePath): void {
+  asked = path
+  for (const look of askedHere) look()
+}
+
+/** What happened today is not played again within this time. */
+const AGAIN_MS = 60 * 60_000
+/** The brain turns to what was found once nothing was typed for so long. */
+const TURN_MS = 350
+/** The first time the brain is looked at for so long before it is explained. */
+const SEEN_MS = 4_000
+/** Below this charge nothing is played by itself. */
+const LOW = 0.2
+/** With less room than this the panels beside the brain make way: the right one, and in a window narrower than `BOTH` the left one too. */
+const ROOM = 480
+const BOTH = 900
+
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia?.(query)?.matches === true)
+  useEffect(() => {
+    const media = window.matchMedia?.(query)
+    if (!media) return undefined
+    const look = (): void => setMatches(media.matches)
+    look()
+    media.addEventListener?.('change', look)
+    return () => media.removeEventListener?.('change', look)
+  }, [query])
+  return matches
+}
+
+/**
+ * Folds the panels that leave the brain too little room, and brings them back
+ * when it is left. One that is opened or closed by hand meanwhile stays so.
+ */
+function useRoom(holder: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const root = holder.current
+    if (!root || typeof ResizeObserver === 'undefined') return undefined
+    const store = () => useAppStore.getState()
+    const byHand = { left: false, right: false }
+    let isMine = false
+    /** Another tab with the brain may have folded them. */
+    let didFold = false
+    const quietly = (does: () => void): void => {
+      didFold = isMine = true
+      does()
+      isMine = false
+    }
+    const stop = useAppStore.subscribe((now, before) => {
+      if (isMine) return
+      if (now.sidebarPanel !== before.sidebarPanel) {
+        byHand.left = true
+        setFoldedPanels({ left: null })
+      }
+      if (now.rightSidebarOpen !== before.rightSidebarOpen) {
+        byHand.right = true
+        setFoldedPanels({ right: false })
+      }
+    })
+    // The pane may become narrow later as well, as a tablet does that is turned.
+    const watch = new ResizeObserver(() => {
+      const { width } = root.getBoundingClientRect()
+      const { panes, sidebarPanel: left, rightSidebarOpen: right, setSidebarPanel, toggleRightSidebar } = store()
+      // Panes side by side share the room anyhow, and on a phone the panels lie over it.
+      if (width === 0 || width >= ROOM || panes.length > 1 || isNarrowViewport()) return
+      if (right && !byHand.right) {
+        setFoldedPanels({ right })
+        quietly(() => toggleRightSidebar(false))
+      }
+      if (left !== null && !byHand.left && window.innerWidth < BOTH) {
+        setFoldedPanels({ left })
+        quietly(() => setSidebarPanel(left))
+      }
+    })
+    watch.observe(root)
+    return () => {
+      stop()
+      watch.disconnect()
+      if (!didFold) return
+      const folded = foldedPanels()
+      setFoldedPanels(NOTHING_FOLDED)
+      if (isNarrowViewport()) return
+      const { sidebarPanel, setSidebarPanel, toggleRightSidebar } = store()
+      if (folded.right) toggleRightSidebar(true)
+      if (folded.left !== null && sidebarPanel === null) setSidebarPanel(folded.left)
+    }
+  }, [holder])
+}
+
+const batteryIsLow = async (): Promise<boolean> => {
+  const ask = (navigator as { getBattery?(): Promise<{ charging: boolean; level: number }> }).getBattery
+  const battery = await ask?.call(navigator).catch(() => undefined)
+  return battery !== undefined && !battery.charging && battery.level < LOW
+}
+
+/** Without capitals and accents: `Méthode` is found by `methode`. */
+const plain = (text: string): string => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+
+/** Notes with every word of `query` in their name, those that begin with it first. */
+export function foundIn(paths: readonly NotePath[], query: string): NotePath[] {
+  const words = plain(query).split(/\s+/).filter(Boolean)
+  if (words.length === 0) return []
+  const found: { path: NotePath; name: string }[] = []
+  for (const path of paths) {
+    const name = plain(displayName(path))
+    if (words.every((word) => name.includes(word))) found.push({ path, name })
+  }
+  const rank = (name: string): number => (name.startsWith(words[0]!) ? 0 : 1)
+  return found.sort((a, b) => rank(a.name) - rank(b.name) || a.name.length - b.name.length || (a.name < b.name ? -1 : 1)).map(({ path }) => path)
+}
+
+const NONE: readonly NotePath[] = []
+
+/** The outline of a brain, until the brain itself is there. */
+const Outline = (): JSX.Element => (
+  <svg className="brain-outline" viewBox="0 0 240 180" aria-hidden="true">
+    <path d="M24 92C20 54 56 22 104 20c56-3 108 24 112 66 2 22-10 38-32 42-12 2-20 0-32 2-24 6-52 6-78-4C48 120 28 116 24 92Z" />
+    <path d="M150 132c14-6 40-6 48 2 6 12-10 24-28 22-14-2-24-12-20-24Zm-22 2c0 14 4 26 10 34" />
+  </svg>
+)
+
+export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): JSX.Element {
+  const { facts, feed } = useBrain()
+  const [choices, choose] = useChoices()
+  const theme = useAppStore((state) => state.settings.theme)
+  useMedia('(prefers-color-scheme: dark)')
+  const look = resolveTheme(theme)
+  const calm = useMedia('(prefers-reduced-motion: reduce)')
+  const isTouch = useMedia('(pointer: coarse)')
+  const still = choices.still ?? calm
+  const turns = !still && (choices.turn ?? !calm)
+
+  const notes = useAppStore((state) => state.notes)
+  const loading = useAppStore((state) => state.loading)
+  const mayMake = useAppStore((state) => state.adapter !== null && whyNotMake(state.adapter, `${folderOfNewNotes(state)}/Untitled.md`.replace(/^\//, '')) === null)
+  const { brain } = facts
+
+  const now = useNow()
+  const midnight = new Date(now)
+  useWakeAt(midnight.setHours(24, 0, 0, 0))
+
+  /* ---- the picture ---- */
+
+  const holder = useRef<HTMLElement>(null)
+  const picture = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLInputElement>(null)
+  useRoom(holder)
+  const [scene, setScene] = useState<Scene | null>(null)
+  /** From where one looked before the list took the place of the picture. */
+  const aim = useRef<ReturnType<Scene['aim']> | null>(null)
+  /** Nothing can be drawn here: the list has to do. */
+  const [blind, setBlind] = useState(false)
+  const list = choices.list || blind || facts.broken
+  const [region, setRegion] = useState<string | null>(null)
+  const [chosen, setChosen] = useState<NotePath | null>(null)
+
+  const open = useCallback(
+    (path: NotePath, how: 'here' | 'new' | 'side'): void => {
+      const { openPath, panes, activePaneId, setActivePane } = useAppStore.getState()
+      const at = paneId ?? activePaneId
+      if (how !== 'side') return openPath(path, { paneId: at, newTab: how === 'new' })
+      const beside = paneBeside(panes, at, 'right') ?? paneBeside(panes, at, 'left')
+      if (beside) return openPath(path, { paneId: beside.id })
+      setActivePane(at)
+      useAppStore.getState().splitPane()
+      useAppStore.getState().openPath(path)
+    },
+    [paneId],
+  )
+  const hasSide = useAppStore(({ panes, activePaneId }) => !isNarrowViewport() && (panes.length > 1 || whyNotSplit(panes, paneId ?? activePaneId, 'right') === null))
+
+  useEffect(() => {
+    const root = picture.current
+    if (!feed || !root || list) return undefined
+    let over = false
+    let made: Scene | null = null
+    const begin = async (): Promise<void> => {
+      const shape = await feed.shape()
+      if (over) return
+      made = await openScene(root, shape, aim.current)
+      if (over) return made?.stop()
+      if (made === null) return setBlind(true)
+      made.onChoose = (path, how) => {
+        if (path !== null && how !== 'no') return open(path, how)
+        setChosen(path)
+      }
+      made.onOthers = () => {
+        setRegion('Other folders')
+        choose({ list: true })
+      }
+      setScene(made)
+    }
+    begin().catch((error: unknown) => {
+      console.error(error)
+      if (!over) setBlind(true)
+    })
+    return () => {
+      over = true
+      feed.attach(null)
+      if (made) aim.current = made.aim()
+      made?.stop()
+      setScene(null)
+    }
+  }, [feed, list, open, choose])
+  // How it is to look comes before what it is to show, so that nothing is drawn twice.
+  useEffect(() => scene?.setLook(look), [scene, look])
+  useEffect(() => scene?.setStill(still), [scene, still])
+  useEffect(() => scene?.setTurn(turns), [scene, turns])
+  useEffect(() => {
+    if (scene) feed?.attach(scene)
+  }, [scene, feed])
+
+  /* ---- one note ---- */
+
+  const renamed = useAppStore((state) => state.renamed)
+  useEffect(() => {
+    if (chosen === null || notes.has(chosen)) return
+    setChosen(renamed?.from === chosen && notes.has(renamed.to) ? renamed.to : null)
+  }, [chosen, notes, renamed])
+  // The brain may be made anew after the note was asked for.
+  useEffect(() => scene?.choose(chosen), [scene, chosen, brain])
+  useEffect(() => {
+    if (!brain) return
+    void BrainList.prefetch()
+    // A card can be taken away at any time, and then there is something to see at once.
+    void fetchFlat().catch(() => {})
+  }, [brain])
+
+  /** A note to turn to as soon as it is in the picture. */
+  const [wanted, setWanted] = useState<NotePath | null>(null)
+  const turnTo = useCallback((path: NotePath): void => {
+    if (!useAppStore.getState().notes.has(path)) return
+    setChosen(path)
+    setWanted(path)
+  }, [])
+  useEffect(() => {
+    if (wanted === null || !scene || !brain?.paths.includes(wanted)) return
+    scene.turnTo(wanted)
+    setWanted(null)
+  }, [wanted, scene, brain])
+  useEffect(() => {
+    const look = (): void => {
+      // There may be a brain in the other pane as well.
+      if (asked === null || (paneId !== undefined && useAppStore.getState().activePaneId !== paneId)) return
+      const path = asked
+      asked = null
+      // Where a note is can only be seen in the picture.
+      choose({ list: false })
+      turnTo(path)
+    }
+    look()
+    askedHere.add(look)
+    return () => void askedHere.delete(look)
+  }, [choose, turnTo, paneId])
+  const spokenNote = useMemo(() => (chosen === null ? '' : asSpoken(brain, chosen)), [chosen, brain])
+  const news = facts.lately.find((one) => noteOf(one) === chosen)
+
+  /* ---- the search ---- */
+
+  const [query, setQuery] = useState('')
+  const isSearching = query.trim() !== ''
+  // Where no brain can be made the notes themselves are looked through. With one, what is typed into a note is no reason to look again.
+  const found = useMemo(() => (isSearching ? foundIn(brain?.paths ?? [...notes.keys()], query) : NONE), [isSearching, query, brain, brain ? null : notes])
+  const foundWords = !isSearching ? '' : found.length === 0 ? 'No note has this in its name.' : `${count(found.length, 'note')}. Enter opens "${displayName(found[0]!)}".`
+  useEffect(() => scene?.find(found), [scene, found])
+  const turnedFor = useRef('')
+  useEffect(() => {
+    // A note that comes or goes meanwhile is no reason to turn again.
+    if (!scene || !brain || found.length === 0 || turnedFor.current === query) return undefined
+    const timer = setTimeout(() => {
+      turnedFor.current = query
+      // To the region that has most of them.
+      const places = new Map(brain.paths.map((path, at) => [path, brain.region[at]!]))
+      const many = new Map<number, number>()
+      for (const path of found) many.set(places.get(path)!, (many.get(places.get(path)!) ?? 0) + 1)
+      const most = [...many].sort((a, b) => b[1] - a[1])[0]![0]
+      scene.turnTo(found.find((path) => places.get(path) === most)!)
+    }, TURN_MS)
+    return () => clearTimeout(timer)
+  }, [scene, brain, found, query])
+
+  /* ---- help, today ---- */
+
+  /** `soon` and then `new`: it comes by itself, the first time on this device. */
+  const [help, setHelp] = useState<'no' | 'soon' | 'new' | 'asked'>(() => (helpIsNew() ? 'soon' : 'no'))
+  const isHelp = help === 'new' || help === 'asked'
+  // Not over a brain that is only just appearing, and not over what the reader is at.
+  const isLookedAt = scene !== null && brain !== null && chosen === null && !isSearching
+  useEffect(() => {
+    if (help !== 'soon' || !isLookedAt) return undefined
+    // The brain in the other pane may have said it meanwhile.
+    const timer = setTimeout(() => setHelp(helpIsNew() ? 'new' : 'no'), SEEN_MS)
+    return () => clearTimeout(timer)
+  }, [help, isLookedAt])
+  useEffect(() => {
+    if (isHelp) helpWasSeen()
+  }, [isHelp])
+  // It came by itself, so the keys may still be elsewhere, and Escape is meant for it all the same.
+  useEffect(() => {
+    if (help !== 'new') return undefined
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || focusIsInsideModal()) return
+      event.preventDefault()
+      setHelp('no')
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [help])
+  const helpButton = useRef<HTMLButtonElement>(null)
+  const closeHelp = (): void => {
+    setHelp('no')
+    if (help === 'asked') helpButton.current?.focus()
+  }
+
+  /** Whether today has had its turn since the tab was opened. */
+  const begun = useRef(false)
+  const { played } = choices
+  useEffect(() => {
+    if (begun.current || !feed || !scene || !brain || facts.past !== 'here' || help !== 'no') return
+    begun.current = true
+    // The clock may have been put back since: then it was not within the hour either.
+    const since = Date.now() - played
+    if ((since >= 0 && since < AGAIN_MS) || facts.earlier.length === 0) return
+    choose({ played: Date.now() })
+    feed.sayToday()
+    if (still) return
+    void batteryIsLow().then((low) => {
+      // Something real may have happened while the battery was asked.
+      if (!low && document.visibilityState !== 'hidden' && feed.facts().lately.length === 0) feed.play()
+    })
+  }, [feed, scene, brain, facts.past, facts.earlier, help, played, still, choose])
+  const playToday = (): void => {
+    if (facts.playing) feed?.stopPlaying()
+    else feed?.play()
+  }
+
+  /* ---- keys ---- */
+
+  const toggleList = (): void => {
+    if (blind || facts.broken) return
+    setRegion(null)
+    choose({ list: !choices.list })
+  }
+  const isActive = useAppStore(({ activePaneId }) => paneId === undefined || paneId === activePaneId)
+  const giveKeys = useCallback((): void => {
+    holder.current?.querySelector<HTMLElement>(list ? '.brain-list' : '.brain-picture [tabindex="0"]')?.focus({ preventScroll: true })
+  }, [list])
+  // The picture and the list take turns, and whoever looks at one has the keys there.
+  const wasList = useRef<boolean | null>(null)
+  useEffect(() => {
+    if (wasList.current === list || (!list && !scene)) return
+    const isFirst = wasList.current === null
+    wasList.current = list
+    if (!mayTakeFocusOnMount()) return
+    // It comes a moment after it was asked for: whoever began to write elsewhere goes on writing.
+    if (isFirst && (!isActive || document.activeElement?.closest('input, textarea, [contenteditable="true"]'))) return
+    giveKeys()
+  }, [list, scene, isActive, giveKeys])
+  // A button that goes with what it stood in, as each `Close` does, takes the keys along: they go on in the picture, or in the list.
+  const hadKeys = useRef<Element | null>(null)
+  useEffect(() => {
+    const at = document.activeElement
+    if (hadKeys.current?.isConnected === false && (at === null || at === document.body)) giveKeys()
+  })
+  const onKeyDown = (event: KeyboardEvent): void => {
+    const mod = event.ctrlKey || event.metaKey
+    const target = event.target as HTMLElement
+    const does = ((): (() => void) | undefined => {
+      if (event.nativeEvent.isComposing || event.altKey) return undefined
+      if (mod) return !event.shiftKey && event.key.toLowerCase() === 'f' ? () => field.current?.focus() : undefined
+      if (event.key === 'Escape') {
+        if (isHelp) return closeHelp
+        if (chosen !== null) return () => setChosen(null)
+        return query === '' ? undefined : () => setQuery('')
+      }
+      if (target.closest('input, textarea, select')) return undefined
+      if (event.key === '/') return () => field.current?.focus()
+      if (event.key.toLowerCase() === 'l') return toggleList
+      // On a button it presses that.
+      return event.key === ' ' && !list && !target.closest('button, a, summary') ? playToday : undefined
+    })()
+    if (!does) return
+    event.preventDefault()
+    event.stopPropagation()
+    does()
+  }
+
+  /* ---- what is on the screen ---- */
+
+  const isEmpty = notes.size === 0 && !loading
+  const isComing = !isEmpty && !list && (scene === null || brain === null)
+  const canPlay = !list && facts.earlier.length > 0
+  const day = facts.away === null ? '' : dayOf(facts.away, now)
+  const awayWords = facts.away === null ? '' : `Not connected since ${day === 'today' ? '' : `${day} `}${clockOf(facts.away)}.`
+  // In the list nobody needs to be told how to get there.
+  const spoken = list && facts.spoken.endsWith('Press l for the list.') ? '' : facts.spoken
+
+  return (
+    <section ref={holder} className={`brain${list ? ' is-list' : ''}${facts.away !== null ? ' is-away' : ''}`} aria-label="Living brain" onKeyDown={onKeyDown} onFocus={(event) => void (hadKeys.current = event.target)}>
+      <div className="brain-top">
+        {!isEmpty && (
+          <form
+            className="brain-card brain-find"
+            role="search"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (found[0] !== undefined) open(found[0], 'here')
+            }}
+          >
+            <Icon name="search" size={15} />
+            <input
+              ref={field}
+              type="search"
+              aria-label="Find a note"
+              placeholder="Find a note"
+              value={query}
+              spellCheck={false}
+              autoComplete="off"
+              enterKeyHint="go"
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </form>
+        )}
+        {isSearching && !list && <p className="brain-card brain-found">{foundWords}</p>}
+        {facts.away !== null && <p className="brain-card brain-away">{awayWords}</p>}
+      </div>
+
+      {!list && <div ref={picture} className="brain-picture" />}
+      {isComing && (
+        <div className="brain-coming">
+          <Outline />
+          <p>Putting your notes in their places…</p>
+        </div>
+      )}
+      {isEmpty && (
+        <div className="brain-coming">
+          {list && <Outline />}
+          <p>There are no notes yet. The first one becomes the first neuron.</p>
+          {mayMake && (
+            <button type="button" className="btn btn-primary" onClick={() => void useAppStore.getState().createNoteFromTitle('Untitled')}>
+              New note
+            </button>
+          )}
+        </div>
+      )}
+
+      {list && !isEmpty && <BrainList facts={facts} look={look} now={now} region={region} found={isSearching ? { paths: found, words: foundWords } : null} onOpen={open} />}
+
+      {!list && !isEmpty && (
+        <div className="brain-over">
+          <HereNow facts={facts} look={look} now={now} onNote={turnTo} />
+          <div className="brain-below">
+            {facts.missed > 0 && facts.line === null && (
+              <div className="brain-card brain-line">
+                <p>While you were away: {count(facts.missed, 'change')}</p>
+                <button type="button" className="btn" onClick={() => feed?.playMissed()}>
+                  {facts.missed === 1 ? 'Show it' : 'Show them'}
+                </button>
+                <button type="button" className="brain-close" aria-label="Not now" title="Not now" onClick={() => feed?.forgetMissed()}>
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            )}
+            {facts.line !== null && (
+              <div className="brain-card brain-line">
+                <p>{facts.line}</p>
+                {facts.playing && (
+                  <button type="button" className="btn" onClick={() => feed?.stopPlaying()}>
+                    Stop
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          {chosen !== null && <BrainCard path={chosen} brain={brain} news={news} hasSide={hasSide} onOpen={(how) => open(chosen, how)} onClose={() => setChosen(null)} />}
+        </div>
+      )}
+
+      <div className="brain-tools" role="group" aria-label="View">
+        {!list && (
+          <button type="button" className="brain-button" aria-label="Whole brain" title="Whole brain (0)" onClick={() => scene?.whole()}>
+            <Icon name="brain" size={16} />
+          </button>
+        )}
+        {!blind && !facts.broken && (
+          <button type="button" className="brain-button" aria-label={list ? 'Show the brain' : 'Show as a list'} title={`${list ? 'Show the brain' : 'Show as a list'} (l)`} onClick={toggleList}>
+            <Icon name={list ? 'brain' : 'menu'} size={16} />
+          </button>
+        )}
+        <button
+          ref={helpButton}
+          type="button"
+          className="brain-button"
+          aria-label="What do the lights mean?"
+          title="What do the lights mean?"
+          aria-expanded={isHelp}
+          onClick={() => (isHelp ? closeHelp() : setHelp('asked'))}
+        >
+          <span aria-hidden="true">?</span>
+        </button>
+        <BrainMenu
+          choices={[
+            { id: 'turn', label: 'Turn slowly when at rest', on: turns, ...(still && { off: 'Nothing moves while it is held still.' }), run: () => choose({ turn: !turns }) },
+            { id: 'still', label: 'Hold still', hint: 'No movement at all; lights only', on: still, run: () => choose({ still: !still }) },
+            { id: 'say', label: 'Say what happens', hint: 'For screen readers', on: choices.say, run: () => choose({ say: !choices.say }) },
+            {
+              id: 'play',
+              label: facts.earlier.length > 0 && new Date(facts.earlier[0]!.at).toDateString() !== new Date(now).toDateString() ? 'Play the last day again' : 'Play today again',
+              ...(!canPlay && { off: list ? 'It is played in the picture, and not in the list.' : 'There is nothing to play.' }),
+              run: () => void feed?.play(),
+            },
+          ]}
+        />
+      </div>
+
+      {isHelp && <BrainHelp look={look} isTouch={isTouch} wasAsked={help === 'asked'} onClose={closeHelp} />}
+
+      <p role="status" className="brain-spoken">
+        {choices.say ? spoken : ''}
+      </p>
+      <p aria-live="polite" className="brain-spoken">
+        {isSearching ? foundWords : spokenNote}
+      </p>
+      <p aria-live="polite" className="brain-spoken">
+        {awayWords}
+      </p>
+    </section>
+  )
+}

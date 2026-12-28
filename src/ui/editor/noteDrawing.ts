@@ -5,7 +5,7 @@
  */
 import type { EditorView } from '@codemirror/view'
 
-import { leadOf, resolveLinkTarget } from '../../core/graph/index'
+import { leadOf, leadsAlike, resolveLinkTarget } from '../../core/graph/index'
 import { resolveFileTarget } from '../../core/graph/paths'
 import { onPartReady } from '../../core/markdown/ready'
 import { clickTask, renderMarkdown } from '../../core/markdown/render'
@@ -20,6 +20,7 @@ import { refreshDecorations } from './markdownDecorations'
 import type { EditorSetupOptions } from './setup'
 
 const HAS_SCHEME = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
+const HAS_LINK = /\[\[|\]\(/
 /** Every key in any note changes the notes; what embeds one is drawn anew after a pause. */
 const REDRAW_AFTER = 300
 
@@ -86,17 +87,19 @@ export function noteDrawing(
     onPartReady(() => redrawIn(0)),
     useAppStore.subscribe((state, before) => {
       if (state.settings.strictLineBreaks !== before.settings.strictLineBreaks) redrawIn(0)
-      if (state.notes === before.notes && state.attachments === before.attachments) return
+      // The index comes behind the notes when many arrive, so it is not the notes that tell this.
+      const leadElsewhere = state.attachments !== before.attachments || !leadsAlike(state.index, before.index)
+      if (state.notes === before.notes && !leadElsewhere) return
       const shown = view()
       if (!shown) return
-      // One more or one less: an embed can lead to a note now, or to none.
-      if (state.notes.size !== before.notes.size || state.attachments !== before.attachments) {
-        setTimeout(() => view()?.dispatch({ effects: rereadBlocks.of(null) }))
-      }
       const drawn = shown.state.field(blocks, false)?.drawn ?? []
       // What is written here is in none of them, except where a note shows a part of itself.
       const isOwn = state.notes.get(path()) !== before.notes.get(path())
       if (drawn.some(({ source, block }) => source.includes('![[') && (!isOwn || block.info === ''))) redrawIn(REDRAW_AFTER)
+      if (!leadElsewhere) return
+      // An embed can lead to a note now, or to none, and so can the links in what is drawn.
+      setTimeout(() => view()?.dispatch({ effects: rereadBlocks.of(null) }))
+      if (drawn.some(({ source }) => HAS_LINK.test(source))) redrawIn(0)
     }),
   ]
   return {

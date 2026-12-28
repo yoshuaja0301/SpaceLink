@@ -25,6 +25,32 @@ const hadMemory = new Set()
 let limitsTimer = null
 let limitsPending = false
 
+// What the reader is called in SpaceLink, and the letters of other scripts that
+// look like those. The same as in src/core/names.ts, which this page cannot
+// fetch: its test holds the two together.
+const READER = ['you', 'me', 'user', 'theuser', 'human']
+const ALIKE = {
+  a: 'aаαᴀ',
+  e: 'eеᴇ',
+  h: 'hнηʜ',
+  m: 'mмμᴍ',
+  n: 'nνոɴ',
+  o: 'oоοօᴏ0',
+  r: 'rгʀ',
+  s: 'sѕꜱ',
+  t: 'tтτᴛ',
+  u: 'uυսᴜ',
+  y: 'yуүγυʏ',
+}
+const LIKE_READER = new RegExp(`^(?:${READER.map((word) => [...word].map((letter) => `[${ALIKE[letter]}]`).join('')).join('|')})$`, 'u')
+
+/** The name of an app or a person, and what they are where it reads like the reader. */
+function called(name, ai) {
+  const own = name.replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
+  const seen = own.normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase()
+  return LIKE_READER.test(seen) ? `${own.trim()} (${ai ? 'an AI' : 'another person'})` : own
+}
+
 /** A new element with these properties, and what is in it. */
 function make(tag, properties, ...inside) {
   const element = Object.assign(document.createElement(tag), properties)
@@ -293,8 +319,8 @@ function appRow(id) {
       folders.focus()
     }
     const form = rulesForm({
-      title: id === ANY_APP ? 'What any other AI app may do' : `What ${app.name} may do`,
-      who: id === ANY_APP ? 'any other AI app' : app.name,
+      title: id === ANY_APP ? 'What any other AI app may do' : `What ${called(app.name, true)} may do`,
+      who: id === ANY_APP ? 'any other AI app' : called(app.name, true),
       ai: true,
       may: app.may,
       button: 'Save',
@@ -307,12 +333,12 @@ function appRow(id) {
   })
   row.show = (next) => {
     app = next
-    name.textContent = app.name
+    name.textContent = called(app.name, true)
     choice.value = app.own ? app.may.everywhere : SAME
     const about = app.may.folders.map((one) => `${one.folder}: ${LEVELS[one.access]}`).join(' · ')
     text.textContent = app.own ? about : ''
-    choice.setAttribute('aria-label', id === ANY_APP ? 'What any other AI app may do' : `What ${app.name} may do`)
-    folders.setAttribute('aria-label', `Folders: what ${id === ANY_APP ? 'any other AI app' : app.name} may do in each`)
+    choice.setAttribute('aria-label', id === ANY_APP ? 'What any other AI app may do' : `What ${called(app.name, true)} may do`)
+    folders.setAttribute('aria-label', `Folders: what ${id === ANY_APP ? 'any other AI app' : called(app.name, true)} may do in each`)
     const asksInMemory = app.may.everywhere === 'propose' && !saysOfMemory(app.may)
     const why = [
       app.own && missingFolders(app.may, 'your notes'),
@@ -331,7 +357,7 @@ function showApps() {
   const left = knownApps().filter((app) => !shown.some((one) => one.id === app.id))
   const picker = $('other-app')
   const chosen = picker.value
-  picker.replaceChildren(...left.map((app) => new Option(app.name, app.id)))
+  picker.replaceChildren(...left.map((app) => new Option(called(app.name, true), app.id)))
   if (left.some((app) => app.id === chosen)) picker.value = chosen
   show('apps-add', left.length > 0)
   say('apps-ask', nothingToAsk(shown))
@@ -396,8 +422,8 @@ function keyRow(id) {
       change.focus()
     }
     const form = rulesForm({
-      title: `What ${key.name} may do`,
-      who: key.name,
+      title: `What ${called(key.name, key.ai)} may do`,
+      who: called(key.name, key.ai),
       ai: key.ai,
       may: key.may,
       button: 'Save',
@@ -420,7 +446,7 @@ function keyRow(id) {
   remove.addEventListener('click', () =>
     askFirst(
       extra,
-      `${key.name} is cut off within seconds. This key cannot be brought back.`,
+      `${called(key.name, key.ai)} is cut off within seconds. This key cannot be brought back.`,
       'Remove the key',
       'Keep it',
       () =>
@@ -438,11 +464,11 @@ function keyRow(id) {
   )
   row.show = (next) => {
     key = next
-    name.textContent = key.name
+    name.textContent = called(key.name, key.ai)
     kind.textContent = key.ai ? 'AI' : 'Person'
     text.textContent = sentence(key.may)
-    change.setAttribute('aria-label', `Change what ${key.name} may do`)
-    remove.setAttribute('aria-label', `Remove the key of ${key.name}`)
+    change.setAttribute('aria-label', `Change what ${called(key.name, key.ai)} may do`)
+    remove.setAttribute('aria-label', `Remove the key of ${called(key.name, key.ai)}`)
     const lost = missingFolders(key.may, key.elsewhere ? 'that folder' : 'your notes')
     missing.textContent = lost
     missing.hidden = !lost
@@ -495,7 +521,7 @@ function addKey(ai) {
 /** The key, for the only time. It stays until the reader is done with it: no
  *  other can be made meanwhile. */
 function showMade(made, may) {
-  $('made-heading').textContent = `The key for ${made.name}`
+  $('made-heading').textContent = `The key for ${called(made.name, made.ai)}`
   $('made-token').textContent = made.token
   $('made-how').textContent = made.ai
     ? 'On the PC of the AI, use it as the access token, with one of the addresses above. In SpaceLink there: choose "This PC uses another PC\'s notes", then enter both under "AI memory".' +

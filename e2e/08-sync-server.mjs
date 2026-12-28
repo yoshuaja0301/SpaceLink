@@ -412,6 +412,9 @@ try {
     const status = await laptop.locator('.statusbar').innerText()
     must(/note/i.test(status), 'nothing loaded after the reload: ' + status)
     must(!(await laptop.locator('.vault-picker').count()), 'it asked to be paired again')
+    const fetched = await laptop.evaluate(() => performance.getEntriesByType('resource').map(({ name }) => name))
+    must(fetched.some((name) => name.endsWith('.js')), 'no script was fetched at all: does this still look in the right place?')
+    must(!fetched.some((name) => /demoVault/.test(name)), 'the notes of the demo were fetched, and nobody asked for them')
     return status.split('\n').slice(0, 2).join(' / ')
   })
 

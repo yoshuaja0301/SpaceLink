@@ -10,6 +10,7 @@ import type { JSX, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { Entry } from '../core/comments'
+import { otherName } from '../core/names'
 import { whyNot } from '../core/vault/access'
 import { personName, useAppStore } from '../state/store'
 import type { NotePath, Tab } from '../types'
@@ -77,7 +78,7 @@ function nameOfComment(entries: readonly Entry[]): string {
   const at = timeOf(first!.time)
   const answers = entries.length - 1
   return [
-    `Comment by ${first!.name || 'somebody'}`,
+    `Comment by ${otherName(first!.name) || 'somebody'}`,
     at && `${at.getDate()} ${MONTHS[at.getMonth()]}${at.getFullYear() === new Date().getFullYear() ? '' : ` ${at.getFullYear()}`}`,
     answers > 0 && count(answers, 'answer'),
   ]
@@ -95,7 +96,7 @@ interface OneProps {
 }
 
 /** What a name in a comment says; nobody can sign as the reader. */
-const signedBy = (name: string, me: string | null): string => (isBy(name, me) ? 'You' : name.toLowerCase() === 'you' ? `"${name}"` : name || 'Somebody')
+const signedBy = (name: string, me: string | null): string => (isBy(name, me) ? 'You' : otherName(name) || 'Somebody')
 
 /** A key typed in the note changes the list, and seldom a comment in it. */
 const isSame = (before: OneProps, now: OneProps): boolean =>
@@ -156,7 +157,7 @@ const One = memo(function One({ path, one, me, onGo, onDone }: OneProps): JSX.El
             className="input"
             rows={1}
             placeholder="Answer…"
-            aria-label={`Answer ${comment.entries[0]!.name || 'this comment'}`}
+            aria-label={`Answer ${otherName(comment.entries[0]!.name) || 'this comment'}`}
             value={text}
             onChange={(event) => type(event.target.value)}
             onKeyDown={onKeyDown}
@@ -263,7 +264,7 @@ function List({ path, what, placed, why, how, onNew, onGo }: ListProps): JSX.Ele
       const had = before.get(key) ?? 0
       const { name } = entries.at(-1)!
       if (entries.length <= had || isBy(name, me)) return []
-      return [`${name || 'Somebody'} ${had === 0 ? 'wrote a comment' : 'answered'}.`]
+      return [`${otherName(name) || 'Somebody'} ${had === 0 ? 'wrote a comment' : 'answered'}.`]
     })
     if (said.length > 0) setNews([...new Set(said)].join(' '))
   }, [placed, me, of])

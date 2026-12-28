@@ -16,7 +16,7 @@ import type { UndoStep } from '../core/history/undo'
 import { reasonOf, useAppStore } from '../state/store'
 import type { Actor, ChangeEntry, VaultHistory } from '../types'
 import { Modal } from './Modal'
-import { count, isYou, nameOf, stretchOf } from './changeWords'
+import { count, nameOf, stretchOf, whoIn, whoOf } from './changeWords'
 import { carriedSentence, carryOut, listAll, undoneProblem } from './undo'
 import type { Carried } from './undo'
 import type { UndoRequest } from './useHistory'
@@ -205,7 +205,7 @@ function Dialog({ history, group, onClose }: { history: VaultHistory; group: Und
     ? 'Undo everything an AI did'
     : group.actor.kind === 'outside'
       ? 'Undo what was changed outside SpaceLink'
-      : `Undo what ${isYou(group.actor) ? 'you' : group.actor.name} did`
+      : `Undo what ${whoIn(group.actor)} did`
 
   const footer = carried ? (
     <button type="button" className="btn btn-primary" onClick={onClose}>
@@ -250,7 +250,7 @@ function Dialog({ history, group, onClose }: { history: VaultHistory; group: Und
                 >
                   {ais.map((one, index) => (
                     <option key={index} value={index}>
-                      {one.actor.name}
+                      {whoOf(one.actor)}
                     </option>
                   ))}
                 </select>
@@ -289,7 +289,7 @@ function Dialog({ history, group, onClose }: { history: VaultHistory; group: Und
             <p>No AI has changed anything in this vault.</p>
           ) : plan.length === 0 ? (
             <p role="status">
-              {found.entries.length === 0 && actor ? `${actor.name} changed nothing in that time.` : 'Nothing to undo: the notes are already as they were.'}
+              {found.entries.length === 0 && actor ? `${whoOf(actor)} changed nothing in that time.` : 'Nothing to undo: the notes are already as they were.'}
             </p>
           ) : (
             <>

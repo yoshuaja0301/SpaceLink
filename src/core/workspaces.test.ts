@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { WorkspaceLayout } from '../types'
-import { MAX_WORKSPACES, withWorkspace, withoutWorkspace, workspacesIn } from './workspaces'
+import { MAX_NAME, MAX_WORKSPACES, withWorkspace, withoutWorkspace, workspacesIn } from './workspaces'
 
 const LAYOUT: WorkspaceLayout = {
   panes: [
@@ -46,6 +46,44 @@ describe('the kept layouts', () => {
     const entries = withWorkspace([bad], 'Good', LAYOUT)!
     expect(workspacesIn(entries).map(({ name }) => name)).toEqual(['Good'])
     expect(withoutWorkspace(entries, 'Good')).toEqual([bad])
+  })
+
+  it('opens one with a tab that has no view here, without that tab, and keeps it for the version that has one', () => {
+    const tab = (kind: string, path: string | null = null) => ({ kind, path, mode: 'preview', pinned: false })
+    const entry = (panes: unknown): string => JSON.stringify({ name: 'Later', layout: { ...LAYOUT, panes } })
+    const read = (panes: unknown) => workspacesIn([entry(panes)])[0]!.layout.panes.map(({ tabs, active }) => [tabs.map(({ kind, path }) => path ?? kind), active])
+
+    // The one in front stays in front; where it is the one that goes, the next takes its place.
+    const tabs = [tab('ask'), tab('note', 'A.md'), tab('past'), tab('note', 'B.md'), tab('control')]
+    expect([0, 1, 2, 3, 4].map((active) => read([{ tabs, active }])[0])).toEqual(
+      [0, 0, 1, 1, 1].map((active) => [['A.md', 'B.md'], active]),
+    )
+    // A pane that had nothing else is still there, and empty.
+    expect(read([{ tabs: [tab('ask')], active: 0 }, { tabs: [tab('graph')], active: 0 }])).toEqual([[['note'], 0], [['graph'], 0]])
+
+    const kept = entry([{ tabs, active: 2 }])
+    expect(withWorkspace([kept], 'Another', LAYOUT)![0]).toBe(kept)
+  })
+
+  it('has two of one name, as an older version that could not read the first leaves them, each for itself', () => {
+    const entry = (name: string, activePane: number): string => JSON.stringify({ name, layout: { ...LAYOUT, activePane }, more: 1 })
+    const shown = (entries: readonly string[]) => workspacesIn(entries).map(({ name, layout }) => [name, layout.activePane])
+    const two = [entry('Brain', 1), entry('brain', 0), entry('Other', 0)]
+    expect(shown(two)).toEqual([['Brain', 1], ['brain 2', 0], ['Other', 0]])
+    // Whichever is deleted, the other is still there, and still has the name it had.
+    expect(shown(withoutWorkspace(two, 'brain 2'))).toEqual([['Brain', 1], ['Other', 0]])
+    const later = withoutWorkspace(two, 'Brain')
+    expect(shown(later)).toEqual([['brain 2', 0], ['Other', 0]])
+    expect(JSON.parse(later[0]!)).toMatchObject({ more: 1 })
+    expect(shown(withWorkspace(two, 'brain 2', LAYOUT)!)).toEqual([['Brain', 1], ['brain 2', 1], ['Other', 0]])
+    expect(shown(withWorkspace(two, 'Brain', { ...LAYOUT, activePane: 0 })!)).toEqual([['Brain', 0], ['brain 2', 0], ['Other', 0]])
+
+    // A number that is taken is passed over, and a name as long as may be keeps room for one.
+    expect(shown([entry('A', 0), entry('a 2', 0), entry('A', 1), entry('A', 0)]).map(([name]) => name)).toEqual(['A', 'a 2', 'A 3', 'A 4'])
+    const long = 'x'.repeat(MAX_NAME)
+    const [, second] = workspacesIn([entry(long, 0), entry(long, 1)])
+    expect(second!.name.length).toBeLessThanOrEqual(MAX_NAME)
+    expect(withoutWorkspace([entry(long, 0), entry(long, 1)], second!.name)).toEqual([entry(long, 0)])
   })
 
   it('makes up for small things that are wrong', () => {

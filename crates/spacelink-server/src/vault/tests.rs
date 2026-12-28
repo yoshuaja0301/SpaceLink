@@ -44,7 +44,8 @@ fn someone() -> &'static By {
 
 fn by(kind: ActorKind) -> By {
     let actor = Actor { kind, id: "somebody".into(), name: "Somebody".into(), via: Some(Via::Token), device: None };
-    By { actor, client: None, session: None, undoes: Vec::new(), restores: None, accepts: None }
+    let undoes = Vec::new();
+    By { actor, client: None, session: None, why: None, task: None, undoes, restores: None, accepts: None }
 }
 
 fn on_disk(store: &VaultStore, rel: &str) -> String {
@@ -1756,7 +1757,7 @@ fn accepting(proposal: &Proposal, edited: bool) -> By {
 
 /// The path of each suggestion, and what became of it, oldest first.
 fn suggested(store: &VaultStore) -> Vec<(String, Option<Outcome>)> {
-    let page = store.history().unwrap().history().suggestions(&proposals::Query::default(), &|_| true).unwrap();
+    let page = store.history().unwrap().history().suggestions(&proposals::Query::default(), &|_| true, None).unwrap();
     let all = page.proposals.into_iter().rev();
     all.map(|one| (one.proposal.path, one.settled.map(|settled| settled.result))).collect()
 }

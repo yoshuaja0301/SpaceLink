@@ -75,6 +75,14 @@ created: 2026-12-28
 `)
   })
 
+  it('does not call somebody else like the reader', () => {
+    const done = (name: string): string => task(name, `status: done\nclaimed_by: ${name}`, `\n## Log\n- 2026-12-22 14:00 (${name}): done.\n`)
+    const text = weekNote({ week: WEEK, board: boardOn({ 'T/A.md': done('You'), 'T/B.md': done('User') }), findings: [], now: NOW })!
+    expect(text).toContain('- [[T/A]] (You (somebody else), 2026-12-22)\n')
+    // Who has no account signs so, and it may be the reader.
+    expect(text).toContain('- [[T/B]] (User, 2026-12-22)\n')
+  })
+
   it('is no note when there is nothing to say', () => {
     expect(weekNote({ week: WEEK, board: boardOn({}), findings: [], now: NOW })).toBeNull()
   })

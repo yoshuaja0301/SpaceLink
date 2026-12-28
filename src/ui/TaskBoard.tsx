@@ -14,10 +14,11 @@
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { named } from '../core/names'
 import { edits, finishRefusal, isForPerson, isMeantFor } from '../core/tasks'
 import type { Card, ColumnId, TextEdit } from '../core/tasks'
 import { isDenied, whyNotMake } from '../core/vault/access'
-import { taskFolder, useAppStore } from '../state/store'
+import { indexNow, linkResolver, taskFolder, useAppStore } from '../state/store'
 import type { NotePath } from '../types'
 import { ContextMenu } from './ContextMenu'
 import { keyOf } from './fileKeys'
@@ -114,7 +115,7 @@ function Tasks(): JSX.Element {
       if (!words.every((word) => text.includes(word))) return false
       if (who === '') return true
       if (who === 'me') {
-        const mine = task.claimedBy !== null && isForPerson(task.claimedBy, me)
+        const mine = task.claimedUntil === null && isForPerson(task.claimedBy, me)
         return column === 'needsYou' || mine || isForPerson(task.owner, me)
       }
       return task.claimedBy === who || (task.owner !== null && isMeantFor(task.owner, who))
@@ -262,11 +263,12 @@ function Tasks(): JSX.Element {
     }
   }
 
+  const aiAt = ({ task }: Card): string => named(task.claimedBy ?? 'the AI app', 'ai')
   /** Takes a task from an AI that is at it, after a question. */
   const fromAi = (card: Card, button: string): Promise<boolean> => {
-    const { title, claimedBy } = card.task
+    const { title } = card.task
     return store().askConfirm(`${button}?`, {
-      message: `Take "${title}" back from ${claimedBy}? What it reports after this will not be saved.`,
+      message: `Take "${title}" back from ${aiAt(card)}? What it reports after this will not be saved.`,
       confirmLabel: button,
     })
   }
@@ -322,7 +324,7 @@ function Tasks(): JSX.Element {
       ...(isOpen && !byMe ? [item('Take it', () => take(card), { icon: 'arrow-right' })] : []),
       ...(isOpen ? [item('Mark as done…', () => startFinish(card), { icon: 'check' })] : []),
       ...(status === 'doing' && !byAi ? [item('Hand back', () => release(card, false), { icon: 'arrow-left' })] : []),
-      ...(byAi ? [item(`Take back from ${claimedBy ?? 'the AI app'}`, () => release(card, true), { icon: 'arrow-left' })] : []),
+      ...(byAi ? [item(`Take back from ${aiAt(card)}`, () => release(card, true), { icon: 'arrow-left' })] : []),
       ...(isOpen
         ? []
         : [item('Reopen', () => change(card, edits.reopen(name, Date.now()), `"${title}" is open again.`), { icon: 'arrow-left' })]),
@@ -363,7 +365,7 @@ function Tasks(): JSX.Element {
       setMove({ path: card.task.path })
     },
     openProject: (project) => {
-      const path = resolve(project, '')
+      const path = linkResolver(indexNow())(project, '')
       if (path !== null) store().openPath(path)
     },
   }
@@ -502,7 +504,7 @@ function Tasks(): JSX.Element {
                 <option value="me">Me</option>
                 {names.map((one) => (
                   <option key={one} value={one}>
-                    {one}
+                    {named(one)}
                   </option>
                 ))}
               </select>

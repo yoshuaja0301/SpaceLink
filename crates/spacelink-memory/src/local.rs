@@ -68,6 +68,11 @@ impl Local {
             // The app does that; this server is there for a moment.
             record_outside: false,
             meaning_dir: meaning.map(Path::to_path_buf),
+            models_file: None,
+            hidden_from_ais: Vec::new(),
+            readings_dir: None,
+            network_file: None,
+            memory_folder: None,
         };
         let server = runtime
             .block_on(spacelink_server::start(config))

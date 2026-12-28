@@ -238,7 +238,7 @@ pub(crate) fn parse_args_in(args: &[String], cwd: &Path) -> Result<Options, Refu
             "--access" => access.push(rule_from(&value()?)?),
             "--keys" => keys = Some(value()?),
             "--dist" => dist = Some(value()?),
-            "--history-days" => history.days = whole_number(argument, &value()?, 1..=3650)?,
+            "--history-days" => history.days = whole_number(argument, &value()?, 1..=HistoryOptions::MOST_DAYS)?,
             "--history-size" => history.megabytes = whole_number(argument, &value()?, 10..=100_000)?,
             "--get-meaning" => get_meaning = true,
             "--remove-meaning" => remove_meaning = true,

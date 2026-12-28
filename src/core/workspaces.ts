@@ -7,6 +7,7 @@
  */
 import type { SidebarPanel, TabKind, ViewMode, WorkspaceLayout } from '../types'
 import { mended } from './panes'
+import { KINDS } from './tabKinds'
 
 export const MAX_WORKSPACES = 50
 export const MAX_NAME = 80
@@ -16,10 +17,7 @@ export interface NamedLayout {
   layout: WorkspaceLayout
 }
 
-// As records, so that a new kind or mode cannot be forgotten here.
-const KINDS: Record<TabKind, true> = {
-  note: true, graph: true, search: true, table: true, base: true, canvas: true, file: true, changes: true, tasks: true, review: true,
-}
+// As records, so that a new one cannot be forgotten here.
 const MODES: Record<ViewMode, true> = { edit: true, preview: true, split: true }
 const PANELS: Record<Exclude<SidebarPanel, null>, true> = { files: true, search: true, tags: true, starred: true }
 
@@ -44,7 +42,22 @@ function readTab(value: unknown): LayoutTab | null {
   }
 }
 
-/** Panes as they were stored, or null when one of them cannot be read. */
+/** What a pane without a tab shows. */
+const BLANK: LayoutTab = { kind: 'note', path: null, mode: 'edit', pinned: false }
+
+/** The tabs that can be shown, and which of them is in front: the next one, where the one in front cannot. */
+function shown(tabs: LayoutTab[], active: number): Pick<WorkspaceLayout['panes'][number], 'tabs' | 'active'> {
+  const left = tabs.filter(({ kind }) => KINDS[kind])
+  if (left.length === tabs.length) return { tabs, active }
+  if (left.length === 0) return { tabs: [BLANK], active: 0 }
+  const before = tabs.slice(0, active).filter(({ kind }) => KINDS[kind]).length
+  return { tabs: left, active: Math.min(before, left.length - 1) }
+}
+
+/**
+ * Panes as they were stored, or null when one of them cannot be read. A tab
+ * whose view this version does not have is left out, and the others are there.
+ */
 export function readPanes(value: unknown): WorkspaceLayout['panes'] | null {
   if (!Array.isArray(value) || value.length === 0) return null
   const panes: WorkspaceLayout['panes'] = []
@@ -52,7 +65,7 @@ export function readPanes(value: unknown): WorkspaceLayout['panes'] | null {
     if (!isObject(pane) || !Array.isArray(pane.tabs)) return null
     const tabs = pane.tabs.map(readTab)
     if (tabs.includes(null)) return null
-    panes.push({ tabs: tabs as LayoutTab[], active: isCount(pane.active) ? pane.active : 0, ...(pane.under === true && { under: true }) })
+    panes.push({ ...shown(tabs as LayoutTab[], isCount(pane.active) ? pane.active : 0), ...(pane.under === true && { under: true }) })
   }
   return mended(panes)
 }
@@ -85,20 +98,49 @@ function readEntry(entry: string): NamedLayout | null {
   }
 }
 
-/** Those that can be read, as they were saved. */
-export const workspacesIn = (entries: readonly string[]): NamedLayout[] =>
-  entries.map(readEntry).filter((one): one is NamedLayout => one !== null)
-
 /** Whether two names are one to a reader. */
 export const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/**
+ * Each entry as it is shown, in its place. Two can have one name: a version that
+ * cannot read an entry does not find it when the same name is saved again. The
+ * later one is shown with a number, so that each can be opened and deleted.
+ */
+function readAll(entries: readonly string[]): (NamedLayout | null)[] {
+  const all = entries.map(readEntry)
+  all.forEach((one, at) => {
+    if (one === null || !all.slice(0, at).some((other) => other && sameName(other.name, one.name))) return
+    let name = one.name
+    for (let nth = 2; all.some((other) => other && sameName(other.name, name)); nth += 1) {
+      name = `${one.name.trim().slice(0, MAX_NAME - 4)} ${nth}`
+    }
+    all[at] = { ...one, name }
+  })
+  return all
+}
+
+/** The entries under the names they are shown with, or the later of two would be called like the first once that is gone. */
+function underTheirNames(entries: readonly string[], shown: readonly (NamedLayout | null)[]): string[] {
+  return entries.map((entry, at) => {
+    const name = shown[at]?.name
+    return name === undefined || name === readEntry(entry)?.name ? entry : JSON.stringify({ ...(JSON.parse(entry) as Loose), name })
+  })
+}
+
+/** Those that can be read, as they were saved. */
+export const workspacesIn = (entries: readonly string[]): NamedLayout[] => readAll(entries).filter((one): one is NamedLayout => one !== null)
 
 /** The list with `layout` under `name`, in the place of the one that had the name; null when there is no room for another. */
 export function withWorkspace(entries: readonly string[], name: string, layout: WorkspaceLayout): string[] | null {
   const entry = JSON.stringify({ name: name.trim().slice(0, MAX_NAME), layout })
-  const at = entries.findIndex((one) => sameName(readEntry(one)?.name ?? '', name))
-  if (at !== -1) return entries.map((one, index) => (index === at ? entry : one))
-  return entries.length >= MAX_WORKSPACES ? null : [...entries, entry]
+  const shown = readAll(entries)
+  const kept = underTheirNames(entries, shown)
+  const at = shown.findIndex((one) => one !== null && sameName(one.name, name))
+  if (at !== -1) return kept.map((one, index) => (index === at ? entry : one))
+  return entries.length >= MAX_WORKSPACES ? null : [...kept, entry]
 }
 
-export const withoutWorkspace = (entries: readonly string[], name: string): string[] =>
-  entries.filter((one) => !sameName(readEntry(one)?.name ?? '', name))
+export function withoutWorkspace(entries: readonly string[], name: string): string[] {
+  const shown = readAll(entries)
+  return underTheirNames(entries, shown).filter((_, at) => !sameName(shown[at]?.name ?? '', name))
+}

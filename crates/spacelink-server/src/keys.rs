@@ -4,12 +4,14 @@
 //! `{"version":1,"keys":[{id, kind, name, hash, vault, access, createdAt}, …]}`.
 //! Only the hash of a key is kept, so it can be shown once and never again. An
 //! app has no hash and no folder: it comes in with somebody else's credential,
-//! and these are the rules it is held to besides. A kind or a field this version
+//! and these are the rules it is held to besides. Beside them stands since when a
+//! folder that was hidden may be read (`opened`). A kind or a field this version
 //! does not know stays as it is when the file is written, and lets nobody in.
 //!
 //! What cannot be read is an error and never an empty list: nobody would be held
 //! to anything then. `server/keys.mjs` is the same in Node.
 
+use std::borrow::Borrow;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value};
 use subtle::ConstantTimeEq as _;
 
-use crate::access::{Rule, Rules, with_the_rest};
+use crate::access::{OPENED, Rule, Rules, opened_since, put_opened, with_the_rest};
 use crate::accounts::{
     self, FileStamp, errno_name, in_turn, queue_key, replace_private_file, short_text, with_file_lock,
 };
@@ -187,9 +189,36 @@ impl KeysFile {
     }
 
     fn set_rules(&mut self, at: usize, access: &[Rule]) -> Result<Key, AccountsError> {
+        let key = Key::read(&self.entries[at]).ok_or_else(|| nobody(""))?;
+        let entry = &self.entries[at];
+        let before = if key.is_app() { rules_of_app(self.known().map(|(_, key)| key), &key.id) } else { key.access };
+        let opened = entry.get(OPENED).cloned();
+        let key = self.give_rules(at, access, before.as_ref(), opened.as_ref())?;
+        // An app written twice by hand would go on being held to the other one, too.
+        if key.is_app() {
+            for other in self.apps_called(&key.id).into_iter().rev().filter(|other| *other != at) {
+                self.entries.remove(other);
+            }
+        }
+        Ok(key)
+    }
+
+    /// Replaces what an entry may see and change, which was `before` until now.
+    fn give_rules(
+        &mut self,
+        at: usize,
+        access: &[Rule],
+        before: Option<&Rules>,
+        opened: Option<&Value>,
+    ) -> Result<Key, AccountsError> {
         let entry = &mut self.entries[at];
         let (kind, name) = Key::read(entry).map_or((ActorKind::Ai, String::new()), |key| (key.kind.actor(), key.name));
-        entry["access"] = to_json(&with_the_rest(access, kind, &name)?);
+        let access = with_the_rest(access, kind, &name)?;
+        entry["access"] = to_json(&access);
+        let opened = opened_since(before, opened, Some(&Rules::new(access)), kind, now_ms());
+        if let Some(entry) = entry.as_object_mut() {
+            put_opened(entry, opened);
+        }
         Key::read(entry).ok_or_else(|| nobody(""))
     }
 
@@ -234,22 +263,20 @@ impl KeysFile {
     }
 
     fn set_app(&mut self, id: &str, name: &str, access: &[Rule]) -> Result<Key, AccountsError> {
-        let mut there = self.apps_called(id);
-        // One written twice by hand would go on counting.
-        for other in there.drain(there.len().min(1)..).rev() {
-            self.entries.remove(other);
+        if let Some(at) = self.apps_called(id).first() {
+            return self.set_rules(*at, access);
         }
-        let at = there.first().copied().unwrap_or_else(|| {
-            self.entries.push(object([
-                ("id", id.into()),
-                ("kind", KeyKind::App.word().into()),
-                ("name", short_text(name, NAME_CHARS).into()),
-                ("access", Value::Array(Vec::new())),
-                ("createdAt", now_ms().into()),
-            ]));
-            self.entries.len() - 1
-        });
-        self.set_rules(at, access)
+        // Until now it was held to what counts for every app, or to nothing.
+        let before = rules_of_app(self.known().map(|(_, key)| key), ANY_OTHER_APP);
+        let opened = self.apps_called(ANY_OTHER_APP).first().and_then(|at| self.entries[*at].get(OPENED)).cloned();
+        self.entries.push(object([
+            ("id", id.into()),
+            ("kind", KeyKind::App.word().into()),
+            ("name", short_text(name, NAME_CHARS).into()),
+            ("access", Value::Array(Vec::new())),
+            ("createdAt", now_ms().into()),
+        ]));
+        self.give_rules(self.entries.len() - 1, access, before.as_ref(), opened.as_ref())
     }
 
     /// The id of a new key: its name in small letters and digits, or a number
@@ -340,12 +367,7 @@ impl Keys {
             return Ok(None);
         }
         let entries = self.entries().await?;
-        // Written twice by hand, both count.
-        let of = |id: &str| {
-            let apps = entries.iter().filter(|entry| entry.key.is_app() && entry.key.id == id);
-            let lists: Vec<_> = apps.map(|entry| (entry.key.access.as_ref(), ActorKind::Ai)).collect();
-            Rules::lower_of(&lists)
-        };
+        let of = |id: &str| rules_of_app(entries.iter().map(|entry| &entry.key), id);
         Ok(of(id).or_else(|| of(ANY_OTHER_APP)))
     }
 
@@ -526,6 +548,13 @@ impl Keys {
     }
 }
 
+/// What an app is held to by the entries it has. Written twice by hand, both count.
+fn rules_of_app(keys: impl Iterator<Item = impl Borrow<Key>>, id: &str) -> Option<Rules> {
+    let apps: Vec<_> = keys.filter(|key| key.borrow().is_app() && key.borrow().id == id).collect();
+    let lists: Vec<_> = apps.iter().map(|key| (key.borrow().access.as_ref(), ActorKind::Ai)).collect();
+    Rules::lower_of(&lists)
+}
+
 fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect())
 }
@@ -668,6 +697,51 @@ mod tests {
                 .message
                 .ends_with(" is a folder, not a file. --keys wants the file the keys live in.")
         );
+    }
+
+    #[tokio::test]
+    async fn an_entry_says_since_when_a_folder_is_open() {
+        let (folder, file, keys) = scratch();
+        let key = keys.add(KeyKind::Person, "Rina", folder.path(), &[rule("Team", Access::None)]).await.unwrap().key;
+        let opened = |at: usize| kept(&file)["keys"][at].get("opened").cloned();
+        assert_eq!(opened(0), None, "nothing was ever hidden from a new one");
+        let began = now_ms();
+        keys.set_access(&key.id, &[rule("Team", Access::Read)]).await.unwrap();
+        let team = opened(0).unwrap()["Team"].as_i64().unwrap();
+        assert!((began..=now_ms()).contains(&team));
+        keys.set_access(&key.id, &[rule("Team", Access::Write), rule("Work", Access::Read)]).await.unwrap();
+        assert_eq!(opened(0), Some(json!({ "Team": team })));
+        let fields: Vec<String> = kept(&file)["keys"][0].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(fields, ["id", "kind", "name", "hash", "vault", "access", "createdAt", "opened"]);
+        keys.set_access(&key.id, &[rule("Team", Access::None)]).await.unwrap();
+        assert_eq!(opened(0), None);
+
+        // An app without rules of its own was held to those of all the others.
+        keys.set_app(ANY_OTHER_APP, "Any other AI app", &[rule("", Access::Read), rule("Old", Access::None)])
+            .await
+            .unwrap();
+        assert_eq!(opened(1), None, "and before there were any, to nothing");
+        keys.set_rules_of("codex", &[rule("", Access::Read)]).await.unwrap().unwrap();
+        let old = opened(2).unwrap()["Old"].as_i64().unwrap();
+        assert!(old >= team);
+        keys.set_app(ANY_OTHER_APP, "Any other AI app", &[rule("", Access::Read)]).await.unwrap();
+        let all = opened(1).unwrap();
+        keys.set_app("cursor", "Cursor", &[rule("", Access::Write)]).await.unwrap();
+        assert_eq!(opened(3).as_ref(), Some(&all));
+
+        // Of one written twice by hand the lower counted, and one stays.
+        let app = |access: &str, at: i64| json!({ "id": "codex", "kind": "app", "access": [{ "folder": "", "access": access }], "opened": { "": at } });
+        for of_all in [false, true] {
+            fs::write(&file, json!({ "keys": [app("write", 5), app("none", 6)] }).to_string()).unwrap();
+            let rules = [rule("", Access::Read)];
+            if of_all {
+                keys.set_app("codex", "ChatGPT Codex", &rules).await.unwrap();
+            } else {
+                keys.set_rules_of("codex", &rules).await.unwrap().unwrap();
+            }
+            assert_eq!(kept(&file)["keys"].as_array().unwrap().len(), 1);
+            assert!(opened(0).unwrap()[""].as_i64().unwrap() >= began);
+        }
     }
 
     #[tokio::test]

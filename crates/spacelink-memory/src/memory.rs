@@ -18,7 +18,7 @@ use spacelink_server::vault::windows_refuses;
 use crate::access::{Access, clean, fold, key};
 use crate::app::App;
 use crate::canvas::{Seen, canvas_path, changes_from};
-use crate::client::{About, Meanings, Over, Text, Vault, VaultError, too_large};
+use crate::client::{About, Because, Meanings, Over, Text, Vault, VaultError, too_large};
 use crate::comments::{self, Entry};
 use crate::files::{Meant, Remarks, only_a_base};
 use crate::filters::{self, Query};
@@ -27,7 +27,7 @@ use crate::local::Local;
 use crate::meaning::{self, Off};
 use crate::review::{is_of_the_week, is_review};
 use crate::table::{Asked, is_base, is_canvas, with_room};
-use crate::tasks::{Claims, NewTask, is_task, quotable, touches_a_claim};
+use crate::tasks::{Claims, NewTask, is_task, one_line, quotable, touches_a_claim};
 use crate::waiting::not_saved_yet;
 use crate::{text, turn};
 
@@ -93,6 +93,9 @@ const CLOSE_NAMES: usize = 15;
 /// same people would leave no room for what was said.
 const PROPERTIES: usize = 8;
 
+/// The most characters of a reason. The history keeps no more.
+const REASON: usize = 300;
+
 /// How long a change waits for the others: AI apps give up a call after a
 /// minute, and would not hear that nothing was saved.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -128,6 +131,8 @@ pub struct Memory {
     /// What the changes of one run have in common in the history. Without it
     /// they are put together by their time.
     session: Option<String>,
+    /// Why the change of this call is made, as the assistant says it.
+    why: Option<String>,
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -172,6 +177,7 @@ pub(crate) struct View<'a> {
     /// The app's name, empty when it says none, and its id.
     pub(crate) by: &'a str,
     pub(crate) id: &'a str,
+    why: Option<&'a str>,
     pub(crate) stopped: &'a dyn Fn() -> bool,
     /// The notes' folder, when it is on this PC.
     root: Option<PathBuf>,
@@ -192,7 +198,8 @@ pub(crate) enum Done {
 impl Memory {
     pub fn new(source: Source) -> Memory {
         let shared = Arc::new(Shared { source, state: Mutex::default() });
-        Memory { shared, app: App::default(), given: String::new(), session: None, stopped: Arc::new(|| false) }
+        let (app, given) = (App::default(), String::new());
+        Memory { shared, app, given, session: None, why: None, stopped: Arc::new(|| false) }
     }
 
     /// With the id of the app it is for, as `--app` gives it.
@@ -208,6 +215,12 @@ impl Memory {
     /// For one call: which app asks, and whether it has taken the call back.
     pub fn asked_by(&self, app: &str, stopped: impl Fn() -> bool + Send + Sync + 'static) -> Memory {
         Memory { app: App::new(&self.given, app), stopped: Arc::new(stopped), ..self.clone() }
+    }
+
+    /// With the reason for what is changed next. It is one line, and short.
+    pub fn because(&self, why: Option<&str>) -> Memory {
+        let why = why.map(one_line).map(|why| text_start(&why, REASON).trim_end().to_string());
+        Memory { why: why.filter(|why| !why.is_empty()), ..self.clone() }
     }
 
     pub(crate) fn reading(&self, act: impl FnOnce(&View<'_>) -> Answer) -> Answer {
@@ -248,8 +261,8 @@ impl Memory {
         };
         let (index, shown, claims, off) = (&state.index, &state.shown, &state.claims, &state.off);
         let (drawn, remarks) = (&state.drawn, &state.remarks);
-        let (by, id) = (self.app.name.as_str(), self.app.told().0);
-        act(&View { vault, access, index, shown, drawn, remarks, claims, off, by, id, stopped, root, about })
+        let (by, id, why) = (self.app.name.as_str(), self.app.told().0, self.why.as_deref());
+        act(&View { vault, access, index, shown, drawn, remarks, claims, off, by, id, why, stopped, root, about })
     }
 
     pub fn overview(&self, max_tokens: Option<usize>) -> Answer {
@@ -1479,16 +1492,29 @@ impl View<'_> {
     /// Saves, unless the call was taken back meanwhile. When the answer does not
     /// come, the note says whether it was done.
     pub(crate) fn save(&self, path: &str, text: &str, over: Over<'_>) -> Result<String, VaultError> {
+        let task = self.task_at_hand().filter(|task| task != path);
+        self.save_for(path, text, over, task.as_deref())
+    }
+
+    /// The same, as part of the task with this note.
+    pub(crate) fn save_for(
+        &self,
+        path: &str,
+        text: &str,
+        over: Over<'_>,
+        task: Option<&str>,
+    ) -> Result<String, VaultError> {
         if (self.stopped)() {
             return Err(VaultError::NotDone(STOPPED.into()));
         }
-        let error = match self.vault.write(path, text, over) {
+        let because = Because { why: self.why, task };
+        let error = match self.vault.write(path, text, over, because) {
             Err(VaultError::Unreachable(why)) => why,
             done => return done,
         };
         if self.only_suggests(path) {
             // The note does not tell. The same suggestion again is still one.
-            return match self.vault.write(path, text, over) {
+            return match self.vault.write(path, text, over, because) {
                 Err(VaultError::Unreachable(why)) => Err(VaultError::Unsure(why)),
                 done => done,
             };
