@@ -130,7 +130,7 @@ export class TableTools {
   }
 
   fail(): void {
-    useAppStore.getState().pushToast('That could not be loaded. Check the connection and try again.', 'error')
+    useAppStore.getState().pushToast('That could not be loaded. Check the connection and try again, or reload the app.', 'error')
   }
 
   private get view(): EditorView {

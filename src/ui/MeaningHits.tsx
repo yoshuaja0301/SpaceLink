@@ -62,7 +62,7 @@ async function bookmarkMeaning(words: string): Promise<void> {
   try {
     await (await import('./findingParts')).bookmarking.bookmarkSearch(`meaning:"${words}"`)
   } catch {
-    useAppStore.getState().pushToast('That could not be loaded. Check the connection and try again.', 'error')
+    useAppStore.getState().pushToast('That could not be loaded. Check the connection and try again, or reload the app.', 'error')
   }
 }
 

@@ -46,7 +46,7 @@ async function withUndo(run: (undo: typeof import('../undo'), history: VaultHist
   try {
     await run(await import('../undo'), history)
   } catch {
-    store().pushToast('The undo could not be loaded. Check the connection and try again.', 'error')
+    store().pushToast('The undo could not be loaded. Check the connection and try again, or reload the app.', 'error')
   }
 }
 

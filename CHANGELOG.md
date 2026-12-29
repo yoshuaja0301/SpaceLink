@@ -50,6 +50,8 @@ Your notes as a living brain, in which you see who changes what while it happens
 - A PC whose clock is suddenly far ahead no longer clears old versions at once. It waits a day
   for the clock to be right again.
 - An AI or a person called "You" is marked as somebody else wherever the app names them.
+- When a part of the app cannot be fetched, there is a button that reloads the app too. In
+  browsers from before autumn 2026 *Try again* alone does not help.
 
 ### Known limits
 
@@ -177,6 +179,8 @@ Catatan Anda sebagai otak yang hidup: terlihat siapa mengubah apa, tepat saat te
   menunggu sehari sampai jamnya benar lagi.
 - AI atau orang yang bernama "You" diberi tanda bahwa itu bukan Anda, di mana pun namanya
   disebut.
+- Kalau ada bagian aplikasi yang gagal diambil dari jaringan, sekarang ada juga tombol untuk
+  memuat ulang aplikasi. Di peramban sebelum musim gugur 2026, *Try again* saja tidak cukup.
 
 **Batas yang diketahui**
 

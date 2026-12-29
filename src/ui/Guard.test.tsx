@@ -47,6 +47,7 @@ describe('a view that throws', () => {
     useAppStore.getState().openFile('Books.base')
     render(<Workspace />)
     expect((await screen.findByRole('alert')).textContent).toContain('It broke.')
+    expect(screen.queryByRole('button', { name: 'Reload the app' })).toBeNull()
     expect(screen.getAllByRole('tab').length).toBeGreaterThan(0)
     works = true
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -72,7 +73,7 @@ describe('a view that throws', () => {
     render(<App />)
     // App opens its demo; the text is typed in that.
     await screen.findAllByRole('tab')
-    await vi.waitFor(() => expect(useAppStore.getState().adapter?.kind).toBe('demo'))
+    await vi.waitFor(() => expect(useAppStore.getState().adapter?.name).toBe('Demo vault'))
     const path = [...useAppStore.getState().notes.keys()][0]!
     act(() => useAppStore.getState().setNoteContent(path, 'typed'))
     act(() => useAppStore.getState().openFile('Nowhere.base'))
@@ -124,6 +125,7 @@ describe('a part of the app that cannot be fetched', () => {
       </Guard>,
     )
     expect((await screen.findByRole('alert')).textContent).toContain('could not be loaded')
+    expect(screen.getByRole('button', { name: 'Reload the app' })).toBeTruthy()
     away = false
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('Hello there')).toBeTruthy()

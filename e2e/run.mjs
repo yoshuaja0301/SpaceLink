@@ -5,6 +5,9 @@
  * exits non-zero if any step failed or the page logged an error.
  *
  *   npm run build && npm run e2e
+ *
+ * `SPACELINK_E2E_PART=2/4` runs every fourth suite, from the second on: four
+ * computers with a part each are done in a quarter of the time.
  */
 import { spawn } from 'node:child_process'
 import { readdirSync, statSync } from 'node:fs'
@@ -14,6 +17,12 @@ import { dirname, join } from 'node:path'
 const here = dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.SPACELINK_E2E_PORT ?? 4173)
 const URL = `http://localhost:${PORT}/`
+
+const [part, parts] = (process.env.SPACELINK_E2E_PART || '1/1').split('/').map(Number)
+if (!(Number.isInteger(part) && Number.isInteger(parts) && part >= 1 && part <= parts)) {
+  console.error('SPACELINK_E2E_PART has to be like 2/4: the second of four parts.')
+  process.exit(1)
+}
 
 async function waitForServer(timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs
@@ -92,6 +101,9 @@ try {
   const suites = readdirSync(here)
     .filter((name) => /^\d\d-.*\.mjs$/.test(name))
     .sort()
+    .filter((_name, index) => index % parts === part - 1)
+  if (suites.length === 0) throw new Error(`There is no suite in part ${part} of ${parts}.`)
+  if (parts > 1) console.log(`Part ${part} of ${parts}: ${suites.join(', ')}`)
 
   for (const suite of suites) {
     const code = await new Promise((resolve) => {

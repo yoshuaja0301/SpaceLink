@@ -24,7 +24,7 @@ async function withAct(run: (act: typeof import('../outside/act')) => Promise<vo
     await run(await import('../outside/act'))
   } catch {
     // The address is kept, and asked about once more after a reload.
-    store().pushToast('That could not be loaded. Check the connection and try again.', 'error')
+    store().pushToast('That could not be loaded. Check the connection and try again, or reload the app.', 'error')
   }
 }
 

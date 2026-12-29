@@ -312,7 +312,7 @@ describe('the first visit', () => {
     })
     try {
       await boot()
-      await waitFor(() => expect(toasts()).toEqual(['The demo could not be loaded. Check the connection and try again.']))
+      await waitFor(() => expect(toasts()).toEqual(['The demo could not be loaded. Check the connection and try again, or reload the app.']))
       expect(vault()).toBe('')
       // The form to choose a vault needs none of its notes.
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Open a vault' })).toBeTruthy())

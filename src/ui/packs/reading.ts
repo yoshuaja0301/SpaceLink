@@ -51,7 +51,7 @@ async function withModule<Module>(load: () => Promise<Module>, run: (module: Mod
   try {
     module = await load()
   } catch {
-    store().pushToast('That could not be loaded. Check the connection and try again.', 'error')
+    store().pushToast('That could not be loaded. Check the connection and try again, or reload the app.', 'error')
     return
   }
   run(module)

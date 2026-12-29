@@ -373,7 +373,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 10439 unit and component tests
+npm test         # vitest — 10443 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -418,7 +418,8 @@ They expand folders, type, format, complete wiki-links, click links and tags,
 tick a task inside a transclusion, use the search operators and the command
 palette, open the graph, rename a note and watch the links follow it, delete,
 switch vaults, reload, and navigate by keyboard alone. Any step that fails, and
-any error the page logs, fails the run.
+any error the page logs, fails the run. `SPACELINK_E2E_PART=2/4` runs the second of
+four parts, as the four computers of the CI do.
 
 One suite covers the folder-on-disk vault against the browser's **real**
 File System Access implementation. `showDirectoryPicker()` opens a native dialog

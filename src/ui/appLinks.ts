@@ -23,7 +23,7 @@ export function openAppLink(link: string): boolean {
 export async function searchFromLink(query: string): Promise<void> {
   // The search is no part of the first screen. What cannot be read is not run either.
   const { parseQuery } = await import('../core/search/engine').catch(() => ({ parseQuery: null }))
-  if (parseQuery === null) useAppStore.getState().pushToast('The search could not be loaded. Check the connection and try again.', 'error')
+  if (parseQuery === null) useAppStore.getState().pushToast('The search could not be loaded. Check the connection and try again, or reload the app.', 'error')
   else if (parseQuery(query).regexes.length === 0) searchFor(query)
   else useAppStore.getState().pushToast('This link holds a search pattern. SpaceLink runs those only when you type them.', 'info')
 }

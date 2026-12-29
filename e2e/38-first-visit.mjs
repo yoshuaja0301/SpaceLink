@@ -301,13 +301,15 @@ async function walk(browser, { name, width, height, touch, theme }) {
       const guest = await lost.newPage()
       let isAway = true
       let refused = 0
-      await guest.route(/\/demoVault-[^/]*\.js$/, (route) => {
+      await guest.route(/\/demoVault-[^/]*\.js(\?.*)?$/, (route) => {
         refused += isAway ? 1 : 0
-        return isAway ? route.abort() : route.continue()
+        // A browser from before autumn 2026 does not ask again for an address that failed, only for another one.
+        const isForgotten = route.request().url().includes('?')
+        return isAway || !isForgotten ? route.abort() : route.continue()
       })
       try {
         await guest.goto(other.url)
-        await guest.getByText('The demo could not be loaded. Check the connection and try again.').first().waitFor()
+        await guest.getByText('The demo could not be loaded. Check the connection and try again, or reload the app.').first().waitFor()
         must(refused > 0, 'it was not asked for')
         const again = guest.getByRole('button', { name: 'Try again' })
         const demo = guest.getByRole('button', { name: /demo/i })

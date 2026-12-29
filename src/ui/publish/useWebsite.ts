@@ -85,7 +85,7 @@ async function drawerFor(texts: Iterable<string>): Promise<MathDrawer | null> {
     try {
       return await loadMathDrawer()
     } catch {
-      throw new Error('The part that draws formulas could not be loaded. Check the connection and try again.')
+      throw new Error('The part that draws formulas could not be loaded. Check the connection and try again, or reload the app.')
     }
   }
   return null
@@ -110,7 +110,7 @@ async function drawDiagram(text: string): Promise<SiteDiagram | null> {
   try {
     return await (await import('../../core/diagram')).drawForSite(text)
   } catch {
-    throw new Error('The part that draws diagrams could not be loaded. Check the connection and try again.')
+    throw new Error('The part that draws diagrams could not be loaded. Check the connection and try again, or reload the app.')
   }
 }
 

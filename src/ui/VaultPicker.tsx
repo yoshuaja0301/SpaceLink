@@ -28,6 +28,7 @@ import {
   signedOutOfOpenVault,
   useAppStore,
 } from '../state/store'
+import { fetchPart } from '../core/fetchPart'
 import { createBrowserVault, hasStoredVault, seedVault } from '../core/vault/browserVault'
 import { isDirectoryVaultSupported, pickDirectoryVault } from '../core/vault/directoryVault'
 import {
@@ -411,8 +412,8 @@ export function VaultPicker({ onReady, onClose, connect = false, server }: Vault
   const buildAdapter = useCallback(
     async (choice: Choice): Promise<Attempt | null> => {
       if (choice === 'demo') {
-        const demo = await import('../core/vault/demoVault').catch(() => null)
-        if (!demo) throw new Error('The demo could not be loaded. Check the connection and try again.')
+        const demo = await fetchPart(() => import('../core/vault/demoVault')).catch(() => null)
+        if (!demo) throw new Error('The demo could not be loaded. Check the connection and try again, or reload the app.')
         return { adapter: demo.createDemoVault() }
       }
       if (choice === 'directory') {

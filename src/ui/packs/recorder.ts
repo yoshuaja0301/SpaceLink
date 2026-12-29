@@ -21,7 +21,7 @@ async function record(): Promise<void> {
   try {
     loaded ??= await import('../recorder/record')
   } catch {
-    useAppStore.getState().pushToast('The recorder could not be loaded. Check the connection and try again.', 'error')
+    useAppStore.getState().pushToast('The recorder could not be loaded. Check the connection and try again, or reload the app.', 'error')
     return
   }
   showBar()

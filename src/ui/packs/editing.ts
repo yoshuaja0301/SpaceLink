@@ -24,7 +24,7 @@ async function run(name: string): Promise<void> {
     view.focus()
     editingCommand(name)?.(view)
   } catch {
-    store().pushToast('That could not be loaded. Check the connection and try again.', 'error')
+    store().pushToast('That could not be loaded. Check the connection and try again, or reload the app.', 'error')
   }
 }
 

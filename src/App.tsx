@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { VaultAdapter, VaultKind } from './types'
 
 import { LAST_VAULT_KEY, atMost, useAppStore, wouldLoseText } from './state/store'
+import { fetchPart } from './core/fetchPart'
 import { createBrowserVault } from './core/vault/browserVault'
 import { createDirectoryVault, restoreVaultHandle } from './core/vault/directoryVault'
 import {
@@ -244,11 +245,11 @@ export function App(): React.JSX.Element {
       if (!(left && lastKind !== 'demo' && (await openHandoff({ remember: false })))) {
         if (cancelled) return
         // Its notes are fetched only here: whoever has notes of their own never needs them.
-        const demo = await import('./core/vault/demoVault').catch(() => null)
+        const demo = await fetchPart(() => import('./core/vault/demoVault')).catch(() => null)
         if (cancelled) return
         // Without it there is no vault, and so the form to choose one. It offers the demo too, and fetches it then.
         if (demo) await openVault(demo.createDemoVault(), { remember: false })
-        else lost.push('The demo could not be loaded. Check the connection and try again.')
+        else lost.push('The demo could not be loaded. Check the connection and try again, or reload the app.')
       }
     })().finally(() => {
       if (cancelled) return

@@ -44,10 +44,16 @@ jobs:
       - run: npm run build
       - run: npm test
 
+  # In four parts at the same time, as one after the other they take most of an
+  # hour. Each part is every fourth suite; one that fails does not stop the rest.
   e2e:
-    name: End-to-end in a real browser
+    name: End-to-end in a real browser (${{ matrix.part }} of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -64,6 +70,8 @@ jobs:
       # flaky browser's.
       - run: npm run build
       - run: npm run e2e
+        env:
+          SPACELINK_E2E_PART: ${{ matrix.part }}/4
 
   rust:
     name: Rust server and desktop app

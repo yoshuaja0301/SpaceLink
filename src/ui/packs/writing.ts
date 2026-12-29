@@ -41,7 +41,7 @@ async function withInsertions(run: (module: typeof import('../editor/insertions'
   try {
     run(await import('../editor/insertions'))
   } catch {
-    store().pushToast('That could not be loaded. Check the connection and try again.', 'error')
+    store().pushToast('That could not be loaded. Check the connection and try again, or reload the app.', 'error')
   }
 }
 

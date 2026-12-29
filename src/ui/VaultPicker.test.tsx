@@ -204,7 +204,7 @@ describe('VaultPicker', () => {
       await act(async () => void render(<again.VaultPicker />))
       await click('demo')
       await vi.waitFor(() => expect(fetched).toHaveBeenCalled())
-      expect((await screen.findByRole('alert')).textContent).toContain('The demo could not be loaded. Check the connection and try again.')
+      expect((await screen.findByRole('alert')).textContent).toContain('The demo could not be loaded. Check the connection and try again, or reload the app.')
       expect(card('demo').disabled).toBe(false)
     } finally {
       vi.doUnmock('../core/vault/demoVault')

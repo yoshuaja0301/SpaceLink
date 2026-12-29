@@ -473,7 +473,7 @@ export function Editor({ path, paneId }: { path: NotePath; paneId: string }): Re
     let isOver = false
     import('./editor/vimKeys').then(
       ({ vimExtension }) => !isOver && wear(vimExtension),
-      () => useAppStore.getState().pushToast('The Vim keys could not be loaded. Check the connection and try again.', 'error'),
+      () => useAppStore.getState().pushToast('The Vim keys could not be loaded. Check the connection and try again, or reload the app.', 'error'),
     )
     return () => {
       isOver = true

@@ -43,7 +43,7 @@ async function parts(run: (parts: typeof import('../findingParts')) => unknown):
   try {
     module = await import('../findingParts')
   } catch {
-    store().pushToast('That could not be loaded. Check the connection and try again.', 'error')
+    store().pushToast('That could not be loaded. Check the connection and try again, or reload the app.', 'error')
     return
   }
   await run(module)

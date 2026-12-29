@@ -21,11 +21,11 @@ interface GuardProps {
 /** What browsers say of a part of the app that could not be fetched, each in its own words. */
 const NOT_FETCHED = /dynamically imported module|importing a module script|unable to preload/i
 
+const LOST = 'This part of the app could not be loaded. Check the connection and try again, or reload the app if it was just updated.'
+
 function reasonFor(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  return NOT_FETCHED.test(message)
-    ? 'This part of the app could not be loaded. Check the connection and try again, or reload the app if it was just updated.'
-    : message
+  return NOT_FETCHED.test(message) ? LOST : message
 }
 
 export class Guard extends Component<GuardProps, { reason: string | null }> {
@@ -55,6 +55,12 @@ export class Guard extends Component<GuardProps, { reason: string | null }> {
         <button type="button" className="btn" onClick={() => this.setState({ reason: null })}>
           Try again
         </button>
+        {/* Some browsers do not ask twice for a part that did not come, until the page is there anew. */}
+        {reason === LOST && (
+          <button type="button" className="btn" onClick={() => location.reload()}>
+            Reload the app
+          </button>
+        )}
       </div>
     )
   }
