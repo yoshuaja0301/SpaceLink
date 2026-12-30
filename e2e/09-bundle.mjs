@@ -67,6 +67,8 @@ const ENTRY_GZIP_BUDGET = 260 * 1024
 const BRAIN_GZIP_BUDGET = 44 * 1024
 /** What it looks like from near, fetched when the brain has been on the screen for a while. */
 const NEAR_GZIP_BUDGET = 8 * 1024
+/** Asking the notes, with how an answer is found and shown, and the settings of the models. Nobody fetches it who does not ask. */
+const ASK_GZIP_BUDGET = 40 * 1024
 /** What draws it where there is no graphics card. It bends the skin and has the arms of each neuron too, or that would be the poorer brain. */
 const FLAT_GZIP_BUDGET = 11 * 1024
 
@@ -155,6 +157,24 @@ try {
     const made = first.flatMap((chunk) => chunk.sources.filter((source) => maker.test(source)))
     must(made.length === 0, `the picture brings along what makes the brain: ${made[0]}`)
     return `${sizeOf(first)} of ${BRAIN_GZIP_BUDGET} bytes gzipped in ${first.length} file(s), ${sizeOf(near)} of ${NEAR_GZIP_BUDGET} more from near, and ${flatSize} of ${FLAT_GZIP_BUDGET} more without a card`
+  })
+
+  await step('asking the notes is not in it, and the settings of the models are not either', async () => {
+    const parts = {
+      asking: /\/src\/ui\/(AskView|AskAnswer|asking|askLines)\.tsx?$|\/src\/core\/ask\//,
+      models: /\/src\/ui\/(ModelSettings|ModelSetup)\.tsx$/,
+    }
+    const own = new Set()
+    for (const [what, pattern] of Object.entries(parts)) {
+      const found = inEntry(pattern)
+      must(found.length === 0, `${found.length} modules for ${what} are in the entry chunk, e.g. ${found[0]}`)
+      const built = all.filter((chunk) => chunk.sources.some((source) => pattern.test(source)))
+      must(built.length > 0, `nothing for ${what} was built at all: does this step still look for the right names?`)
+      for (const chunk of built) own.add(chunk)
+    }
+    const size = [...own].reduce((total, chunk) => total + chunk.gzip, 0)
+    must(size <= ASK_GZIP_BUDGET, `it is ${kb(size)} gzipped, over the ${kb(ASK_GZIP_BUDGET)} it may be`)
+    return `${size} of ${ASK_GZIP_BUDGET} bytes gzipped in ${own.size} file(s)`
   })
 
   // The split is only worth having if the app still works, so the rest of this

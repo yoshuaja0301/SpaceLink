@@ -1,0 +1,61 @@
+# language | question | words that the right passage holds; two of them, parted by ;;, when it takes two passages
+id|kenapa dulu kita pilih Rust?|We chose Rust for the server
+en|why did we choose Rust back then?|We chose Rust for the server
+id|server Nusa sekarang ada di mana?|We moved to a server at Biznet
+en|where is the server hosted?|We moved to a server at Biznet;;Hetzner, the CX22
+en|why did we leave Hetzner?|customers in Makassar waited
+id|kenapa pindah hosting?|customers in Makassar waited
+en|which database do we use and why?|SQLite, one file
+id|kenapa tidak pakai Postgres?|SQLite, one file
+en|how much do small shops pay?|Small shops pay
+id|berapa harga langganan untuk toko kecil?|Small shops pay
+en|why don't we charge per transaction?|fear a bill
+id|kapan aplikasinya diluncurkan?|Peluncuran diundur
+en|why was the launch postponed?|Peluncuran diundur
+id|bolehkah kasir menghapus transaksi?|Kasir tidak boleh menghapus
+en|can a cashier delete a sale?|Kasir tidak boleh menghapus
+en|why did the server go down in May?|disk penuh oleh log
+id|nomor telepon Bu Sinta|0812-3400-119
+en|what did Toko Maju complain about?|struk terlalu lambat
+en|why did we give up on the street food map?|The stalls move too often
+id|kenapa proyek Atlas berhenti?|The stalls move too often
+id|berapa bunga KPR rumah saya?|bunga tetap 6,75%
+en|why did I pick that bank for the mortgage?|melunasi sebagian tanpa denda
+id|mobil diasuransikan di mana?|Pindah dari Garda Oto ke Allianz
+en|who insures my car now?|Pindah dari Garda Oto ke Allianz
+en|what medicine must my father avoid?|Tidak boleh minum aspirin
+id|obat apa yang tidak boleh untuk ayah?|Tidak boleh minum aspirin
+id|kapan ayah kontrol mata?|18 Agustus jam sembilan
+en|should we get solar panels?|Decided against them
+id|kenapa tidak jadi pasang panel surya?|Decided against them
+en|what is the address of the router page?|192.168.18.1
+en|when can I call Rina?|no calls before ten
+id|Rina keluar dari kantor lama karena apa?|left the agency
+en|did Budi return the money?|Paid back the 3 million
+id|Budi cuti kapan?|On leave from 1 to 14 July
+en|how is my knee?|rest for three weeks
+id|bolehkah saya lari lagi?|rest for three weeks
+en|how often is the backup made and did we test it?|Every night at two
+id|siapa yang pegang kata sandi cadangan?|with Rina, in a sealed envelope
+en|why did I leave Obsidian?|Moved from Obsidian
+id|kapan berangkat ke Jepang?|Flight on 3 November
+en|do I need a visa for Japan?|daftar bebas visa
+id|rendang dimasak berapa lama?|api kecil empat jam
+en|when does the office lease end and what must we do before?|habis 31 Desember 2026
+id|kapan harus memberi tahu soal perpanjangan sewa kantor?|tiga bulan sebelumnya
+id|berapa harga dus kemasan sekarang?|harga 1.250 per dus
+en|by when do we have to approve the colour samples?|Contoh warna harus disetujui
+en|which port does the website use now?|Port: 9090
+id|Dika alergi apa?|Alergi kacang
+en|when are my son's exams?|Ujian semester
+id|kode E18 di mesin cuci artinya apa?|Kode E18 berarti
+en|is the washing machine still under warranty?|Garansi sampai 14 Februari 2028
+id|kenapa ayah tidak boleh minum aspirin?|pendarahan lambung
+en|what was wrong with the old Node server?|The old Node version used 480 MB
+id|kenapa warnanya tidak biru?|Rina did not want blue
+id|jam berapa saya boleh menelepon Rina?|no calls before ten
+id|berapa lama memulihkan cadangan waktu dicoba?|took three hours
+id|kapan polis mobil yang lama habis?|Garda Oto habis 9 September 2026
+en|what did the book say about delays?|Delays make people overreact
+id|apa syaratnya supaya uang jaminan kantor kembali?|kalau dinding dicat ulang
+en|how much is the fee for withdrawing money in Japan?|the fee is 110 yen

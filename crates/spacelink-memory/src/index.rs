@@ -784,6 +784,36 @@ mod tests {
         index.search(query, &access, 0, &|_| true).iter().map(|hit| hit.note.path.clone()).collect()
     }
 
+    /// The app asks its notes with the same words, and takes the same ones for alike.
+    #[test]
+    fn words_are_asked_and_answered_as_the_shared_cases_say() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../src/core/ask/alike-cases.json")).unwrap();
+        let of = |name: &str| cases[name].as_array().unwrap().iter();
+        let text = |case: &serde_json::Value| case.as_str().unwrap().to_string();
+        let texts = |case: &serde_json::Value| case.as_array().unwrap().iter().map(text).collect::<Vec<_>>();
+        let near = |a: f32, b: &serde_json::Value| (f64::from(a) - b.as_f64().unwrap()).abs() < 1e-5;
+        let mut common: Vec<&str> = of("common").map(|word| word.as_str().unwrap()).collect();
+        let mut own = COMMON.to_vec();
+        common.sort_unstable();
+        own.sort_unstable();
+        assert_eq!(own, common);
+        for case in of("words") {
+            assert_eq!(text::words(&text(&case["text"])), texts(&case["words"]), "{case}");
+        }
+        for case in of("asked") {
+            assert_eq!(asked(&text(&case["question"])), texts(&case["asked"]), "{case}");
+        }
+        for case in of("alike") {
+            let worth = alike(&text(&case[0]), &text(&case[1]));
+            assert!(near(worth, &case[2]), "{case}: {worth}");
+        }
+        for case in of("answers") {
+            let worth = answers(&asked(&text(&case["question"])), &text(&case["text"]));
+            assert!(near(worth, &case["worth"]), "{case}: {worth}");
+        }
+    }
+
     #[test]
     fn word_order_accents_and_affixes_do_not_matter() {
         let index = index(&[

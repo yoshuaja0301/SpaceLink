@@ -610,7 +610,11 @@ fn blocks(body: &str) -> Vec<(bool, Vec<String>)> {
 
 /// The statements of a note, as they are written: the id is made of that.
 fn statements(note: &str, is_talk: bool) -> Vec<String> {
-    let body = &note[text::front_matter(note).end..];
+    statements_in(&note[text::front_matter(note).end..], is_talk)
+}
+
+/// The same of a part of its text.
+fn statements_in(body: &str, is_talk: bool) -> Vec<String> {
     let mut found = Vec::new();
     for (is_item, lines) in blocks(body) {
         if is_item {
@@ -801,6 +805,22 @@ impl Statement<'_> {
             Dated::ByChange => format!("{path}, last changed {day}: {said}"),
         }
     }
+}
+
+/// A passage that an answer shows: its note, what is shown of it, and the day it is from.
+pub(crate) struct Part<'a> {
+    pub(crate) note: &'a Note,
+    pub(crate) text: &'a str,
+    pub(crate) day: Option<NaiveDate>,
+}
+
+/// Two parts of an answer, by their place in it, that say one thing differently.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Clash {
+    pub(crate) now: usize,
+    pub(crate) other: usize,
+    /// Whether what `now` says holds in place of the other.
+    pub(crate) replaced: bool,
 }
 
 /* ---- what is called ---- */
@@ -1007,21 +1027,102 @@ impl View<'_> {
         let about = |line: &str| {
             let line = line.trim_matches(is_space);
             let day = day_at_start(line.get(6..)?).and_then(|_| line.get(6..16))?.parse::<NaiveDate>().ok()?;
-            let mut rest = line.rsplit_once(" ^")?.0.trim_end();
-            let mut about = Vec::new();
-            while let Some((before, link)) = rest.strip_suffix("]]").and_then(|rest| rest.rsplit_once("[[")) {
-                let note = self.index.resolve(link, path)?;
-                if day_of(note.mtime).is_some_and(|changed| changed > day) {
-                    return None;
-                }
-                about.push(note.path.clone());
-                rest = before.trim_end();
+            let notes = self.named_in(line, path)?;
+            if notes.iter().any(|note| day_of(note.mtime).is_some_and(|changed| changed > day)) {
+                return None;
             }
-            about.sort_unstable();
-            about.dedup();
-            Some(about).filter(|about| !about.is_empty())
+            Some(notes.iter().map(|note| note.path.clone()).collect::<Vec<_>>()).filter(|about| !about.is_empty())
         };
         review.split('\n').take(LINES).filter(ticked).filter_map(about).collect()
+    }
+
+    /// The notes that a line of the review names at its end, each once and by their paths.
+    /// `None` when one of them is not there, or may not be seen.
+    fn named_in(&self, line: &str, review: &str) -> Option<Vec<&Note>> {
+        let mut rest = line.rsplit_once(" ^")?.0.trim_end();
+        let mut notes: Vec<&Note> = Vec::new();
+        while let Some((before, link)) = rest.strip_suffix("]]").and_then(|rest| rest.rsplit_once("[[")) {
+            notes.push(self.index.resolve(link, review)?);
+            rest = before.trim_end();
+        }
+        notes.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        notes.dedup_by(|a, b| a.path == b.path);
+        Some(notes)
+    }
+
+    /// Which parts of an answer say what another one says otherwise, as AI apps have filed
+    /// it and nobody has settled it. What only looks like it is not told of: nobody has
+    /// judged it, and here it would be taken for true.
+    pub(crate) fn clashes(&self, parts: &[Part<'_>]) -> Vec<Clash> {
+        if parts.len() < 2 {
+            return Vec::new();
+        }
+        let path = self.review_note();
+        let Some(review) = self.index.get(&path) else { return Vec::new() };
+        let mut settled: HashSet<&str> = HashSet::new();
+        let mut open: Vec<(Entry<'_>, &str)> = Vec::new();
+        for line in review.text.split('\n').take(LINES) {
+            match read_entry(line) {
+                Some(entry) if entry.ticked => _ = settled.insert(entry.id),
+                Some(entry) if entry.verdict.is_some() => open.push((entry, line)),
+                _ => {}
+            }
+        }
+        open.retain(|(entry, _)| !settled.contains(entry.id));
+        // The first line of an id is the one that counts, as in the app.
+        let mut pairs: HashMap<u64, usize> = HashMap::new();
+        for (nth, (entry, _)) in open.iter().enumerate() {
+            if let Some(id) = entry.id.strip_prefix("p-").and_then(|id| u64::from_str_radix(id, 16).ok()) {
+                pairs.entry(id).or_insert(nth);
+            }
+        }
+        type Side = (usize, Option<NaiveDate>);
+        let mut found: Vec<(usize, Side, Side)> = Vec::new();
+        if !pairs.is_empty() {
+            let mut said: Vec<(Side, String)> = Vec::new();
+            for (nth, part) in parts.iter().enumerate() {
+                let is_talk = self.access.in_part("Conversations", &part.note.path);
+                for one in statements_in(part.text, is_talk) {
+                    said.push(((nth, memory(&one).map(|(day, _)| day).or(part.day)), normal(&one)));
+                }
+            }
+            for (at, (one, a)) in said.iter().enumerate() {
+                for (other, b) in said[at + 1..].iter().filter(|(other, _)| other.0 != one.0) {
+                    if let Some(nth) = pairs.get(&pair_id(a, b)) {
+                        found.push((*nth, *one, *other));
+                    }
+                }
+            }
+        }
+        // Of two notes, and not of two of their lines: it is known what is meant when they
+        // have but one passage.
+        for (nth, (_, line)) in open.iter().enumerate().filter(|(_, (entry, _))| entry.id.starts_with("r-")) {
+            let Some([one, other]) = self.named_in(line, &path).and_then(|notes| <[&Note; 2]>::try_from(notes).ok())
+            else {
+                continue;
+            };
+            let side = |note: &Note| {
+                let nth = parts.iter().position(|part| part.note.path == note.path)?;
+                (note.passages.len() == 1).then_some((nth, parts[nth].day))
+            };
+            if let (Some(one), Some(other)) = (side(one), side(other)) {
+                found.push((nth, one, other));
+            }
+        }
+        found.sort_by_key(|(nth, ..)| *nth);
+        let mut clashes: Vec<Clash> = Vec::new();
+        for (nth, (a, day), (b, other_day)) in found {
+            let known = |one: &Clash| [(a, b), (b, a)].contains(&(one.now, one.other));
+            if clashes.iter().any(known) {
+                continue;
+            }
+            // Which of the two holds, only their days say.
+            let replaced = open[nth].0.verdict == Some("outdated")
+                && day.zip(other_day).is_some_and(|(day, other_day)| day != other_day);
+            let (now, other) = if replaced && day < other_day { (b, a) } else { (a, b) };
+            clashes.push(Clash { now, other, replaced });
+        }
+        clashes
     }
 
     /// The findings that can be written down; why the others cannot goes to `refused`.
@@ -1117,7 +1218,7 @@ impl View<'_> {
 
     /// A link from the review note, as the app writes one. What a link cannot hold ends
     /// it: such a note is named without one.
-    fn link_to(&self, path: &str, review: &str) -> String {
+    pub(crate) fn link_to(&self, path: &str, review: &str) -> String {
         let name = strip_md(path);
         if name.contains(['[', ']', '|', '#', '^']) {
             return format!("\"{}\"", title(path).replace(['[', ']', '^'], " "));
@@ -1169,6 +1270,11 @@ pub(crate) fn is_review(path: &str, text: &str) -> bool {
 /// Whether it is what the app writes of a week.
 pub(crate) fn is_of_the_week(text: &str) -> bool {
     has_type(text, "review-week")
+}
+
+/// Whether it is an answer that was kept: what a model wrote, from other notes.
+pub(crate) fn is_answer(text: &str) -> bool {
+    has_type(text, "answer")
 }
 
 /// Whether a note has this `type`.

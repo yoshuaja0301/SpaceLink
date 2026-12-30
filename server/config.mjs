@@ -257,6 +257,9 @@ export function parseArgs(argv) {
     /** Get the language model for search by meaning, or delete it, and stop. */
     getMeaning: false,
     removeMeaning: false,
+    /** Say which AI models are connected, or disconnect them all, and stop. */
+    models: false,
+    removeModels: false,
     /** @type {string | null} */
     tlsCert: null,
     /** @type {string | null} */
@@ -351,6 +354,12 @@ export function parseArgs(argv) {
         break
       case '--remove-meaning':
         options.removeMeaning = true
+        break
+      case '--models':
+        options.models = true
+        break
+      case '--remove-models':
+        options.removeModels = true
         break
       case '--tls-cert':
         options.tlsCert = value()
@@ -475,6 +484,10 @@ Search by meaning — find notes by what they say, also across languages
   --get-meaning           Fetch the language model (76 MB, once, from
                           huggingface.co) and stop. No note is ever sent.
   --remove-meaning        Delete it again.
+
+AI models — answers from the notes, with a model you connect under Settings
+  --models                List the connected models. Keys are never shown.
+  --remove-models         Disconnect all of them and delete their keys.
 
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.

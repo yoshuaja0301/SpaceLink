@@ -26,7 +26,9 @@ tokio-util = { version = "0.7.20", features = ["rt"] }
 
 # HTTP/1.1 only, straight on hyper: no axum, no h2. See ARCHITECTURE.md, "Why hyper
 # and not axum".
-hyper = { version = "1.13.1", features = ["server", "http1"] }
+# The client side is for the AI models somebody connects: an answer comes piece by
+# piece for minutes, and ends the moment nobody waits for it any more.
+hyper = { version = "1.13.1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
@@ -78,6 +80,8 @@ icu_properties = "2.4.0"
 # and the system's own certificates.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+# The system's own certificates for the AI services too. Here already through ureq.
+rustls-platform-verifier = "0.7.1"
 
 # Folder watching: inotify, FSEvents, ReadDirectoryChangesW.
 notify = "9.0.1"

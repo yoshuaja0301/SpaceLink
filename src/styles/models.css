@@ -1,0 +1,125 @@
+/* SpaceLink — the AI models in the settings: one step after the other, each in plain sight. */
+
+/* The name of the section stays in sight when this is scrolled to. */
+.model-settings { scroll-margin-top: 48px; padding-bottom: var(--space-3); color: var(--text-normal); font-size: var(--font-size-ui); line-height: 1.55; }
+.model-settings :where(h4, h5, p, ol, ul) { margin: 0; padding: 0; }
+.model-settings :where(ol, ul) { list-style: none; }
+.model-settings :where(button) { font-family: inherit; }
+.model-settings :where(a:not(.btn)) { color: var(--link); text-decoration: underline; text-decoration-color: var(--accent-soft); text-underline-offset: 3px; }
+.model-settings :where(a:not(.btn)):hover { text-decoration-color: currentColor; }
+.model-settings [aria-disabled='true'] { opacity: 0.6; cursor: default; }
+.model-settings a.btn { text-decoration: none; }
+.model-told { padding: var(--space-3) 0; }
+
+.model-hint { color: var(--text-muted); font-size: 12px; }
+.model-problem { padding-left: 10px; border-left: 3px solid var(--text-error); color: var(--text-error); overflow-wrap: anywhere; }
+.model-warning { padding-left: 10px; border-left: 3px solid var(--callout-warning); color: var(--text-normal); }
+.model-good { color: var(--text-success); }
+.model-good:empty { display: none; }
+.model-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* ---- whether it is on ------------------------------------------------------- */
+
+.model-status { display: grid; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); }
+.model-status > p:not([class]) { color: var(--text-muted); }
+.model-status > .model-buttons { margin-top: var(--space-1); }
+.model-state { display: flex; align-items: center; gap: var(--space-2); font-size: 15px; }
+.model-state b { font-weight: 650; }
+.model-state svg { flex: none; color: var(--text-muted); }
+.is-on .model-state svg { color: var(--accent-text); }
+.model-id { white-space: nowrap; }
+
+/* ---- a step ------------------------------------------------------------------ */
+
+.model-setup { scroll-margin-top: 48px; display: grid; gap: var(--space-4); padding: var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-secondary); }
+.model-setup > form { display: grid; gap: var(--space-4); }
+.model-setup > header { display: flex; align-items: center; gap: var(--space-2); }
+.model-setup h4 { font-size: 15px; font-weight: 650; }
+.model-setup h4:focus { outline: none; }
+.model-back { display: grid; place-items: center; flex: none; width: 30px; height: 30px; margin: -3px 0 -3px -6px; border: 0; border-radius: var(--radius-md); background: none; color: var(--text-muted); cursor: pointer; }
+.model-back:hover { background: var(--bg-hover); color: var(--text-normal); }
+
+.model-kinds { display: grid; gap: var(--space-2); }
+.model-kinds > p { color: var(--text-muted); }
+.model-kinds button { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: var(--space-3); width: 100%; padding: 10px var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-primary); color: var(--text-normal); font-size: inherit; line-height: 1.45; text-align: left; cursor: pointer; }
+.model-kinds button:hover { border-color: var(--accent); }
+.model-kinds b { display: block; font-weight: 600; }
+.model-kinds small { color: var(--text-muted); font-size: 12px; }
+.model-kinds svg { color: var(--text-muted); }
+
+.model-steps { counter-reset: step; }
+.model-steps > li { position: relative; display: grid; justify-items: start; gap: var(--space-2); padding: 0 0 var(--space-5) 36px; counter-increment: step; }
+.model-steps > li:last-child { padding-bottom: 0; }
+.model-steps > li::before { content: counter(step); position: absolute; top: 0; left: 0; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; font-weight: 650; }
+.model-steps > li:not(:last-child)::after { content: ''; position: absolute; top: 28px; bottom: 4px; left: 12px; width: 1px; background: var(--divider); }
+.model-steps h5, .model-sent h5 { color: var(--text-normal); font-size: var(--font-size-ui); font-weight: 600; line-height: 24px; }
+.model-steps p:not(.model-warning) { color: var(--text-muted); }
+.model-steps code { padding: 1px 5px; border-radius: var(--radius-sm); background: var(--code-bg); color: var(--code-text); font-family: var(--font-mono); font-size: 0.92em; user-select: all; }
+
+.model-field { display: grid; gap: 5px; width: 100%; }
+.model-field > label { font-weight: 550; }
+.model-field > :is(.input, .select) { width: 100%; }
+.model-field .model-hint { display: grid; gap: var(--space-1); }
+.model-field p.model-hint { display: block; }
+.model-where { display: grid; gap: var(--space-1); }
+.model-where label { display: flex; align-items: center; gap: var(--space-2); min-height: 26px; cursor: pointer; }
+.model-where input, .model-tick input { flex: none; margin: 0; accent-color: var(--accent); }
+.model-steps details { width: 100%; }
+.model-steps summary { width: fit-content; color: var(--text-muted); cursor: pointer; }
+.model-steps details[open] { display: grid; gap: var(--space-3); }
+.model-steps details[open] > * + * { margin-top: var(--space-2); }
+
+.model-sent { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--bg-primary); }
+.model-tick { display: flex; align-items: flex-start; gap: var(--space-2); cursor: pointer; }
+.model-tick input { margin-top: 3px; }
+.model-tick small { display: block; color: var(--text-muted); font-size: 12px; }
+
+/* ---- what is connected, and the folders that stay --------------------------------- */
+
+.model-part { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-4) 0; border-bottom: 1px solid var(--divider); }
+.model-part > h4 { font-size: var(--font-size-ui); font-weight: 600; }
+.model-part > p { color: var(--text-muted); }
+.model-part > p:empty { display: none; }
+.model-part > .model-warning { color: var(--text-normal); }
+.model-part .model-problem { color: var(--text-error); }
+.model-connections { display: grid; gap: var(--space-2); width: 100%; }
+.model-connections > li { display: grid; gap: var(--space-2); }
+.model-connection { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.model-connection > span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.model-connection b { font-weight: 550; }
+.model-connection small { display: block; color: var(--text-muted); font-size: 12px; }
+.model-plus { margin-left: calc(-1 * var(--space-3)); }
+
+.model-folders { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; }
+.model-folders > li { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 26px; padding: 0 9px; border: 1px solid var(--border); border-radius: 13px; background: var(--bg-primary); font-size: 12.5px; }
+.model-folders bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-folders svg { flex: none; color: var(--text-muted); }
+.model-folders > .is-sent { border-color: var(--callout-warning); }
+.model-folders > .is-sent svg { color: var(--callout-warning); }
+.model-folders button { display: grid; place-items: center; width: 20px; height: 20px; margin-right: -5px; border: 0; border-radius: 50%; background: none; color: var(--text-muted); cursor: pointer; }
+.model-folders button:hover { background: var(--bg-hover); color: var(--text-normal); }
+.model-add { display: flex; gap: var(--space-2); width: 100%; }
+.model-add > .input { flex: 1 1 auto; min-width: 0; }
+
+@media (max-width: 700px) {
+  .model-setup, .model-status { padding: var(--space-3); }
+  .model-steps > li { padding-left: 32px; }
+  .model-connection > span { flex-basis: 100%; }
+  .model-connection > .btn:first-of-type { margin-left: calc(-1 * var(--space-4)); }
+  .model-settings .settings-row-control { min-width: 0; }
+}
+
+@media (pointer: coarse) {
+  .model-settings :is(.btn, .input, .select), .model-back { min-height: 44px; }
+  .model-back { width: 44px; margin: -10px 0 -10px -12px; }
+  .model-where label, .model-tick, .model-steps summary { min-height: 44px; align-items: center; }
+  .model-steps summary { line-height: 44px; }
+  .model-tick input { margin-top: 0; }
+  /* With more said below, the box stays beside the first line. */
+  .model-tick:has(small) { align-items: flex-start; }
+  .model-tick:has(small) input { margin-top: 3px; }
+  .model-folders > li { min-height: 44px; border-radius: 22px; }
+  .model-folders button { width: 44px; height: 44px; margin-right: -9px; }
+  /* Smaller, and a phone draws the page nearer when one is touched. */
+  .model-settings :is(.input, .select) { font-size: 16px; }
+}

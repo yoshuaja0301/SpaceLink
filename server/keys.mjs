@@ -30,11 +30,15 @@ import { foldEmail, holdingFile, plainText, sessionId, shortText, writePrivately
  * @property {number} [createdAt]
  */
 
+/** The rules of an entry as they were written, which may be anything. @typedef {{ kind: unknown, access: unknown }} Said */
+
 /** @typedef {{ kind: 'person' | 'ai', name: string, vault: string, access: Rule[], beforeAdding?: () => Promise<void> }} NewKey */
 
 /**
  * @typedef {object} Keys
  * @property {() => Promise<Key[]>} list as they stand in the file
+ * @property {() => Promise<Said[]>} said what every entry says of folders, those of
+ *   kinds a newer version made too
  * @property {(token: string) => Promise<(Key & { vault: string }) | null>} find whose key this is
  * @property {(id: string) => Promise<Rules>} appRules the rules of an AI app, or null when none were made for it
  * @property {(details: NewKey) => Promise<{ key: Key, token: string }>} add
@@ -193,23 +197,30 @@ export function createKeys(file) {
    * What was read last, and of which file: asked for with every request, and
    * read again only when the file is another one. Its time alone does not tell
    * two commands in one tick of the clock apart.
-   * @type {{ of: string, entries: { key: Key, hash: unknown }[] }}
+   * @type {{ of: string, entries: { key: Key, hash: unknown }[], said: Said[] }}
    */
-  let read = { of: '', entries: [] }
+  let read = { of: '', entries: [], said: [] }
+  const nothing = { of: '', entries: [], said: [] }
 
-  /** Every entry this version knows, in the order of the file. */
-  async function entries() {
-    if (!file) return []
+  /** What the file says now. @returns {Promise<typeof read>} */
+  async function current() {
+    if (!file) return nothing
     const info = await stat(file, { bigint: true }).catch((error) => {
       // Only a file that is not there is one without keys: see `accountsStore`.
       if (error?.code === 'ENOENT') return null
       throw new KeysError(`${file} could not be read (${error?.code ?? error?.message ?? error}).`)
     })
-    if (!info) return []
+    if (!info) return nothing
     const of = `${info.mtimeNs} ${info.size} ${info.ino}`
-    if (read.of !== of) read = { of, entries: known(await load(file)) }
-    return read.entries
+    if (read.of !== of) {
+      const content = await load(file)
+      read = { of, entries: known(content), said: content.keys.map((entry) => ({ kind: entry?.kind, access: entry?.access })) }
+    }
+    return read
   }
+
+  /** Every entry this version knows, in the order of the file. */
+  const entries = async () => (await current()).entries
 
   /** @param {KeysFile} content */
   const known = (content) =>
@@ -269,6 +280,7 @@ export function createKeys(file) {
 
   return {
     list: async () => (await entries()).map(({ key }) => key),
+    said: async () => (await current()).said,
 
     async find(token) {
       if (!isKey(token)) return null

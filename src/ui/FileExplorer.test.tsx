@@ -1068,6 +1068,7 @@ describe('FileExplorer — context menu', () => {
       'New note here',
       'New subfolder',
       'Open as a table',
+      'Ask about this folder…',
       'Make a website of this folder…',
       'Search in this folder',
       'Move to…',

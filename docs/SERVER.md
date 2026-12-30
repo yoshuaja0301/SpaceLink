@@ -906,6 +906,80 @@ addresses are at the top of `server/meaning.mjs`. The next request finds and che
 
 ---
 
+## AI models: answers from your notes
+
+With a model connected, *Ask your notes* answers a question in sentences, each with the
+line of the note it rests on. [ASK.md](ASK.md) is about asking, and
+[AI-MODELS.md](AI-MODELS.md) about connecting one, what is sent, and what it costs. **Off
+until you connect one**, in the app under **Settings → AI models**. This part is what the
+server does with it.
+
+- **The server asks the model, not the app.** The app says which passages of which notes
+  fit a question, by path, line and hash. The server reads them itself, with the rights
+  of whoever asks, and leaves out what they may not see, what has changed since, and what
+  [never leaves](AI-MODELS.md#folders-that-are-never-sent). So no key ever reaches a device.
+- **Every quote is looked up** in the passages that were sent before a sentence goes to
+  the app. A sentence without a quote that is there is told apart: the app says how many there
+  were, and shows them only when asked. So it is with one whose quote leaves out a "not" or is
+  crossed out in the note, and with what a model puts behind a sentence without a quote of its own.
+- **Each question is looked at again before it goes out**, also when a service was busy and it is sent a
+  second time: whether this person may still ask and read those notes, and whether the connection is still
+  there. A key you take away is not used once more.
+- **Only the access token** may connect a model or change anything about it: not an account,
+  not a key, and not an AI that uses your token. An AI may not ask one either.
+- **An own program is only reached in your own network**: this computer, `10.…`,
+  `172.16.…` to `172.31.…`, `192.168.…`, Tailscale (`100.64.…` to `100.127.…`) and `fc00::/7`.
+  The name is looked up before every connection, and the connection goes to the very address that was
+  judged. Redirects are not followed, and proxy settings are not used.
+- **A program at home is told to answer without thinking first.** What a model thinks counts into the
+  room for its answer, and at home that was used up before a word of the answer came. A program that does not know
+  that wish is asked once more without it, and its thoughts are never shown.
+- **Where a program at home is, only you are told.** A connection you gave no name is called after its
+  address, such as *Program at 192.168.1.20*. Everybody else reads *Program at home*.
+- **Two answers at a time for one person, four for all.** Closing the app, or **Stop**, ends the request
+  to the model at once. What was sent until then is paid for, so it counts, also when no word of an
+  answer came.
+- **What a service writes about an error is not passed on**, because it can repeat a part of a key or
+  of a note. The log gets one line, such as `models: Claude answered 429 (busy)`: no key, no
+  question, no note, no address.
+- **The Rust program trusts the certificates of your system.** A very small Linux, in a container for example,
+  has none, and then no service can be reached. The log says so; installing `ca-certificates` helps.
+  A program at home with an `http://` address needs none.
+
+```bash
+npm run server -- --models           # what is connected and for what; never a key
+npm run server -- --remove-models    # disconnect everything and delete the keys
+```
+
+There is no command to connect one: a key typed into a command stays in the history of the shell.
+
+### The two files
+
+Both are beside the accounts file, readable by you alone (`0600`), and never sent to a device.
+
+- **`models.json`** has the connections with their keys, what each is used for, who may ask, the
+  folders that are kept back, and the limits. A server that is running notices a change to
+  it with the next request, and ends the answers that rested on what is gone. Fields it does not know
+  stay in it. When it cannot be read, no model is used, nothing is written over it, and you are
+  told where it is.
+  **It may not lie in a folder of notes**, where everybody who opens those notes could read the keys. The server
+  does not start then, and `--add-account`, `--set-vault`, `--add-ai` and `--add-person` refuse such a folder. If one
+  gets into the accounts file by hand while the server runs, its notes are not given out until you change it.
+  The file may be a link to another place: `--remove-models` then deletes what it leads to, and the link.
+- **`models-use.json`** counts for 62 days: per day, service and person how many questions, and how
+  much was read and written. Never what was asked, and no note. A day is one in UTC, so a new one begins at 07:00 in
+  Jakarta. When it cannot be read, it is put aside as `models-use.broken.json` and counting begins again.
+
+**Every program that runs under your user can read the keys**, as with most programs that keep one. Make a key
+for SpaceLink alone, with a spending limit at the company.
+
+### An older app, or an older server
+
+An older server has no models. The app then finds the passages and says that nothing is sent. An older app
+never asks. The Node server and the Rust program use the same files and give the same answers.
+
+---
+
 ## Security, plainly
 
 - **Three credentials open the API, and nothing else does.** The access token is
@@ -924,7 +998,7 @@ addresses are at the top of `server/meaning.mjs`. The next request finds and che
   session on the server rather than only forgetting it locally.
 - **An account or a key reaches its own folder and no other**, and in it only what
   its rules allow. What it may not see is not in the listing, not in the history,
-  not in the change feed, and a request for it by name is answered like one for a
+  not in the change feed, not in what is sent to a model, and a request for it by name is answered like one for a
   note that never was. What is a wall here and what is only a label is
   [in a table](#what-is-a-wall-and-what-is-only-a-label).
 - **Only `/api/health` and `/api/auth/login` are open**, and health answers
@@ -961,6 +1035,9 @@ addresses are at the top of `server/meaning.mjs`. The next request finds and che
   somebody happened to sign in, and a server nobody signs in to never writes it.
   `~/.spacelink` itself is `0700` when this server creates it; a folder that was
   already there keeps the mode you gave it.
+- **The keys of AI models** are the exception: a service wants the key itself, so
+  `~/.spacelink/models.json` holds them as they are. The same `0600`, the same tightening, and never in an
+  answer of the server, in its log, or in what a command prints. See [AI models](#ai-models-answers-from-your-notes).
 - **Rotate the token** by deleting `~/.spacelink/server.json` and restarting;
   **change a password** with `--set-password`; **take a key away** with
   `--remove-key`. The first signs out every device that uses the token, the second
@@ -1020,7 +1097,9 @@ before still hold it.
 
 The server itself holds no state worth backing up beyond `~/.spacelink` — the
 token, the accounts and the keys file if you made any, and `device`, eight characters
-that name this PC in the history. A new one is made when it is lost. The language
+that name this PC in the history. A new one is made when it is lost. With AI models connected there is
+`models.json` too: it holds their keys, so a backup of it is worth guarding, or leave it out and connect them
+again. The language
 model in `~/.spacelink/meaning/`, if there is one, can be left out of a backup: it can
 be fetched again. If you ran this server when
 it was called SpaceFore, `~/.spacefore` is still read when it is the only one
@@ -1191,6 +1270,15 @@ anew. The ordinary search is not touched by any of this.
 cannot be deleted, and an AI app that works while SpaceLink is closed opens it too. Close
 the AI app and turn it off again.
 
+**"The file models.json cannot be read, so no AI model is used."** Somebody changed it by
+hand, or a newer SpaceLink wrote it. It is left as it is. Put it right, or run
+`--remove-models` and connect the model again. What a model itself has to say is in
+[AI-MODELS.md](AI-MODELS.md#if-something-is-wrong).
+
+**"This model does not run in your network any more, but at Ollama."** The name in Ollama
+leads to a model of its cloud now. Nothing was sent. Choose another one, or choose it again if you
+agree to that.
+
 **A first visit shows sample notes and not the form.** The app asks the server whether it
 is one and waits a second and a half for the answer; after that it shows the demo. Click
 the vault name in the bottom-left corner and choose **Connect to a server**. The form also
@@ -1247,6 +1335,11 @@ not set it on a server you use. `SPACELINK_MEANING_HOST` names a program around 
 engine of the other build, to hold the two against each other:
 [rust-port/meaning.md](rust-port/meaning.md#8-testing).
 
+No test asks a real AI model. `SPACELINK_MODELS_AT`, an address `http://127.0.0.1:<port>`, is where
+the server finds a made-up one instead of the three services: Claude under `/claude`, OpenAI
+under `/openai`, Gemini under `/gemini` (`server/testing/modelUnderTest.mjs`). With any other
+value, also an empty one, no service is asked at all. Do not set it on a server you use.
+
 Every server the harness starts gets a home folder of its own, so a test run
 never writes `~/.spacelink/runtime.json` or creates `~/.spacelink` on the
 machine running it. Two flags exist for it, and are ordinary flags besides:
@@ -1274,13 +1367,13 @@ change, whether or not there is such a file.
 | `POST /api/auth/login` | `{ email, password }` → `{ token, email, vault }`. The token is this device's session. `401` for a wrong password *and* for an address with no account — identical byte for byte, and deliberately identical in how long it takes, so neither the message nor the delay says which addresses exist. `429` after a run of wrong guesses, with `Retry-After`. `404` on a server that has no accounts |
 | `POST /api/auth/logout` | end the session in the `Authorization` header — that device only, not the account's others. Always `200`, whether or not there was one |
 | `GET /api/auth/me` | `{ signedIn, email, vault }` for whatever credential was presented |
-| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "proposals", "access", "meaning"]`: ask for each by its name; `meaning` says that the server knows the search, not that it is on), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem?, older? }`; `older` is `true` while another PC with SpaceLink 0.5 or older keeps the same folder, and only a person without rules is told); an older server has none of them |
+| `GET /api/vault` | the vault's name, and an `id` for its folder that is the same at every address and for every sign-in (a hash of the folder's inode and the time it was made; left out where the disk keeps no such time). A device with text it could not save compares it before saving that text into the vault it opened next. Checks the folder as well as naming it, so a device deciding whether to keep a pairing is not told yes about a vault the server cannot read — `503` when it is missing. Also `features` (`["history", "proposals", "access", "meaning", "models"]`: ask for each by its name; `meaning` and `models` say that the server knows them, not that they are on), `you` (who the credential is: `{ kind, id, name, via }`), `access` (what the caller may do, `[{ folder, access }]`, without the folders they may not see: [RULES.md](RULES.md#exactly-how-a-rule-is-read)) and `history` (`{ working, days, problem?, older? }`; `older` is `true` while another PC with SpaceLink 0.5 or older keeps the same folder, and only a person without rules is told); an older server has none of them |
 | `GET /api/files` | every file with size, mtime and a SHA-256 of its contents |
 | `GET /api/bundle` | every note's text in one streamed response, as newline-delimited JSON. This is what a device uses to open the vault — one request rather than one per note. Each note's hash is the hash of the text on the same line, read at the same moment, so a note saved by another device while the bundle is on its way arrives with its new text *and* its new hash. A session that ends meanwhile breaks the response off |
 | `GET /api/file?path=…` | the file; `ETag` is its hash |
 | `PUT /api/file?path=…` | write it → `{ path, hash, mtime, changed }`. `If-Match: "<hash>"` makes it conditional; `If-Match: *` means create-only. A mismatch is `409` with the current hash. Writes to one file run one at a time, so two devices saving against the same hash at the same moment get one `200` and one `409`, never two `200`s. A body identical to what the file already holds is a `200` whatever `If-Match` says — that is a retried save whose first answer was lost, and nothing can be lost by accepting it — and, having changed nothing, it is not announced to other devices. The credential is checked again once the body has arrived: `401`, and nothing written, when the session has ended meanwhile. A rename does the same |
 | `DELETE /api/file?path=…` | remove it. `If-Match: "<hash>"` makes it conditional exactly as for `PUT`: a file that no longer has that hash is left alone and the answer is `409` with the current hash. Without the header (or with `If-Match: *`) it removes whatever is there |
-| `POST /api/rename` | `{ from, to }`. `If-Match: "<hash>"` makes it conditional on what `from` holds, exactly as for `DELETE`; a file that cannot be read has no hash and is left alone. A name that is taken is a `409` first, with an empty `currentHash` |
+| `POST /api/rename` | `{ from, to }`. `If-Match: "<hash>"` makes it conditional on what `from` holds, exactly as for `DELETE`; a file that cannot be read has no hash and is left alone. A name that is taken is a `409` first, with an empty `currentHash`. What is [never sent](AI-MODELS.md#folders-that-are-never-sent) to a service stays so under its new name: that goes on the list before the file moves, and when the list cannot be written, the answer is `500` and nothing has moved |
 | `GET /api/history` | `{ entries, next }`, the changes to the vault, newest first. All of these may be left out: `path` (one file, under its earlier names too), `actor` (an `id`), `kind` (`person`, `ai` or `outside`), `session`, `since` and `until` (milliseconds), `limit` (1 to 500, default 100) and `before` (the `next` of the page before). An entry has `id`, `time`, `action` (`create`, `edit`, `remove` or `rename`), `path`, `from` for a rename, `actor`, `why` (the reason given with it) and `task` (the note of the task it was made for) where there are any, the hashes `before` and `after`, `textKept` (whether the text before is still there) and `undone`. `task` is left out for somebody who may not read that note. A question it cannot read is a `400`, a history that cannot be read a `503` |
 | `GET /api/history/text?id=…&side=before` | the text before that change, or `after` it, byte for byte. `404` when there is no such change, `410` when the text is no longer kept |
 | `POST /api/history/forget` | `{ path }` → `{ path, forgotten }`, the number of entries erased. `403` for an AI |
@@ -1291,6 +1384,15 @@ change, whether or not there is such a file.
 | `POST /api/meaning` | `{ "on": true }` or `{ "on": false }` → the same answer. `202` when a download begins, otherwise `200`. `403` for everybody but the access token itself |
 | `GET /api/meaning/search?q=…` | `{ complete, hits }`, the notes closest in meaning, the closest first. A hit has `path`, `line` (the place in it, counted from 1), `score` (1 is the same) and `hash`, the text that line belongs to. `limit` is 1 to 200, 20 when left out; of `q` the first 1,000 characters count. There is always a closest note: the app shows those from 0.25 up. `complete` is `false` while notes are still being read. `409` when it is off, `503` with a sentence when it does not work |
 | `GET /api/meaning/related?path=…` | the same for a whole note: `{ complete, hits }`, a hit being `path` and `score`. `404` for a note that is not there, and in the same words for one the caller may not see |
+| `GET /api/models` | [AI models](#ai-models-answers-from-your-notes): `{ mayChange, mayUse, limitReached, uses }`. A use, `answer`, `look` or `listen`, is `{ on: false }` or `{ on, service, company, model, outside }`, for the owner also with the `connection` it runs over. The owner also gets `connections` (with `hasKey`, never a key), `who`, `keep`, `keepHidden`, `hidden`, `limit`, `used`, `hours`, `heard` and `a`, about what one question takes. `mayChange` is `true` for the access token alone, and every request below but `ask` is a `403` for everybody else |
+| `POST /api/models` | `{ uses?, who?, keep?, keepAdd?, keepRemove?, keepHidden?, knowsHidden?, limit?, hours? }`, each as above → the same answer. All of it is kept or none. `keepAdd` and `keepRemove` are folders to put on `keep` and to take off it. Use them instead of the whole list, which would undo what another window did meanwhile. Before a use that sends notes outside is turned on, `knowsHidden` has to be the list of `hidden` as it is now, else `409` with that list |
+| `POST /api/models/connections` | `{ kind, name?, key?, address?, window? }`, `kind` being `claude`, `openai`, `gemini` or `own` → `201` with `{ connection, models, usual }`. It is kept only when the list of models came; `502` with `why` and `error` when it did not. Eight at most |
+| `POST /api/models/connections/<id>` | `{ name?, key?, address?, window?, keptTo? }` → as `GET /api/models`. Another address forgets the key, unless the same request brings one. `409` when it was changed or removed by another request while this one was tried: look at it again |
+| `DELETE /api/models/connections/<id>` | removes it with its key, and turns off what ran over it |
+| `GET /api/models/connections/<id>/models` | `{ models, usual }` |
+| `POST /api/models/try` | `{ connection, model, use }` → `{ ok, ms, read, written, window? }`, or `502` with `why` and `error`. It sends a line of its own and no note |
+| `POST /api/models/ask` | `{ question, earlier?, passages, replaced?, disagree?, company? }`. `passages` is 1 to 24 times `{ path, hash, from, to }`, lines counted from 1. `company` is the one whoever asks was told of, empty for none: it is not sent to another one. The answer is a stream of events: `start` (which passages were `sent`, `kept` back, `gone` or `cut`, and who is asked), `sentence` (`{ text, sources, numbers }`, a source being `{ passage, line, to, quote }`), `left` for a sentence that was held back, `again` when another model began anew, and at the end one `end` or one `failed`. `end` has `found` (`yes`, `partly` or `no`), `missing`, `read`, `written`, `counted`, and where it is so `model` (another one wrote it), `short` (it ran out of room) or `unmatched` (sentences came, and none had a quote that is in the notes). `: wait` every 15 seconds. `403` for an AI, `409` when there is no model or nothing to send, or it would go to another company than was said, `429` when too much is asked at once or the limit for the day is reached |
+| `GET /api/models/use?days=…` | `{ today, limit, used, running, rows }`, what was used, 1 to 62 days, 31 when left out |
 | `GET /api/events` | server-sent events as the vault changes. Takes `?token=` because `EventSource` cannot send headers — the same credential the header door takes, surrounding whitespace and all, so a token pasted with a newline is not accepted everywhere else and refused here. The credential is re-checked every five seconds while the stream is open, so revoking it closes the stream rather than only refusing the next request. The stream opens with the comment `: connected`, then carries one `data: <json>` message per change and a heartbeat, `event: ping` / `data: {}`, as it opens and every 25 seconds — a named event, so a client listening with `onmessage` never sees it, while one listening for `ping` can tell a quiet stream from a dead one (see "Changes are not appearing on the other device" above). After the message of a change comes a second named event, `event: history`, with the `id`, `action`, `path` and `actor` of its entry in the history. `event: proposal` tells of a suggestion that was made or decided: its `id`, `path` and `state` |
 
 What a script changes is put down in the history to whoever's credential it

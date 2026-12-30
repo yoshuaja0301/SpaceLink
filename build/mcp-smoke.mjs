@@ -4,10 +4,11 @@
  * thing shows, above all on Windows, where a program without a console still
  * has to talk over pipes: that it starts, remembers into a real folder, and
  * recalls it again; that it takes a task and finishes it; that it judges notes
- * that contradict each other; that it shows notes as a table and puts a card on
- * a canvas; that the history says which app did it, why and for which task; that a folder its rules hide
- * stays hidden while the app is closed, and that a change it may only suggest
- * waits; and that the `memory` command tells the same.
+ * that contradict each other, and numbers the sources of an answer with what
+ * replaced them; that it shows notes as a table and puts a card on a canvas;
+ * that the history says which app did it, why and for which task; that a folder
+ * its rules hide stays hidden while the app is closed, and that a change it may
+ * only suggest waits; and that the `memory` command tells the same.
  *
  * It writes SpaceLink's settings file for the test, so it is for CI and stops
  * when there is one already.
@@ -200,13 +201,25 @@ for (const given of process.argv.slice(2)) {
     ])
     if (filed.result.content[0].text !== 'Filed 1: 1 outdated.') throw new Error(JSON.stringify(filed))
     if (!readFileSync(join(notes, 'Memory', 'Review.md'), 'utf8').includes(` ^${pairs[0]}\n`)) throw new Error('not filed')
+    // To answer a question with: each passage with its number, its lines, and what replaced it.
+    const question = 'Which server does the website run on?'
+    const [, cited] = await talk(program, [
+      ['initialize', hello],
+      ['notifications/initialized', undefined],
+      ['tools/call', { name: 'recall', arguments: { query: question, cite: true } }],
+    ])
+    for (const answer of [cited.result.content[0].text, ...memory(program, ['recall', question, '--cite'])]) {
+      const newer = /^## (\d)\. Memory\/Servers\.md:1 /m.exec(answer)?.[1]
+      const older = /^## \d\. Memory\/Website\.md:1 [^\n]*\n[^\n]*old server\.\r?\nReplaced by (\d)\./m.exec(answer)?.[1]
+      if (!newer || newer !== older || answer.includes('Private')) throw new Error(`recall with cite said ${JSON.stringify(answer)}`)
+    }
     for (const answer of memory(program, ['review'])) {
       if (!answer.startsWith('There is nothing to judge')) throw new Error(`review said ${JSON.stringify(answer)}`)
     }
     const input = JSON.stringify([{ notes: ['Servers'], verdict: 'outdated', why: 'It moved again.' }])
     const piped = execFileSync(program, ['memory', 'file-review', '-', '--as', 'Smoke'], { input, encoding: 'utf8', timeout: PATIENCE, windowsHide: true })
     if (piped.trim() !== 'Filed 1: 1 outdated.') throw new Error(`file-review said ${JSON.stringify(piped)}`)
-    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a reason kept, a table, a canvas, a contradiction filed, a hidden folder kept, a change waiting, by commands too.`)
+    console.log(`${program}: ${names.length} tools; remembered and recalled, a task done, a reason kept, a table, a canvas, a contradiction filed, sources with numbers, a hidden folder kept, a change waiting, by commands too.`)
   } finally {
     rmSync(join(settings, '..'), { recursive: true, force: true })
     rmSync(notes, { recursive: true, force: true })

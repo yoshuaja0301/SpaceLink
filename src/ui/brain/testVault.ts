@@ -119,7 +119,7 @@ export function testScene(): Scene & { lit: Happening[]; rings: string[]; asked:
     hold(rings: readonly { note: string; why: string; who: { name: string } | null }[]) {
       scene.rings = rings.map(({ note, why, who }) => `${note} ${why} ${who?.name ?? '?'}`)
     },
-    sources: () => {},
+    sources: (notes: readonly { path: string; number: number }[]) => void asked.push(`sources ${notes.map(({ path, number }) => `${number} ${path}`).join()}`),
     people: () => {},
     neighbours: () => {},
     find: (paths: readonly string[]) => void asked.push(`find ${paths.join()}`),

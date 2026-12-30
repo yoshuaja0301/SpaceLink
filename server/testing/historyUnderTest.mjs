@@ -117,15 +117,20 @@ export async function vaultWith(files) {
   /**
    * `pc` is the folder the accounts are in, and so which PC this is.
    *
-   * @param {{ command?: string[], wrap?: string[], pc?: string, args?: string[] }} [options]
+   * @param {{ command?: string[], wrap?: string[], pc?: string, args?: string[], env?: Record<string, string> }} [options]
    * @returns {Promise<Opened>}
    */
-  async function open({ command, wrap = [], pc = 'pc', args = [] } = {}) {
+  async function open({ command, wrap = [], pc = 'pc', args = [], env } = {}) {
     await mkdir(join(home, pc), { recursive: true })
     const child = spawnServer(
       ['--vault', root, '--port', '0', '--host', '127.0.0.1', '--token', TOKEN, '--print-ready',
         '--accounts', join(home, pc, 'accounts.json'), '--dist', join(home, 'no-dist'), ...args],
-      { stdio: ['pipe', 'pipe', 'pipe'], wrap, ...(command ? { command } : {}) },
+      {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        wrap,
+        ...(command ? { command } : {}),
+        ...(env ? { env: { ...process.env, HOME: home, USERPROFILE: home, ...env } } : {}),
+      },
     )
     /** @type {Awaited<ReturnType<typeof readReady>>} */
     let started

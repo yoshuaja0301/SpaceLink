@@ -1,10 +1,11 @@
 //! The windows' address, what they may navigate to and open, the `spacelink://`
-//! links that lead into them, which file may be shown in the file manager, and
-//! where downloads go.
+//! links that lead into them, which file may be shown in the file manager, which
+//! AI app may be opened with a question, and where downloads go.
 
 use std::path::{Component, Path, PathBuf};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use spacelink_server::common::js::is_js_whitespace;
 use url::Url;
 
 use crate::config::Role;
@@ -129,6 +130,60 @@ fn is_plain_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!((parts.next(), parts.next()), (Some(Component::Normal(part)), None) if part == name)
         && !name.starts_with('.')
+}
+
+/// The web app's way to ask an AI app of this PC (src/core/aiApps.ts, `askLink`):
+/// `spacelink-ask:<app>?question=<question>`. A note cannot hold it either.
+const ASK: &str = "spacelink-ask:";
+
+/// The apps, and where each takes a text that is then ready in it and not sent.
+const AI_APPS: [(&str, &str); 3] = [
+    ("claude-code", "claude-cli://open?q="),
+    ("claude", "claude://claude.ai/new?q="),
+    ("codex", "codex://new?prompt="),
+];
+
+/// In characters, once it is on one line.
+const LONGEST_QUESTION: usize = 1_000;
+
+/// What stands behind every question (src/core/aiApps.ts, `askText`).
+const FROM_THE_NOTES: &str = " - Answer from my SpaceLink notes: use the tool recall with cite, \
+     put the source beside each sentence, and say so when the notes do not say.";
+
+/// What `encodeURIComponent` leaves as it is.
+const COMPONENT: &AsciiSet = &FRAGMENT_VALUE.remove(b'!').remove(b'*').remove(b'\'').remove(b'(').remove(b')');
+
+/// Whether this asks an AI app something, whichever one it names.
+pub fn asks_an_ai(url: &Url) -> bool {
+    url.as_str().starts_with(ASK)
+}
+
+/// The address that opens the AI app `url` names, with its question. `None` for any
+/// other app and for whatever else such a link holds: only the question is taken from
+/// it, and all the rest of the address is written here.
+pub fn ai_address(url: &Url) -> Option<String> {
+    let (app, question) = url.as_str().strip_prefix(ASK)?.split_once("?question=")?;
+    let (_, opens) = AI_APPS.iter().find(|(name, _)| *name == app)?;
+    if question.contains(['&', '#']) || !is_encoded(question) {
+        return None;
+    }
+    let question = one_line(&percent_decode_str(question).decode_utf8().ok()?);
+    let is_question = (1..=LONGEST_QUESTION).contains(&question.chars().count());
+    is_question.then(|| {
+        let text = question + FROM_THE_NOTES;
+        format!("{opens}{}", utf8_percent_encode(&text, COMPONENT))
+    })
+}
+
+/// Whether every `%` has its two figures.
+fn is_encoded(text: &str) -> bool {
+    text.split('%').skip(1).all(|after| after.len() >= 2 && after.bytes().take(2).all(|b| b.is_ascii_hexdigit()))
+}
+
+/// With one blank for whatever else would make another line, or cannot be seen.
+fn one_line(text: &str) -> String {
+    let words = text.split(|c: char| is_js_whitespace(c) || c.is_control());
+    words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// The script that hands `fragment` to the web app (src/core/startAddress.ts
@@ -488,6 +543,87 @@ mod tests {
         symlink(vault.join("b.md"), vault.join("d.md")).unwrap();
         let real = vault.canonicalize().unwrap().join("b.md");
         assert_eq!(revealed(&folder.path().join("Linked"), &reveal("d.md")), Some(real));
+    }
+
+    /// As the web app writes it.
+    fn ask(app: &str, question: &str) -> Url {
+        url(&format!("{ASK}{app}?question={}", utf8_percent_encode(question, COMPONENT)))
+    }
+
+    #[test]
+    fn an_ai_app_is_opened_with_the_question() {
+        let text = "why%20Rust%3F%20-%20Answer%20from%20my%20SpaceLink%20notes%3A%20use%20the%20tool%20recall%20with%20cite%2C%20put%20the%20source%20beside%20each%20sentence%2C%20and%20say%20so%20when%20the%20notes%20do%20not%20say.";
+        for (app, opens) in [
+            ("claude", "claude://claude.ai/new?q="),
+            ("codex", "codex://new?prompt="),
+            ("claude-code", "claude-cli://open?q="),
+        ] {
+            assert_eq!(ai_address(&ask(app, "why Rust?")), Some(format!("{opens}{text}")), "{app}");
+            // On one line, whoever wrote the link.
+            assert_eq!(ai_address(&ask(app, " why\n\tRust?\u{85}\u{feff}\0")), Some(format!("{opens}{text}")), "{app}");
+        }
+        // Nothing of it becomes a part of the address.
+        let address = ai_address(&ask("claude", "a&q=b#c?d=e%20\"'<é😀")).unwrap();
+        let start = "claude://claude.ai/new?q=a%26q%3Db%23c%3Fd%3De%2520%22'%3C%C3%A9%F0%9F%98%80%20-%20Answer";
+        assert!(address.starts_with(start), "{address}");
+        // An address of the web app's own test.
+        let written = "spacelink-ask:claude?question=a%20%26%20b%20%23%20c%3F%20%F0%9F%98%80";
+        assert!(ai_address(&url(written)).unwrap().starts_with("claude://claude.ai/new?q=a%20%26%20b%20%23%20c%3F"));
+        assert!(asks_an_ai(&url(written)) && !asks_an_ai(&reveal("Plan.md")));
+    }
+
+    #[test]
+    fn a_question_is_as_long_as_the_web_app_makes_it() {
+        for letter in ["a", "é", "😀"] {
+            assert!(ai_address(&ask("claude", &letter.repeat(LONGEST_QUESTION))).is_some(), "{letter}");
+            assert_eq!(ai_address(&ask("claude", &letter.repeat(LONGEST_QUESTION + 1))), None, "{letter}");
+        }
+        let app = include_str!("../../src/core/aiApps.ts");
+        assert!(app.contains(&format!("LONGEST_QUESTION = {LONGEST_QUESTION}\n")));
+        // The two halves of the sentence stand on a line each there.
+        for half in FROM_THE_NOTES.split_inclusive("cite, ") {
+            assert!(app.contains(half), "{half}");
+        }
+        for (name, opens) in AI_APPS {
+            assert!(app.contains(&format!("'{opens}'")), "{name}");
+        }
+    }
+
+    #[test]
+    fn nothing_else_opens_an_ai_app() {
+        for link in [
+            "spacelink-ask:",
+            "spacelink-ask:claude",
+            "spacelink-ask:claude?",
+            "spacelink-ask:claude?question",
+            "spacelink-ask:claude?question=",
+            "spacelink-ask:claude?question=%20%0A",
+            "spacelink-ask:claude?q=a",
+            "spacelink-ask:claude?a=b&question=c",
+            "spacelink-ask:claude?question=a&question=b",
+            "spacelink-ask:claude?question=a&folder=b",
+            "spacelink-ask:claude?question=a#b",
+            "spacelink-ask:claude?question=%FF",
+            "spacelink-ask:claude?question=%",
+            "spacelink-ask:claude?question=a%2",
+            "spacelink-ask:claude?question=%zz",
+            "spacelink-ask://claude?question=a",
+            "spacelink-ask:/claude?question=a",
+            "spacelink-ask:claude/?question=a",
+            "spacelink-ask:Claude?question=a",
+            "spacelink-ask:cursor?question=a",
+            "spacelink-ask:claude://claude.ai/new?question=a",
+            "spacelink-ask:?question=a",
+            "spacelink-reveal:claude?question=a",
+            "claude://claude.ai/new?q=a",
+            "https://claude.ai/new?question=a",
+        ] {
+            assert_eq!(ai_address(&url(link)), None, "{link}");
+        }
+        // The window itself never goes there, and neither does the browser.
+        for link in [ask("claude", "a"), url("claude://claude.ai/new?q=a")] {
+            assert!(!stays_in_window(&link, 1) && !may_open_outside(&link), "{link}");
+        }
     }
 
     #[test]

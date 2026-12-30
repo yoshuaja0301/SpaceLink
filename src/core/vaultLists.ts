@@ -14,6 +14,7 @@
  * list is written under each name, and read from the first that has one.
  */
 import type { VaultAdapter } from '../types'
+import { fingerprint } from './vault/fingerprint'
 import { accountKey, connectionOf } from './vault/remoteVault'
 
 /**
@@ -26,6 +27,9 @@ import { accountKey, connectionOf } from './vault/remoteVault'
  * `moves` is a folder on its way to another place, as JSON (`ui/files/unfinished.ts`).
  * `brain` holds one entry, how the living brain is to be shown, as JSON; and
  * under no name of a vault whether this device was told what its lights mean.
+ * An entry of `asked` is a conversation with the notes, as JSON
+ * (`core/ask/saved.ts`), and `askChoices` holds one entry, how to ask, as JSON;
+ * both are under the names of `ownNamesOf`.
  */
 export type VaultList =
   | 'starred'
@@ -41,6 +45,8 @@ export type VaultList =
   | 'websites'
   | 'moves'
   | 'brain'
+  | 'asked'
+  | 'askChoices'
 
 /** The lists every vault once shared; the later ones never were. */
 const SHARED_LISTS: readonly VaultList[] = ['starred', 'starredOrder', 'recentSearches', 'explorer.open']
@@ -65,6 +71,20 @@ export function namesOf(adapter: VaultAdapter): VaultNames {
   // Without an account an address says little: the server there may be started
   // on another folder tomorrow. Its name is all there is where it gives no id.
   return [adapter.id ? `remote:${adapter.id}` : `remote:${url}|${adapter.name}`]
+}
+
+/** Who a connection is of: an account, or whoever has the key it was made with. A key is not told by its fingerprint. */
+const whoseIs = ({ email, token }: { email?: string | undefined; token: string }): string => (email === undefined ? fingerprint(token) : accountKey(email))
+
+/**
+ * The names for what is of one person and not of the vault, such as what they
+ * asked and which words of the notes answered it. Without an account the names
+ * above are those of the vault alone, and two people can open it here with a
+ * key each: one of them may read what the other may not.
+ */
+export function ownNamesOf(adapter: VaultAdapter | null, names: VaultNames): VaultNames {
+  const connection = connectionOf(adapter)
+  return connection === null || connection.email !== undefined ? names : names.map((name) => `${name}|${whoseIs(connection)}`)
 }
 
 const sharedKey = (list: VaultList): string => `spacelink.${list}`
@@ -108,6 +128,21 @@ export function loadVaultList(list: VaultList, names: VaultNames): string[] {
     if (value !== null) return value
   }
   return []
+}
+
+/**
+ * Remove a list of one person from this browser, in all of the vaults: only a
+ * vault that is open tells every name its lists are under. For whoever signs
+ * out, or has a server forgotten here, on a device that may be handed on.
+ */
+export function forgetListOf(list: VaultList, whose: { email?: string | undefined; token: string }): void {
+  const begin = `${sharedKey(list)}@remote:`
+  const end = `|${whoseIs(whose)}`
+  try {
+    for (const key of Object.keys(localStorage)) if (key.startsWith(begin) && key.endsWith(end)) localStorage.removeItem(key)
+  } catch {
+    /* no storage, so nothing kept in it */
+  }
 }
 
 /** What `firstTime` could not store, by key: remembered for as long as the page is open. */

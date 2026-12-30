@@ -91,7 +91,7 @@ describe('a file that was edited by hand', () => {
       await writeFile(file, spoiled)
       const keys = createKeys(file)
       const said = `${file} is not valid JSON. Move it aside to start over, or repair it — it holds every key.`
-      for (const asked of [() => keys.list(), () => keys.appRules('codex'), () => keys.remove('a'), () => keys.add({ kind: 'ai', name: 'B', vault: home, access: READ })]) {
+      for (const asked of [() => keys.list(), () => keys.said(), () => keys.appRules('codex'), () => keys.remove('a'), () => keys.add({ kind: 'ai', name: 'B', vault: home, access: READ })]) {
         const error = await asked().catch((/** @type {unknown} */ thrown) => thrown)
         expect(error, spoiled).toMatchObject({ reason: said, status: 500 })
         // Whoever asks from afar is not told where it is.
@@ -103,6 +103,20 @@ describe('a file that was edited by hand', () => {
     await mkdir(file)
     await expect(createKeys(file).list()).rejects.toMatchObject({ reason: `${file} is a folder, not a file. --keys wants the file the keys live in.` })
   })
+})
+
+it('says what is written of folders for everybody, also for kinds a newer version made', async () => {
+  const hides = [{ folder: 'Private', access: 'none' }]
+  await put(entry({}), entry({ kind: 'person', access: null }), { kind: 'server', access: hides }, entry({ hash: undefined, access: 'odd' }), null, 7, { kind: 'app' })
+  const keys = createKeys(file)
+  expect(await keys.said()).toEqual([
+    { kind: 'ai', access: READ }, { kind: 'person', access: null }, { kind: 'server', access: hides }, { kind: 'ai', access: 'odd' },
+    { kind: undefined, access: undefined }, { kind: undefined, access: undefined }, { kind: 'app', access: undefined },
+  ])
+  await put(entry({ access: hides }))
+  expect(await keys.said()).toEqual([{ kind: 'ai', access: hides }])
+  await rm(file)
+  expect(await keys.said()).toEqual([])
 })
 
 it('has the rules of an app, or else those of any other', async () => {
@@ -231,7 +245,7 @@ it('lets an AI suggest changes, and nobody else', async () => {
 
 it('has nobody, and keeps nothing, when keys are off', async () => {
   const keys = createKeys(null)
-  expect([await keys.list(), await keys.find(token('a')), await keys.appRules('codex')]).toEqual([[], null, null])
+  expect([await keys.list(), await keys.said(), await keys.find(token('a')), await keys.appRules('codex')]).toEqual([[], [], null, null])
   await expect(keys.add({ kind: 'ai', name: 'A', vault: home, access: READ })).rejects.toThrow(KEYS_OFF)
   await expect(keys.remove('a')).rejects.toThrow(KEYS_OFF)
   await expect(keys.setAccess('a', READ)).rejects.toThrow(NobodyError)

@@ -26,6 +26,11 @@ Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
 fibre, and what is changed lights up in the colour of whoever changed it, you or one of your
 AIs. [docs/BRAIN.md](docs/BRAIN.md) says what each light means, and what is never shown.
 
+**Ask your notes** answers a question from them, and behind every sentence stands the line it
+rests on. It asks an AI model you choose, on your own PC or at a company, and none before you
+connect one. [docs/ASK.md](docs/ASK.md) shows how, and [docs/AI-MODELS.md](docs/AI-MODELS.md)
+says what is sent and where to.
+
 AI apps on the PC (Claude, ChatGPT with Codex, Gemini, OpenClaw, Cursor and
 others) can use the notes as one shared memory, and go on where another stopped:
 turn on **AI memory** in the app's settings, and see
@@ -168,6 +173,10 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
   without internet. No note and no search leaves your server. See
   [docs/SERVER.md](docs/SERVER.md#search-by-meaning-finding-a-note-that-uses-other-words)
 - *Open a random note*, to meet an old one again
+- **Ask your notes**, `Ctrl+J`: a question in your own words, and an answer in which every sentence leads
+  to its line. A quote that is not in the note is not shown, and when the notes do not say, you are told so.
+  Without a model it shows the passages that fit. Guides, also in Bahasa Indonesia:
+  [docs/ASK.md](docs/ASK.md) and [docs/AI-MODELS.md](docs/AI-MODELS.md)
 - `Ctrl+P` quick switcher with fuzzy matching, `Ctrl+Shift+P` command palette,
   `Ctrl+Shift+O` go-to-heading
 
@@ -373,7 +382,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 10443 unit and component tests
+npm test         # vitest — 11376 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -411,7 +420,7 @@ without anybody noticing.
 
 ### End-to-end tests
 
-`npm run e2e` starts the preview server, opens a real browser and walks 932 real
+`npm run e2e` starts the preview server, opens a real browser and walks 973 real
 user flows in Chromium, on a desktop and on phone-sized screens (Pixel 7 and one
 390 px wide), and more in Firefox and WebKit where they are installed.
 They expand folders, type, format, complete wiki-links, click links and tags,

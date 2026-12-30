@@ -664,7 +664,7 @@ export interface AppState {
   setTheme: (theme: ThemeName) => void
   setPalette: (palette: AppState['palette']) => void
   /** Ask for a line of text. Resolves with the answer, or null when dismissed. */
-  askText: (title: string, initial: string, options?: { message?: string; confirmLabel?: string; inputLabel?: string }) => Promise<string | null>
+  askText: (title: string, initial: string, options?: Pick<AppDialog, 'message' | 'confirmLabel' | 'inputLabel' | 'whyNot'>) => Promise<string | null>
   /** Ask for a yes/no. Resolves false when dismissed. */
   askConfirm: (title: string, options?: { message?: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>
   /** Answer the open dialog and close it. */

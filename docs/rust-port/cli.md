@@ -52,6 +52,8 @@ both drive the server this way.
 | `--history-size <MB>` | `historySize` | `1000` | 10 to 100000, the same way (history.md §7) |
 | `--get-meaning` | `getMeaning` | `false` | fetches the language model and stops, §5.7 |
 | `--remove-meaning` | `removeMeaning` | `false` | deletes it and stops, §5.7. Not looked at with `--get-meaning` |
+| `--models` | `models` | `false` | lists the connected AI models and stops, §5.8 |
+| `--remove-models` | `removeModels` | `false` | disconnects them, deletes their keys and stops, §5.8 |
 | `--print-ready` | `printReady` | `false` | §7, §8 |
 | `--help`, `-h` | `help` | `false` | |
 
@@ -147,6 +149,10 @@ Accounts — sign in from any device instead of pasting a token
 + --get-meaning           Fetch the language model (76 MB, once, from
 +                         huggingface.co) and stop. No note is ever sent.
 + --remove-meaning        Delete it again.
++
++AI models — answers from the notes, with a model you connect under Settings
++ --models                List the connected models. Keys are never shown.
++ --remove-models         Disconnect all of them and delete their keys.
 
 See docs/SERVER.md for reaching it from other devices, and for keeping it
 running in the background on a Mac.
@@ -208,8 +214,9 @@ for each account (file order, index i):
 1. No folder named (`vaultChosen` false): throw ‹--add-account needs --vault, so the account has
    a folder of notes.›.
 2. `stat(vault)`: exists and is not a folder: throw ‹${vault} is not a folder, so it cannot hold
-   an account's notes.›. A missing folder is fine, and is made in step 5. Nothing is written in
-   either error case.
+   an account's notes.›. A missing folder is fine, and is made in step 5. Then the folder must not hold
+   the file with the keys of the AI models (models.md §1); so it is with `--set-vault`, `--add-ai` and `--add-person`
+   when they are given a `--vault`. Nothing is written in any of these cases.
 3. `password = --password ?? ask("  Password for ${email}: ")`, then
    `again = --password ?? ask("  Again: ")`.
 4. Different: throw ‹Those did not match.›.
@@ -296,6 +303,31 @@ Newer than the port. They come after the commands above and those of the keys, a
 What they do is in [meaning.md](meaning.md) §2; the folder is `<config directory>/meaning`. stdout
 `\n  Search by meaning is ready. The model is in ${folder}.\n\n` or
 `\n  Search by meaning is off. The model was deleted.\n\n`, exit 0. An error as above: stderr, exit 1.
+
+### 5.8 `--models`, `--remove-models`
+
+Newer than the port, and run instead of the server too. The file is `models.json` beside the accounts
+([models.md](models.md) §1). An empty line before and after, two spaces before each line:
+
+```
+AI models in ${file}
+
+Claude (claude), since 2026-12-26, with a key
+Ollama on the big PC (own), since 2026-12-26, at http://192.168.1.20:11434
+
+answers: claude-opus-5-6 of Claude
+pictures: off
+recordings: off
+Who may ask: only the owner
+```
+
+`everybody with an account` when others may. **A key is never printed**, only that there is one. Without a connection:
+‹No AI model is connected.› A file that cannot be read: the sentence of the server on stderr, exit 1.
+
+`--remove-models` deletes that file, with what it leads to when it is a link and with what was left behind while it was
+written (models.md §1): ‹No AI model is connected any more. The keys were deleted from this computer. To make them
+worthless, delete them at the service too.› The counts of each day stay. No command connects a model: a key on a command line
+stays in the history of the shell.
 
 ---
 

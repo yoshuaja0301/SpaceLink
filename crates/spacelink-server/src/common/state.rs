@@ -9,6 +9,7 @@ use crate::accounts::{AccountsCache, SignInLimiter};
 use crate::feed::{Keeping, Vaults};
 use crate::keys::Keys;
 use crate::meaning::Meaning;
+use crate::models::Models;
 
 /// Everything [`crate::start`] needs. The command line builds it from its flags
 /// (cli.md §2); the Tauri app builds it from its own settings.
@@ -52,12 +53,14 @@ pub struct ServerConfig {
     pub record_outside: bool,
     /// Where the model for search by meaning lives. `None`: no such search.
     pub meaning_dir: Option<PathBuf>,
-    /// The model services the owner connected, with their keys. `None`: there are
-    /// none. Nothing looks at this field yet, nor at those below it.
+    /// The AI models the owner connected, with their keys. `None`: there are none, and
+    /// nobody can connect one.
     pub models_file: Option<PathBuf>,
     /// Folders that no AI gets to see, whatever its own rules say.
+    /// [`ServerState::hide_from_ais`] changes them later.
     pub hidden_from_ais: Vec<String>,
-    /// Where what was read out of pictures and recordings is kept.
+    /// Where what was read out of pictures and recordings is kept. Nothing looks at
+    /// this field yet, nor at those below it.
     pub readings_dir: Option<PathBuf>,
     /// The servers this one is connected to.
     pub network_file: Option<PathBuf>,
@@ -130,6 +133,8 @@ pub struct ServerState {
     pub vaults: Vaults,
     /// Search by meaning, over the notes of all of them.
     pub meaning: Arc<Meaning>,
+    /// The AI models somebody connected.
+    pub models: Arc<Models>,
     /// The built web app (http.md §7).
     pub dist_dir: PathBuf,
     /// Cancelled once, when the server shuts down. Watchers, accept loops and
@@ -141,6 +146,9 @@ impl ServerState {
     /// The state for `config`, before anything is bound or watched.
     pub fn new(config: &ServerConfig) -> Arc<Self> {
         let meaning = Arc::new(Meaning::new(config.meaning_dir.clone()));
+        let shutdown = CancellationToken::new();
+        let hidden = config.hidden_from_ais.clone();
+        let models = Arc::new(Models::new(config.models_file.clone(), hidden, shutdown.clone()));
         Arc::new(ServerState {
             token: config.token.clone(),
             accounts_file: config.accounts_file.clone(),
@@ -149,8 +157,14 @@ impl ServerState {
             sign_in: SignInLimiter::new(),
             vaults: Vaults::keeping(config.vault.clone(), Keeping::new(config, Arc::clone(&meaning))),
             meaning,
+            models,
             dist_dir: config.dist_dir.clone(),
-            shutdown: CancellationToken::new(),
+            shutdown,
         })
+    }
+
+    /// Folders no AI gets to see from now on, instead of those before.
+    pub fn hide_from_ais(&self, folders: Vec<String>) {
+        self.models.hide(folders);
     }
 }

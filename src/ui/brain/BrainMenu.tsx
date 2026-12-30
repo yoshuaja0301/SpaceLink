@@ -1,4 +1,4 @@
-/** SpaceLink — the few choices of the brain, behind the button with the three dots. */
+/** SpaceLink — the few choices of a view, behind the button with the three dots. */
 import type { JSX, KeyboardEvent } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 
@@ -17,7 +17,15 @@ export interface Choice {
   run(): void
 }
 
-export function BrainMenu({ choices }: { choices: readonly Choice[] }): JSX.Element {
+interface Props {
+  choices: readonly Choice[]
+  /** What the names of its classes begin with. */
+  look?: string
+  /** What they are the choices of. */
+  label?: string
+}
+
+export function BrainMenu({ choices, look = 'brain', label = 'Living brain' }: Props): JSX.Element {
   const [open, setOpen] = useState(false)
   const holder = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -45,7 +53,7 @@ export function BrainMenu({ choices }: { choices: readonly Choice[] }): JSX.Elem
     const all = rows()
     const at = all.indexOf(document.activeElement as HTMLElement)
     const to = { ArrowDown: (at + 1) % all.length, ArrowUp: (at - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[event.key]
-    // None of these keys means something to the brain while the menu is open.
+    // None of these keys means something to the view while the menu is open.
     event.stopPropagation()
     if (event.key === 'Escape') close()
     else if (to !== undefined) all[to]?.focus()
@@ -61,11 +69,11 @@ export function BrainMenu({ choices }: { choices: readonly Choice[] }): JSX.Elem
   }
 
   return (
-    <div ref={holder} className="brain-more-holder">
+    <div ref={holder} className={`${look}-more-holder`}>
       <button
         ref={button}
         type="button"
-        className="brain-button"
+        className={`${look}-button`}
         aria-label="More choices"
         title="More choices"
         aria-haspopup="menu"
@@ -76,7 +84,7 @@ export function BrainMenu({ choices }: { choices: readonly Choice[] }): JSX.Elem
         <Icon name="more" size={16} />
       </button>
       {open && (
-        <div ref={menu} id={id} role="menu" aria-label="Living brain" className="brain-menu" onKeyDown={onKeyDown}>
+        <div ref={menu} id={id} role="menu" aria-label={label} className={`${look}-menu`} onKeyDown={onKeyDown}>
           {choices.map((choice) => (
             <button
               key={choice.id}
@@ -88,7 +96,7 @@ export function BrainMenu({ choices }: { choices: readonly Choice[] }): JSX.Elem
               title={choice.off}
               onClick={() => choose(choice)}
             >
-              <span aria-hidden="true" className="brain-check">
+              <span aria-hidden="true" className={`${look}-check`}>
                 {choice.on && <Icon name="check" size={14} />}
               </span>
               <span>

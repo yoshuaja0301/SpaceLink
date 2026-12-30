@@ -33,7 +33,7 @@
 //! without limit (fix 1). A name that is not valid Unicode is never watched or
 //! announced, since no device could address it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -955,6 +955,14 @@ impl Looks {
         tokio::time::timeout_at(until.into(), look.answered.cancelled()).await.is_ok()
     }
 
+    /// What a look at `root` finds, or `None` when the disk has not said within
+    /// `limit`. The one under way will do. Nobody holds a thread while waiting.
+    async fn found(&self, root: &Path, limit: Duration) -> Option<Option<tree::Identity>> {
+        let look = self.under_way(root)?;
+        tokio::time::timeout(limit, look.answered.cancelled()).await.ok()?;
+        *look.found.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The look at `root` under way, begun now if there is none.
     fn under_way(&self, root: &Path) -> Option<Arc<Look>> {
         let mut going = self.going.lock().unwrap_or_else(|e| e.into_inner());
@@ -1083,6 +1091,33 @@ impl Vaults {
     /// answering kept a thread, and once those were gone nobody was served.
     pub async fn answers(&self, root: &Path) -> bool {
         self.looks.answers(root, OWN_LOOK, Duration::ZERO).await
+    }
+
+    /// Which of these are not the folder of this vault, for sure: a drive that does
+    /// not answer in time tells nothing. A few looks at a time, since each keeps a
+    /// thread for as long as its drive is silent.
+    pub(crate) async fn elsewhere(&self, folders: &[String], context: &VaultContext) -> HashSet<String> {
+        let until = Instant::now() + OTHERS_LOOK;
+        let left = || until.saturating_duration_since(Instant::now());
+        let mut found = HashSet::new();
+        let others: Vec<_> = folders.iter().map(|folder| (folder, resolve_from_cwd(folder))).collect();
+        let others: Vec<_> = others.into_iter().filter(|(_, root)| root != context.root()).collect();
+        if others.is_empty() {
+            return found;
+        }
+        let Some(own) = self.looks.found(context.root(), left()).await else { return found };
+        let (next, elsewhere) = (Mutex::new(others.iter()), Mutex::new(&mut found));
+        let look = async || {
+            while !left().is_zero() {
+                let Some((folder, root)) = next.lock().unwrap_or_else(|e| e.into_inner()).next() else { return };
+                let Some(theirs) = self.looks.found(root, left()).await else { return };
+                if theirs.is_none() || theirs != own {
+                    elsewhere.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string());
+                }
+            }
+        };
+        tokio::join!(look(), look(), look(), look());
+        found
     }
 
     /// The same before [`Self::reach`], which looks at `folder`, and at the path

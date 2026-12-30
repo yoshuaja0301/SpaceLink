@@ -17,6 +17,8 @@ export function DialogHost(): JSX.Element | null {
   const resolveDialog = useAppStore((state) => state.resolveDialog)
   const [asked, setAsked] = useState<typeof dialog>(null)
   const [value, setValue] = useState('')
+  /** Why the text was not taken. */
+  const [no, setNo] = useState<string | null>(null)
   const fieldId = useId()
   /** The question whose text was selected to be typed over. */
   const selectedFor = useRef<typeof dialog>(null)
@@ -26,6 +28,7 @@ export function DialogHost(): JSX.Element | null {
   if (asked !== dialog) {
     setAsked(dialog)
     setValue(dialog?.kind === 'prompt' ? (dialog.initial ?? '') : '')
+    setNo(null)
   }
 
   if (!dialog) return null
@@ -36,6 +39,8 @@ export function DialogHost(): JSX.Element | null {
 
   const accept = (): void => {
     if (disabled) return
+    const why = isPrompt ? (dialog.whyNot?.(value.trim()) ?? null) : null
+    if (why !== null) return setNo(why)
     resolveDialog(isPrompt ? value.trim() : true)
   }
 
@@ -65,7 +70,11 @@ export function DialogHost(): JSX.Element | null {
               selectedFor.current = dialog
               event.target.select()
             }}
-            onChange={(event) => setValue(event.target.value)}
+            aria-invalid={no !== null}
+            onChange={(event) => {
+              setValue(event.target.value)
+              setNo(null)
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {
                 event.stopPropagation()
@@ -75,6 +84,11 @@ export function DialogHost(): JSX.Element | null {
             />
           </label>
         ) : null}
+        {no !== null && (
+          <p className="dialog-why" role="alert">
+            {no}
+          </p>
+        )}
 
         <div className="dialog-actions">
           <button type="button" className="btn btn-ghost" onClick={() => resolveDialog(isPrompt ? null : false)}>

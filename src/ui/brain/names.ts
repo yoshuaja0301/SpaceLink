@@ -1,7 +1,8 @@
 /**
  * SpaceLink — the names on the brain. Folders stand around it, each with a thin
- * line to its place, as in an atlas. Notes say their name when one is near, and
- * the one that is pointed at or chosen always does.
+ * line to its place, as in an atlas. Notes say their name when one is near. The
+ * one that is pointed at or chosen always does, and so do those an answer rests
+ * on, with their number in it.
  *
  * No two names ever lie on each other, and none leaves the picture: what finds
  * no free place is not shown.
@@ -53,9 +54,9 @@ interface Lead {
 /** What is wanted: a name, and the places where it could stand, the best first. */
 interface Want {
   key: string
-  kind: 'folder' | 'here' | 'note' | 'loud' | 'lately'
+  kind: 'folder' | 'here' | 'note' | 'loud' | 'source' | 'lately'
   text: string
-  /** Beside it, smaller: a number, or who it was. */
+  /** Beside it, smaller: how many, who it was, or its numbers in an answer. */
   small: string
   colour: string
   note?: NotePath
@@ -226,16 +227,18 @@ export class Names {
 
   lay(lit: Lit, around: Around): void {
     if (around.look !== this.look) this.setLook(around.look)
+    const sources = [...this.sources(lit, around)]
     const lately = [...this.lately(lit, around)]
-    const wants = [...this.loud(lit, around), ...this.folders(lit, around), ...lately, ...this.notes(lit, around, new Set(lately.map(({ note }) => note)))]
-    this.place(wants, around, this.lights(lit, around))
+    const said = new Set([...sources, ...lately].map(({ note }) => note))
+    const wants = [...this.loud(lit, around), ...sources, ...this.folders(lit, around), ...lately, ...this.notes(lit, around, said)]
+    this.place(wants, around, this.lights(lit, around, lit.busy()), this.lights(lit, around, lit.sourced(), 0))
   }
 
   /** What shines or has a ring around it: a line goes around these, or it would seem to belong to them. */
-  private lights(lit: Lit, around: Around): Box[] {
-    return [...new Set(lit.busy())].map((i) => {
+  private lights(lit: Lit, around: Around, which: Iterable<number>, more = 4): Box[] {
+    return [...new Set(which)].map((i) => {
       const { x, y, body } = this.spot(lit, i, around)
-      const reach = Math.max(13, body + 6) + 4
+      const reach = Math.max(13, body + 6) + more
       return { x: x - reach, y: y - reach, w: reach * 2, h: reach * 2 }
     })
   }
@@ -310,12 +313,13 @@ export class Names {
       const { x, y, body } = this.spot(lit, i, around)
       const note = lit.brain!.paths[i]!
       const text = straight(displayName(note))
-      const w = Math.min(16 + this.wide(text, LOUD_SIZE, 600), Math.min(280, around.width - EDGE * 2))
+      const small = lit.numberOf(note)
+      const w = Math.min(16 + this.wide(text, LOUD_SIZE, 600) + this.badge(small), Math.min(280, around.width - EDGE * 2))
       yield {
         key: `note ${note}`,
         kind: 'loud',
         text,
-        small: '',
+        small,
         colour: '',
         note,
         w,
@@ -328,9 +332,28 @@ export class Names {
     }
   }
 
+  /** What an answer rests on, whichever side of the brain it is on. */
+  private *sources(lit: Lit, around: Around): Generator<Want> {
+    for (const i of lit.sourced()) {
+      if (i === lit.hover || i === lit.chosen) continue
+      const { x, y, body, front } = this.spot(lit, i, around)
+      const note = lit.brain!.paths[i]!
+      const text = straight(displayName(note))
+      const small = lit.numberOf(note)
+      const w = Math.min(14 + this.wide(text, NOTE_SIZE, 600) + this.badge(small), Math.min(230, around.width * 0.6))
+      const seen = mix(0.72, 1, ease(-0.15, 0.15, front))
+      yield { key: `note ${note}`, kind: 'source', text, small, colour: '', note, w, h: 22, places: this.beside(x, y, w, 22, Math.max(18, body + 11)), shifts: 5, seen, sticks: true }
+    }
+  }
+  /** The room its numbers take before a name. */
+  private badge(numbers: string): number {
+    return numbers === '' ? 0 : 16 + this.wide(numbers, SMALL, 650)
+  }
+
   /** Where something has just happened: first the last of each who did something, and then what shines most. */
   private *lately(lit: Lit, around: Around): Generator<Want> {
-    const all = [...lit.lately()].filter(({ i, seen }) => seen >= 0.12 && i !== lit.hover && i !== lit.chosen)
+    const said = new Set([lit.hover, lit.chosen, ...lit.sourced()])
+    const all = [...lit.lately()].filter(({ i, seen }) => seen >= 0.12 && !said.has(i))
     const met = new Set<string>()
     const first = all.filter(({ who }) => who !== null && !met.has(who.key) && met.add(who.key))
     const others = all.filter((one) => !first.includes(one)).sort((a, b) => b.seen - a.seen)
@@ -610,7 +633,7 @@ export class Names {
   }
 
   /** Gives each a free place, the first in the list first, and moves what is there to it. */
-  private place(wants: readonly Want[], { width, height, seconds, still, walls }: Around, lights: readonly Box[]): void {
+  private place(wants: readonly Want[], { width, height, seconds, still, walls }: Around, lights: readonly Box[], rings: readonly Box[]): void {
     const taken: Box[] = [...walls]
     const lines: [Point, Point][] = []
     const free = (box: Box): boolean =>
@@ -627,16 +650,18 @@ export class Names {
     for (const want of wants) {
       const old = this.names.get(want.key)
       if (old?.wanted) continue
-      const { lead } = want
+      const { lead, kind } = want
       // One beside its note stays where it is when a line comes by, or it would jump to and fro.
       const search = (also?: readonly Box[]) => this.freePlace(want, old, (box) => free(box) && clear(box, lead, also), width, height)
       // A light the line ends in is no reason to go around it.
       const around = lead ? lights.filter(({ x, y, w, h }) => lead.x < x || lead.x > x + w || lead.y < y || lead.y > y + h) : []
-      const found = (around.length > 0 ? search(around) : null) ?? (lead || !old ? search() : null) ?? this.freePlace(want, old, free, width, height)
+      // The rings of an answer stay to be seen, its own too where the edge pushes it back. But it does not go far away for that, or nobody would know whose name it is.
+      const off = rings.length > 0 && (kind === 'source' || kind === 'loud') ? this.freePlace({ ...want, shifts: 1 }, old, (box) => free(box) && !rings.some((ring) => hits(box, ring, 0)) && (old !== undefined || clear(box)), width, height) : null
+      const found = off ?? (around.length > 0 ? search(around) : null) ?? (lead || !old ? search() : null) ?? this.freePlace(want, old, free, width, height)
       if (!found) continue
       const name = old ?? this.write(want)
-      // The same note can be shouted, and said quietly afterwards.
-      if (name.kind !== want.kind) this.dress(name, want)
+      // The same note can be shouted, and said quietly afterwards, or get another number.
+      if (name.kind !== want.kind || name.small !== want.small) this.dress(name, want)
       const { element, line, x, y, shown } = name
       Object.assign(name, want, { lead, element, line, x, y, shown, place: found.place })
       if (want.sticks || shown < 0.04 || still) {
@@ -745,7 +770,7 @@ export class Names {
       font: `${kind === 'note' ? 400 : 600} ${folder ? FOLDER_SIZE : kind === 'loud' ? LOUD_SIZE : NOTE_SIZE}px/1 var(--font-ui, inherit)`,
       lineHeight: `${h}px`,
       letterSpacing: folder ? '.02em' : '0',
-      padding: kind === 'loud' ? '0 7px' : kind === 'folder' ? '0' : kind === 'note' ? '0 2px' : '0 8px',
+      padding: kind === 'loud' ? '0 7px' : kind === 'folder' ? '0' : kind === 'note' ? '0 2px' : kind === 'source' ? '0 7px 0 3px' : '0 8px',
       borderRadius: '6px',
       color: ink,
       background: boxed ? (this.strong ? solid : ground) : 'none',
@@ -756,6 +781,12 @@ export class Names {
       const dot = document.createElement('i')
       Object.assign(dot.style, { display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', marginRight: '6px', verticalAlign: '1px', background: colour })
       element.append(dot)
+    }
+    if ((kind === 'source' || kind === 'loud') && small) {
+      const numbers = document.createElement('b')
+      numbers.textContent = small
+      Object.assign(numbers.style, { display: 'inline-block', margin: kind === 'loud' ? '0 6px 0 -3px' : '0 6px 0 0', padding: '0 5px', borderRadius: '5px', font: `650 ${SMALL}px/17px var(--font-ui, inherit)`, background: 'var(--accent)', color: 'var(--text-on-accent)' })
+      element.append(numbers)
     }
     if (kind === 'lately' && small) {
       const who = document.createElement('small')

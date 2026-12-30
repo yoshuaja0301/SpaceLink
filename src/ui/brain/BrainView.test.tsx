@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Brain } from '../../core/brain/places'
 import { saveVaultList } from '../../core/vaultLists'
 import { useAppStore } from '../../state/store'
-import type { NotePath } from '../../types'
+import type { CitedNote, NotePath } from '../../types'
 import { currentLayout, openLayout } from '../layout'
 import { showInBrain } from '../packs/brain'
+import { NOTHING_ASKED, useAsk } from '../useAsk'
 import BrainView, { foundIn } from './BrainView'
 import type { Scene } from './scene'
 import { ANNA, CLAUDE, CODEX, TestVault, testScene } from './testVault'
@@ -82,6 +83,7 @@ beforeEach(() => {
   // The help comes by itself once on each device: most tests are of a later day.
   saveVaultList('brain', [], ['lights'])
   useAppStore.setState(PRISTINE, true)
+  useAsk.setState(NOTHING_ASKED)
   scene = testScene()
   reach.since = null
   Object.assign(made, { scene, blind: false, slow: null, late: null, started: 0, aims: [] })
@@ -518,7 +520,7 @@ describe('the search', () => {
     await open()
     await view()
     press('/')
-    const field = screen.getByRole('searchbox', { name: 'Find a note' })
+    const field = screen.getByRole('searchbox', { name: 'Find a note, or ask' })
     expect(document.activeElement).toBe(field)
     fireEvent.change(field, { target: { value: 'plan' } })
     expect(scene.asked).toContain('find Work/Plan.md,Work/Old plan.md')
@@ -537,10 +539,137 @@ describe('the search', () => {
     await view()
     const field = screen.getByRole('searchbox')
     fireEvent.change(field, { target: { value: 'zebra' } })
-    expect(screen.getAllByText('No note has this in its name.').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('No note has this in its name. Ask your notes instead.').length).toBeGreaterThan(0)
     press('Escape', field)
     expect((field as HTMLInputElement).value).toBe('')
     expect(scene.asked.at(-1)).toBe('find ')
+  })
+})
+
+describe('a question from the field', () => {
+  const typed = (text: string): HTMLElement => {
+    const field = screen.getByRole('searchbox')
+    fireEvent.change(field, { target: { value: text } })
+    return field
+  }
+  const kinds = () => store().panes.map(({ tabs, activeTabId }) => tabs.find(({ id }) => id === activeTabId)?.kind)
+  const question = () => useAsk.getState().open?.question
+
+  it('is asked beside the brain, and leaves the field empty', async () => {
+    await open()
+    await view()
+    expect(screen.queryByRole('button', { name: 'Ask' })).toBeNull()
+    const field = typed(' What about the budget? ')
+    fireEvent.click(button('Ask'))
+    expect((field as HTMLInputElement).value).toBe('')
+    expect(kinds()).toEqual(['brain', 'ask'])
+    await waitFor(() => expect(question()).toBe('What about the budget?'))
+  })
+
+  it('is asked with a key as well, and Enter alone opens the note that is found', async () => {
+    await open()
+    await view()
+    const field = typed('plan')
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(kinds()).toEqual(['brain'])
+    fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(question()).toBe('plan'))
+    fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true })
+    expect(kinds()).toEqual(['brain', 'ask'])
+  })
+
+  it('comes beside the brain it was typed into, also when the other pane is the active one', async () => {
+    await open()
+    store().splitPane()
+    const [first, second] = store().panes
+    store().openPath('Home.md', { paneId: second!.id })
+    store().setActivePane(second!.id)
+    render(<BrainView paneId={first!.id} />)
+    await screen.findByRole('region', { name: 'Living brain' })
+    typed('what about the budget')
+    fireEvent.click(button('Ask'))
+    expect(kinds()).toEqual(['brain', 'ask'])
+  })
+
+  it('is about all notes, though the conversation that is open is about a folder', async () => {
+    useAsk.setState({ folder: 'Work' })
+    await open()
+    await view()
+    typed('what about the budget')
+    // Opening a vault begins anew.
+    await act(async () => void (await import('../asking')))
+    useAsk.setState({ folder: 'Work' })
+    fireEvent.click(button('Ask'))
+    await waitFor(() => expect(question()).toBe('what about the budget'))
+    expect(useAsk.getState().folder).toBeNull()
+  })
+})
+
+describe('the notes an answer rests on', () => {
+  const cite = (...paths: NotePath[]): void => act(() => useAsk.setState(({ cited }) => ({ cited: paths.map((path, at): CitedNote => cited[at] ?? { path, number: at + 1, at: 0 }) })))
+  const told = () => scene.asked.filter((one) => one.startsWith('sources')).at(-1)
+  const chips = () => within(screen.getByRole('region', { name: 'Sources, lit in the brain' })).getAllByRole('button').map((one) => one.getAttribute('aria-label'))
+
+  it('light up one after the other, stand beside the brain with their numbers, and a press turns it to one', async () => {
+    await open()
+    await view()
+    expect(told()).toBe('sources ')
+    cite('Work/Plan.md')
+    expect(told()).toBe('sources 1 Work/Plan.md')
+    cite('Work/Plan.md', 'Work/Budget.md', 'Work/Plan.md', 'Work/Plan.md')
+    expect(told()).toBe('sources 1 Work/Plan.md,2 Work/Budget.md,3 Work/Plan.md,4 Work/Plan.md')
+    expect(chips()).toEqual(['Put out the lights of the sources', 'Sources 1, 3 and 4, Plan', 'Source 2, Budget'])
+    fireEvent.click(button('Source 2, Budget'))
+    expect(scene.asked).toContain('turn to Work/Budget.md')
+    cite()
+    expect(told()).toBe('sources ')
+    expect(screen.queryByRole('region', { name: 'Sources, lit in the brain' })).toBeNull()
+  })
+
+  it('are there as well when the brain is opened only then', async () => {
+    cite('Work/Plan.md')
+    await open()
+    cite('Work/Plan.md')
+    await view()
+    await waitFor(() => expect(told()).toBe('sources 1 Work/Plan.md'))
+  })
+
+  it('are put out with Escape, stay out while more of that answer comes, and are lit by the next one', async () => {
+    await open()
+    await view()
+    cite('Work/Plan.md')
+    choose('Home.md', 'no')
+    press('Escape')
+    expect(told()).toBe('sources 1 Work/Plan.md')
+    press('Escape')
+    expect(told()).toBe('sources ')
+    cite('Work/Plan.md', 'Work/Budget.md')
+    expect(told()).toBe('sources ')
+    cite()
+    cite('Work/Budget.md')
+    expect(told()).toBe('sources 1 Work/Budget.md')
+    fireEvent.click(button('Put out the lights of the sources'))
+    expect(told()).toBe('sources ')
+  })
+
+  it('make way for a search', async () => {
+    await open()
+    await view()
+    cite('Work/Plan.md')
+    await screen.findByRole('region', { name: 'Sources, lit in the brain' })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'old' } })
+    expect(screen.queryByRole('region', { name: 'Sources, lit in the brain' })).toBeNull()
+  })
+
+  it('are in the list too, and lead to the notes there', async () => {
+    await open()
+    await view()
+    press('l')
+    cite('Work/Plan.md', 'Work/Budget.md', 'Work/Plan.md')
+    const [section] = screen.getAllByRole('heading', { name: 'Sources' })
+    expect([...section!.parentElement!.querySelectorAll('li')].map((one) => one.textContent)).toEqual(['Sources 1 and 3: Plan', 'Source 2: Budget'])
+    fireEvent.click(within(section!.parentElement!).getByRole('link', { name: 'Budget' }))
+    expect(store().activeNote()?.path).toBe('Work/Budget.md')
   })
 })
 

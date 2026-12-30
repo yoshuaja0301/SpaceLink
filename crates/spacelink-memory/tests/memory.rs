@@ -1739,3 +1739,115 @@ fn a_key_opens_what_its_rules_say_until_it_is_taken_back() {
     );
     app.quit();
 }
+
+/// The sources of an answer: the path of each with its lines, and what is shown of it.
+fn sources(answer: &str) -> Vec<(String, std::ops::RangeInclusive<usize>, String)> {
+    let mut found: Vec<(String, std::ops::RangeInclusive<usize>, String)> = Vec::new();
+    for line in answer.lines() {
+        let next = format!("## {}. ", found.len() + 1);
+        if let Some(head) = line.strip_prefix(&next) {
+            let (path, rest) = head.split_once(".md:").unwrap();
+            let lines = rest.split(' ').next().unwrap();
+            let (from, to) = lines.split_once('-').unwrap_or((lines, lines));
+            found.push((format!("{path}.md"), from.parse().unwrap()..=to.parse().unwrap(), String::new()));
+        } else if let Some((_, _, text)) = found.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    found
+}
+
+#[test]
+fn a_question_is_answered_with_numbered_sources_and_nothing_else() {
+    let bench = Bench::new(Level::Read);
+    let on = |path: &str, day: &str, text: &str| {
+        bench.put(path, text);
+        let noon = format!("{day}T12:00:00Z").parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        fs::File::options().write(true).open(bench.root().join(path)).unwrap().set_modified(noon.into()).unwrap();
+    };
+    let hosting = "# Hosting 2026\nSince 1 June 2026 we are no longer at Hetzner.\nThe server stands at Biznet. See [[Decisions]].\n";
+    on("Projects/Nusa/Hosting 2026.md", "2026-06-02", hosting);
+    on(
+        "Projects/Nusa/Decisions.md",
+        "2026-02-10",
+        "---\nstatus: old\n---\n# Decisions\n\n## Hosting\nHetzner, the CX22 in Falkenstein, is the server.\n\n## Paint\nBlue.\n",
+    );
+    // What a model wrote of the notes, and what was done, are not what the notes say.
+    let answer = "---\ntype: Answer\n---\n# Which server do we use\n\nThe server is at Hetzner. [[Decisions|1]]\n";
+    on("Answers/Which server do we use.md", "2026-06-03", answer);
+    on("Memory/Review.md", "2026-06-03", "---\ntype: review\n---\nWhich server do we use, Hetzner?\n");
+    on("Projects/Empty server.md", "2026-06-03", "");
+    on("Memory/Conversations/2026-06-01 Server.md", "2026-06-01", "# Server\n\nMoved the server.\n");
+    let memory = bench.memory();
+    let question = "Which server do we use, is it Hetzner?";
+    assert_eq!(
+        memory.cite(question, None, None).unwrap(),
+        "## 1. Projects/Nusa/Decisions.md:7 > Decisions > Hosting (2026-02-10)
+Hetzner, the CX22 in Falkenstein, is the server.
+
+## 2. Memory/Conversations/2026-06-01 Server.md:3 > Server (2026-06-01)
+Moved the server.
+
+## 3. Projects/Nusa/Hosting 2026.md:2-3 > Hosting 2026 (2026-06-02)
+Since 1 June 2026 we are no longer at Hetzner.
+The server stands at Biznet. See [[Decisions]].
+
+Put [[Projects/Nusa/Decisions]] or the like beside each sentence. What no passage says, the notes do not say: tell the user so."
+    );
+    let as_ever = memory.recall(question, None, None).unwrap();
+    assert!(as_ever.contains("# Which server") || as_ever.contains("## Answers/"), "{as_ever}");
+    assert!(as_ever.contains("Linked notes: ") && !as_ever.contains("## 1. "), "{as_ever}");
+
+    // A folder and filters hold as ever.
+    let within = memory.cite("server", Some("Memory"), None).unwrap();
+    assert_eq!(sources(&within).len(), 1, "{within}");
+    let filtered = memory.cite("server [status:old]", None, None).unwrap();
+    assert!(filtered.starts_with("## 1. Projects/Nusa/Decisions.md:7 "), "{filtered}");
+    assert_eq!(
+        memory.cite("zebra", None, None).unwrap(),
+        "Nothing about \"zebra\" in the notes. Other words may find it; if not, the notes do not say: tell the user so."
+    );
+    let why = memory.cite("What did we do yesterday?", None, None).unwrap_err();
+    assert_eq!(why, "What was done at a time is told without `cite`: call recall again without it.");
+}
+
+/// The app opens a source at these lines, so they are those of the file, whatever is
+/// above them and however little of a passage has room.
+#[test]
+fn the_lines_of_a_source_are_those_of_the_file() {
+    let bench = Bench::new(Level::Read);
+    let long: String = (0..90).map(|n| format!("Zeile {n}: kopi in Lagerhaus {} für später.\r\n", n % 7)).collect();
+    let one_line: String = (0..200).map(|n| format!("Satz {n} über nichts. ")).collect();
+    for (path, text) in [
+        ("Lang.md", format!("\u{feff}---\r\ntags: [a]\r\nort: Lagerhaus\r\n---\r\n# Eins\r\n\r\n{long}")),
+        ("Eine Zeile.md", format!("# Zwei\n\n{one_line}Kopi liegt im Lagerhaus. {one_line}\n\n- letzte\n")),
+        ("Kurz.md", "\n\n\nKopi, Lagerhaus 3.\n\n\n".to_string()),
+        ("Nur Titel.md", "# Drei\n## Kopi im Lagerhaus\n## Vier\n".to_string()),
+        ("Zeichen.md", format!("{}\n茶と kopi 倉庫 Lagerhaus\n終わり\n", "\n上の行。\n".repeat(9))),
+    ] {
+        bench.put(path, text);
+    }
+    let memory = bench.memory();
+    for size in [200, 260, 400, 900, 2000, 4200] {
+        let answer = memory.cite("Kopi im Lagerhaus", None, Some(size)).unwrap();
+        let found = sources(&answer);
+        assert!(!found.is_empty(), "{size}: {answer}");
+        for (nth, (path, lines, shown)) in found.iter().enumerate() {
+            let file = bench.get(path);
+            let there: Vec<&str> = file.split('\n').collect();
+            let there = there[lines.start() - 1..*lines.end()].join("\n").replace('\r', "");
+            let shown = shown.split("\nPut [[").next().unwrap();
+            let shown = shown.lines().filter(|line| !line.contains(" more left out: ")).collect::<Vec<_>>().join("\n");
+            let shown = shown.trim().trim_start_matches("[…] ").trim_end_matches(" […]").replace('\r', "");
+            assert!(!shown.is_empty() && there.contains(&shown), "{size}, {}: {answer}", nth + 1);
+            // Not a line too many.
+            let all = there.lines().filter(|line| !line.trim().is_empty()).count();
+            assert_eq!(all, shown.lines().filter(|line| !line.trim().is_empty()).count(), "{size}: {answer}");
+        }
+        assert!(answer.ends_with("tell the user so."), "{size}: {answer}");
+        let tokens =
+            answer.chars().filter(char::is_ascii).count() * 2 / 7 + answer.chars().filter(|c| !c.is_ascii()).count();
+        assert!(tokens <= size.max(260), "{size}: {tokens}");
+    }
+}

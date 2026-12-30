@@ -110,6 +110,8 @@ impl AppState {
             dist_dir: self.dist_dir.clone(),
             port: config.port,
             keys_file: Some(config::keys_file(&self.config_path)),
+            models_file: Some(self.config_path.with_file_name("models.json")),
+            hidden_from_ais: config.assistant.hidden.clone(),
             history: config.history.options(),
         }
     }
@@ -587,12 +589,14 @@ fn is_loaded(app: &AppHandle, page: &PageLoadPayload<'_>) -> bool {
 }
 
 /// What the web app asks a new window for: one of its files in a window of its own,
-/// a file in the file manager, or a page for the browser. It is never given the
+/// a file in the file manager, an AI app with a question, or a page for the browser. It is never given the
 /// window: the web view would make one without the rules of ours.
 fn asked_for(app: &AppHandle, url: &Url) {
     let port = app.state::<AppState>().port.load(Ordering::SeqCst);
     if links::asks_to_reveal(url) {
         reveal_file(app, url);
+    } else if links::asks_an_ai(url) {
+        open_ai_app(app, url);
     } else if let Some(fragment) = links::window_fragment(url, port) {
         let app = app.clone();
         // Not here: on Windows a window cannot be made while the web view waits for an answer.
@@ -640,6 +644,20 @@ fn reveal_file(app: &AppHandle, url: &Url) {
             None => "SpaceLink could not find this file in your notes folder. It may have been moved or removed.",
         };
         app.dialog().message(said).title("SpaceLink").show(|_| {});
+    });
+}
+
+/// Opens an AI app of this PC with the question ready in it. It is not sent: whoever
+/// asks sees it there first.
+fn open_ai_app(app: &AppHandle, url: &Url) {
+    let Some(address) = links::ai_address(url) else { return };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(error) = app.opener().open_url(address, None::<&str>) {
+            eprintln!("SpaceLink: the AI app could not be opened ({error}).");
+            let said = "SpaceLink could not open this AI app. It may not be installed on this PC.";
+            app.dialog().message(said).title("SpaceLink").show(|_| {});
+        }
     });
 }
 
@@ -1074,7 +1092,16 @@ async fn set_assistant(app: AppHandle, assistant: Assistant) -> Result<SettingsV
     let vault = config.vault.as_deref().filter(|_| config.role == Role::Host);
     let assistant = assistant.checked(vault)?.keeping_token(&config.assistant);
     state.update(|c| c.assistant = assistant)?;
+    hide_from_ais(&state).await;
     Ok(view(&app).await)
+}
+
+/// Tells the server which folders are hidden from AIs, as the settings have it by now:
+/// of two changes at once the last one counts, whichever is told first.
+async fn hide_from_ais(state: &AppState) {
+    if let Some(host) = state.host.lock().await.as_mut() {
+        host.hide_from_ais(state.config().assistant.hidden);
+    }
 }
 
 /// The AI apps that changed a note lately, or suggested to. Their names cannot all be

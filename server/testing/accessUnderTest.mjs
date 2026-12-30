@@ -180,7 +180,11 @@ export function slowly(server, token, { method, path, body, headers = {} }) {
       response.on('data', (chunk) => (text += String(chunk)))
       response.once('error', fail)
       response.once('end', () => {
-        const { error = '' } = JSON.parse(text)
+        // What is no refusal is shown as it came.
+        let error = text
+        try {
+          error = JSON.parse(text).error ?? ''
+        } catch {}
         done({ status: response.statusCode, error })
       })
     })
@@ -207,3 +211,19 @@ export const PROGRAMS = EXTERNAL && JSON.stringify(serverCommand()) !== JSON.str
  */
 export const keysCommand = (vault, args, command) =>
   runCli(['--accounts', join(vault.home, 'pc', 'accounts.json'), ...args], { timeout: 30_000, ...(command ? { command } : {}) })
+
+const PASSWORD = 'a long enough password'
+
+/** An account on the folder of this vault. @param {Vault} vault @param {string} email */
+export async function addAccount(vault, email) {
+  await mkdir(join(vault.home, 'pc'), { recursive: true })
+  const added = await keysCommand(vault, ['--vault', vault.root, '--add-account', email, '--password', PASSWORD])
+  if (added.code !== 0) throw new Error(`the account was not made: ${added.err}`)
+}
+
+/** The token of a session of that account. @param {Opened} server @param {string} email @returns {Promise<string>} */
+export async function signIn(server, email) {
+  const answer = await fetch(`${server.base}/api/auth/login`, { method: 'POST', body: JSON.stringify({ email, password: PASSWORD }) })
+  if (answer.status !== 200) throw new Error(`signing in answered ${answer.status}: ${await answer.text()}`)
+  return (await answer.json()).token
+}

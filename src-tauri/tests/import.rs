@@ -77,6 +77,8 @@ impl Pc {
             dist_dir: self.home.path().join("dist"),
             port: self.config.port,
             keys_file: Some(config::keys_file(&self.settings())),
+            models_file: None,
+            hidden_from_ais: Vec::new(),
             history: HistoryOptions::default(),
         });
         let host = host.await.unwrap();

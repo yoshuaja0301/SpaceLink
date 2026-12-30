@@ -61,6 +61,8 @@ pub(super) struct ConnectionHints {
     abandoned: Arc<AtomicBool>,
     /// This listener's own stop: change streams on it end when it fires.
     pub stop: CancellationToken,
+    /// Of one request: cancelled when its client is gone before the answer has begun.
+    pub gone: CancellationToken,
 }
 
 impl ConnectionHints {
@@ -237,7 +239,11 @@ async fn serve_connection<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let hints = ConnectionHints { abandoned: Arc::new(AtomicBool::new(false)), stop: cancel.clone() };
+    let hints = ConnectionHints {
+        abandoned: Arc::new(AtomicBool::new(false)),
+        stop: cancel.clone(),
+        gone: CancellationToken::new(),
+    };
     let idle = Arc::new(IdleWatch::new());
     let report = Arc::new(Report::default());
     let service = {
@@ -246,7 +252,8 @@ async fn serve_connection<S>(
         let cancel = cancel.clone();
         let report = Arc::clone(&report);
         service_fn(move |mut request: Request<Incoming>| -> ServiceFuture {
-            request.extensions_mut().insert(hints.clone());
+            let gone = CancellationToken::new();
+            request.extensions_mut().insert(ConnectionHints { gone: gone.clone(), ..hints.clone() });
             let state = Arc::clone(&state);
             let busy = IdleWatch::busy(&idle);
             let legacy = report.next_is_legacy();
@@ -266,12 +273,15 @@ async fn serve_connection<S>(
                 Some(response) => Err(response),
                 None => Ok(work.spawn(async move { super::handle(&state, request, Some(peer)).await })),
             };
+            // Dropped with the future, unless there was an answer.
+            let gone = gone.drop_guard();
             Box::pin(async move {
                 let mut response = match answer {
                     Err(response) => response,
                     // One that panicked has said so on stderr.
                     Ok(task) => task.await.unwrap_or_else(|_| send_error(500, SOMETHING_WENT_WRONG)),
                 };
+                gone.disarm();
                 if expired.load(Ordering::Relaxed) {
                     hints.body_abandoned();
                     response = bare(408, true);

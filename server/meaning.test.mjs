@@ -496,6 +496,10 @@ Search by meaning — find notes by what they say, also across languages
                           huggingface.co) and stop. No note is ever sent.
   --remove-meaning        Delete it again.
 
+AI models — answers from the notes, with a model you connect under Settings
+  --models                List the connected models. Keys are never shown.
+  --remove-models         Disconnect all of them and delete their keys.
+
 See docs/SERVER.md`)
   })
 

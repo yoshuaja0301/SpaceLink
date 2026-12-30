@@ -20,7 +20,7 @@ export const KINDS: Record<TabKind, boolean> = {
   tasks: true,
   review: true,
   brain: true,
-  ask: false,
+  ask: true,
   control: false,
   past: false,
 }

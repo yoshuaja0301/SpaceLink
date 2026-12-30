@@ -206,7 +206,7 @@ const MAX_LINKS = 40
  * @param {string} file
  * @returns {Promise<string>}
  */
-async function realFile(file) {
+export async function realFile(file) {
   try {
     return await realpath(file)
   } catch (error) {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
-import { accessFor, can, isRestricted, lowerOf, mayBeSecondName, mayLookInto, openedSince, rulesOf, sameActor, toldOf } from './access.mjs'
+import { accessFor, can, isRestricted, keyOf, lowerOf, mayBeSecondName, mayLookInto, openedSince, rulesOf, sameActor, toldOf } from './access.mjs'
 
 const LEVELS = ['none', 'read', 'propose', 'write']
 
@@ -189,6 +189,13 @@ describe('since when a folder may be read', () => {
     }
     expect(after([ALL, null, { access: 'read' }, { folder: 7, access: 'read' }], { Team: THEN }, rules)).toEqual({ '': NOW, Team: NOW })
   })
+})
+
+it('has one form for all the ways to write a folder, and none for what is no folder', () => {
+  for (const same of ['Work/Pay', '/work//PAY/', 'Work\\Pay', 'Work. /Pay...']) expect(keyOf(same), same).toBe('work/pay')
+  expect(keyOf('Cafe\u0301')).toBe(keyOf('CAF\u00c9'))
+  expect(['', '/', '//'].map(keyOf)).toEqual(['', '', ''])
+  for (const none of ['..', 'Work/../Pay', '.', ' ', 'a\0b', null, undefined, 7, ['Work']]) expect(keyOf(none), String(none)).toBeNull()
 })
 
 it('looks into a folder that is hidden only for one in it that is not', () => {

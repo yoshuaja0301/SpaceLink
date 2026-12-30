@@ -28,7 +28,7 @@ crates/spacelink-server/
     lib.rs                    pub mods; start(config) -> RunningServer        owner: http
     main.rs                   fn main() { exit(config::run_cli(args)) }       owner: cli
     common/                   shared types and helpers, finished              no owner (§2.1)
-      error.rs  event.rs  js.rs  rules.rs  state.rs  util.rs
+      address.rs  error.rs  event.rs  js.rs  rules.rs  state.rs  util.rs
     config/                   the command line                                owner: cli
       mod.rs  paths.rs  token.rs  runtime.rs  prompt.rs  commands.rs  cli.rs
     vault.rs                  the vault on disk                               owner: vault
@@ -39,6 +39,7 @@ crates/spacelink-server/
     vault/patient.rs          asking the history without waiting for it for good
     meaning.rs  meaning/      search by meaning                                newer than the port (meaning.md)
       words.rs  pieces.rs  index.rs  vaults.rs  files.rs  fetch.rs  tests.rs
+    models.rs  models/        AI models, and answers from the notes            newer than the port (models.md)
     feed.rs                   contexts, echo filter, watchers, listeners       owner: feed
     http/                     listener, routing, endpoints, static files      owner: http
       mod.rs  server.rs  router.rs  response.rs  body.rs  auth.rs  api.rs  events.rs  statics.rs
@@ -96,7 +97,7 @@ can be built in any branch's tests.
 
 | Item | What it is |
 |---|---|
-| `ServerConfig` | What `start` takes: `vault` (absolute, resolved), `token`, `accounts_file: Option<PathBuf>` (`None` is `--accounts ""`), `dist_dir`, `host`, `port`, `tls: Option<TlsFiles>`, `watch_mode`; for the history `device: Option<String>`, `history: HistoryOptions { days, megabytes }` and `record_outside` (false in the memory command's own server). `keys_file`, which holds the keys of AIs and people (`None` turns keys off), and `meaning_dir`, where the language model lives (`None` turns search by meaning off). |
+| `ServerConfig` | What `start` takes: `vault` (absolute, resolved), `token`, `accounts_file: Option<PathBuf>` (`None` is `--accounts ""`), `dist_dir`, `host`, `port`, `tls: Option<TlsFiles>`, `watch_mode`; for the history `device: Option<String>`, `history: HistoryOptions { days, megabytes }` and `record_outside` (false in the memory command's own server). `keys_file`, which holds the keys of AIs and people (`None` turns keys off), and `meaning_dir`, where the language model lives (`None` turns search by meaning off). `models_file`, which holds the AI models somebody connected with their keys (`None` turns them off), and `hidden_from_ais`, the folders the desktop app hides from AI apps. |
 | `TlsFiles` | `{cert, key}` PEM paths. |
 | `WatchMode` | `Folders` or `Recursive`. `WatchMode::platform_default()` gives Node's choice per platform. |
 | `ServerState` | What every request shares, behind an `Arc`: `token`, `accounts_file`, `accounts: AccountsCache`, `sign_in: SignInLimiter`, `vaults: Vaults`, `meaning: Arc<Meaning>`, `dist_dir`, `shutdown: CancellationToken`. Built by `ServerState::new(&config)`. |
@@ -267,7 +268,7 @@ committed.
 |---|---|---|---|
 | tokio | 1.55.0 | all | runtime, net, timers, signals, `spawn_blocking` |
 | tokio-util | 0.7.20 | http, feed, lib | `CancellationToken`, `TaskTracker` |
-| hyper | 1.13.1 (`server`, `http1`) | http | HTTP/1.1 server connections |
+| hyper | 1.13.1 (`server`, `client`, `http1`) | http, models | HTTP/1.1 server connections, and those to an AI model |
 | hyper-util | 0.1.22 (`tokio`) | http | `TokioIo`, `TokioTimer` |
 | http-body-util | 0.1.5 | http | `Full`, `BoxBody`, `BodyExt` |
 | bytes | 1.12.2 | http, vault | bodies |
@@ -284,6 +285,7 @@ committed.
 | flate2 | 1.1.11 | history | gzip for the kept texts; the default backend, which is Rust only |
 | icu_normalizer, icu_properties | 2.4.0 | common, meaning | NFC as `String.normalize` makes it, and the kinds of characters a word ends at |
 | ureq, rustls | 3.6.0, 0.23.49 (`ring`, the system's certificates) | meaning | fetching the language model, once |
+| rustls-platform-verifier | 0.7.1 | models | the system's certificates for the services of AI models; here already through ureq |
 | url | 2.5.9 | http | WHATWG target parsing, `form_urlencoded` queries |
 | percent-encoding | 2.3.2 | http | `decodeURIComponent` for static paths |
 | notify | 9.0.1 | feed | folder watching on all three platforms (§7.2) |

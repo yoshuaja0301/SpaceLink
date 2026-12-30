@@ -24,6 +24,10 @@ use crate::feed::{Reached, VaultContext, Vaults};
 use crate::keys::Key;
 use crate::vault::ROOT_MISSING;
 
+/// What somebody is told whose folder of notes would give them the keys of the AI
+/// models.
+const HOLDS_KEYS: &str = "This folder also holds the keys of the AI models, so its notes are not given out. The owner of this server has to choose another folder.";
+
 /// A caller that passed authentication, and the vault folder it reaches.
 #[derive(Clone)]
 pub enum Identity {
@@ -165,6 +169,9 @@ pub(super) async fn identify(state: &Arc<ServerState>, credential: &str) -> Resu
 
 /// The folder of notes an account or a key names.
 async fn reach(state: &Arc<ServerState>, folder: String) -> Result<Reached, ApiError> {
+    if state.models.lie_in(&folder) {
+        return Err(VaultError::Unreachable(HOLDS_KEYS.to_string()).into());
+    }
     if let Some(reached) = state.vaults.at_hand(&folder) {
         return Ok(reached);
     }

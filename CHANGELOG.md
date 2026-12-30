@@ -2,6 +2,58 @@
 
 [Bahasa Indonesia](#bahasa-indonesia)
 
+## 0.6.1
+
+Ask your notes a question, and get an answer in which every sentence shows where it stands.
+
+### After updating
+
+- **Update the PC that keeps the notes first.** The answers come from there. A newer app with an
+  older server finds the passages and gives no answer.
+- Nothing is connected and nothing is sent until you connect a model under **Settings**, **AI
+  models**.
+- Close your AI apps and open them again, so that they learn to give their sources.
+- You can go back to 0.6.0. It leaves the tab *Ask* out and opens the others. Answers you saved are ordinary
+  notes.
+
+### Ask your notes
+
+- **`Ctrl+J`**, or **Ask your notes** in the bar on the left. The guide is [docs/ASK.md](docs/ASK.md).
+- Behind each sentence is a number, and it leads to the line of the note it rests on.
+- **Every quote is looked up in your notes**, letter by letter, and a sentence without one that is there
+  is left out. You are told how many were. A line that is crossed out in the note does not count.
+- When the notes do not say, it says so: *The notes do not say.*
+- When two notes do not agree, the newer one is named, and what it replaced.
+- Without a model you see the passages that fit best. **Ask Claude** and **Ask ChatGPT** open the app
+  you have with the question typed.
+- Ask about one folder, go on asking, and save an answer as a note. Your last conversations stay on this
+  device, or become notes by themselves if you want that.
+- In the living brain the notes light up from which an answer comes, while it comes.
+
+### AI models
+
+- Connect **a model on your own PC**, with Ollama, LM Studio or llama.cpp, or on a strong PC at home. Or
+  use a key from **Anthropic, OpenAI or Google**. The guide is [docs/AI-MODELS.md](docs/AI-MODELS.md).
+- Before you turn one on you read what is sent, to whom, and what never is. Remarks (`%%like this%%`) and
+  comments in a passage are sent along with it.
+- **Folders that are hidden from an AI app are not sent to a model either**, and you can name others. They
+  stay so when such a folder gets another name in SpaceLink, whoever does it.
+- You say who may ask. A limit for each day keeps the cost small.
+- The key stays on the PC that keeps the notes. No device gets it, and no screen shows it again.
+
+### AI apps
+
+- `recall` with `cite` gives an AI app numbered passages with their lines, so that it can put the source
+  beside each sentence.
+
+### Known limits
+
+- SpaceLink checks that a quote is there, not that the conclusion is right. Read the line when it matters.
+- Small models quote badly, and then many sentences are left out.
+- An answer comes from notes only: not from pictures, PDFs or canvases.
+- No real model was asked while this was made. Everything was tried against a made-up one that speaks
+  as the companies' own pages say theirs do.
+
 ## 0.6.0
 
 Your notes as a living brain, in which you see who changes what while it happens.
@@ -127,6 +179,62 @@ changes can be seen, held back until you say yes, and undone.
   tried by hand on a real Windows PC, Mac or phone.
 
 ## Bahasa Indonesia
+
+### 0.6.1
+
+Ajukan pertanyaan ke catatan Anda, dan setiap kalimat jawabannya menunjukkan dari mana asalnya.
+
+**Setelah memperbarui**
+
+- **Perbarui dulu PC yang menyimpan catatan.** Jawabannya datang dari sana. Aplikasi baru dengan
+  server lama hanya menemukan potongan catatan, tanpa jawaban.
+- Tidak ada yang tersambung dan tidak ada yang dikirim sebelum Anda menyambungkan model di
+  **Settings**, **AI models**.
+- Tutup aplikasi AI Anda, lalu buka lagi, supaya bisa menyebutkan sumbernya.
+- Anda bisa kembali ke 0.6.0. Hanya tab *Ask* yang tidak dibuka. Jawaban yang Anda simpan adalah
+  catatan biasa.
+
+**Bertanya ke catatan**
+
+- **`Ctrl+J`**, atau **Ask your notes** di bilah kiri. Panduannya:
+  [docs/ASK.md](docs/ASK.md#panduan-singkat-bahasa-indonesia).
+- Di belakang setiap kalimat ada angka yang mengantar ke baris catatan yang menjadi dasarnya.
+- **Setiap kutipan dicari di catatan Anda**, huruf demi huruf. Kalimat tanpa kutipan yang benar-benar
+  ada tidak ditampilkan, dan Anda diberi tahu jumlahnya. Baris yang dicoret di catatan tidak dihitung.
+- Kalau catatan Anda tidak menyebutkannya, tertulis: *The notes do not say.*
+- Kalau dua catatan bertentangan, disebutkan mana yang lebih baru dan apa yang digantikannya.
+- Tanpa model, yang tampil adalah potongan catatan yang paling cocok. **Ask Claude** dan **Ask
+  ChatGPT** membuka aplikasi Anda dengan pertanyaan yang sudah terketik.
+- Bisa bertanya tentang satu folder, bertanya lanjutan, dan menyimpan jawaban sebagai catatan.
+  Percakapan terakhir tersimpan di perangkat ini, atau otomatis menjadi catatan kalau Anda mau.
+- Di otak yang hidup, catatan yang menjadi sumber jawaban menyala selama jawabannya datang.
+
+**Model AI**
+
+- Sambungkan **model di PC sendiri** dengan Ollama, LM Studio, atau llama.cpp, juga di PC lain yang
+  kuat di rumah. Atau pakai kunci dari **Anthropic, OpenAI, atau Google**. Panduannya:
+  [docs/AI-MODELS.md](docs/AI-MODELS.md#panduan-singkat-bahasa-indonesia).
+- Sebelum dinyalakan, Anda membaca apa yang dikirim, kepada siapa, dan apa yang tidak pernah dikirim.
+  Catatan tersembunyi (`%%seperti ini%%`) dan komentar di dalam potongan catatan ikut terkirim.
+- **Folder yang disembunyikan dari aplikasi AI juga tidak dikirim ke model**, dan Anda bisa
+  menambahkan folder lain. Ini tetap berlaku kalau foldernya berganti nama di SpaceLink, siapa pun yang
+  mengubahnya.
+- Anda yang menentukan siapa boleh bertanya. Batas per hari menjaga biayanya tetap kecil.
+- Kuncinya tetap di PC yang menyimpan catatan. Tidak ada perangkat lain yang mendapatkannya.
+
+**Aplikasi AI**
+
+- `recall` dengan `cite` memberi aplikasi AI potongan catatan bernomor dengan barisnya, supaya bisa
+  menulis sumber di samping setiap kalimat.
+
+**Batas yang diketahui**
+
+- SpaceLink memeriksa bahwa kutipannya ada, bukan bahwa kesimpulannya benar. Untuk hal penting, baca
+  barisnya.
+- Model kecil sering salah mengutip, sehingga banyak kalimat tidak ditampilkan.
+- Jawaban hanya diambil dari catatan, bukan dari gambar, PDF, atau canvas.
+- Selama dibuat, tidak ada model sungguhan yang ditanya. Semuanya dicoba dengan model buatan yang
+  berbicara seperti yang tertulis di halaman resmi perusahaannya.
 
 ### 0.6.0
 

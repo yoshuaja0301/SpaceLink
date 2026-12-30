@@ -9,6 +9,7 @@
 //! module and report it, and the change is made once, on main.
 
 pub mod actor;
+pub mod address;
 pub mod error;
 pub mod event;
 pub mod js;

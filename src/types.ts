@@ -297,6 +297,14 @@ export interface VaultAdapter {
   readonly history?: VaultHistory
   /** Optional. Search by meaning, done by the server. */
   readonly meaning?: VaultMeaning
+  /** Optional. The AI models the server can ask, and answers from the notes with them. */
+  readonly models?: VaultModels
+  /**
+   * Optional. The hash the vault gives this text of a note, for whoever has to
+   * say which version they mean; null when this device cannot tell, or when the
+   * vault holds another text by now. The browser cannot make that hash itself.
+   */
+  hashOf?(path: NotePath, text: string): Promise<string | null>
 }
 
 /** `propose`: changes wait until a person has agreed to them. */
@@ -519,6 +527,472 @@ export interface VaultMeaning {
 }
 
 /* ------------------------------------------------------------------ *
+ * AI models
+ * ------------------------------------------------------------------ */
+
+/** What a model is used for: answers from the notes, reading pictures, listening to recordings. */
+export type ModelUse = 'answer' | 'look' | 'listen'
+
+/** `own`: a program on the owner's own computer, or on another one in their network. */
+export type ModelKind = 'claude' | 'openai' | 'gemini' | 'own'
+
+/** Which model does it, as everybody who can sign in is told. */
+export type ModelInUse =
+  | { on: false }
+  | {
+      on: true
+      /** What it is called on the screen; for an own program the name its owner gave it. */
+      service: string
+      /** Who gets what is sent. Empty when it stays in the owner's own network. */
+      company: string
+      /** Its id, as the service writes it. */
+      model: string
+      /** Whether what is sent leaves the owner's own network. */
+      outside: boolean
+      /** The id of the connection it is used through. Only its owner is told, and not by every server. */
+      connection?: string
+    }
+
+/** A service or a program the server can ask. Its key is never sent to the app. */
+export interface ModelConnection {
+  id: string
+  kind: ModelKind
+  name: string
+  hasKey: boolean
+  /** The day it was connected, such as `2026-12-26`. */
+  added: string
+  /** Own programs only: where it answers. */
+  address?: string
+  /** Own programs only: how much it reads at once. */
+  window?: number
+  /**
+   * Own programs on another computer only: whether the owner said that it
+   * keeps what it is sent, so that notes of the kept folders may go there too.
+   */
+  keptTo?: boolean
+}
+
+/** What everybody who can sign in is told. */
+export interface ModelsTold {
+  /** Whether this reader may ask a model here, once one is on. Never for an AI app. */
+  mayUse: boolean
+  /** Whether today's limit is reached. It is no limit for a model with `outside: false`. */
+  limitReached: boolean
+  uses: Record<ModelUse, ModelInUse>
+}
+
+/** What only the owner is told, and may change. */
+export interface ModelsSet {
+  /** Who may ask. */
+  who: 'owner' | 'everyone'
+  /** Folders whose notes are never sent outside. */
+  keep: NotePath[]
+  /** Whether the folders in `hidden` are not sent either. */
+  keepHidden: boolean
+  /** The folders some AI app may not see, as the server's rules say now. Also there while `keepHidden` is false. */
+  hidden: NotePath[]
+  /** The most tokens read and written outside in a day; null: no limit. */
+  limit: number | null
+  /** How many of them were used today, in UTC. */
+  used: number
+  /** The most hours of recordings sent outside in a day, and how many were; null: no limit. */
+  hours: number | null
+  heard: number
+  /** What a question takes, on average, to say a limit as a number of questions. */
+  a: number
+  connections: ModelConnection[]
+}
+
+/** What the server says about its models. `mayChange` is true for its owner alone. */
+export type ModelsState = ModelsTold & ({ mayChange: false } | ({ mayChange: true } & ModelsSet))
+
+export interface ModelInfo {
+  id: string
+  name: string
+  /** Whether it reads pictures, and whether it listens. Null: the service does not say. */
+  looks: boolean | null
+  listens: boolean | null
+  outside: boolean
+  /** Whether it can be told to think less, which is quicker and costs less. */
+  effort: boolean
+}
+
+export interface ModelList {
+  models: ModelInfo[]
+  /** The id to begin with for each use; null: this connection has none for it. */
+  usual: Record<ModelUse, string | null>
+}
+
+export type NewConnection =
+  | { kind: Exclude<ModelKind, 'own'>; key: string; name?: string }
+  | { kind: 'own'; address: string; key?: string | null; name?: string; window?: number }
+
+/** What to change of a connection; what is left out stays. `key: null` takes the key of an own program away. */
+export interface ConnectionChange {
+  name?: string
+  key?: string | null
+  address?: string
+  window?: number
+  keptTo?: boolean
+}
+
+/** A connection that was just made, with its models. */
+export interface Connected extends ModelList {
+  connection: ModelConnection
+}
+
+export interface ModelTry {
+  connection: string
+  model: string
+  use: ModelUse
+}
+
+/** It worked. For `listen` nothing is sent, and there are no numbers. */
+export interface ModelTried {
+  ok: true
+  /** How long it took, in ms. */
+  ms?: number
+  read?: number
+  written?: number
+  /** Own programs only: how long the text was that it was sent, and whether it still knew its beginning. */
+  window?: { tokens: number; holds: boolean }
+}
+
+/** What to change of the settings; what is left out stays. */
+export interface ModelsChange {
+  /** Null turns one off. */
+  uses?: Partial<Record<ModelUse, { connection: string; model: string } | null>>
+  /** The `hidden` the owner was shown. Needed to turn on the first model outside. */
+  knowsHidden?: NotePath[]
+  who?: 'owner' | 'everyone'
+  /** Folders to put on the list, and to take off it. The list whole would undo what another window did meanwhile. */
+  keepAdd?: NotePath[]
+  keepRemove?: NotePath[]
+  keepHidden?: boolean
+  limit?: number | null
+  hours?: number | null
+}
+
+/** What was used, for the owner. */
+export interface ModelsUsed {
+  /** The day it is for the server, in UTC. */
+  today: string
+  limit: number | null
+  used: number
+  /** Answers being given now. */
+  running: number
+  /** The newest day first. */
+  rows: {
+    day: string
+    service: string
+    outside: boolean
+    use: ModelUse
+    /** The name of whoever asked. */
+    who: string
+    asked: number
+    read: number
+    written: number
+    /** Of recordings; for `listen` only. */
+    seconds?: number
+  }[]
+}
+
+/**
+ * Why a model gave no answer, in one word; the sentence for people comes with
+ * it. Of these only `busy`, `away`, `slow`, `stopped` and `room` can be other
+ * when the same is asked again.
+ */
+export type ModelWhy =
+  /** The service does not accept the key. */
+  | 'key'
+  /** No credit, or the limit the owner set at the service. */
+  | 'money'
+  /** What the key may ask in a day is used up. */
+  | 'day'
+  /** The key may not do this. */
+  | 'rights'
+  /** The key is one for a whole organization, and the service wants one for a part of it. */
+  | 'workspace'
+  /** There is no such model, or not for this key. */
+  | 'model'
+  /** More than the model reads at once. */
+  | 'long'
+  /** The request was not accepted. */
+  | 'wrong'
+  | 'busy'
+  /** It does not answer. */
+  | 'away'
+  | 'slow'
+  /** The model declined. What came before of this answer does not count. */
+  | 'refused'
+  /** Something was changed on the server meanwhile, such as what the reader may see. */
+  | 'stopped'
+  /** The model had no room left before its first whole sentence. */
+  | 'room'
+  /** What came cannot be read. */
+  | 'broken'
+  /** The server could not write a file. */
+  | 'disk'
+
+/** What the server said no to, in its own words. */
+export interface ModelsRefusal extends Error {
+  status: number
+  /** Why a service or a program did not do it, or `limit`: that of the day. */
+  why?: ModelWhy | 'limit'
+  /** With `limit`: when the next day begins, such as `2026-12-27T00:00:00Z`. */
+  until?: string
+  /** The folders as they are now, when `knowsHidden` was not what the server's rules say. */
+  hidden?: NotePath[]
+  /** How many seconds to wait before asking again. */
+  retryAfter?: number
+}
+
+/**
+ * The models of a server. Everything but `state` and `ask` is for its owner.
+ * What it says no to is thrown as a `ModelsRefusal`; a server out of reach is
+ * another error.
+ */
+export interface VaultModels {
+  /** `null`: this server does not know them after all. */
+  state(): Promise<ModelsState | null>
+  /** Keeps nothing when the service or the program does not answer. */
+  connect(what: NewConnection): Promise<Connected>
+  change(id: string, what: ConnectionChange): Promise<ModelsState>
+  /** Forgets its key, and turns off what it was used for. */
+  remove(id: string): Promise<ModelsState>
+  listed(id: string): Promise<ModelList>
+  /** Asks the model something small, which is paid for like a question. */
+  attempt(what: ModelTry): Promise<ModelTried>
+  set(what: ModelsChange): Promise<ModelsState>
+  /** Of the last `days` days, today counted; 1 to 62, 31 when left out. */
+  used(days?: number): Promise<ModelsUsed>
+  /**
+   * Ask a question. `hear` is told what comes, one event after the other, and
+   * the promise is kept once the last one, `end` or `failed`, was told. It is
+   * broken when nothing was asked, and when the answer broke off before that.
+   * `signal` stops the model as well, and breaks it with an `AbortError`.
+   */
+  ask(what: AskRequest, hear: (event: AnswerEvent) => void, signal?: AbortSignal): Promise<void>
+  /** Calls `tell` each time the server is in reach again. Ends with the function it gives back. */
+  watch?(tell: () => void): () => void
+}
+
+/* ------------------------------------------------------------------ *
+ * Answers from the notes
+ * ------------------------------------------------------------------ */
+
+/** Some lines of a note. Lines count from 1, and both ends belong to it. */
+export interface NoteLines {
+  path: NotePath
+  from: number
+  to: number
+}
+
+/** A passage that was found for a question. */
+export interface FoundPassage extends NoteLines {
+  /** The headings it stands under, the biggest first, without their marks. */
+  headings: string[]
+  /** Those lines, as the note held them then. */
+  text: string
+  /** The day it is from, such as `2026-02-10`: what the note says, or else when it was last changed. */
+  day: string
+  /** Best first; only good for comparing it with others of the same question. */
+  score: number
+  /** Why it is there: it fits the question, it is in a note linked with one that does, or it goes with one that does (`replaced`, `disagree`). */
+  as: 'match' | 'linked' | 'other-side'
+}
+
+/** Two passages by their numbers, which are their places in the list, from 1. */
+export type PassagePair = [number, number]
+
+/** What the notes hold about a question. */
+export interface Found {
+  /** Best first, at most 12, and at most 3 of a note. */
+  passages: FoundPassage[]
+  /** What the guardian knows of them: the newer one, then the one it replaced. */
+  replaced: PassagePair[]
+  /** Two that say something else, and nobody can tell which holds. */
+  disagree: PassagePair[]
+  /** False: nothing comes close, and what is there is only the least far away. That there is an answer in it is never said here. */
+  close: boolean
+  /** How many notes were looked through. */
+  looked: number
+}
+
+/** One passage as a model is to be shown it: which lines, of which version. The server reads the text itself. */
+export interface AskPassage extends NoteLines {
+  /** The version of the note the lines are of, as the server names it. */
+  hash: string
+}
+
+/** A question for a model. */
+export interface AskRequest {
+  /** 1 to 1,000 characters. */
+  question: string
+  /** The questions before it in this conversation, the oldest first, at most 4. Never an answer. */
+  earlier: string[]
+  /** 1 to 24, best first. The number of a passage is its place in this list, from 1, in all that follows. */
+  passages: AskPassage[]
+  replaced: PassagePair[]
+  disagree: PassagePair[]
+  /** The company it goes to, as whoever asks saw it; empty when that was none. The server sends nothing to another one. */
+  company?: string
+}
+
+/** The place in a note that a sentence rests on. The server looked it up: the quote does stand there. */
+export interface AnswerSource {
+  /** The number of the passage in the request. */
+  passage: number
+  /** The lines the quote is in, counted from 1 in the note, in the version that was asked about. */
+  line: number
+  to: number
+  /** What the note says there, with its own marks and line breaks. Where the model left words out, ` … ` stands between the parts. */
+  quote: string
+}
+
+/** A sentence of an answer. It is plain text, never Markdown. */
+export interface AnswerSentence {
+  text: string
+  /** At least one. */
+  sources: AnswerSource[]
+  /** Numbers in the sentence that its sources do not hold, as they are written there. */
+  numbers: string[]
+}
+
+/** A sentence that is not counted: `cut`, its quote leaves out a "not" or is crossed out in the note; `quote`, it stands in no passage; `none`, there was none. */
+export interface LeftOut {
+  text: string
+  why: 'none' | 'quote' | 'cut'
+}
+
+export interface AnswerStart {
+  service: string
+  company: string
+  model: string
+  outside: boolean
+  /** Every number of the request is in exactly one of these four: the model reads it; */
+  sent: number[]
+  /** the owner keeps it here; */
+  kept: number[]
+  /** it is not there any more, or another version of it is; */
+  gone: number[]
+  /** there was no room for it. */
+  cut: number[]
+  /** Those of `sent` that not everybody who comes into this vault may read. */
+  closed: number[]
+}
+
+export interface AnswerEnd {
+  /** Whether the notes say it. `no` whenever no sentence counted. */
+  found: 'yes' | 'partly' | 'no'
+  /** What they do not say, in the model's words; empty when there is nothing. It has no source, so it is only shown behind fixed words. */
+  missing: string
+  /** It did answer, and nothing it said could be found in the notes: `found` is `no` for that alone. */
+  unmatched?: true
+  /** Tokens. */
+  read: number
+  written: number
+  /** False: the service gave no numbers, and these are estimates. */
+  counted: boolean
+  /** The model that wrote the answer, when the one in `start` declined and another took over. */
+  model?: string
+  /** The model ran out of room, so this may not be all. */
+  short?: true
+}
+
+/**
+ * What is heard of an answer: one `start`, then sentences as soon as each was
+ * checked, then one `end` or one `failed`.
+ */
+export type AnswerEvent =
+  | ({ kind: 'start' } & AnswerStart)
+  | ({ kind: 'sentence' } & AnswerSentence)
+  | ({ kind: 'left' } & LeftOut)
+  /** Another model begins anew: every `sentence` and `left` so far is to be forgotten. */
+  | { kind: 'again'; model: string }
+  | ({ kind: 'end' } & AnswerEnd)
+  /** The sentences so far stay, but with `refused`: then they are to be forgotten. */
+  | { kind: 'failed'; why: ModelWhy; error: string }
+
+/**
+ * A note the open answer rests on, under the number it has on the screen. One
+ * for each number, in their order: two passages of one note are two.
+ */
+export interface CitedNote {
+  path: NotePath
+  number: number
+  /** When it was first cited, in ms since 1970. */
+  at: number
+}
+
+/** What the note does with a part of a quote: it is crossed out, stands in a remark that nobody sees who only reads, or is a task that is not done or was cancelled. */
+export type PartIs = 'struck' | 'remark' | 'open' | 'cancelled'
+
+/** What is kept of a source: enough to find it again, and to see what it said then. */
+export interface KeptSource {
+  /** Its number on the screen, from 1. */
+  number: number
+  path: NotePath
+  headings: string[]
+  /** The day it is from. */
+  day: string
+  /** The lines the quote is in, from 1. */
+  line: number
+  to: number
+  quote: string
+  /**
+   * One for each part of the quote, which stand with ` … ` between them: the line
+   * it was found on, 0 for one that goes on from the part before, and what it is
+   * in the note where that has to be known. `some`: not all of the part is.
+   */
+  parts?: { line: number; is?: PartIs; some?: true }[]
+  /** Not everybody who comes into this vault may read it. */
+  closed?: true
+}
+
+/**
+ * A question that is no longer the last one, and what came of it: as it stands
+ * above the next question, and as it is kept. What was left out is not kept.
+ */
+export interface KeptAnswer {
+  question: string
+  /** The day it was asked, in the reader's own time, such as `2026-12-26`. */
+  asked: string
+  /** `passages`: no model was asked. Only of a `whole` one can it be said what the notes do not hold. */
+  ended: 'whole' | 'stopped' | 'failed' | 'passages'
+  /** Who answered, and the model that wrote it. Both empty for `passages`. */
+  service: string
+  model: string
+  /** Null unless it is `whole`. */
+  found: AnswerEnd['found'] | null
+  missing: string
+  unmatched?: true
+  short?: true
+  /** `sources` are numbers of the list below. */
+  sentences: { text: string; sources: number[]; numbers: string[] }[]
+  /** For `passages` those that were shown, without a quote. */
+  sources: KeptSource[]
+  /** It went to a service, and not only to a model in the network of the owner. */
+  outside?: true
+  /** The notes it was written from that not everybody may read, whether it names them or not. */
+  closed?: NotePath[]
+  /** The note it was saved as. */
+  saved?: NotePath
+}
+
+/** Questions that follow each other, the oldest first. */
+export interface Conversation {
+  id: string
+  /** The folder it is about; null: all notes. */
+  folder: NotePath | null
+  /** When something was last asked in it, in ms since 1970. */
+  at: number
+  answers: KeptAnswer[]
+  /** The note it is kept in as well, where that was chosen. */
+  note?: NotePath
+}
+
+/* ------------------------------------------------------------------ *
  * Search
  * ------------------------------------------------------------------ */
 
@@ -735,6 +1209,8 @@ export interface AppDialog {
   confirmLabel?: string
   /** Style the affirmative button as destructive. */
   danger?: boolean
+  /** Why a `prompt` does not take what was typed, in words that are shown; null when it does. */
+  whyNot?: (answer: string) => string | null
   /** Rejects nothing — resolves with the answer, or null/false when dismissed. */
   resolve: (answer: string | boolean | null) => void
 }

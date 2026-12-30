@@ -1413,6 +1413,7 @@ button.statusbar-item:hover { background: var(--bg-hover); color: var(--text-nor
 /* The app's own prompt/confirm, rendered by DialogHost inside a Modal. */
 .dialog-form { display: flex; flex-direction: column; gap: var(--space-4); }
 .dialog-message { margin: 0; color: var(--text-muted); }
+.dialog-why { margin: 0; color: var(--callout-warning); font-size: var(--font-size-ui); }
 .dialog-input { width: 100%; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 @media (max-width: 800px) {

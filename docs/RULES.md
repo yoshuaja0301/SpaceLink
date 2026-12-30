@@ -307,6 +307,15 @@ write.`, and in a file it counts as `read`.
 - **[Search by meaning](SERVER.md#search-by-meaning-finding-a-note-that-uses-other-words)
   keeps to the rules.** What somebody may not see is not found, not counted and not named to
   them. Only you can turn it on or off, with the access token.
+- **[An answer from your notes](ASK.md) keeps to them too.** Whoever asks gets it from the notes
+  they may read, and a hidden one is answered like one that is not there. Only you, with the
+  access token, connect a model and say who may ask it; an AI never may.
+- **A folder hidden from an AI app is not sent to an AI model either**, also when you ask
+  yourself. That is so until you say otherwise, in the list you see before a model is turned on:
+  [what is never sent](AI-MODELS.md#folders-that-are-never-sent). A model on the PC that keeps
+  the notes gets it, because nothing leaves that PC.
+- **A saved answer quotes its notes.** In a folder that others may read, they read those quotes,
+  also out of a folder hidden from them. SpaceLink says so before it saves one.
 - **An older server does not know these rules.** It turns keys away, but to it an
   account with rules may do everything. Do not run one on these accounts. One that
   knows rules but no suggestions yet treats `propose` as `read`.
@@ -438,6 +447,10 @@ PC tempat AI bekerja.
 - **Pencarian berdasarkan makna mengikuti aturan ini.** Catatan yang tidak boleh dilihat
   seseorang tidak ditemukan, tidak dihitung, dan tidak disebut. Hanya Anda, dengan *access
   token*, yang bisa menyalakan atau mematikannya.
+- **[Jawaban dari catatan Anda](ASK.md) juga mengikuti aturan ini.** Folder yang disembunyikan
+  dari sebuah aplikasi AI juga tidak dikirim ke model AI, kecuali Anda mengizinkannya sendiri.
+  Jawaban yang disimpan mengutip catatannya: siapa pun yang boleh membaca folder tempat
+  jawaban itu disimpan bisa membaca kutipan itu.
 - **Catatan yang dipindahkan ke folder tersembunyi ikut tersembunyi bersama masa lalunya.**
   Orang yang tidak boleh melihat tempat barunya juga tidak lagi melihat apa yang terjadi
   pada catatan itu sebelum dipindahkan, dan apa yang disarankan AI untuk catatan itu. Ini

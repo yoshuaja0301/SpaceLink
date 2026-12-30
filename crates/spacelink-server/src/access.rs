@@ -388,6 +388,12 @@ fn key_of(path: &str) -> Option<Key> {
     Some(key)
 }
 
+/// The form in which two spellings of one folder are the same text. `None` for one
+/// that cannot be.
+pub(crate) fn folder_key(folder: &str) -> Option<String> {
+    key_of(folder).map(|key| key.text)
+}
+
 /// A name as a disk that ignores letter case compares it, whatever way its
 /// accents are composed. Every letter is the small one of its capital, so those
 /// that share one are the same (`σ` and `ς`, `s` and `ſ`), and one whose capital

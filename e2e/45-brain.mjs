@@ -11,7 +11,9 @@
  * The changes are made as an AI app makes them, by a program of its own where
  * one is built that can say why (`aiApp.mjs`), and else by plain requests with
  * the headers it sends; it says so then. How often the picture is drawn is
- * counted in the page, at the calls that draw.
+ * counted in the page, at the calls that draw. The model that answers a question
+ * is made up, and waits before each sentence, so that one can see which light
+ * came with which.
  *
  * `08-sync-server.mjs` says why the server picks its own port.
  */
@@ -22,6 +24,8 @@ import { fileURLToPath } from 'node:url'
 
 import { chromium } from 'playwright'
 
+import { messageOf, putBeside, settingsFor } from '../server/testing/askUnderTest.mjs'
+import { answer, gate, says, startModel } from '../server/testing/modelUnderTest.mjs'
 import { readReady, runCli, spawnServer } from '../server/testing/serverUnderTest.mjs'
 import { App, memoryProgram } from './aiApp.mjs'
 import { ARGS, CHROME, must, report, step } from './lib.mjs'
@@ -48,6 +52,10 @@ const NOTES = {
 }
 /** Pairs of notes with a link between them, either way. */
 const LINKED = 6
+/** What is asked from the brain, and what a made-up model answers out of `Plan` and `Budget`; the other one no note answers. */
+const ASKED = 'When does the shop open, and what is the budget for?'
+const ANSWERED = ['It is open from May on.', 'The money goes into the shop.']
+const NOWHERE = 'Who owns the shop?'
 /** Leaves of the tab only the picture. */
 const BARE = '.brain > :not(.brain-picture) { visibility: hidden !important }'
 /** Where it is about noon just now. What happened today stays today then, however late it is here. */
@@ -200,6 +208,9 @@ async function walk(browser, { name, width, height, touch, theme }) {
   const folder = join(scratch, 'Notes')
   const where = ['--accounts', join(scratch, 'accounts.json'), '--keys', join(scratch, 'keys.json')]
   const contexts = []
+  const model = await startModel()
+  /** What the model waits for before each of its sentences. */
+  let waits = []
   let server
   let app = null
   const command = async (...args) => {
@@ -220,6 +231,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
     must(ben && asking, 'no keys were made')
     server = spawnServer(['--vault', folder, '--token', TOKEN, ...where, '--port', '0', '--dist', DIST, '--print-ready'], {
       stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, SPACELINK_MODELS_AT: model.url },
     })
     const { ready } = await readReady(server)
     const origin = `http://127.0.0.1:${ready.port}`
@@ -759,6 +771,92 @@ async function walk(browser, { name, width, height, touch, theme }) {
       return isReal ? 'by the program an AI app starts' : 'by requests'
     })
 
+    /* ---- an answer ----------------------------------------------------------------------------- */
+
+    await step(at('what is asked here is answered beside it, and each note the answer rests on lights up when its sentence comes'), async () => {
+      model.always('answer', (request) => {
+        const message = messageOf(request)
+        if (message.includes(NOWHERE)) return JSON.stringify({ found: 'no', sentences: [], missing: 'Who owns it.' })
+        const numberOf = (note) => Number(new RegExp(`^\\[(\\d+)\\] ${note}`, 'm').exec(message)?.[1] ?? must(false, `${note} did not reach the model`))
+        const text = answer(says(ANSWERED[0], [numberOf('Projects/Plan'), 'The shop opens in May']), says(ANSWERED[1], [numberOf('Projects/Budget'), 'For the Plan']))
+        const second = text.indexOf('{"sources"', text.indexOf('{"sources"') + 1)
+        // Three events come before the first piece.
+        return { text: [text.slice(0, second), text.slice(second)], hold: (nth) => waits[nth - 3]?.opened }
+      })
+      await putBeside(join(scratch, 'models.json'), settingsFor(model))
+      const asker = await newDevice()
+      await openBrain(asker)
+      await switchTo(asker, 'Hold still', true)
+      const kept = (await history()).length
+      const lit = view(asker).getByRole('region', { name: 'Sources, lit in the brain' })
+      const numbered = async () => (await asker.locator('.brain-name.is-source').allInnerTexts()).map((one) => one.replace(/\s+/g, '')).sort()
+      const listedThere = () => lit.locator('li button').evaluateAll((all) => all.map((one) => one.getAttribute('aria-label')))
+      const shows = async (...wanted) => {
+        await eventually(async () => JSON.stringify(await listedThere()) === JSON.stringify(wanted.map((one, at) => `Source ${at + 1}, ${one}`)), async () => `beside the brain it says ${await listedThere()}`)
+        await eventually(async () => JSON.stringify(await numbered()) === JSON.stringify(wanted.map((one, at) => `${at + 1}${one}`)), async () => `in the brain it says ${await numbered()}`)
+      }
+      const nothingLit = (when) => eventually(async () => (await lit.count()) === 0 && (await numbered()).length === 0, async () => `${when} something is lit: ${await numbered()}`)
+      const askHere = async (question) => {
+        const field = view(asker).getByRole('searchbox', { name: 'Find a note, or ask' })
+        await field.fill(question)
+        await press(view(asker).getByRole('button', { name: 'Ask', exact: true }))
+        await asker.locator('.ask').getByRole('heading', { name: question }).waitFor()
+        if (isWide) must((await field.inputValue()) === '', 'the field still holds the question')
+      }
+      const said = (what) => asker.locator('.ask-spoken').filter({ hasText: what }).waitFor({ state: 'attached' })
+      /** On a phone the answer is in front of the brain. */
+      const back = async () => {
+        if (isWide) return
+        await asker.locator('.ask-turn.is-open').getByRole('button', { name: 'Show in the brain' }).tap()
+        await picture(asker).waitFor()
+      }
+
+      let before = null
+      /** The lights went out slowly, and what comes back is another sum of the same colours: a point here and there is rounded another way. */
+      const isDark = async (when) => {
+        let left
+        await eventually(async () => (left = await difference(before, await photo(asker))).most <= 2, () => `${when} the brain is another one: ${JSON.stringify(left)}`, 30_000)
+      }
+      if (isWide) {
+        waits = [gate(), gate()]
+        const [first, second] = waits
+        await askHere(ASKED)
+        await model.until('answer')
+        await asker.locator('.ask-turn').getByText(/^Claude is reading/).waitFor()
+        await nothingLit('before a sentence came')
+        // Only now, as the brain is narrower than it was.
+        before = await lightsOut(asker)
+        first.open()
+        await asker.locator('.ask').getByText(ANSWERED[0]).waitFor()
+        await shows('Plan')
+        await eventually(async () => (await difference(before, await photo(asker))).most > 60, 'nothing lit up')
+        second.open()
+      } else {
+        await askHere(ASKED)
+      }
+      await said('Answer: 2 sentences, 2 sources')
+      await back()
+      await shows('Plan', 'Budget')
+      await shoot(asker, 'sources')
+      const about = (await view(asker).textContent()).replace(/\s+/g, ' ')
+      for (const one of [ASKED, ...ANSWERED]) must(!about.includes(one), `the brain knows ${JSON.stringify(one)}`)
+
+      await press(lit.getByRole('button', { name: 'Put out the lights of the sources' }))
+      await lit.waitFor({ state: 'detached' })
+      await nothingLit('put out,')
+      if (isWide) await isDark('put out,')
+      waits = []
+      await askHere(NOWHERE)
+      await said('The notes do not say')
+      if (isWide) {
+        await nothingLit('though the notes do not say,')
+        await isDark('though the notes do not say,')
+      } else must((await asker.getByRole('button', { name: 'Show in the brain' }).count()) === 0, 'there is something to show in the brain')
+      // Nobody else hears of it.
+      must((await history()).length === kept, 'it is in the history')
+      await asker.context().close()
+    })
+
     /* ---- for everybody ------------------------------------------------------------------------ */
 
     await step(at('everything that can be pressed has a name, and the list has what the picture shows'), async () => {
@@ -1001,6 +1099,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
     for (const context of contexts) await context.close().catch(() => {})
     server?.stdin.end()
     server?.kill()
+    await model.close()
     await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }

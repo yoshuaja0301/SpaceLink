@@ -12,6 +12,7 @@ pub const USAGE: &str = r#"SpaceLink's memory for AI apps, from the command line
 
   memory overview                          what is known about the user, and what was done last
   memory recall "words"                    search the notes and past work
+  memory recall "a question" --cite        what to answer it with: passages with numbers and lines
   memory remember "one fact" --topic "About me"
   memory save "Title" "what was done, decided and is still open"
   memory read "Memory/About me.md"         a note, in parts if it is long
@@ -104,6 +105,15 @@ fn command(name: &str) -> Option<Command> {
     })
 }
 
+/// The options that have no value after them, and the argument each turns on.
+fn switch(name: &str, option: &str) -> Option<&'static str> {
+    match (name, option) {
+        ("edit", "--replace-all") => Some("replace_all"),
+        ("recall", "--cite") => Some("cite"),
+        _ => None,
+    }
+}
+
 /// The commands whose tool has another name.
 const RENAMED: [&str; 11] = [
     "overview",
@@ -124,6 +134,7 @@ const RENAMED: [&str; 11] = [
 fn in_commands(name: &str, error: &str) -> String {
     let mut said = error
         .replace("set `replace_all`", "add `--replace-all`")
+        .replace("without `cite`", "without `--cite`")
         .replace("recall or list_notes finds", "`memory recall` or list_notes finds");
     for (option, argument) in command(name).map_or(&[][..], |(_, _, options)| options) {
         said = said.replace(&format!("`{argument}`"), &format!("`{option}`"));
@@ -196,8 +207,8 @@ pub fn run(source: Source, arguments: &[String], mut input: impl Read) -> Answer
                 Some((option, value)) => (option, Some(value.to_string())),
                 None => (word.as_str(), None),
             };
-            if name == "edit" && word == "--replace-all" {
-                given.insert("replace_all".into(), Value::Bool(true));
+            if let Some(argument) = switch(name, word) {
+                given.insert(argument.into(), Value::Bool(true));
                 continue;
             }
             let argument = options.iter().find(|(known, _)| *known == option).map(|(_, argument)| *argument);
@@ -257,6 +268,7 @@ mod tests {
         for words in [
             &["overview", "--max-tokens", "500"][..],
             &["recall", "green", "tea", "--folder=Work", "--max-tokens=500"],
+            &["recall", "--cite", "who", "likes", "tea?", "--max-tokens", "500"],
             &["remember", "likes tea", "--topic", "About me", "--as", "OpenBot"],
             &["overview", "--app", "open-bot"],
             &["remember", "-"],
@@ -317,6 +329,7 @@ mod tests {
             (&["overview", "me"], "takes no \"me\""),
             (&["recall", "x", "--topic", "y"], "no option --topic"),
             (&["recall", "x", "--folder"], "--folder needs a value"),
+            (&["read", "A.md", "--cite"], "no option --cite"),
             (&["read", "A.md", "--offset", "far"], "`--offset` must be a whole number"),
             (&["remember"], "text"),
             (&["save", "Title"], "summary"),
@@ -357,6 +370,11 @@ mod tests {
                 "edit",
                 "`old_text` is there 2 times. Take in more of the text around it, or set `replace_all`.",
                 "`--old` is there 2 times. Take in more of the text around it, or add `--replace-all`.",
+            ),
+            (
+                "recall",
+                "What was done at a time is told without `cite`: call recall again without it.",
+                "What was done at a time is told without `--cite`: call recall again without it.",
             ),
             (
                 "read",

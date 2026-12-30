@@ -15,6 +15,7 @@ const LIGHTS: readonly { mark: string; words: string }[] = [
   { mark: 'fade', words: 'A neuron fades: the note was deleted. One that glides away was renamed or moved.' },
   { mark: 'waits', words: 'An amber ring that stays: an AI app suggested a change, and it waits for you.' },
   { mark: 'took', words: 'A ring in another colour that stays: somebody is at work on that task. It closes when the task is finished.' },
+  { mark: 'source', words: 'A ring with a number beside it, and a line to the middle: an answer in Ask rests on this note.' },
 ]
 
 const WHO: readonly Who[] = [

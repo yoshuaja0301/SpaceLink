@@ -916,3 +916,104 @@ fn the_overview_does_not_tell_the_review_note_as_a_memory() {
     bench.put("Memory/Review/2026-W52.md", "---\ntype: review-week\n---\n# Review of week 52, 2026\n\n## Done\n");
     assert_eq!(claude.overview(None).unwrap(), before.replace("2 notes", "4 notes"));
 }
+
+/// Under which numbers an answer says that another source says otherwise.
+fn against(answer: &str) -> Vec<(usize, String)> {
+    let (mut nth, mut found) = (0, Vec::new());
+    for line in answer.lines() {
+        if line.starts_with(&format!("## {}. ", nth + 1)) {
+            nth += 1;
+        } else if line.starts_with("Replaced by ") || line.starts_with("Disagrees with ") {
+            found.push((nth, line.to_string()));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_source_says_what_replaced_it_or_disagrees_with_it() {
+    let bench = website();
+    bench.put("Memory/Backups.md", "- 2026-11-02 (Claude): The site has a server of its own for backups.\n");
+    let claude = bench.ai("claude-code");
+    let asked = || claude.cite("on which server is the site or website", None, None).unwrap();
+    let place = |answer: &str, name: &str| {
+        let line = answer.lines().find(|line| line.starts_with("## ") && line.contains(name)).unwrap();
+        line[3..].split('.').next().unwrap().parse::<usize>().unwrap()
+    };
+    // Two that look as if they might disagree are not said to.
+    let answer = asked();
+    assert!(ids(&claude.review(None, None).unwrap()).contains(&MOVED.to_string()));
+    assert_eq!(against(&answer), [], "{answer}");
+    let (old, new) = (place(&answer, "Website.md"), place(&answer, "Servers.md"));
+
+    // The later day holds, that of the line and not of the file.
+    claude.file_review(&json!({ "id": MOVED, "verdict": "outdated", "why": "It was moved." })).unwrap();
+    let answer = asked();
+    assert_eq!(against(&answer), [(old, format!("Replaced by {new}."))], "{answer}");
+    let line = "(Claude): The site runs on the old server.\nReplaced by ";
+    assert!(answer.contains(line) && !answer.contains("Review.md"), "{answer}");
+    assert!(!claude.recall("server site", None, None).unwrap().contains("Replaced by "));
+
+    // Found wrong by the person, it is not said any more.
+    let review = bench.get(REVIEW);
+    bench.put(REVIEW, &review.replace("- [ ] ", "- [x] "));
+    assert_eq!(against(&asked()), []);
+
+    // Which of two that contradict each other holds nobody has said.
+    bench.put(REVIEW, &review.replace(": outdated: ", ": contradiction: "));
+    let mut both = [(old, format!("Disagrees with {new}.")), (new, format!("Disagrees with {old}."))];
+    both.sort();
+    assert_eq!(against(&asked()), both);
+
+    // Nor when both are of one day.
+    bench.put(REVIEW, &review);
+    bench.put("Memory/Website.md", &WEBSITE.replace("2026-10-02", "2026-12-20"));
+    assert_eq!(against(&asked()).len(), 2);
+
+    // Changed since, it is another line.
+    bench.put("Memory/Website.md", &WEBSITE.replace("runs on", "is on"));
+    assert_eq!(against(&asked()), []);
+}
+
+#[test]
+fn a_finding_about_two_notes_is_told_when_it_is_clear_what_is_meant() {
+    let bench = website();
+    bench.put("Memory/Office.md", "- 2026-12-24 (Claude): The server of the site stands in the office.\n");
+    let claude = bench.ai("claude-code");
+    let find = |notes: Value, verdict: &str| {
+        let finding = json!({ "notes": notes, "verdict": verdict, "why": "They name two places." });
+        claude.file_review(&finding).unwrap();
+    };
+    let asked = |claude: &Memory| claude.cite("on which server is the site or website", None, None).unwrap();
+    find(json!(["Servers", "Office"]), "outdated");
+    find(json!(["Website", "Office"]), "contradiction");
+    // Of three it is not known which is meant with which.
+    find(json!(["Website", "Office", "Servers"]), "contradiction");
+    let answer = asked(&claude);
+    let place = |name: &str| {
+        let line = answer.lines().find(|line| line.starts_with("## ") && line.contains(name)).unwrap();
+        line[3..].split('.').next().unwrap().parse::<usize>().unwrap()
+    };
+    let (website, servers, office) = (place("Website.md"), place("Servers.md"), place("Office.md"));
+    let mut wanted = [
+        (servers, format!("Replaced by {office}.")),
+        (website, format!("Disagrees with {office}.")),
+        (office, format!("Disagrees with {website}.")),
+    ];
+    wanted.sort();
+    assert_eq!(against(&answer), wanted, "{answer}");
+
+    // An app that may not see one of them learns nothing of it.
+    bench.rules(&["=write", "Memory/Office.md=none"]);
+    let answer = asked(&claude);
+    assert!(against(&answer).is_empty() && !answer.contains("ffice"), "{answer}");
+    bench.rules(&["=write", "Memory/Review.md=none"]);
+    assert_eq!(against(&asked(&claude)), []);
+    bench.rules(&["=write"]);
+
+    // With a second passage in one of them, any of the two could be meant.
+    let text = bench.get("Memory/Office.md");
+    bench.put("Memory/Office.md", &format!("{text}\n# Doors\n\nThe server room of the site has a key.\n"));
+    let answer = asked(&claude);
+    assert_eq!(against(&answer), [], "{answer}");
+}

@@ -52,6 +52,11 @@ impl Opened {
         let now = access::Caller::asking(&self.state, &now, &self.headers).await?;
         Ok((now.rules != self.caller.rules).then_some(RULES_CHANGED))
     }
+
+    /// Who they are by now.
+    pub async fn asks_now(&self) -> Result<access::Caller, ApiError> {
+        access::Caller::by_now(&self.state, &self.context, &self.credential, &self.headers).await
+    }
 }
 
 impl access::Caller {
@@ -72,6 +77,23 @@ impl access::Caller {
         };
         let rules = Rules::lower_of(&[(own.as_ref(), kind), (app.as_ref(), ActorKind::Ai)]);
         Ok(access::Caller { rules, ..caller })
+    }
+
+    /// [`Self::asking`] with a credential, as of now. Refused is whoever was signed
+    /// out meanwhile, or has another folder than `context` by now.
+    pub(super) async fn by_now(
+        state: &Arc<ServerState>,
+        context: &Arc<VaultContext>,
+        credential: &str,
+        headers: &HeaderMap,
+    ) -> Result<Self, ApiError> {
+        match identify(state, credential).await? {
+            None => Err(ApiError::Unauthorized(NO_CREDENTIAL)),
+            Some(now) if !Arc::ptr_eq(now.context(), context) => {
+                Err(VaultError::Unreachable(FOLDER_CHANGED.into()).into())
+            }
+            Some(now) => Self::asking(state, &now, headers).await,
+        }
     }
 
     /// Who that is, without their rules yet. `credential` is who the request's

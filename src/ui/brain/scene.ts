@@ -786,8 +786,13 @@ export function startScene(root: HTMLElement, shape: Shape, means: Means = {}): 
       // They are told again from time to time. When nothing is new, that wakes nobody.
       if (lit.hold(rings)) wake()
     },
-    // Drawn once there are answers, people at work and connected servers to show.
-    sources() {},
+    sources(notes) {
+      catchUp()
+      if (!lit.sources(notes)) return
+      recolour()
+      wake()
+    },
+    // Drawn once there are people at work and connected servers to show.
     people() {},
     neighbours() {},
 

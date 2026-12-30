@@ -1058,6 +1058,16 @@ describe('links', () => {
     expect(top!.getAttribute('href')).toBe('#top')
     expect(top!.classList.contains('internal-link')).toBe(false)
   })
+
+  // The desktop app opens another program with it, which is only for a button of its own.
+  it.each(['[x](spacelink-ask:claude?q=Hello)', '<a href="spacelink-ask:claude?q=Hello" target="_blank">x</a>', '[x]\n\n[x]: spacelink-ask:codex?q=Hello', '[x](claude://claude.ai/new?q=Hello)'])(
+    'leads to no other program from a note: %s',
+    (source) => {
+      const el = render(source)
+      expect(el.textContent).toContain('x')
+      expect(el.querySelector('[href^="spacelink-ask"], [href^="claude"]')).toBeNull()
+    },
+  )
 })
 
 /* ------------------------------------------------------------------ *

@@ -68,6 +68,15 @@ describe('the language model', () => {
   })
 })
 
+describe('the connected AI models', () => {
+  it('are listed or taken away by a command, and by nothing else', () => {
+    expect(parseArgs(['--vault', 'Notes'])).toMatchObject({ models: false, removeModels: false })
+    expect(parseArgs(['--models'])).toMatchObject({ models: true, removeModels: false })
+    expect(parseArgs(['--remove-models'])).toMatchObject({ models: false, removeModels: true })
+    expect(HELP).toContain('  --models                List the connected models. Keys are never shown.\n  --remove-models         Disconnect all of them and delete their keys.\n')
+  })
+})
+
 describe('the rules in a command', () => {
   const rulesOf = (/** @type {string[]} */ ...typed) => parseArgs(['--add-ai', 'Claude', ...typed.flatMap((one) => ['--access', one])]).access
 

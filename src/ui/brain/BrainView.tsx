@@ -14,22 +14,29 @@ import type { NotePath, Tab } from '../../types'
 import { clockOf, count, dayOf } from '../changeWords'
 import { focusIsInsideModal, mayTakeFocusOnMount } from '../focus'
 import { NOTHING_FOLDED, foldedPanels, setFoldedPanels } from '../foldedPanels'
+import { Guard } from '../Guard'
 import { Icon } from '../Icon'
 import { fetched } from '../lazy'
+import { openBeside } from '../openBeside'
+import { askAnywhere, useAsk } from '../useAsk'
 import { useNow, useWakeAt } from '../useBoard'
+import { formatShortcut } from '../useHotkeys'
+import { useMedia } from '../useMedia'
 import { isNarrowViewport } from '../useNarrowLayout'
 import { resolveTheme } from '../useTheme'
 import { BrainCard, asSpoken } from './BrainCard'
-import { BrainHelp } from './BrainHelp'
 import { BrainMenu } from './BrainMenu'
 import { HereNow, noteOf } from './HereNow'
 import { fetchFlat, openScene } from './scene'
 import type { Scene } from './scene'
 import { helpIsNew, helpWasSeen, useBrain, useChoices } from './useBrain'
 import '../../styles/brain.css'
+import './ask.css'
 
 /** Fetched once the brain is on the screen, so that the picture does not wait for it. */
 const BrainList = fetched(null, async () => ({ default: (await import('./BrainList')).BrainList }))
+const BrainHelp = fetched(null, async () => ({ default: (await import('./BrainHelp')).BrainHelp }))
+const BrainSources = fetched(null, async () => ({ default: (await import('./BrainSources')).BrainSources }))
 
 /** A note that is to be shown, until it is: the brain may be opened only for it. */
 let asked: NotePath | null = null
@@ -50,19 +57,6 @@ const LOW = 0.2
 /** With less room than this the panels beside the brain make way: the right one, and in a window narrower than `BOTH` the left one too. */
 const ROOM = 480
 const BOTH = 900
-
-function useMedia(query: string): boolean {
-  const [matches, setMatches] = useState(() => window.matchMedia?.(query)?.matches === true)
-  useEffect(() => {
-    const media = window.matchMedia?.(query)
-    if (!media) return undefined
-    const look = (): void => setMatches(media.matches)
-    look()
-    media.addEventListener?.('change', look)
-    return () => media.removeEventListener?.('change', look)
-  }, [query])
-  return matches
-}
 
 /**
  * Folds the panels that leave the brain too little room, and brings them back
@@ -145,7 +139,7 @@ export function foundIn(paths: readonly NotePath[], query: string): NotePath[] {
   return found.sort((a, b) => rank(a.name) - rank(b.name) || a.name.length - b.name.length || (a.name < b.name ? -1 : 1)).map(({ path }) => path)
 }
 
-const NONE: readonly NotePath[] = []
+const NONE: readonly never[] = []
 
 /** The outline of a brain, until the brain itself is there. */
 const Outline = (): JSX.Element => (
@@ -257,7 +251,7 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
   useEffect(() => scene?.choose(chosen), [scene, chosen, brain])
   useEffect(() => {
     if (!brain) return
-    void BrainList.prefetch()
+    for (const part of [BrainList, BrainHelp, BrainSources]) void part.prefetch()
     // A card can be taken away at any time, and then there is something to see at once.
     void fetchFlat().catch(() => {})
   }, [brain])
@@ -297,7 +291,7 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
   const isSearching = query.trim() !== ''
   // Where no brain can be made the notes themselves are looked through. With one, what is typed into a note is no reason to look again.
   const found = useMemo(() => (isSearching ? foundIn(brain?.paths ?? [...notes.keys()], query) : NONE), [isSearching, query, brain, brain ? null : notes])
-  const foundWords = !isSearching ? '' : found.length === 0 ? 'No note has this in its name.' : `${count(found.length, 'note')}. Enter opens "${displayName(found[0]!)}".`
+  const foundWords = !isSearching ? '' : found.length === 0 ? 'No note has this in its name. Ask your notes instead.' : `${count(found.length, 'note')}. Enter opens "${displayName(found[0]!)}".`
   useEffect(() => scene?.find(found), [scene, found])
   const turnedFor = useRef('')
   useEffect(() => {
@@ -314,6 +308,20 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
     }, TURN_MS)
     return () => clearTimeout(timer)
   }, [scene, brain, found, query])
+
+  /** Ask is where answers are drawn: it comes beside the brain, and what an answer rests on is lit here. */
+  const askThis = (): void => {
+    if (!isSearching) return
+    if (paneId !== undefined) useAppStore.getState().setActivePane(paneId)
+    openBeside('ask')
+    setQuery('')
+    void askAnywhere(query)
+  }
+  const cited = useAsk((state) => state.cited)
+  /** The first source of the answer whose lights were put out. More of it may still come. */
+  const [putOut, setPutOut] = useState<unknown>(null)
+  const sources = cited[0] === putOut ? NONE : cited
+  useEffect(() => scene?.sources(sources), [scene, sources])
 
   /* ---- help, today ---- */
 
@@ -407,7 +415,8 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
       if (event.key === 'Escape') {
         if (isHelp) return closeHelp
         if (chosen !== null) return () => setChosen(null)
-        return query === '' ? undefined : () => setQuery('')
+        if (query !== '') return () => setQuery('')
+        return sources.length > 0 ? () => setPutOut(cited[0]) : undefined
       }
       if (target.closest('input, textarea, select')) return undefined
       if (event.key === '/') return () => field.current?.focus()
@@ -447,18 +456,33 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
             <input
               ref={field}
               type="search"
-              aria-label="Find a note"
-              placeholder="Find a note"
+              aria-label="Find a note, or ask"
+              placeholder="Find a note, or ask"
               value={query}
               spellCheck={false}
               autoComplete="off"
               enterKeyHint="go"
               onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return
+                event.preventDefault()
+                askThis()
+              }}
             />
+            {isSearching && (
+              <button type="button" className="brain-ask" title={`Ask your notes (${formatShortcut('Mod+Enter')})`} onClick={askThis}>
+                <Icon name="ask" size={14} /> Ask
+              </button>
+            )}
           </form>
         )}
         {isSearching && !list && <p className="brain-card brain-found">{foundWords}</p>}
         {facts.away !== null && <p className="brain-card brain-away">{awayWords}</p>}
+        {!list && !isSearching && sources.length > 0 && (
+          <Guard quiet>
+            <BrainSources cited={sources} onNote={turnTo} onClose={() => setPutOut(cited[0])} />
+          </Guard>
+        )}
       </div>
 
       {!list && <div ref={picture} className="brain-picture" />}
@@ -480,7 +504,7 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
         </div>
       )}
 
-      {list && !isEmpty && <BrainList facts={facts} look={look} now={now} region={region} found={isSearching ? { paths: found, words: foundWords } : null} onOpen={open} />}
+      {list && !isEmpty && <BrainList facts={facts} look={look} now={now} region={region} sources={sources} found={isSearching ? { paths: found, words: foundWords } : null} onOpen={open} />}
 
       {!list && !isEmpty && (
         <div className="brain-over">
@@ -549,7 +573,11 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
         />
       </div>
 
-      {isHelp && <BrainHelp look={look} isTouch={isTouch} wasAsked={help === 'asked'} onClose={closeHelp} />}
+      {isHelp && (
+        <Guard quiet>
+          <BrainHelp look={look} isTouch={isTouch} wasAsked={help === 'asked'} onClose={closeHelp} />
+        </Guard>
+      )}
 
       <p role="status" className="brain-spoken">
         {choices.say ? spoken : ''}

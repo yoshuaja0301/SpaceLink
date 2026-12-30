@@ -142,6 +142,7 @@ where
     }
 
     let context = identity.context();
+    let gone = hints.as_ref().map(|hints| hints.gone.clone()).unwrap_or_default();
     let request = ApiRequest {
         method,
         target: &target,
@@ -149,6 +150,7 @@ where
         state,
         credential: &credential,
         identity: &identity,
+        gone: &gone,
     };
     match handle_api(request, body, context).await {
         Ok(ApiOutcome::Response(response)) => Ok(response),

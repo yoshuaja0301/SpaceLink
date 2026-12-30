@@ -51,6 +51,7 @@ import {
 } from '../core/vault/remoteConnection'
 import type { RemoteConnection } from '../core/vault/remoteConnection'
 import { sessionInUse } from '../core/vault/tabSessions'
+import { forgetListOf } from '../core/vaultLists'
 import { isTab } from './focus'
 import { Icon } from './Icon'
 import type { IconName } from './Icon'
@@ -541,6 +542,9 @@ export function VaultPicker({ onReady, onClose, connect = false, server }: Vault
       if (loadRemoteConnection()?.token === going.token) forgetRemoteConnection()
       if (leavesOpenVault) clearRecentSearchesOfOpenVault()
       else if (going.email) forgetSearchesOf(going.email)
+      // What was asked, and the answers with their words out of the notes. Also
+      // of whoever came with a key: the next one may not read all of that.
+      forgetListOf('asked', going)
       // Not waited for. A fetch to a server that is asleep or off the network
       // does not fail quickly; it hangs for as long as the connection takes to
       // time out, and the local half used to wait behind it — so for that whole

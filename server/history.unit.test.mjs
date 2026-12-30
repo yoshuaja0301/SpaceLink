@@ -1143,7 +1143,10 @@ describe('a note that is hidden now', () => {
   })
 
   it('is so across months, and by a line that is too old to be listed', async () => {
-    const now = Date.now()
+    // The day 90 days ago is in one month with those before it: a month that is too old whole is not looked at.
+    stopClocks()
+    const now = Date.UTC(2026, 11, 10)
+    vi.setSystemTime(now)
     await logged([
       entry(now - 95 * DAY, { action: 'create', until: now - 80 * DAY }),
       entry(now - 92 * DAY, FROM),

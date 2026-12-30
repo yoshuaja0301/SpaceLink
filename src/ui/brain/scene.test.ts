@@ -238,6 +238,21 @@ describe('when it is drawn', () => {
     expect(count(1000)).toBeGreaterThan(25)
   })
 
+  it('what an answer rests on wakes it, says its number, and is led to first', () => {
+    const cited = [{ path: 'Home/D.md', number: 1 }]
+    const badges = () => [...root.querySelectorAll('.brain-name.is-source')].map(({ textContent }) => textContent)
+    clock.pass(95_000)
+    scene.sources(cited)
+    expect(count(1000)).toBeGreaterThan(25)
+    expect(badges()).toEqual(['1D'])
+    clock.pass(95_000)
+    scene.sources([...cited])
+    expect(count(1000)).toBeLessThan(10)
+    scene.sources([])
+    expect(count(1000)).toBeGreaterThan(25)
+    expect(badges()).toEqual([])
+  })
+
   it('less often at rest without a card, and at once again for what happens', () => {
     scene.stop()
     noCard = true

@@ -25,7 +25,7 @@ use crate::filters::{self, Query};
 use crate::index::{Hit, Index, Note, answers, asked, day_of, strip_md, title};
 use crate::local::Local;
 use crate::meaning::{self, Off};
-use crate::review::{is_of_the_week, is_review};
+use crate::review::{Clash, Part, is_answer, is_of_the_week, is_review};
 use crate::table::{Asked, is_base, is_canvas, with_room};
 use crate::tasks::{Claims, NewTask, is_task, one_line, quotable, touches_a_claim};
 use crate::waiting::not_saved_yet;
@@ -271,9 +271,19 @@ impl Memory {
     }
 
     pub fn recall(&self, query: &str, folder: Option<&str>, max_tokens: Option<usize>) -> Answer {
+        self.look_up(query, folder, max_tokens, false)
+    }
+
+    /// The same, to answer a question with: the passages alone, each with a number and
+    /// its lines, for the source of every sentence.
+    pub fn cite(&self, query: &str, folder: Option<&str>, max_tokens: Option<usize>) -> Answer {
+        self.look_up(query, folder, max_tokens, true)
+    }
+
+    fn look_up(&self, query: &str, folder: Option<&str>, max_tokens: Option<usize>, cite: bool) -> Answer {
         let asked = filters::read(query, true);
         let budget = budget(max_tokens, RECALL);
-        self.reading(|view| view.look_up(query, asked, folder, budget))
+        self.reading(|view| view.look_up(query, asked, folder, budget, cite))
     }
 
     pub fn remember(&self, what: &str, topic: Option<&str>) -> Answer {
@@ -678,7 +688,7 @@ impl View<'_> {
 
     /// Takes a query apart: what a saved search says, what leaves notes out, and what
     /// is looked for in the rest.
-    fn look_up(&self, query: &str, mut asked: Query, folder: Option<&str>, budget: usize) -> Answer {
+    fn look_up(&self, query: &str, mut asked: Query, folder: Option<&str>, budget: usize, cite: bool) -> Answer {
         let mut above: Vec<String> = Vec::new();
         let saved = asked.saved.take();
         let is_saved = saved.is_some();
@@ -748,7 +758,16 @@ impl View<'_> {
             let fits = self.index.notes().filter(|note| inside(&note.path) && asked.fits(note));
             fits.map(|note| note.path.as_str()).collect()
         });
-        let filter = |path: &str| fits.as_ref().map_or_else(|| inside(path), |fits| fits.contains(path));
+        // An answer that was kept, and what is said of other notes, are no sources.
+        let no_source: HashSet<&str> = if cite {
+            let no_source = self.index.notes().filter(|note| is_answer(&note.text) || self.repeats(note));
+            no_source.map(|note| note.path.as_str()).collect()
+        } else {
+            HashSet::new()
+        };
+        let filter = |path: &str| {
+            fits.as_ref().map_or_else(|| inside(path), |fits| fits.contains(path)) && !no_source.contains(path)
+        };
         let answer = if words.is_empty() {
             self.fitting(&asked, &filter, room)
         } else {
@@ -757,7 +776,7 @@ impl View<'_> {
                 (None, Some(folder)) if !folder.is_empty() => "that folder",
                 _ => "the notes",
             };
-            self.recall(&words, meaning, place, &filter, room)?
+            self.recall(&words, meaning, place, &filter, room, cite)?
         };
         Ok(if above.is_empty() { answer } else { format!("{above}\n\n{answer}") })
     }
@@ -810,9 +829,14 @@ impl View<'_> {
         place: &str,
         inside: &dyn Fn(&str) -> bool,
         budget: usize,
+        cite: bool,
     ) -> Answer {
         let now = Zone::now();
         let only_meaning = meaning.is_some();
+        let time = about_time(query, now.date_naive()).filter(|_| !only_meaning);
+        if cite && time.is_some_and(|(_, more)| !more) {
+            return Err("What was done at a time is told without `cite`: call recall again without it.".into());
+        }
         let hits = if only_meaning {
             Vec::new()
         } else {
@@ -826,7 +850,6 @@ impl View<'_> {
         hits.retain(|hit| hit.score >= own_best * 0.2);
         repeats.retain(|hit| hit.score >= best * 0.2);
         hits.append(&mut repeats);
-        let time = about_time(query, now.date_naive()).filter(|_| !only_meaning);
         // A time alone says nothing that a note could be close to.
         let asks = time.is_none_or(|(_, more)| more) && self.about.as_ref().is_some_and(About::knows_meaning);
         let meanings = meaning.or_else(|| asks.then(|| self.off.ask(&self.vault, query.trim())).flatten());
@@ -840,12 +863,14 @@ impl View<'_> {
         hits.sort_by_key(|place| self.repeats(place.hit.note));
         let mut out = String::new();
         let some = if hits.is_empty() { budget } else { budget / 2 };
-        // "What did we do yesterday" is not about the word yesterday.
+        // "What did we do yesterday" is not about the word yesterday. To cite, there is
+        // nothing but what has a number.
         if let Some((day, more)) = time
+            && !cite
             && (day.is_some() || !more)
         {
             out = self.lately(day, !more || hits.is_empty(), inside, some);
-        } else if !only_meaning {
+        } else if !only_meaning && !cite {
             let talks = self.last_about(query, inside);
             if !talks.is_empty() {
                 let _ = writeln!(out, "# Latest work on this, newest first");
@@ -861,7 +886,12 @@ impl View<'_> {
             if !out.is_empty() {
                 return told(out);
             }
-            let _ = write!(out, "Nothing about \"{}\" in {place}. Other words may find it.", query.trim());
+            let _ = write!(out, "Nothing about \"{}\" in {place}. Other words may find it", query.trim());
+            if cite {
+                out.push_str("; if not, the notes do not say: tell the user so.");
+                return told(out);
+            }
+            out.push('.');
             let talks: Vec<&str> = self.talks(inside).iter().take(3).map(|note| note.path.as_str()).collect();
             if !talks.is_empty() {
                 let _ = write!(out, "\nThe latest work is in: {}.", talks.join(", "));
@@ -873,6 +903,8 @@ impl View<'_> {
         // What was shown for its day is not shown again.
         let before = out.clone();
         let mut shown: Vec<(&Note, usize)> = Vec::new();
+        // To cite: what is shown, where its text ends in the answer, and what is said last.
+        let (mut sources, mut ends, mut last) = (Vec::new(), Vec::new(), String::new());
         let (mut left_out, mut properties) = (0, 0);
         // Something is always a little close, however little a question has to do with the
         // notes. The first are told whole, the next by name, or they take all the room.
@@ -885,14 +917,26 @@ impl View<'_> {
             if talk || (!whole.is_empty() && before.contains(whole)) {
                 continue;
             }
-            let mut head = format!("## {}", hit.note.path);
-            for heading in &passage.headings {
-                let _ = write!(head, " > {heading}");
+            if cite && whole.is_empty() {
+                continue;
             }
-            let from = hit.day.map(|day| day.to_string()).unwrap_or_default();
-            let _ = write!(head, " ({from})");
+            let day = hit.day.map(|day| day.to_string()).unwrap_or_default();
+            let behind = passage.headings.iter().fold(String::new(), |all, heading| format!("{all} > {heading}"));
+            let behind = format!("{behind} ({day})");
+            let numbered = |part| {
+                let (from, to) = lines_of(&hit.note.text, part);
+                let lines = if from == to { from.to_string() } else { format!("{from}-{to}") };
+                format!("## {}. {}:{lines}{behind}", shown.len() + 1, hit.note.path)
+            };
+            let mut head = if cite { numbered(whole) } else { format!("## {}{behind}", hit.note.path) };
+            if cite && shown.is_empty() {
+                last = format!(
+                    "Put {} or the like beside each sentence. What no passage says, the notes do not say: tell the user so.",
+                    self.link_to(&hit.note.path, "")
+                );
+            }
             let of_note = shown.iter().filter(|(note, _)| note.path == hit.note.path).count();
-            let mut left = budget.saturating_sub(text::tokens(&out) + text::tokens(&head) + 40);
+            let mut left = budget.saturating_sub(text::tokens(&out) + text::tokens(&head) + text::tokens(&last) + 40);
             if shown.is_empty() {
                 left = left.max(60);
             }
@@ -916,6 +960,10 @@ impl View<'_> {
                 left_out += 1;
                 continue;
             }
+            if cite {
+                head = numbered(part);
+                sources.push(Part { note: hit.note, text: part, day: hit.day });
+            }
             shown.push((hit.note, hit.passage));
             properties += usize::from(hit.beside());
             let before = if whole.starts_with(part) { "" } else { "[…] " };
@@ -923,11 +971,20 @@ impl View<'_> {
             let part = if whole.is_empty() { "(the note is empty)" } else { part };
             let took = text::tokens(&out);
             let _ = write!(out, "{head}\n{before}{part}{after}\n\n");
+            ends.push(out.len() - 1);
             if *is_alone {
                 alone += 1;
                 alone_took += text::tokens(&out) - took;
             }
         }
+        let clashes = self.clashes(&sources);
+        for nth in (0..sources.len()).rev() {
+            let against = against(nth, &clashes);
+            if !against.is_empty() {
+                out.insert_str(ends[nth], &format!("{against}\n"));
+            }
+        }
+        let budget = budget.saturating_sub(text::tokens(&last));
         let mut names = String::new();
         for (nth, path) in close.iter().enumerate() {
             let next = format!("{}{path}", if nth == 0 { "Maybe close too: " } else { ", " });
@@ -941,7 +998,7 @@ impl View<'_> {
             let _ = writeln!(out, "{names}");
         }
         let mut related = String::new();
-        for path in self.related(&shown) {
+        for path in if cite { Vec::new() } else { self.related(&shown) } {
             let next = format!("{}{path}", if related.is_empty() { "Linked notes: " } else { ", " });
             if text::tokens(&out) + text::tokens(&related) + text::tokens(&next) + 35 > budget {
                 break;
@@ -958,6 +1015,7 @@ impl View<'_> {
                 many(left_out, "match")
             );
         }
+        out.push_str(&last);
         told(out)
     }
 
@@ -1917,6 +1975,41 @@ fn tail(text: &str, budget: usize) -> &str {
     let next = part.find('\n').map(|at| at + 1);
     let next = next.or_else(|| part.find(". ").map(|at| at + 2)).or_else(|| part.find(' ').map(|at| at + 1));
     text[start + next.unwrap_or(0)..].trim_start()
+}
+
+/// The first and the last line of `part`, which is a piece of `text`, from 1 as editors
+/// count them.
+fn lines_of(text: &str, part: &str) -> (usize, usize) {
+    let start = part.as_ptr() as usize - text.as_ptr() as usize;
+    let breaks = |text: &str| text.bytes().filter(|b| *b == b'\n').count();
+    let first = breaks(&text[..start]) + 1;
+    (first, first + breaks(part.trim_end()))
+}
+
+/// What is said below a numbered passage of the others that say otherwise.
+fn against(nth: usize, clashes: &[Clash]) -> String {
+    let mut by: Vec<usize> = clashes.iter().filter(|one| one.replaced && one.other == nth).map(|one| one.now).collect();
+    let mut with: Vec<usize> = Vec::new();
+    for one in clashes.iter().filter(|one| !one.replaced) {
+        match (one.now == nth, one.other == nth) {
+            (true, _) => with.push(one.other),
+            (_, true) => with.push(one.now),
+            _ => {}
+        }
+    }
+    by.sort_unstable();
+    with.sort_unstable();
+    let listed = |says: &str, others: &[usize]| {
+        let numbers: Vec<String> = others.iter().map(|other| (other + 1).to_string()).collect();
+        let (last, before) = numbers.split_last()?;
+        Some(if before.is_empty() {
+            format!("{says} {last}.")
+        } else {
+            format!("{says} {} and {last}.", before.join(", "))
+        })
+    };
+    let said = [listed("Replaced by", &by), listed("Disagrees with", &with)];
+    said.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 /// The part of `text` that fits and holds the most of what was asked, from its

@@ -328,7 +328,7 @@ export function downloadBlob(fileName: string, blob: Blob): boolean
 export type VaultList =
   | 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
   | 'reviewSeen' | 'tasksReminded' | 'weekWritten' | 'workspaces' | 'canvasLocked'
-  | 'clips' | 'websites' | 'moves' | 'brain'
+  | 'clips' | 'websites' | 'moves' | 'brain' | 'asked' | 'askChoices'
 export type VaultNames = readonly string[]
 export function namesOf(adapter: VaultAdapter): VaultNames
 export function loadVaultList(list: VaultList, names: VaultNames): string[]
@@ -337,6 +337,8 @@ export function saveVaultList(list: VaultList, names: VaultNames, value: readonl
 export function adoptSharedLists(names: VaultNames): void
 /** Which of `entries` were not in the list yet. They are from now on; the newest `keep` stay. */
 export function firstTime(list: VaultList, names: VaultNames, entries: readonly string[], keep: number): string[]
+/** Forgets a list in all vaults of an account, on this device: for when it is signed out. */
+export function forgetListOf(list: VaultList, email: string): void
 ```
 
 Lists of names this browser keeps for each vault. `names` is `listsOf` of the
@@ -350,7 +352,10 @@ the vault is opened again in the same browser; one of which some files could not
 moved is kept until they are. It waits while another vault of the same name is open,
 and is free for any window once the one that moves it has left the vault. `brain` has one
 entry, how the living brain is shown there, as JSON; under no name of a vault (`[]`) it says
-whether this device was told what the lights mean. All of these start empty, and only
+whether this device was told what the lights mean. An entry of `asked` is a conversation
+with the notes, as JSON, and `askChoices` has one entry, how to ask. **`asked` holds the
+words of notes**, so whoever signs an account out forgets it with `forgetListOf`;
+`askChoices` holds none and may stay. All of these start empty, and only
 the first four are taken over from the time when all vaults shared them.
 
 ## `src/core/templates.ts`
@@ -771,6 +776,8 @@ change?(op: FileChange, marks?: ChangeMarks): Promise<'saved' | 'changed'>
 accessOf?(path: NotePath): Access          // 'none' | 'read' | 'propose' | 'write'
 readonly history?: VaultHistory            // below; only where the server keeps one
 readonly meaning?: VaultMeaning            // below; only where the server has it
+readonly models?: VaultModels              // below; only where the server has them
+hashOf?(path: NotePath, text: string): Promise<string | null>
 
 type Base = string | null | { hash: string }
 type FileChange =
@@ -799,6 +806,10 @@ Everything works with an adapter that has none of them.
   offered, or sent, that would be refused. `'none'` is a file that is in no
   listing either. What it says can change while the vault is open: see
   [`watchAccess`](#srccorevaultaccessts).
+- `hashOf` is for whoever has to say which version of a note they mean: the hash the
+  vault gives this very text, with its `\n` line endings as the app holds it. `null`
+  when this device cannot tell, or when the vault holds another text by now; then the
+  note is saved first, or left out. It asks the server only when it has to.
 
 ### `VaultHistory`
 
@@ -878,6 +889,178 @@ interface MeaningState {
   itself, as with `present` above.
 - A search nobody waits for any more is ended with `signal`.
 - What the server refuses is thrown in its own words.
+
+### `VaultModels`
+
+```ts
+state(): Promise<ModelsState | null>             // null: this server does not know them after all
+connect(what: NewConnection): Promise<Connected>
+change(id: string, what: ConnectionChange): Promise<ModelsState>
+remove(id: string): Promise<ModelsState>
+listed(id: string): Promise<ModelList>
+attempt(what: ModelTry): Promise<ModelTried>
+set(what: ModelsChange): Promise<ModelsState>
+used(days?: number): Promise<ModelsUsed>
+ask(what: AskRequest, hear: (event: AnswerEvent) => void, signal?: AbortSignal): Promise<void>
+watch?(tell: () => void): () => void
+
+type ModelUse = 'answer' | 'look' | 'listen'
+type ModelInUse = { on: false } | { on: true; service: string; company: string; model: string; outside: boolean; connection?: string }
+type ModelsState = { mayUse: boolean; limitReached: boolean; uses: Record<ModelUse, ModelInUse> } &
+  ({ mayChange: false } | ({ mayChange: true } & ModelsSet))
+
+interface AskRequest {
+  question: string; earlier: string[]
+  passages: { path: NotePath; hash: string; from: number; to: number }[]
+  replaced: [number, number][]; disagree: [number, number][]
+  company?: string   // the one whoever asks was told of, '' for none; the server refuses to send it to another
+}
+type AnswerEvent =
+  | { kind: 'start'; service; company; model; outside; sent; kept; gone; cut; closed }   // the last five: number[]
+  | { kind: 'sentence'; text: string; sources: AnswerSource[]; numbers: string[] }
+  | { kind: 'left'; text: string; why: 'none' | 'quote' | 'cut' }
+  | { kind: 'again'; model: string }
+  | { kind: 'end'; found: 'yes' | 'partly' | 'no'; missing: string; read: number; written: number; counted: boolean; model?: string; short?: true; unmatched?: true }
+  | { kind: 'failed'; why: ModelWhy; error: string }
+interface AnswerSource { passage: number; line: number; to: number; quote: string }
+
+interface ModelsRefusal extends Error { status: number; why?: ModelWhy | 'limit'; until?: string; hidden?: NotePath[]; retryAfter?: number }
+```
+
+- There only when the server says `models` in `features`. That it is there does not mean
+  that a model is on: ask `state`.
+- `mayChange` is true for the owner of the server alone, and only then the settings are
+  there as well (`ModelsSet`: who may ask, what is never sent, the limit, the connections).
+  Everybody else is told which model answers and where what is sent goes, for
+  they are the ones whose question it is. A key is never told to anybody: `hasKey`.
+- `outside` says whether what is sent leaves the owner's own network. `company` is who
+  gets it then, and empty when nobody does. `connection` is the id of the one it runs over, which
+  only the owner is told. Others read *Program at home* for a program without a name of its own.
+- All but `state` and `ask` are for the owner. What the server says no to is thrown as a
+  `ModelsRefusal`, with its own words as the message; `refusalOf` (`src/ui/useModels.ts`)
+  tells it from a server that is out of reach.
+- `connect` and `attempt` ask the service, and `attempt` is paid for like a question.
+- To turn on the first model outside, `set` has to be given the folders the owner was shown
+  as `knowsHidden`. When they are others by now it is refused with status 409 and `hidden`:
+  show those, and let the owner decide again.
+- What is never sent is changed with `keepAdd` and `keepRemove`, folder by folder. `keep` puts another list
+  in the place of the one there is, and with it goes what another window added meanwhile.
+- **A passage is named, not sent**: which lines of which version. The server reads
+  them itself, by the rights of whoever asks.
+- **The number of a passage is its place in the request, from 1**, in the pairs and in
+  every event. `replaced` is `[newer, older]`.
+- `start` comes first and says what became of every number. `kept` are notes the
+  owner does not let out, `gone` are no longer there or are another version, `cut` had no room.
+  `closed` are those of `sent` that not everybody who comes into the vault may read:
+  what rests on one is not put into a note without asking.
+- Every `sentence` was checked by the server: each quote stands in the note at those
+  lines. That the sentence says what the quote says is not proved by that, so the line is
+  always shown with it. `numbers` are those the sources do not hold. `quote` is the
+  note's own text; where the model left words out, ` … ` stands between the parts, so
+  look for the parts and not for the whole.
+- `again`: a model declined after it had begun, and another one starts from the
+  beginning. Every `sentence` and `left` until then is taken away again. The same goes for
+  `failed` with `why: 'refused'`; with any other `why` they stay.
+- `missing` has no source. It is only ever shown behind the words *The notes do not say:*. The server
+  leaves it empty when it is more than a sentence, or has an address or a telephone number in it.
+- `unmatched`: sentences came, and not one of them had a quote that is in the notes. `found` is `no` then, but
+  that is not the same as notes that do not say.
+- `ask` is kept once `end` or `failed` was heard. It is broken with a `ModelsRefusal` when
+  nothing was asked, with an `AbortError` after `signal`, and else with `The answer broke off.`
+- Everything that is told is plain text, never Markdown.
+
+## `src/core/ask/`, `src/core/inert.ts` and `src/core/aiApps.ts`
+
+```ts
+// find.ts
+export function* findPassages(input: FindInput): Generator<undefined, Found>
+export function searchedFor(question: string, before?: string): string   // what search by meaning is asked
+export function dayOf(note: Note): string                                // `YYYY-MM-DD`, as a model is told it
+export const MOST_PASSAGES = 12, MOST_OF_A_NOTE = 3
+interface FindInput {
+  question: string; before?: string
+  notes: ReadonlyMap<NotePath, Note>; index: VaultIndex; folder?: NotePath | null; now: number
+  templates?: NotePath                                                   // `Templates` when left out
+  meaning?: readonly MeaningHit[]; holds?: (text: string, hash: string) => boolean
+  report?: Report | null
+}
+interface Found { passages: FoundPassage[]; replaced: PassagePair[]; disagree: PassagePair[]; close: boolean; looked: number }
+interface FoundPassage { path: NotePath; from: number; to: number; headings: string[]; text: string; day: string; score: number; as: 'match' | 'linked' | 'other-side' }
+
+// passages.ts
+export const PASSAGE = 1200
+export function cutPassages(text: string, outline?: Outline): { from: number; to: number; headings: string[]; text: string }[]
+export function headingsAt(line: number, headings: Outline['headings']): string[]
+interface Outline { headings: readonly { level: number; text: string; line: number }[]; bodyOffset: number }   // `Note.parsed` is one
+
+// words.ts
+export function fold(text: string): string
+export function wordsOf(text: string): string[]
+export function asked(question: string): string[]
+export function alike(want: string, word: string): number
+export function tokens(text: string): number
+export const COMMON: ReadonlySet<string>
+
+// grow.ts
+export function growPassages(input: { found: Found; notes; last?: readonly KeptSource[]; room?: number }): Grown
+export function askRequest(question: string, earlier: readonly string[], grown: Grown, hashes: ReadonlyMap<NotePath, string>): Ready | null
+interface Grown { passages: FoundPassage[]; replaced: PassagePair[]; disagree: PassagePair[] }
+interface Ready { request: AskRequest; passages: FoundPassage[] }   // passages[0] is number 1
+
+// saved.ts
+export const ANSWERS = 'Answers'                                    // the folder they go to
+export const MOST_CONVERSATIONS = 20, MOST_QUESTIONS = 20, MOST_BYTES = 200_000
+export function isAnswer(note: Note): boolean                       // `type: answer`
+export function answerName(question: string): string
+export function answerNote(answer: KeptAnswer): string
+export function withAnswer(text: string, answer: KeptAnswer): string
+export function readConversations(entries: readonly string[]): Conversation[]
+export function keptConversations(conversations: readonly Conversation[]): string[]
+
+// ../inert.ts
+export function inert(line: string): string
+export function inertWithCode(line: string): string                 // its addresses as code
+
+// ../aiApps.ts
+export const LONGEST_QUESTION = 1000
+export function questionOf(text: string): string                    // one line, no longer than that
+export const AI_APPS: readonly { id: AiAppId; name: string; opens?: OpenedApp }[]
+export function askText(question: string): string
+export function askLink(app: OpenedApp, question: string, inDesktopApp: boolean): string
+```
+
+- `findPassages` finds and never answers. No score tells whether the notes say what was
+  asked: `close` is false only when nothing comes near the question, and that it is true
+  is no promise. Only a model that has read the passages may say *The notes do not say*.
+- Step it for a few milliseconds at a time, and drop it when the question is another one.
+  Nothing is kept between two questions. `growPassages` is done in one go: it reads no more
+  than the notes that were found.
+- `growPassages` gives twelve at most. What the answer before rested on (`last`) takes the
+  places of what was found last, and a pair that disagrees stays whole.
+- A question with fewer than three words of its own, like *And when?*, is looked for together
+  with `before`. Ask search by meaning for `searchedFor(question, before)`, or the two look
+  for different things.
+- Without `meaning` only words find. The screen shows that list first, and looks again when
+  search by meaning has answered.
+- `replaced` and `disagree` come from what the guardian found last, and the
+  other side of a pair is brought along. Without a `report` they are empty.
+- Saved answers are never found, nor are templates, weekly reviews and the guardian's note.
+  Give `templates` when the settings name another folder than `Templates`.
+- `words.ts` follows `crates/spacelink-memory`, number for number: a question finds here what an
+  AI app finds with it.
+- `askRequest` leaves out what has no hash, counts the pairs anew, and gives back what each
+  number stands for. Use those passages for the numbers of an answer, never `Found`.
+- A `Conversation` holds questions that are over (`KeptAnswer`). On the device the last 20
+  are kept, 20 questions each and 200 KB together, under the list `asked` of
+  `vaultLists.ts`. Sentences that were left out are never kept.
+- **What a model wrote never becomes Markdown that does something.** Whatever of it goes
+  into a note goes through `inert`, line by line. It gives the same words back, and no link,
+  picture, embed, tag, task, heading, property or HTML can come of them. An address that
+  begins with `http` stays one that can be pressed; `inertWithCode`, which saved answers
+  use, writes it as code, so that not even that is left.
+- The links of `aiApps.ts` open an AI app with a text that is ready and not sent. Only the
+  question goes along. In the desktop app the link is `spacelink-ask:<app>?question=…`, and the desktop
+  app makes text and address itself.
 
 ## `src/core/history/`
 
@@ -1580,6 +1763,52 @@ plus a default export of the same component.
 Styling: classes only, no inline style objects except for computed geometry
 (pane widths, canvas transforms). All colors come from the CSS variables defined
 in `src/styles/theme.css` — never hardcode a hex value in a component.
+
+### Asking the notes
+
+```ts
+// src/ui/useAsk.ts
+export const useAsk: UseBoundStore<StoreApi<AskState>>
+export function ask(question: string): Promise<void>
+export function stopAsking(): void
+export function askAgain(): Promise<void>
+export function newConversation(folder?: NotePath | null): void
+export function setPassagesOnly(only: boolean): void
+export function keepAsNotes(folder: NotePath | null): void
+export function loadConversations(): void
+export function openConversation(id: string): void
+export function forgetConversation(id: string): void
+export function forgetAllConversations(): void
+interface AskState {
+  cited: readonly { path: NotePath; number: number; at: number }[]
+  open: OpenQuestion | null; conversation: Conversation | null; kept: readonly Conversation[]
+  folder: NotePath | null; passagesOnly: boolean; notesIn: NotePath | null
+}
+
+// src/ui/useModels.ts
+export function askModels(models: VaultModels, fresh?: number): Promise<boolean>
+export function learnModels(models: VaultModels, state: ModelsState): void
+export function useModelsState(models: VaultModels | undefined): ModelsState | null | undefined
+export function useAskedModels(models: VaultModels | undefined): ModelsState | null | undefined
+export function refusalOf(error: unknown): ModelsRefusal | null
+export function openModelSettings(): void
+export function takeWanted(): boolean
+```
+
+- `cited` is what the brain lights: **one entry for each number on the screen, in their
+  order**, so `cited[0].number` is 1. A number belongs to a passage, so two passages of one note are
+  two entries. It grows with every sentence that was checked, and `at` is when that
+  was. It is empty from a new question until its first sentence, after `again` and `refused`, and when
+  the notes do not say. Without a model it holds the passages that are shown.
+- The brain reads `cited` and nothing else of the store: neither the question nor the answer
+  is for it.
+- The store is all that `useAsk.ts` brings with it. What finds and asks is fetched with
+  the first question.
+- The question leaves the device only with a press: to the server for an answer or for
+  search by meaning, or into an AI app.
+- The state of the models is asked for when the vault opens, when Ask or the settings do,
+  when the server is back, and when the window comes to the front, then at most once a minute.
+  Out of reach it says nothing, and what was last said holds.
 
 ### Packs, dialogs and what goes wrong in them
 

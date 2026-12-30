@@ -232,7 +232,8 @@ access-control-max-age: 600
     `DELETE`, `POST /api/rename`, `GET /api/events`, and the three of
     [history.md](history.md) §8: `GET /api/history`, `GET /api/history/text`,
     `POST /api/history/forget`; then those of [meaning.md](meaning.md) §6: `GET` and
-    `POST /api/meaning`, `GET /api/meaning/search`, `GET /api/meaning/related`. Otherwise 404 (§6.13).
+    `POST /api/meaning`, `GET /api/meaning/search`, `GET /api/meaning/related`; then those of
+    [models.md](models.md) §5, all below `/api/models`. Otherwise 404 (§6.13).
 
 ---
 
@@ -405,10 +406,10 @@ a revoked sign-in. A 401 makes it stop reconnecting (remoteVault.ts:635-637).
    gone since the server started is said to be gone here as it is by `/api/files`. ENOENT: `503` ‹The folder this vault lives in
    is not there. It may have been moved or renamed, or its drive may not be mounted.›. ENOTDIR:
    `503` ‹The path this vault points at is not a folder.›. Any other error: 500.
-2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true, "id": <id>, "features": ["history", "proposals", "access", "meaning"], "you": {kind, id, name, via}, "history": {"working": <bool>, "days": <n>, "problem"?: <sentence>, "older"?: true}}`.
+2. `200 {"name": <last segment of the resolved root (not the realpath), or "vault">, "writable": true, "id": <id>, "features": ["history", "proposals", "access", "meaning", "models"], "you": {kind, id, name, via}, "history": {"working": <bool>, "days": <n>, "problem"?: <sentence>, "older"?: true}}`.
    `writable` is always `true`. `features` and what follows it are newer than the port (history.md §3,
    §4); a client asks nothing about what is not named there. `meaning` says that the server
-   has the search, not that it is on.
+   has the search, and `models` that it can be given one, not that they are on.
 3. `id` is the lowercase hex SHA-256 of the text `<inode>:<birth time>`, both in decimal, of the
    folder the root leads to (`stat`, links followed): the birth time in whole milliseconds since
    1970, rounded down. Left out when the inode or the birth time is 0 or not known. Node and Rust

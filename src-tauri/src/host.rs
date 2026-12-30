@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
+use spacelink_server::common::rules::{is_hidden, is_skipped};
 use spacelink_server::common::{ActorKind, Via};
 use spacelink_server::config::{ConfigPaths, load_or_create_device};
 use spacelink_server::history::Query;
@@ -47,6 +48,11 @@ pub struct HostOptions {
     /// Where the keys of people and AIs live, with the rules of the AI apps on
     /// this PC. Read again when it changes. `None`: there are none.
     pub keys_file: Option<PathBuf>,
+    /// Where the AI models live that somebody connected, with their keys. `None`:
+    /// there are none, and nobody can connect one.
+    pub models_file: Option<PathBuf>,
+    /// The folders the reader hid from AI apps. No model gets to see them either.
+    pub hidden_from_ais: Vec<String>,
     /// How long old versions of the notes are kept, and how much room they take.
     pub history: HistoryOptions,
 }
@@ -123,6 +129,13 @@ impl Host {
     /// How long old versions are kept, and how much room they take.
     pub fn history(&self) -> HistoryOptions {
         self.options.history
+    }
+
+    /// Hides these folders from every AI from now on, instead of those before.
+    /// Nothing is restarted for it.
+    pub fn hide_from_ais(&mut self, folders: Vec<String>) {
+        self.options.hidden_from_ais.clone_from(&folders);
+        self.server.state().hide_from_ais(folders);
     }
 
     /// What the server's requests share, for asking it something (see [`ai_apps`]).
@@ -285,8 +298,38 @@ fn device() -> Option<String> {
     load_or_create_device(&dirs::config_dir()?.join(IDENTIFIER))
 }
 
+/// Whether whoever comes into the notes in `vault` could fetch `file`: what is hidden
+/// or never served lies there too, and nobody can. Blocking.
+fn is_among_notes(vault: &Path, file: &Path) -> bool {
+    let (Ok(vault), Some(Ok(folder))) = (vault.canonicalize(), file.parent().map(Path::canonicalize)) else {
+        return false;
+    };
+    let Ok(way) = folder.strip_prefix(vault) else { return false };
+    !way.components().enumerate().any(|(depth, part)| {
+        let name = part.as_os_str().to_string_lossy();
+        is_hidden(&name) || is_skipped(&name, depth == 0)
+    })
+}
+
+/// The file with the AI models, unless it lies among the notes: other PCs, and every
+/// backup of the notes, would get the keys with them.
+async fn models_file(options: &HostOptions) -> Option<PathBuf> {
+    let (file, vault) = (options.models_file.clone()?, options.vault.clone());
+    let looked = tokio::task::spawn_blocking(move || {
+        if is_among_notes(&vault, &file) {
+            eprintln!(
+                "SpaceLink: no AI model can be connected, because the app's own folder lies in the notes folder."
+            );
+            return None;
+        }
+        Some(file)
+    });
+    looked.await.ok().flatten()
+}
+
 async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError> {
     let device = tokio::task::spawn_blocking(device).await.ok().flatten();
+    let models_file = models_file(options).await;
     let meaning_dir = ConfigPaths::detect().meaning_dir;
     let config = |port| ServerConfig {
         vault: options.vault.clone(),
@@ -304,8 +347,8 @@ async fn start_server(options: &HostOptions) -> Result<RunningServer, StartError
         // The one of the whole PC: a server started by hand and the AI apps
         // use the same model.
         meaning_dir: Some(meaning_dir.clone()),
-        models_file: None,
-        hidden_from_ais: Vec::new(),
+        models_file: models_file.clone(),
+        hidden_from_ais: options.hidden_from_ais.clone(),
         readings_dir: None,
         network_file: None,
         memory_folder: None,
@@ -358,7 +401,34 @@ mod tests {
             dist_dir: vault.join("no-dist"),
             port,
             keys_file: None,
+            models_file: None,
+            hidden_from_ais: Vec::new(),
             history: HistoryOptions::default(),
+        }
+    }
+
+    #[test]
+    fn a_file_with_keys_is_among_the_notes_where_others_can_fetch_it() {
+        let home = tempfile::tempdir().unwrap();
+        let among = |vault: &str, folder: &str| {
+            let (vault, folder) = (home.path().join(vault), home.path().join(folder));
+            std::fs::create_dir_all(&vault).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            is_among_notes(&vault, &folder.join("models.json"))
+        };
+        for folder in ["Notes", "Notes/App", "Notes/App/Library"] {
+            assert!(among("Notes", folder), "{folder}");
+        }
+        // The last three are of people whose notes are their whole home folder.
+        for folder in ["App", "Notes 2", ".config/app", "Library/App", "App/.app"] {
+            let vault = if folder.contains('/') { "" } else { "Notes" };
+            assert!(!among(vault, folder), "{folder}");
+        }
+        assert!(!is_among_notes(&home.path().join("Gone"), &home.path().join("App/models.json")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.path().join("Notes/App"), home.path().join("Link")).unwrap();
+            assert!(is_among_notes(&home.path().join("Notes"), &home.path().join("Link/models.json")));
         }
     }
 

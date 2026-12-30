@@ -320,11 +320,27 @@ struct Entry {
     hash: Option<String>,
 }
 
+/// The rules of an entry as they were written, which may be anything.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Said {
+    pub kind: Option<Value>,
+    pub access: Option<Value>,
+}
+
+/// What the file says.
+#[derive(Debug, Default)]
+struct Content {
+    /// Those this version knows, in the order of the file.
+    entries: Vec<Entry>,
+    /// All of them, those of kinds a newer version made too.
+    said: Vec<Said>,
+}
+
 /// The keys file, read again only when it changes on disk.
 #[derive(Debug)]
 pub struct Keys {
     file: Option<PathBuf>,
-    cached: Mutex<Option<(FileStamp, Arc<Vec<Entry>>)>>,
+    cached: Mutex<Option<(FileStamp, Arc<Content>)>>,
 }
 
 impl Keys {
@@ -336,7 +352,12 @@ impl Keys {
     /// Every entry, in the order of the file, but those of a kind this version
     /// does not know.
     pub async fn list(&self) -> Result<Vec<Key>, AccountsError> {
-        Ok(self.entries().await?.iter().map(|entry| entry.key.clone()).collect())
+        Ok(self.content().await?.entries.iter().map(|entry| entry.key.clone()).collect())
+    }
+
+    /// What every entry says of folders, of whatever kind it is.
+    pub(crate) async fn said(&self) -> Result<Vec<Said>, AccountsError> {
+        Ok(self.content().await?.said.clone())
     }
 
     /// Whose key this is.
@@ -351,8 +372,8 @@ impl Keys {
             return Ok(None);
         }
         let hash = sha256_hex(token.as_bytes());
-        let entries = self.entries().await?;
-        let found = entries.iter().find(|entry| {
+        let content = self.content().await?;
+        let found = content.entries.iter().find(|entry| {
             let same = |kept: &String| bool::from(kept.as_bytes().ct_eq(hash.as_bytes()));
             !entry.key.is_app() && entry.hash.as_ref().is_some_and(same)
         });
@@ -366,8 +387,8 @@ impl Keys {
         if self.file.is_none() {
             return Ok(None);
         }
-        let entries = self.entries().await?;
-        let of = |id: &str| rules_of_app(entries.iter().map(|entry| &entry.key), id);
+        let content = self.content().await?;
+        let of = |id: &str| rules_of_app(content.entries.iter().map(|entry| &entry.key), id);
         Ok(of(id).or_else(|| of(ANY_OTHER_APP)))
     }
 
@@ -516,7 +537,7 @@ impl Keys {
         changed
     }
 
-    async fn entries(&self) -> Result<Arc<Vec<Entry>>, AccountsError> {
+    async fn content(&self) -> Result<Arc<Content>, AccountsError> {
         let Some(file) = self.file.clone() else { return Ok(Arc::default()) };
         let cached = self.cached.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let looked = tokio::task::spawn_blocking(move || {
@@ -525,26 +546,31 @@ impl Keys {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => return Err(unread(&file, &error)),
             };
-            if let Some((of, entries)) = cached
+            if let Some((of, content)) = cached
                 && of == stamp
             {
-                return Ok(Some((stamp, entries)));
+                return Ok(Some((stamp, content)));
             }
             let read = |entry: &Value| {
                 let hash = entry.get("hash").and_then(Value::as_str).map(str::to_string);
                 Some(Entry { key: Key::read(entry)?, hash })
             };
-            let entries = KeysFile::load(&file)?.entries.iter().filter_map(read).collect();
-            Ok(Some((stamp, Arc::new(entries))))
+            let said = |entry: &Value| Said { kind: entry.get("kind").cloned(), access: entry.get("access").cloned() };
+            let written = KeysFile::load(&file)?.entries;
+            let content = Content {
+                entries: written.iter().filter_map(read).collect(),
+                said: written.iter().map(said).collect(),
+            };
+            Ok(Some((stamp, Arc::new(content))))
         });
         let looked = match looked.await {
             Ok(looked) => looked?,
             Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
             Err(error) => return Err(AccountsError::new(format!("the keys file could not be read ({error})."))),
         };
-        let entries = looked.as_ref().map(|(_, entries)| Arc::clone(entries)).unwrap_or_default();
+        let content = looked.as_ref().map(|(_, content)| Arc::clone(content)).unwrap_or_default();
         *self.cached.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = looked;
-        Ok(entries)
+        Ok(content)
     }
 }
 

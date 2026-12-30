@@ -60,12 +60,13 @@ function putOn(css: string | null): void {
 }
 
 /**
- * Where a person signs in, or decides about something that cannot simply be
- * taken back: what an AI wants to change, a text from outside, a website, an
- * undo, another look. A look that was agreed to could write `Accept` over
- * `Reject` there, or hide what it is about. It could do so from anywhere on the
- * page, so all of it comes off while one of these stands there. Not the
- * settings: there one sees what one has chosen.
+ * Where a person signs in or types a key, or decides about something that
+ * cannot simply be taken back: what an AI wants to change, a text from outside,
+ * a website, an undo, another look, what is sent to an AI model. A look that
+ * was agreed to could write `Accept` over `Reject` there, or hide what it is
+ * about. It could do so from anywhere on the page, so all of it comes off while
+ * one of these stands there. Not the settings: there one sees what one has
+ * chosen.
  */
 export const PLAIN = [
   '.vault-picker',
@@ -80,6 +81,7 @@ export const PLAIN = [
   '.dialog-actions .btn-danger',
   '.nav-confirm',
   '.look-file',
+  '.model-setup',
 ]
 
 /** What the open vault wears, and what is only being tried over it. */

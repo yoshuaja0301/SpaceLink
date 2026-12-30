@@ -4,9 +4,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::commands::{run_account_command, run_keys_command, run_meaning_command};
+use super::commands::{run_account_command, run_keys_command, run_meaning_command, run_models_command};
 use super::prompt::PasswordPrompt;
 use super::runtime::{
     BannerInfo, ReadyInfo, banner, local_ipv4_addresses, ready_line, remove_runtime_file, write_runtime_file,
@@ -16,9 +17,11 @@ use super::{
     ConfigPaths, HELP, Options, blocking, default_dist_dir, load_or_create_device, load_or_create_token, parse_args,
     tighten_mode,
 };
+use crate::accounts::Record;
 use crate::common::util::{path_text, resolve_from_cwd};
 use crate::common::{ServerConfig, TlsFiles, WatchMode};
 use crate::keys::Keys;
+use crate::models::settings::refuse_among_notes;
 
 /// What the banner names as the token's file when `--token` was given (IX:1814).
 const TOKEN_FROM_COMMAND_LINE: &str = "(passed on the command line)";
@@ -83,6 +86,26 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
         let _ = blocking(move || tighten_mode(&file)).await;
     }
 
+    // The keys of the AI models, and what they were used for: always beside the
+    // accounts.
+    let beside_accounts =
+        |name| (!accounts_file.is_empty()).then(|| resolve_from_cwd(&accounts_file).with_file_name(name));
+    let models_file = beside_accounts("models.json");
+    let models_files: Vec<PathBuf> = models_file.iter().cloned().chain(beside_accounts("models-use.json")).collect();
+    for file in models_files.clone() {
+        let _ = blocking(move || tighten_mode(&file)).await;
+    }
+
+    // As when a server starts, which would no longer do so.
+    let gives_a_folder = [&options.add_account, &options.set_vault, &options.add_ai, &options.add_person];
+    if options.vault_chosen && gives_a_folder.into_iter().flatten().any(|who| !who.is_empty()) {
+        let (files, vaults) = (models_files.clone(), [options.vault.clone()]);
+        if let Err(message) = blocking(move || refuse_among_notes(&files, &vaults)).await {
+            write_err(&format!("\n  {message}\n\n"));
+            return 1;
+        }
+    }
+
     let mut prompt = PasswordPrompt::new();
     let done = match run_account_command(&options, &accounts_file, &mut prompt).await {
         Ok(None) => run_keys_command(&options, &accounts_file, &keys_file).await,
@@ -90,6 +113,10 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
     };
     let done = match done {
         Ok(None) => run_meaning_command(&options, &paths.meaning_dir).await,
+        done => done,
+    };
+    let done = match done {
+        Ok(None) => run_models_command(&options, models_file.as_deref()).await,
         done => done,
     };
     match done {
@@ -108,18 +135,31 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
     // here, to the person who typed it, rather than to every device as a
     // refused sign-in. A file that is simply not there is a server with no
     // accounts, which is how most of them run.
+    let mut vaults = vec![options.vault.clone()];
     if !accounts_file.is_empty() {
         let file = PathBuf::from(&accounts_file);
-        if let Err(error) = blocking(move || crate::accounts::load_accounts(&file)).await {
-            write_err(&format!("\n  {}\n\n", error.message));
-            return 1;
+        match blocking(move || crate::accounts::load_accounts(&file)).await {
+            Ok(store) => {
+                let folder = |account: &Record| account.get("vault").and_then(Value::as_str).map(PathBuf::from);
+                vaults.extend(store.accounts.iter().filter_map(folder));
+            }
+            Err(error) => {
+                write_err(&format!("\n  {}\n\n", error.message));
+                return 1;
+            }
         }
     }
 
     // This one does not keep the server from starting: whoever has the access
     // token or an account can still come in.
-    if let Err(error) = Keys::new(named_file(&keys_file)).list().await {
-        write_err(&format!("SpaceLink: {}\n", error.message));
+    match Keys::new(named_file(&keys_file)).list().await {
+        Ok(keys) => vaults.extend(keys.into_iter().filter_map(|key| key.vault)),
+        Err(error) => write_err(&format!("SpaceLink: {}\n", error.message)),
+    }
+
+    if let Err(message) = blocking(move || refuse_among_notes(&models_files, &vaults)).await {
+        write_err(&format!("\n  {message}\n\n"));
+        return 1;
     }
 
     let (token, token_file, token_created) = match &options.token {
@@ -182,6 +222,7 @@ pub(super) async fn run(args: Vec<String>) -> i32 {
         &token,
         device,
         paths.meaning_dir,
+        models_file,
     ))
     .await
     {
@@ -274,6 +315,7 @@ fn server_config(
     token: &str,
     device: Option<String>,
     meaning_dir: PathBuf,
+    models_file: Option<PathBuf>,
 ) -> ServerConfig {
     ServerConfig {
         vault: options.vault.clone(),
@@ -289,7 +331,7 @@ fn server_config(
         history: options.history,
         record_outside: true,
         meaning_dir: Some(meaning_dir),
-        models_file: None,
+        models_file,
         hidden_from_ais: Vec::new(),
         readings_dir: None,
         network_file: None,
@@ -463,6 +505,7 @@ mod tests {
             "tok",
             Some("1a2b3c4d".to_string()),
             "/home/me/.spacelink/meaning".into(),
+            Some("/home/me/.spacelink/models.json".into()),
         );
         assert_eq!(config.vault, PathBuf::from("/work/Notes"));
         assert_eq!(config.dist_dir, PathBuf::from("/work/web"));
@@ -473,10 +516,11 @@ mod tests {
         assert_eq!(config.device.as_deref(), Some("1a2b3c4d"));
         assert_eq!((config.history.days, config.history.megabytes, config.record_outside), (7, 50, true));
         assert_eq!(config.meaning_dir, Some(PathBuf::from("/home/me/.spacelink/meaning")));
+        assert_eq!(config.models_file, Some(PathBuf::from("/home/me/.spacelink/models.json")));
         // `--accounts ""` turns accounts off.
-        assert_eq!(server_config(&options(&[]), "", "", "tok", None, PathBuf::new()).accounts_file, None);
+        assert_eq!(server_config(&options(&[]), "", "", "tok", None, PathBuf::new(), None).accounts_file, None);
         // Without --dist the binary picks a folder of its own, absolute.
-        assert!(server_config(&options(&[]), "", "", "tok", None, PathBuf::new()).dist_dir.is_absolute());
+        assert!(server_config(&options(&[]), "", "", "tok", None, PathBuf::new(), None).dist_dir.is_absolute());
     }
 
     #[tokio::test]

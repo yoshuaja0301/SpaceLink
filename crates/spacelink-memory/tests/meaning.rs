@@ -595,3 +595,28 @@ fn hits_that_are_out_of_date_break_nothing() {
     assert_eq!(fake.recall("anggur"), before);
     assert!(!before.contains("Gone") && !before.contains("200"), "{before}");
 }
+
+/// What is close in meaning is a source too, at its own lines; and what is only named has
+/// no number.
+#[test]
+fn a_source_is_found_by_its_meaning_too() {
+    const LINKED: (&str, &str) = ("Car/Notes.md", "# Mobil\n\nLihat [[Tax]].\n\nBengkel di Jalan Merdeka.\n");
+    const KEPT: (&str, &str) = ("Answers/Garage.md", "---\ntype: answer\n---\n\nThe garage is Pak Harto's.\n");
+    let fake = Fake::new(&[GARAGE, TAX, LINKED, KEPT, CAKE]);
+    let hits = [hit(KEPT, 5, 0.9), hit(LINKED, 5, 0.55), hit(GARAGE, 3, 0.52)];
+    let said = fake.finds(true, &hits).memory().cite("where is the vehicle repaired", None, None).unwrap();
+    assert_eq!(
+        said,
+        "## 1. Car/Notes.md:3-5 > Mobil (1970-01-01)
+Lihat [[Tax]].
+
+Bengkel di Jalan Merdeka.
+
+## 2. Car/Garage.md:3 > Bengkel (1970-01-01)
+Bengkel Pak Harto, ganti oli dan rem.
+
+Put [[Car/Notes]] or the like beside each sentence. What no passage says, the notes do not say: tell the user so."
+    );
+    let said = fake.finds(false, &hits).memory().cite("where is the vehicle repaired", None, None).unwrap();
+    assert!(said.ends_with(&format!("tell the user so.\n\n{STILL}")), "{said}");
+}

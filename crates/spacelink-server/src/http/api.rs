@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use super::auth::{Identity, identify, last_segment, parse_object, refuse_a_silent_drive};
 use super::body::{BodyError, read_body};
 use super::caller::{Opened, is_entry_id, task_of, why_of};
+use super::models::{models, told};
 use super::response::{ApiError, ChannelBody, content_type_for, error_body, extname, quote, respond, send_json};
 use super::router::Target;
 use super::{BoxError, MAX_BODY_BYTES, REVOCATION_CHECK_MS, ResponseBody, headers};
@@ -33,6 +34,7 @@ use crate::common::{Actor, ActorKind, ChangeEvent, ServerState, VaultError};
 use crate::feed::VaultContext;
 use crate::history::{Accepted, Action, By, Page, Query, Side};
 use crate::meaning::Question;
+use crate::models::is_owner;
 use crate::proposals::{self, KeptText, LONGEST_REASON, Listed, Outcome, Proposal};
 use crate::vault::{How, Suggestion, VaultEntry, VaultStore, not_in_vault};
 
@@ -40,8 +42,15 @@ use crate::vault::{How, Suggestion, VaultEntry, VaultStore, not_in_vault};
 /// waits once this many are queued, which is the bundle's back-pressure.
 const BUNDLE_QUEUE: usize = 16;
 
-/// The features `GET /api/vault` names: only what this version really does.
-const FEATURES: &str = "[\"history\",\"proposals\",\"access\",\"meaning\"]";
+/// The features `GET /api/vault` names: only what this version really does. With a
+/// place for their keys, `models` too.
+fn features(state: &ServerState) -> &'static str {
+    if state.models.is_on() {
+        r#"["history","proposals","access","meaning","models"]"#
+    } else {
+        r#"["history","proposals","access","meaning"]"#
+    }
+}
 
 /// What a vault route needs from the request.
 pub(super) struct ApiRequest<'a> {
@@ -55,6 +64,8 @@ pub(super) struct ApiRequest<'a> {
     pub credential: &'a str,
     /// Who the credential belongs to.
     pub identity: &'a Identity,
+    /// Cancelled when whoever asked is gone before the answer has begun.
+    pub gone: &'a CancellationToken,
 }
 
 /// What a request without a credential that holds is told.
@@ -260,16 +271,12 @@ async fn refuse_if_too_late(request: &ApiRequest<'_>, context: &Arc<VaultContext
 /// `asOfNow()`: who asks, as of now, for an answer that took its time. Refused is
 /// whoever was signed out meanwhile, or has another folder than `context` by now.
 async fn as_of_now(request: &ApiRequest<'_>, context: &Arc<VaultContext>) -> Result<access::Caller, ApiError> {
-    match identify(request.state, request.credential).await? {
-        None => Err(ApiError::Unauthorized(NO_CREDENTIAL)),
-        Some(now) if !Arc::ptr_eq(now.context(), context) => Err(VaultError::Unreachable(FOLDER_CHANGED.into()).into()),
-        Some(now) => access::Caller::asking(request.state, &now, request.headers).await,
-    }
+    access::Caller::by_now(request.state, context, request.credential, request.headers).await
 }
 
 /// Before anything is done with the vault's files: the 503 of a folder that is
 /// not there when its drive does not answer ([`crate::feed::Vaults::answers`]).
-async fn wait_for_the_drive(request: &ApiRequest<'_>, context: &VaultContext) -> Result<(), ApiError> {
+pub(super) async fn wait_for_the_drive(request: &ApiRequest<'_>, context: &VaultContext) -> Result<(), ApiError> {
     refuse_a_silent_drive(request.state.vaults.answers(context.root()).await)
 }
 
@@ -390,7 +397,8 @@ where
             let writable = rules.list().iter().any(|rule| rule.access == Access::Write);
             let access: Vec<&Rule> = rules.told().collect();
             let more = format!(
-                ",\"features\":{FEATURES},\"you\":{},\"access\":{},\"history\":{}",
+                ",\"features\":{},\"you\":{},\"access\":{},\"history\":{}",
+                features(request.state),
                 json(&you)?,
                 json(&access)?,
                 json(&history)?
@@ -512,13 +520,32 @@ where
             let body = read_object(body, "a from and a to").await?;
             let from = js_string_or_empty(body.get("from"));
             let to = js_string_or_empty(body.get("to"));
-            let now = refuse_if_too_late(&request, context).await?;
+            let mut now = refuse_if_too_late(&request, context).await?;
             let both = [store.resolve_path(&from)?.relative, store.resolve_path(&to)?.relative];
-            let hows = [now.how_to_change(&both[0])?, now.how_to_change(&both[1])?];
             // The first of them that they do not change themselves.
-            let suggested = hows.iter().position(|how| *how == How::Suggest);
-            let how = suggested.map_or(How::Make, |at| hows[at]);
-            let by = marked(&now, request.headers, store, Asked::Rename(&both[0], &both[1])).await?;
+            let suggests = |now: &access::Caller| {
+                let hows = [now.how_to_change(&both[0])?, now.how_to_change(&both[1])?];
+                Ok::<_, VaultError>(hows.iter().position(|how| *how == How::Suggest))
+            };
+            let mut suggested = suggests(&now)?;
+            let asked = || Asked::Rename(&both[0], &both[1]);
+            let mut by = marked(&now, request.headers, store, asked()).await?;
+            if suggested.is_none() {
+                // What an AI suggested is its idea, whoever agrees to it.
+                let by_owner = is_owner(&now) && by.accepts.is_none();
+                let state = request.state;
+                match state.models.follow(state, store, [&both[0], &both[1]], by_owner).await {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        // It took a while.
+                        now = refuse_if_too_late(&request, context).await?;
+                        suggested = suggests(&now)?;
+                        by = marked(&now, request.headers, store, asked()).await?;
+                    }
+                    Err(failed) => return told(failed).map(ApiOutcome::Response),
+                }
+            }
+            let how = if suggested.is_some() { How::Suggest } else { How::Make };
             let renamed = store.rename_as(&from, &to, if_match_of(request.headers).as_deref(), &by, how).await?;
             if let Some(answer) = waits(&renamed.suggestion, &both[suggested.unwrap_or(0)], context)? {
                 return Ok(ApiOutcome::Response(answer));
@@ -653,10 +680,15 @@ where
 
         ("/api/events", &Method::GET) => return Ok(ApiOutcome::Events(caller)),
 
-        _ => match meaning(&request, body, context, &caller).await? {
-            Some(response) => response,
-            None => send_json(404, error_body(&format!("No such endpoint: {} {}", method.as_str(), pathname)), &[]),
-        },
+        _ => {
+            let answer = if pathname.starts_with("/api/models") {
+                models(&request, body, context, &caller).await?
+            } else {
+                meaning(&request, body, context, &caller).await?
+            };
+            let no_such = || error_body(&format!("No such endpoint: {} {}", method.as_str(), pathname));
+            answer.unwrap_or_else(|| send_json(404, no_such(), &[]))
+        }
     };
     Ok(ApiOutcome::Response(response))
 }

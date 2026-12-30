@@ -50,6 +50,8 @@ async fn sharing_serves_the_vault_to_other_pcs_and_can_be_turned_off() {
         dist_dir: folder.path().join("dist"),
         port: 0,
         keys_file: None,
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     })
     .await
@@ -117,6 +119,8 @@ async fn a_new_folder_that_cannot_be_made_keeps_the_old_server() {
         dist_dir: folder.path().join("dist"),
         port: 0,
         keys_file: None,
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     })
     .await
@@ -142,6 +146,8 @@ async fn moving_sharing_to_a_port_that_cannot_be_used_keeps_the_listener_that_wo
         dist_dir: folder.path().join("dist"),
         port: 0,
         keys_file: None,
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     })
     .await
@@ -170,6 +176,8 @@ async fn a_save_from_another_pc_that_ends_while_the_folder_is_changed_is_refused
         dist_dir: home.path().join("no-dist"),
         port: 0,
         keys_file: None,
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     };
     let mut host = Host::start(options).await.unwrap();
@@ -213,6 +221,8 @@ async fn turning_sharing_off_refuses_nobody_a_save_under_way() {
         dist_dir: home.path().join("no-dist"),
         port: 0,
         keys_file: None,
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     };
     let mut host = Host::start(options).await.unwrap();
@@ -254,6 +264,8 @@ async fn a_key_opens_what_its_rules_allow_until_it_is_taken_away() {
         dist_dir: home.path().join("no-dist"),
         port: 0,
         keys_file: Some(file.clone()),
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     })
     .await
@@ -294,6 +306,8 @@ async fn the_ai_apps_that_changed_a_note_are_known() {
         dist_dir: home.path().join("no-dist"),
         port: 0,
         keys_file: Some(home.path().join("keys.json")),
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     })
     .await
@@ -328,6 +342,8 @@ async fn an_ai_that_asks_first_changes_nothing_until_a_person_accepts_it() {
         dist_dir: home.path().join("no-dist"),
         port: 0,
         keys_file: Some(file.clone()),
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     })
     .await
@@ -383,6 +399,8 @@ async fn an_ai_app_that_only_suggested_something_is_known_too() {
         dist_dir: home.path().join("no-dist"),
         port: 0,
         keys_file: Some(file.clone()),
+        models_file: None,
+        hidden_from_ais: Vec::new(),
         history: HistoryOptions::default(),
     })
     .await
@@ -402,5 +420,45 @@ async fn an_ai_app_that_only_suggested_something_is_known_too() {
     }
     let ids: Vec<String> = host::ai_apps(&host.server()).await.into_iter().map(|app| app.id).collect();
     assert_eq!(ids, ["late-bot", "claude-code", "open-bot"], "the last one first");
+    host.shutdown().await;
+}
+
+/// What the reader hid from AI apps is hidden from the AI models too, from the start,
+/// when it changes, and after the server was started anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_ai_model_sees_what_is_hidden_from_ai_apps() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("Notes");
+    std::fs::create_dir_all(home.path().join("app")).unwrap();
+    let token = spacelink_server::config::generate_token();
+    let options = HostOptions {
+        vault: vault.clone(),
+        token: token.clone(),
+        dist_dir: home.path().join("no-dist"),
+        port: 0,
+        keys_file: None,
+        models_file: Some(home.path().join("app/models.json")),
+        hidden_from_ais: vec!["Private".into()],
+        history: HistoryOptions::default(),
+    };
+    let mut host = Host::start(options.clone()).await.unwrap();
+    let hidden = async |host: &Host| -> serde_json::Value {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, host.port()));
+        let models = request(addr, "GET", "/api/models", &token, "").await.unwrap();
+        assert_eq!(models.status, 200, "{}", models.body);
+        serde_json::from_str::<serde_json::Value>(&models.body).unwrap()["hidden"].take()
+    };
+    assert_eq!(hidden(&host).await, serde_json::json!(["Private"]));
+    host.hide_from_ais(vec!["Work/Salaries".into()]);
+    assert_eq!(hidden(&host).await, serde_json::json!(["Work/Salaries"]));
+    host.restart(token.clone(), vault.clone()).await.unwrap();
+    assert_eq!(hidden(&host).await, serde_json::json!(["Work/Salaries"]));
+    host.shutdown().await;
+
+    // The keys of the models would be among the notes: none can be connected.
+    let mut host = Host::start(HostOptions { models_file: Some(vault.join("models.json")), ..options }).await.unwrap();
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, host.port()));
+    let known = request(addr, "GET", "/api/vault", &token, "").await.unwrap().body;
+    assert!(known.contains("\"features\":[") && !known.contains("\"models\""), "{known}");
     host.shutdown().await;
 }

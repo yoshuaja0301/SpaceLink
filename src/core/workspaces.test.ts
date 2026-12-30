@@ -54,12 +54,12 @@ describe('the kept layouts', () => {
     const read = (panes: unknown) => workspacesIn([entry(panes)])[0]!.layout.panes.map(({ tabs, active }) => [tabs.map(({ kind, path }) => path ?? kind), active])
 
     // The one in front stays in front; where it is the one that goes, the next takes its place.
-    const tabs = [tab('ask'), tab('note', 'A.md'), tab('past'), tab('note', 'B.md'), tab('control')]
+    const tabs = [tab('control'), tab('note', 'A.md'), tab('past'), tab('note', 'B.md'), tab('control')]
     expect([0, 1, 2, 3, 4].map((active) => read([{ tabs, active }])[0])).toEqual(
       [0, 0, 1, 1, 1].map((active) => [['A.md', 'B.md'], active]),
     )
     // A pane that had nothing else is still there, and empty.
-    expect(read([{ tabs: [tab('ask')], active: 0 }, { tabs: [tab('graph')], active: 0 }])).toEqual([[['note'], 0], [['graph'], 0]])
+    expect(read([{ tabs: [tab('past')], active: 0 }, { tabs: [tab('graph')], active: 0 }])).toEqual([[['note'], 0], [['graph'], 0]])
 
     const kept = entry([{ tabs, active: 2 }])
     expect(withWorkspace([kept], 'Another', LAYOUT)![0]).toBe(kept)

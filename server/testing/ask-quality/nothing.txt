@@ -1,0 +1,21 @@
+# language | question that no note answers, though most have a note about nearly that
+en|why did we choose Kotlin for the phone app?
+id|berapa gaji Budi?
+en|what is the name of Rina's husband?
+id|kapan ibu dioperasi?
+en|which hotel did we book in Osaka?
+id|kenapa kita tidak pakai Kubernetes?
+en|how much did the solar panels cost us?
+id|berapa nomor rekening Bu Sinta?
+en|what did the lawyer say about the trademark?
+id|siapa yang menang tender kemarin?
+en|how do I tune a piano?
+id|jadwal kereta ke Semarang
+en|what is the wifi password at the office?
+id|berapa nilai ujian Dika?
+en|when did we sign the contract with CV Sinar?
+id|di mana kita menyewa mobil waktu di Medan?
+en|what did Budi say about the new logo?
+id|berapa harga tiket pesawat ke Makassar?
+en|how much did we pay for the washing machine?
+id|siapa nama tetangga yang punya pohon mangga?

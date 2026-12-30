@@ -105,6 +105,8 @@ export class Lit {
   private held: HeldRing[] = []
   private holds: readonly Held[] = []
   private found: readonly NotePath[] = []
+  /** The notes an answer rests on, each with the numbers it has there, such as `1, 3`. */
+  private cited = new Map<NotePath, string>()
   private late: { one: Happening; since: number }[] = []
   private renamed = new Map<NotePath, NotePath>()
   /** How much each note is to stand out, and those that are not there yet. */
@@ -429,10 +431,33 @@ export class Lit {
     this.found = paths
     this.settle()
   }
-  get searched(): boolean {
-    return this.found.length > 0
+  /** The notes an answer rests on. False when they are the same as before, and there is nothing new to see. */
+  sources(notes: readonly { path: NotePath; number: number }[]): boolean {
+    const cited = new Map<NotePath, string>()
+    for (const { path, number } of notes) cited.set(path, cited.has(path) ? `${cited.get(path)}, ${number}` : `${number}`)
+    if (JSON.stringify([...cited]) === JSON.stringify([...this.cited])) return false
+    this.cited = cited
+    this.settle()
+    return true
   }
-  /** Whether it is one of those that were searched for. */
+  /** Where they are. While somebody searches it is what they find that stands out, and these come back afterwards. */
+  *sourced(): Generator<number> {
+    if (this.found.length > 0) return
+    for (const path of this.cited.keys()) {
+      const i = this.placeOf(path)
+      if (i >= 0) yield i
+    }
+  }
+  /** The numbers a note has in the answer; empty for any other note. */
+  numberOf(path: NotePath): string {
+    return this.cited.get(path) ?? ''
+  }
+
+  /** Whether some notes stand out from all others. */
+  get searched(): boolean {
+    return this.found.length + this.cited.size > 0
+  }
+  /** Whether it is one of those. */
   isFound(i: number): boolean {
     return this.goals[i] === 2
   }
@@ -460,6 +485,7 @@ export class Lit {
       const i = this.placeOf(path)
       if (i >= 0) goals[i] = 2
     }
+    for (const i of this.sourced()) goals[i] = 2
     if (this.asks >= 0) {
       for (const link of this.linksOf(this.asks)) {
         const other = this.otherEnd(link, this.asks)
@@ -588,6 +614,7 @@ export class Lit {
   *busy(): Generator<number> {
     for (const { i } of this.held) yield i
     for (const { i } of this.burning) yield i
+    yield* this.sourced()
   }
 
   /* ---- one frame ---- */
@@ -668,6 +695,20 @@ export class Lit {
       const [x, y, z] = [at[0]! * grow, at[1]! * grow, at[2]! * grow]
       if (why === 'suggested') front.addSpark(x, y, z, wide * (1.02 + 0.12 * breath), waits, seen, RING)
       else front.addSpark(x, y, z, wide * 1.3, rgb(colourOf(who, this.look)), seen * 0.95, ARC + (this.still ? 0.1 : (time * 0.12) % 1) * 0.999)
+    }
+    for (const i of this.sourced()) {
+      // To the middle, where what the notes say comes together. It hangs a little, as the fibres do.
+      this.where(i, at)
+      const come = neurons.state[i * 4 + 2]!
+      for (let k = 0; k < TAIL; k++) {
+        const t = k / (TAIL - 1)
+        for (let j = 0; j < 3; j++) tail[k * 3 + j] = grow * (at[j]! * (1 - t) + (j === 1 ? t * (t - 1) * 0.5 : 0))
+      }
+      front.addBand(tail, TAIL, accent, 1.8 * dense, (t) => 0.75 * come * ease(come * 1.2, come * 1.2 - 0.2, t) * mix(1, 0.25, t))
+      if (i === this.chosen) continue
+      // It closes around its neuron while that begins to shine.
+      const there = neurons.state[i * 4 + 2]!
+      front.addSpark(at[0]! * grow, at[1]! * grow, at[2]! * grow, around(i) * mix(2.6, 1.05, there), accent, there * near(at[0]!, at[1]!, at[2]!), RING)
     }
     if (this.chosen >= 0) {
       this.where(this.chosen, at)

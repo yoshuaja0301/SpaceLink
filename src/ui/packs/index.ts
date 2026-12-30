@@ -15,9 +15,11 @@ import { finding } from './finding'
 import { look } from './look'
 import { meaning } from './meaning'
 import { media } from './media'
+import { models } from './models'
 import { outside } from './outside'
 import { panes } from './panes'
 import { publish } from './publish'
+import { questions } from './questions'
 import { reading } from './reading'
 import { recorder } from './recorder'
 import { review } from './review'
@@ -27,7 +29,8 @@ import type { Pack, PackPanel, PackSettings, PackTab } from './types'
 import { writing } from './writing'
 
 export const packs: readonly Pack[] = [
-  changes, comments, tasks, review, meaning, bases, media, canvas, writing, finding, brain, reading, look, outside, publish, recorder,
+  changes, comments, tasks, review, meaning, models, bases, media, canvas, writing, finding, brain, questions, reading, look, outside, publish,
+  recorder,
   // Last, so that what they add to the menu of a file stands with "Rename" and "Delete".
   editing, tables, panes, files,
 ]
@@ -37,7 +40,7 @@ export const packs: readonly Pack[] = [
  * first stand right after the graph and are always there; what there is no room
  * for goes into "More" from the end.
  */
-export const packsOfBar: readonly Pack[] = [brain, ...packs.filter((pack) => pack !== brain)]
+export const packsOfBar: readonly Pack[] = [brain, questions, ...packs.filter((pack) => pack !== brain && pack !== questions)]
 
 /** Who draws tabs of this kind, if a pack does. */
 export function packTab(kind: TabKind): PackTab | undefined {

@@ -14,10 +14,11 @@ import type { Brain } from '../../core/brain/places'
 import { said, saidOfMany } from '../../core/brain/words'
 import { displayName } from '../../core/vault/paths'
 import { useAppStore } from '../../state/store'
-import type { NotePath, Proposal } from '../../types'
+import type { CitedNote, NotePath, Proposal } from '../../types'
 import { clockOf, count, dayOf } from '../changeWords'
 import { suggested, whyNotMine } from '../suggestions'
 import { useWaiting } from '../waiting'
+import { notesOf } from './BrainSources'
 import { Today, rowsOf } from './HereNow'
 import { KEPT, linesOf } from './useBrain'
 import type { Facts } from './useBrain'
@@ -154,12 +155,14 @@ export interface BrainListProps {
   now: number
   /** The region to open: that of the small folders, when its name was pressed in the picture. */
   region: string | null
+  /** The notes that are lit because an answer rests on them. */
+  sources: readonly CitedNote[]
   /** While something is searched for: the notes found, and nothing else. */
   found: { paths: readonly NotePath[]; words: string } | null
   onOpen: OpenNote
 }
 
-export function BrainList({ facts, look, now, region, found, onOpen }: BrainListProps): JSX.Element {
+export function BrainList({ facts, look, now, region, sources, found, onOpen }: BrainListProps): JSX.Element {
   const { brain, lately, left, earlier, past } = facts
   const { list } = useWaiting()
   const mine = list.filter((proposal) => whyNotMine(proposal) === undefined)
@@ -186,6 +189,19 @@ export function BrainList({ facts, look, now, region, found, onOpen }: BrainList
           {count(total, 'note')}
           {brain !== null && `, ${count(brain.links.length / 2, 'link')}`}
         </p>
+        {sources.length > 0 && (
+          <section>
+            <h2>Sources</h2>
+            <p>What is shown in Ask comes from here:</p>
+            <ul>
+              {notesOf(sources).map(({ path, name, words }) => (
+                <li key={path}>
+                  {words}: <NoteLink path={path} onOpen={onOpen} children={<bdi>{name}</bdi>} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {past !== 'none' && (
           <section>
             <h2>Today</h2>

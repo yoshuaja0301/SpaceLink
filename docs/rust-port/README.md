@@ -38,6 +38,7 @@ the spec has a bug.
 | [cli.md](cli.md) | Flags, HELP text, account commands and prompts, startup order, the ready line, `runtime.json`, banner, exit codes, signals, stdin leash, shutdown |
 | [history.md](history.md) | Newer than the port: who changed what, the text before, the files in `.spacelink/history`, runs, outside changes, erasing, `/api/history` |
 | [meaning.md](meaning.md) | Newer than the port: search by meaning, the model and how it is fetched, how a note becomes numbers, `/api/meaning` |
+| [models.md](models.md) | Newer than the port: AI models somebody connects, answers from the notes with every quote looked up, `/api/models` |
 | [tauri.md](tauri.md) | Hosting the server in Tauri 2: crate layout, start and stop, origins, plugins, CI, versions |
 
 Each file ends with two separate lists:
@@ -105,8 +106,8 @@ SPACELINK_SERVER_CMD="$PWD/target/release/spacelink-server" npx vitest run serve
 
 `npm run test:server-black-box` (`server/testing/blackBox.mjs`) runs the suites that talk to
 the server (`server.test.mjs`, `history.test.mjs`, `access.test.mjs`, `accessRandom.test.mjs`,
-`proposals.test.mjs` and `meaning.test.mjs` in `server/`, and `src/core/vault/remoteVault.test.ts`) against
-whatever `SPACELINK_SERVER_CMD` names. Some of what `meaning.test.mjs` asks needs the engine without a
+`proposals.test.mjs`, `meaning.test.mjs` and `models.test.mjs` in `server/`, and
+`src/core/vault/remoteVault.test.ts`) against whatever `SPACELINK_SERVER_CMD` names. Some of what `meaning.test.mjs` asks needs the engine without a
 server around it: [meaning.md](meaning.md) §8. Left unset, it names `node server/index.mjs` run as a
 program, which checks that the harness itself drives a program correctly.
 
@@ -144,7 +145,7 @@ honour (cli.md has the details):
   filter, the limiter schedule, the scrypt and session-id test vectors (accounts.md §3.9 and §5.2),
   and JS-compatible helpers (`js_trim`, `js_string`, `Number()` for `--port`, `Math.round`).
 - `node e2e/run.mjs` with the server under test: every suite that has a server starts it through the
-  harness (e2e/08 and 14 to 26, but 23 on its own for one step).
+  harness (e2e/08, 14 to 26, but 23 on its own for one step, and 41).
 - The macOS app pointed at the Rust binary instead of `node server/index.mjs` (it reads
   the same ready line).
 

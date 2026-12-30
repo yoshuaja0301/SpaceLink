@@ -29,6 +29,10 @@ import { pathToFileURL } from 'node:url'
 import { accountForSession, addAccount, hashPassword, loadAccounts, saveAccounts, sessionId, verifyLogin } from './accounts.mjs'
 import { createSyncServer, takeKeys } from './index.mjs'
 import { VaultConflictError, VaultStore, hashOf } from './vaultStore.mjs'
+import { as, keyFor } from './testing/accessUnderTest.mjs'
+import { MODEL_KEYS, asked, settingsFor } from './testing/askUnderTest.mjs'
+import { PERSON } from './testing/historyUnderTest.mjs'
+import { startModel } from './testing/modelUnderTest.mjs'
 import { generateToken, parseArgs, tokensMatch } from './config.mjs'
 import { EXTERNAL, NODE_ENTRY, exitOf, followStream, openStream, readReady, runCli, serverCommand, spawnServer, startServer } from './testing/serverUnderTest.mjs'
 
@@ -1598,7 +1602,7 @@ syncBuiltinESMExports()
       expect(await (await fetch(`${at}/api/vault`, { headers })).json()).toEqual({
         name: 'Notes',
         writable: true,
-        features: ['history', 'proposals', 'access', 'meaning'],
+        features: ['history', 'proposals', 'access', 'meaning', 'models'],
         you: { kind: 'person', id: 'owner', name: 'Owner', via: 'token' },
         access: [{ folder: '', access: 'write' }],
         history: { working: true, days: 90 },
@@ -6223,7 +6227,7 @@ describe('making an account for a folder that is not there yet', { timeout: 60_0
 
   it.skipIf(process.platform === 'win32')('keeps every folder made for the accounts file to its owner', async () => {
     const above = join(home, 'Private')
-    const made = await runCli(['--accounts', join(above, 'Sub', 'accounts.json'), '--vault', home, '--add-account', 'you@example.com', '--password', PASSWORD])
+    const made = await runCli(['--accounts', join(above, 'Sub', 'accounts.json'), '--vault', join(home, 'Notes'), '--add-account', 'you@example.com', '--password', PASSWORD])
     expect(made.code, made.err).toBe(0)
     for (const folder of [above, join(above, 'Sub')]) expect((await stat(folder)).mode & 0o777, folder).toBe(0o700)
   })
@@ -7386,8 +7390,9 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
    * token "a token for name".
    * @param {Record<string, string>} vaults
    * @param {string} [primary] what the access token is given
+   * @param {Record<string, string>} [env]
    */
-  async function serve(vaults, primary = join(home, 'Notes')) {
+  async function serve(vaults, primary = join(home, 'Notes'), env = {}) {
     const file = join(home, 'accounts.json')
     const { salt, hash, kdf } = await hashPassword('a long enough password')
     const now = Date.now()
@@ -7408,6 +7413,7 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
         SLOW_CLOSES: join(home, 'slow-closes'),
         // Two file threads instead of four, so that Node runs out of them sooner.
         UV_THREADPOOL_SIZE: '2',
+        ...env,
       },
     })
     const { ready } = await readReady(child)
@@ -7464,6 +7470,47 @@ describe.skipIf(!compiler)('a drive that stops answering (needs Linux and a C co
     }
     expect(waited, `waited ${waited.join(', ')} ms`).not.toContain(-1)
     expect(Math.max(...waited), `waited ${waited.join(', ')} ms`).toBeLessThan(700)
+  })
+
+  it('costs whoever asks a model two seconds in all, and nobody else anything, however many folders are on it', async () => {
+    const notes = join(home, 'Notes')
+    const text = 'We chose Rust for the server.\n'
+    const folders = [...Array.from({ length: 5 }, (_, at) => join(away, `p${at}`)), join(home, 'Other')]
+    for (const folder of [notes, ...folders]) await mkdir(folder)
+    await writeFile(join(notes, 'Plan.md'), text)
+    const model = await startModel()
+    try {
+      Object.assign(model.keys, MODEL_KEYS)
+      await writeFile(join(home, 'models.json'), JSON.stringify(settingsFor(model, 'claude')))
+      const vault = /** @type {any} */ ({ root: notes })
+      const keys = folders.map((folder, at) => keyFor(vault, 'ai', `helper${at}`, { '': 'none' }, { vault: folder }).entry)
+      await writeFile(join(home, 'keys.json'), JSON.stringify({ version: 1, keys }))
+      await serve({}, notes, { SPACELINK_MODELS_AT: model.url })
+      const me = as(/** @type {any} */ (server), TOKEN, PERSON)
+      /** @template T @param {() => Promise<T>} work @returns {Promise<[T, number]>} */
+      const timed = async (work) => {
+        const began = performance.now()
+        const got = await work()
+        return [got, performance.now() - began]
+      }
+      const place = { path: 'Plan.md', hash: hashOf(Buffer.from(text)), from: 1, to: 1 }
+      const question = () => within(asked(me, { question: 'why Rust?', passages: [place] }), 20_000)
+      const list = () => within(me.call('/api/files').then((/** @type {Response} */ { status }) => status), 20_000)
+      expect((await question())?.start.closed).toEqual([])
+      await stopAnswering({ opened: false })
+      for (let time = 0; time < 3; time += 1) {
+        const [got, took] = await timed(question)
+        // Nobody can tell whose folder it is, so it may be this one.
+        expect(got?.start.closed).toEqual([1])
+        expect(took).toBeLessThan(3_500)
+        const [status, listed] = await timed(list)
+        expect([status, listed < 700], `${listed} ms`).toEqual([200, true])
+      }
+      await answer()
+      expect(await until(async () => (await question())?.start.closed.length === 0, 10_000)).toBe(true)
+    } finally {
+      await model.close()
+    }
   })
 
   const FOLDER_GONE = {

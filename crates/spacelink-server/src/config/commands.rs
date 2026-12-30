@@ -1,9 +1,10 @@
 //! `--list-accounts`, `--add-account`, `--set-password`, `--set-vault` and
 //! `--remove-account` (cli.md §5), and `--list-keys`, `--add-ai`,
 //! `--add-person`, `--set-access` and `--remove-key`, and `--get-meaning` and
-//! `--remove-meaning`, which run instead of the server. They use the accounts, the
-//! keys and the meaning module for every file operation and never touch
-//! `accounts.json` or `keys.json` themselves.
+//! `--remove-meaning`, and `--models` and `--remove-models`, which run instead of
+//! the server. They use the accounts, the keys, the meaning and the models module
+//! for every file operation and never touch `accounts.json`, `keys.json` or
+//! `models.json` themselves.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,9 +20,10 @@ use crate::access::{self, Access, Rule, Rules};
 use crate::accounts::{self, AccountsFile, Record, plain_text};
 use crate::common::ActorKind;
 use crate::common::js::{self, js_string_or_empty};
-use crate::common::util::{now_ms, path_text};
+use crate::common::util::{iso_date_prefix, now_ms, path_text};
 use crate::keys::{KEYS_OFF, KeyKind, Keys, nobody};
 use crate::meaning;
+use crate::models::settings::{list_models, remove_models};
 
 /// The largest time a JavaScript `Date` holds: ±8.64e15 ms, 100 million days
 /// either side of 1970. Outside it, `new Date(x).toISOString()` throws.
@@ -158,6 +160,22 @@ pub async fn run_meaning_command(options: &Options, dir: &Path) -> Result<Option
     let dir = dir.to_path_buf();
     let said = blocking(move || command(dir)).await?;
     Ok(Some(format!("\n  {said}\n\n")))
+}
+
+/// The two commands for the connected AI models, which answer as
+/// [`run_account_command`] does. `file`: where they are kept, or `None` when there is
+/// no place for them.
+pub async fn run_models_command(options: &Options, file: Option<&Path>) -> Result<Option<String>, String> {
+    let command = match (options.models, options.remove_models) {
+        (true, _) => list_models,
+        (false, true) => remove_models,
+        (false, false) => return Ok(None),
+    };
+    let file = file.map(Path::to_path_buf);
+    let said = blocking(move || command(file.as_deref())).await?;
+    let lines: String =
+        said.split('\n').map(|line| if line.is_empty() { "\n".into() } else { format!("\n  {line}") }).collect();
+    Ok(Some(format!("{lines}\n\n")))
 }
 
 /// The commands for keys and rules, which answer as [`run_account_command`] does.
@@ -529,38 +547,6 @@ pub fn signed_in_on(session: &Record) -> String {
         Some(ms) => iso_date_prefix(ms),
         None => "a date this file does not say".to_string(),
     }
-}
-
-/// `new Date(ms).toISOString().slice(0, 10)` for `|ms| <= 8.64e15`. The time is
-/// truncated toward zero first, as `Date` does. A year outside 0-9999 is
-/// written with a sign and six digits (`+010000-01-01T…`), so its first ten
-/// characters end at the month, exactly as in Node.
-fn iso_date_prefix(ms: f64) -> String {
-    let time = ms.trunc() as i64;
-    let days = time.div_euclid(86_400_000);
-    let (year, month, day) = civil_from_days(days);
-    let full = if (0..=9999).contains(&year) {
-        format!("{year:04}-{month:02}-{day:02}")
-    } else {
-        let sign = if year < 0 { '-' } else { '+' };
-        format!("{sign}{:06}-{month:02}-{day:02}", year.unsigned_abs())
-    };
-    full.chars().take(10).collect()
-}
-
-/// Days since 1970-01-01 to a proleptic Gregorian (year, month, day), by
-/// Howard Hinnant's `civil_from_days`.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
-    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 } as u32;
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
 }
 
 #[cfg(test)]

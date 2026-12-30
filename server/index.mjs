@@ -65,6 +65,7 @@ import {
 import { createHistory } from './history.mjs'
 import { createKeys, isKey, KEYS_OFF, KeysError, NobodyError, RuleError, wholeList } from './keys.mjs'
 import { createMeaning, getMeaning, removeMeaning } from './meaning.mjs'
+import { createModels, isOwner, listModels, refuseAmongNotes, removeModels } from './models.mjs'
 import {
   TEMP_PREFIX,
   VaultConflictError,
@@ -110,6 +111,9 @@ const MAX_BODY_BYTES = MAX_FILE_BYTES
 const STOPPING_MESSAGE = 'The server is stopping. The change was not made; try again in a moment.'
 /** What a change is told whose account has another folder than when it was sent. */
 const FOLDER_CHANGED_MESSAGE = "This account's folder has just changed. Try again in a moment."
+/** What somebody is told whose folder of notes would give them the keys of the AI models. */
+const HOLDS_KEYS =
+  'This folder also holds the keys of the AI models, so its notes are not given out. The owner of this server has to choose another folder.'
 /** What a request without a credential that holds is told. */
 const NO_CREDENTIAL = 'A valid access token is required.'
 
@@ -653,7 +657,7 @@ const ALLOW_HEADERS = [
   'x-spacelink-task',
 ].join(', ')
 
-/** The features `GET /api/vault` names: only what this version really does. */
+/** The features `GET /api/vault` names: only what this version really does. With a place for their keys, `models` too. */
 const FEATURES = ['history', 'proposals', 'access', 'meaning']
 
 /** What an AI app may call itself, and what it may group its changes by. */
@@ -1726,6 +1730,8 @@ function createVault(root, onLook = () => {}, kept = {}, onChange = () => {}) {
  *   written down too
  * @property {string | null} [meaningDir] where the language model for search by
  *   meaning lives, or will; null leaves that off, and nobody can turn it on
+ * @property {string | null} [modelsFile] where the connected AI models and their
+ *   keys live, or will; null leaves them off, and nobody can connect one
  */
 
 /**
@@ -1742,9 +1748,11 @@ function createVault(root, onLook = () => {}, kept = {}, onChange = () => {}) {
  */
 
 /** @param {ServerOptions} options */
-export function createSyncServer({ vault, token, distDir = DIST, accountsFile = null, keysFile = null, secondNames = process.platform === 'win32', device = null, history = {}, recordOutside = true, meaningDir = null }) {
+export function createSyncServer({ vault, token, distDir = DIST, accountsFile = null, keysFile = null, secondNames = process.platform === 'win32', device = null, history = {}, recordOutside = true, meaningDir = null, modelsFile = null }) {
   const kept = { ...history, device: device ?? randomBytes(4).toString('hex'), recordOutside }
   const meaning = createMeaning({ dir: meaningDir, refuseChange: refuseWhileStopping })
+  const models = createModels({ file: modelsFile || null, refuseChange: refuseWhileStopping, rulesMade: () => keys.said(), readers: comingInto })
+  const features = modelsFile ? [...FEATURES, 'models'] : FEATURES
 
   // The folder named on the command line. It is what the static token serves —
   // the macOS app, and every device paired before accounts existed — and it is
@@ -1889,6 +1897,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
    */
   async function vaultFor(account) {
     const root = resolve(account.vault)
+    if (models.lieIn(root)) throw new VaultUnreachableError(HOLDS_KEYS)
     for (;;) {
       const existing = byFolder.get(root)
       // Whether that is the folder the server was started on or one another
@@ -2095,6 +2104,54 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
     const device = shortText(session.device, 80)
     if (device) actor.device = device
     return { kind: 'account', account, actor, rules: rulesOf('person', account.access), open: () => vaultFor(account) }
+  }
+
+  /** The look at somebody's folder that `lookInTurn` has out. @type {{ folder: string, found: Promise<FolderIdentity | null> } | null} */
+  let theirLook = null
+
+  /**
+   * The folder somebody else's path leads to. One look at a time for the whole
+   * server: a drive that does not answer keeps the thread that asks it, and with a
+   * look for each folder on it nobody could read or save anything.
+   * @param {string} folder
+   */
+  async function lookInTurn(folder) {
+    while (theirLook && theirLook.folder !== folder) await theirLook.found
+    theirLook ??= { folder, found: folderIdentityOf(folder).finally(() => (theirLook = null)) }
+    return theirLook.found
+  }
+
+  /**
+   * The rules of everybody who comes into this vault: the people and AIs whose
+   * folder it is, and the AI apps, which come into each. Those nobody made rules
+   * for are left out. One whose folder has not answered in time is taken along,
+   * since nobody can tell that it is another one.
+   * @param {ReturnType<typeof createVault>} context
+   * @returns {Promise<{ kind: 'person' | 'ai', rules: import('./access.mjs').Rules }[]>}
+   */
+  async function comingInto(context) {
+    const { accounts } = await accountsStore()
+    /** @type {{ kind: 'person' | 'ai', rules: import('./access.mjs').Rules, vault?: string }[]} */
+    const all = accounts.map(({ vault: folder, access }) => ({ kind: 'person', rules: rulesOf('person', access), vault: folder }))
+    for (const { kind, access: rules, vault: folder } of await keys.list()) all.push({ kind: kind === 'person' ? kind : 'ai', rules, vault: folder })
+    const root = resolve(context.store.root)
+    const theirs = all.filter(({ rules }) => rules !== null)
+    const others = new Set(theirs.map(({ vault: folder }) => (folder === undefined ? root : resolve(folder))))
+    others.delete(root)
+    /** @type {Set<string>} */
+    const elsewhere = new Set()
+    let isOver = false
+    const look = async () => {
+      const own = others.size === 0 ? null : await folderIdentityOf(root)
+      for (const folder of others) {
+        const here = await lookInTurn(folder)
+        if (isOver) return
+        if (!here || !own || !sameIdentity(here, own)) elsewhere.add(folder)
+      }
+    }
+    await inTime(look())
+    isOver = true
+    return theirs.filter(({ vault: folder }) => folder === undefined || !elsewhere.has(resolve(folder)))
   }
 
   /**
@@ -2460,7 +2517,7 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
         name: context.store.root.split(/[\\/]/).pop() || 'vault',
         writable: rules === null || rules.some(({ access }) => access === 'write'),
         ...(await vaultId(context.store.root)),
-        features: FEATURES,
+        features,
         you: { kind: actor.kind, id: actor.id, name: actor.name, via: actor.via },
         access: toldOf(rules),
         history: working && older ? { ...working, older } : working,
@@ -2630,11 +2687,22 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // announce them as an anonymous delete and write — which the renaming
       // device, whose note is still marked unsaved, takes for somebody else's
       // edit.
-      const now = await refuseIfTooLate()
+      let now = await refuseIfTooLate()
       const [from, to] = [textOf(body.from ?? ''), textOf(body.to ?? '')]
       const both = [from, to].map((name) => context.store.resolvePath(name).relative)
       for (const file of both) refuseUnlessTheirs(file, now)
-      const by = await askedBy(now, ['rename'], both[1], both[0])
+      let by = await askedBy(now, ['rename'], both[1], both[0])
+      if (!by.suggests) {
+        // What an AI suggested is its idea, whoever agrees to it.
+        const byOwner = isOwner(now) && !by.accepts
+        const list = (/** @type {any} */ sees) => context.store.list(sees)
+        if (await models.follow({ from: both[0], to: both[1], byOwner, list })) {
+          // It took a while.
+          now = await refuseIfTooLate()
+          for (const file of both) refuseUnlessTheirs(file, now)
+          by = await askedBy(now, ['rename'], both[1], both[0])
+        }
+      }
       const renamed = await context.store.rename(from, to, by, ifMatchOf(request))
       if (renamed.suggested) return sendWaiting(renamed.suggested, namedOf(now, ...both))
       if (renamed.changed) context.broadcast({ type: 'rename', from: renamed.from, to: renamed.to, origin: client }, renamed.hash)
@@ -2731,6 +2799,12 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
       // Given up meanwhile for another context on the same folder (`settle`).
       if (!foundOn.has(context)) meaning.forget(context)
       if (answered) return
+    }
+
+    if (url.pathname === '/api/models' || url.pathname.startsWith('/api/models/')) {
+      // The others are about no note, so a folder that is not there keeps nobody from them.
+      if (url.pathname === '/api/models/ask') await answering()
+      if (await models.handle(request, response, url, context, caller, asOfNow)) return
     }
 
     if (url.pathname === '/api/events' && request.method === 'GET') {
@@ -2980,13 +3054,15 @@ export function createSyncServer({ vault, token, distDir = DIST, accountsFile = 
 
   /**
    * From now on every change to the vault is refused (`refuseWhileStopping`),
-   * nothing is searched by meaning, and a connection is closed with its answer.
-   * @returns {Promise<void>} once the language model is not being fetched any more
+   * nothing is searched by meaning, no AI model is asked, and a connection is
+   * closed with its answer.
+   * @returns {Promise<void>} once the language model is not being fetched any
+   *   more, and what the AI models were used for is written down
    */
   function beginStopping() {
     stopping = true
     for (const response of answering) if (!response.headersSent) response.setHeader('connection', 'close')
-    return meaning.close()
+    return Promise.all([meaning.close(), models.close()]).then(() => undefined)
   }
 
   /**
@@ -4084,13 +4160,27 @@ async function main() {
   // Beside the accounts, and off when those are, unless it is named.
   const keysFile = options.keys ?? (accountsFile && join(dirname(resolve(accountsFile)), 'keys.json'))
   if (keysFile) await tightenMode(keysFile).catch(() => {})
+  // The keys of the AI models, and what they were used for: always beside the accounts.
+  const besideAccounts = (/** @type {string} */ name) => accountsFile && join(dirname(resolve(accountsFile)), name)
+  const modelsFile = besideAccounts('models.json') || null
+  const modelsFiles = modelsFile ? [modelsFile, besideAccounts('models-use.json')] : []
+  for (const file of modelsFiles) await tightenMode(file).catch(() => {})
 
   try {
+    // As when a server starts, which would no longer do so.
+    if (options.vaultChosen && [options.addAccount, options.setVault, options.addAi, options.addPerson].some(Boolean)) {
+      await refuseAmongNotes(modelsFiles, [options.vault])
+    }
     if (await runAccountCommand(options, accountsFile)) return
     if (await runKeysCommand(options, accountsFile, keysFile)) return
     if (options.getMeaning || options.removeMeaning) {
       const said = await (options.getMeaning ? getMeaning : removeMeaning)(MEANING_DIRECTORY)
       process.stdout.write(`\n  ${said}\n\n`)
+      return
+    }
+    if (options.models || options.removeModels) {
+      const said = await (options.models ? listModels : removeModels)(modelsFile)
+      process.stdout.write(`\n${said.replace(/^(?=.)/gm, '  ')}\n\n`)
       return
     }
   } catch (error) {
@@ -4104,8 +4194,10 @@ async function main() {
   // "that email and password do not match an account". A path that is simply
   // not there yet is not an error: that is a server with no accounts, which is
   // how most of them run.
+  const vaults = [options.vault]
   try {
-    await loadAccounts(accountsFile)
+    const { accounts } = await loadAccounts(accountsFile)
+    vaults.push(...accounts.map(({ vault: folder }) => folder))
   } catch (error) {
     process.stderr.write(`\n  ${error.message}\n\n`)
     process.exit(1)
@@ -4114,9 +4206,19 @@ async function main() {
 
   // This one does not keep the server from starting: whoever has the access
   // token or an account can still come in.
-  await createKeys(keysFile || null).list().catch((error) => {
+  try {
+    for (const { vault: folder } of await createKeys(keysFile || null).list()) if (folder !== undefined) vaults.push(folder)
+  } catch (error) {
     process.stderr.write(`SpaceLink: ${error.reason ?? error.message}\n`)
-  })
+  }
+
+  try {
+    await refuseAmongNotes(modelsFiles, vaults)
+  } catch (error) {
+    process.stderr.write(`\n  ${error.message}\n\n`)
+    process.exit(1)
+    return
+  }
 
   const stored =
     options.token !== null
@@ -4138,6 +4240,7 @@ async function main() {
     device: accountsFile || keysFile ? await loadOrCreateDevice(dirname(resolve(accountsFile || keysFile))) : null,
     history: { days: options.historyDays, megabytes: options.historySize },
     meaningDir: MEANING_DIRECTORY,
+    modelsFile,
     ...(options.dist !== null ? { distDir: options.dist } : {}),
   })
   try {

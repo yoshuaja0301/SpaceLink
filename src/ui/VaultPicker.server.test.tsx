@@ -12,10 +12,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { emptyIndex } from '../core/graph/index'
 import { createMemoryVault } from '../core/vault/memoryVault'
+import { createRemoteVault } from '../core/vault/remoteVault'
 import { sessionInUse } from '../core/vault/tabSessions'
 import { loadVaultList, saveVaultList } from '../core/vaultLists'
 import { DEFAULT_SETTINGS, useAppStore } from '../state/store'
 import { SettingsModal } from './SettingsModal'
+// Not by way of `useAsk`, which fetches it: after `anotherTab` that would be the one of the other tab.
+import { ask, keepAsNotes } from './asking'
+import { useAsk } from './useAsk'
 import { VaultPicker } from './VaultPicker'
 
 const HOST = 'http://mac.local:4899'
@@ -996,5 +1000,75 @@ describe('signing out', () => {
     })
     await signOutOf(BEN)
     expect(searches()).not.toContain('doctor')
+  })
+
+  it('forgets what was asked in that vault, stops what is being asked, and keeps nothing of it afterwards', async () => {
+    const onDevice = (): string => Object.entries({ ...localStorage }).filter(([key]) => key.startsWith('spacelink.asked@')).join()
+    const question = 'What does it say about Anna?'
+    await signIn(ANNA)
+    await act(() => ask(question))
+    expect(onDevice()).toContain(question)
+    expect(useAsk.getState().kept).toHaveLength(1)
+    await signOutOf(ANNA)
+    expect(onDevice()).toBe('')
+    expect(useAsk.getState()).toMatchObject({ open: null, conversation: null, kept: [], cited: [] })
+    // Her notes are on the screen until another vault is opened, and nobody is stopped from asking them.
+    await act(() => ask(question))
+    expect(useAsk.getState().open).toMatchObject({ question, step: 'found' })
+    expect(onDevice(), 'kept for somebody who has signed out').toBe('')
+
+    // Signed in again, over the same notes on the screen, it is kept again.
+    await signIn(ANNA)
+    await act(() => ask(question))
+    expect(onDevice(), 'not kept for somebody who came straight back').toContain(question)
+    await signOutOf(ANNA)
+    expect(onDevice()).toBe('')
+
+    // The same when that vault is not the one open. Ben, whose place Anna took, has not signed out.
+    await signIn(BEN)
+    expect(useAsk.getState()).toMatchObject({ open: null, kept: [] })
+    await act(() => ask(question))
+    await signIn(ANNA)
+    await act(() => ask(question))
+    expect(onDevice(), 'not kept for somebody who has signed in again').toContain(`|${ANNA}`)
+    await act(async () => {
+      await useAppStore.getState().openVault(createMemoryVault({ 'Home.md': '# Home of nobody\n' }))
+    })
+    await act(() => ask('Whose home is it?'))
+    await signOutOf(ANNA)
+    expect(useAsk.getState().open, 'what is asked in another vault was taken away').toMatchObject({ question: 'Whose home is it?' })
+    expect(onDevice()).not.toContain(`|${ANNA}`)
+    expect(onDevice()).toContain(`|${BEN}`)
+  })
+
+  it('forgets it with the server too, where somebody came with a key, and shows it to no other key', async () => {
+    const onDevice = (): string => Object.entries({ ...localStorage }).filter(([key]) => /^spacelink\.ask/.test(key)).join()
+    const cameWith = async (token: string): Promise<void> => {
+      sessions.set(token, ANNA)
+      localStorage.setItem('spacelink.remote', JSON.stringify({ url: HOST, token, name: 'anna' }))
+      await act(async () => useAppStore.getState().openVault(await createRemoteVault({ url: HOST, token })))
+    }
+    await cameWith('key-of-the-owner')
+    await act(() => ask('What does Budi earn?'))
+    await act(async () => keepAsNotes('Answers'))
+    expect(onDevice()).toContain('Budi')
+    expect(onDevice(), 'a key does not stand in the browser a second time').not.toContain('key-of-the-owner')
+
+    // Somebody else, though nobody has pressed anything.
+    await cameWith('key-of-rina')
+    expect(useAsk.getState()).toMatchObject({ kept: [], notesIn: null })
+    await cameWith('key-of-the-owner')
+    expect(useAsk.getState()).toMatchObject({ kept: [{ answers: [{ question: 'What does Budi earn?' }] }], notesIn: 'Answers' })
+
+    await show()
+    await press('Forget this server')
+    expect(onDevice()).not.toContain('Budi')
+    expect(useAsk.getState()).toMatchObject({ open: null, conversation: null, kept: [] })
+    await act(() => ask('Budi once more?'))
+    expect(onDevice(), 'kept for somebody who has gone').not.toContain('Budi')
+    await cameWith('key-of-the-owner')
+    expect(useAsk.getState().kept).toEqual([])
+    await act(() => ask('And now?'))
+    expect(onDevice(), 'not kept for somebody who came back').toContain('And now?')
   })
 })

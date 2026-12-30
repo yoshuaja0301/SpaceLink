@@ -48,6 +48,7 @@ notes yet. The first one becomes the first neuron.*
 | **An amber ring that stays** | An AI suggests a change, and waits for you. The ring goes when you have decided |
 | A ring in the colour of an AI that stays | That AI took a task, and still has it |
 | Such a ring closes with one glow | The task is finished |
+| A ring with a number beside it, and a line to the middle | An answer in [Ask](ASK.md) rests on this note. The number is that of the source |
 
 The colour says who it was:
 
@@ -126,6 +127,12 @@ you see are named in the lower corner; press a name to see more of its notes.
 
 **Search:** type in the field at the top left. The notes whose name holds what you typed
 light up while you type, and the brain turns to them. `Enter` opens the first one.
+
+**Ask:** type a question in the same field and press **Ask**, or `Ctrl+Enter`. The answer comes
+[beside the brain](ASK.md), and while it is written the notes it rests on light up one after the
+other, each with its number. They are named at the side too: press one and the brain turns to it.
+The **×** there, or `Escape`, puts these lights out. They are a picture of the answer that is open
+in *Ask*, on this device only: nobody else sees them.
 
 ## As a list
 
@@ -222,6 +229,7 @@ terlihat ramai.
 | **Lingkaran kuning tua yang tetap ada** | Sebuah AI mengusulkan perubahan dan menunggu keputusan Anda |
 | Lingkaran sewarna AI yang tetap ada | AI itu sedang memegang sebuah tugas |
 | Lingkaran itu menutup dengan satu cahaya | Tugasnya selesai |
+| Lingkaran dengan nomor di sampingnya dan garis ke tengah | Jawaban di [Ask](ASK.md) bersumber dari catatan ini |
 
 **Warna:** oranye Claude, hijau ChatGPT, biru Gemini, ungu Anda, abu-abu perubahan dari
 luar SpaceLink. AI dan orang lain punya warna sendiri, dan karena hanya ada delapan, dua di antaranya bisa
@@ -252,6 +260,9 @@ server tidak terjangkau, otak tetap terlihat dan menulis sejak kapan: *Not conne
   `l` membuka daftarnya.
 - Ketik di kotak kiri atas: catatan yang namanya cocok akan menyala. `Enter` membuka yang
   pertama.
+- Ketik pertanyaan di kotak yang sama, lalu tekan **Ask** atau `Ctrl+Enter`. Jawabannya muncul
+  di samping otak, dan catatan sumbernya menyala satu per satu dengan nomornya. **×** atau
+  `Escape` memadamkannya. Cahaya ini hanya terlihat di perangkat Anda.
 
 ### Terlalu ramai atau terlalu berat?
 

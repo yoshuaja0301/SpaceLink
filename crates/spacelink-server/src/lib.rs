@@ -13,6 +13,7 @@
 //! - [`keys`]: the keys of AIs and people, and the rules for AI apps.
 //! - [`proposals`]: changes that AIs suggest, which wait until a person decides.
 //! - [`meaning`]: search by meaning, with a language model kept on this machine.
+//! - [`models`]: the AI models somebody connects, and answers from the notes.
 //! - [`feed`]: per-folder contexts, echo suppression, watchers, listeners (owner: feed).
 //! - [`http`]: the listener, routing, every endpoint (owner: http, who also owns this file).
 //!
@@ -28,6 +29,7 @@ pub mod history;
 pub mod http;
 pub mod keys;
 pub mod meaning;
+pub mod models;
 pub mod proposals;
 pub mod vault;
 
@@ -52,6 +54,7 @@ pub async fn start(config: ServerConfig) -> Result<RunningServer, StartError> {
         StartError::new(format!("could not make the vault folder {} ({error})", config.vault.display()))
     })?;
     raise_open_file_limit();
+    state.models.tidy();
     let tls = config.tls.as_ref().map(http::load_tls).transpose()?;
     let listener = http::bind(&config.host, config.port).await.map_err(|error| {
         StartError::io(format!("could not listen on {}:{} ({error})", config.host, config.port), &error)
@@ -115,8 +118,9 @@ impl RunningServer {
 
     /// The first step of [`Self::shutdown`], without waiting for anything: every
     /// listener over this state, a second one too, stops accepting, and from now
-    /// on a change to the vault is answered 503, and nothing is searched by
-    /// meaning. A download of its model is broken off.
+    /// on a change to the vault is answered 503, nothing is searched by meaning, and
+    /// no AI model is asked. A download of the model for that search is broken off,
+    /// and so is every answer.
     pub fn begin_stopping(&self) {
         self.state.shutdown.cancel();
         self.state.meaning.close();
@@ -137,7 +141,7 @@ impl RunningServer {
         let written = tokio::task::spawn_blocking(move || state.vaults.close_histories());
         let grace = Duration::from_millis(http::SHUTDOWN_GRACE_MS);
         let _ = tokio::time::timeout(grace, async {
-            tokio::join!(self.serving.closed(), written, self.state.meaning.let_go())
+            tokio::join!(self.serving.closed(), written, self.state.meaning.let_go(), self.state.models.close())
         })
         .await;
     }

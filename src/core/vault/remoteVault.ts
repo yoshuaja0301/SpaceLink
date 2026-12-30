@@ -28,11 +28,14 @@ import type {
   VaultFile,
   VaultHistory,
   VaultMeaning,
+  VaultModels,
 } from '../../types'
 import { accessBy, mayWriteAnything } from './access'
 import { fingerprint } from './fingerprint'
 import { canonicalPath, comparePaths, dirName, extensionOf, isMarkdown, stemOf } from './paths'
 import type { HistoryCalls } from './remoteHistory'
+import type { AskingMeaning } from './remoteMeaning'
+import type { AskingModels, ModelCalls } from './remoteModels'
 import { holdSession } from './tabSessions'
 
 export interface RemoteVaultOptions {
@@ -1691,6 +1694,7 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
       // The same for the history, which has no listing to compare with.
       for (const tell of [...historians.history, ...historians.proposal]) tell(null)
       asking = null
+      modelling = null
       for (const tell of [...askers]) tell(null)
     }
     // A named event as well, for the same reason. One comes for this device's
@@ -2350,20 +2354,34 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
 
   const history = historyAtFirst && historyOf(historyAtFirst)
 
-  /* ---- search by meaning ---------------------------------------------- */
+  /* ---- search by meaning and AI models -------------------------------- */
 
   /** What asks the server; it comes with the first question, and anew once the stream is back, maybe from another version. */
   let asking: Promise<VaultMeaning> | null = null
+  let modelling: Promise<ModelCalls> | null = null
   /** Who waits for the stream to be back. */
   const askers = new Set<Told<null>>()
+  const asAsker = (): AskingMeaning & AskingModels => ({ origin, headers: { ...headers(), 'x-spacelink-device': device }, saidNo })
   const meaning = (): Promise<VaultMeaning> =>
     (asking ??= import('./remoteMeaning').then(
-      ({ remoteMeaning }) => remoteMeaning({ origin, headers: { ...headers(), 'x-spacelink-device': device }, saidNo }),
+      ({ remoteMeaning }) => remoteMeaning(asAsker()),
       () => {
         asking = null
         throw new Error(`Could not reach ${origin}.`)
       },
     ))
+  const modelCall =
+    <Name extends keyof ModelCalls>(name: Name) =>
+    async (...args: Parameters<ModelCalls[Name]>): Promise<Awaited<ReturnType<ModelCalls[Name]>>> => {
+      const calls = await (modelling ??= import('./remoteModels').then(
+        ({ remoteModels }) => remoteModels(asAsker()),
+        () => {
+          modelling = null
+          throw new Error(`Could not reach ${origin}.`)
+        },
+      ))
+      return (calls[name] as (...args: unknown[]) => never)(...args)
+    }
 
   /** The notes of the vault, a batch at a time; see `readAll`. */
   async function* everyNote(): AsyncGenerator<ReadonlyMap<NotePath, string>> {
@@ -2444,6 +2462,46 @@ export async function createRemoteVault(options: RemoteVaultOptions): Promise<Va
           } satisfies VaultMeaning,
         }
       : {}),
+    ...(features.includes('models')
+      ? {
+          models: {
+            state: modelCall('state'),
+            connect: modelCall('connect'),
+            change: modelCall('change'),
+            remove: modelCall('remove'),
+            listed: modelCall('listed'),
+            attempt: modelCall('attempt'),
+            set: modelCall('set'),
+            used: modelCall('used'),
+            ask: modelCall('ask'),
+            watch: (tell) => watchFor(askers, tell),
+          } satisfies VaultModels,
+        }
+      : {}),
+
+    async hashOf(path: NotePath, text: string): Promise<string | null> {
+      const target = canonicalPath(path)
+      const print = fingerprint(text)
+      const known = (): string | null => {
+        const hash = versions.get(print)
+        return hash !== undefined && hash === hashes.get(target) ? hash : null
+      }
+      const hash = known()
+      if (hash !== null) return hash
+      // What was typed last may still be on its way, and is not what the vault holds until then.
+      await inFlight.get(target)
+      const now = known()
+      if (now !== null) return now
+      try {
+        const found = await historyCall('present')(target)
+        if (!found || found.hash === '' || fingerprint(await found.data.text()) !== print) return null
+        // Not taken for what is known of the note: the next listing is to find what changed.
+        versions.set(print, found.hash)
+        return found.hash
+      } catch {
+        return null
+      }
+    },
 
     async sameVault(other: VaultAdapter): Promise<boolean> {
       return probe.id !== undefined && vaultIds.get(other) === probe.id

@@ -80,7 +80,7 @@ function fold(name) {
  * @param {unknown} path
  * @returns {string | null}
  */
-function keyOf(path) {
+export function keyOf(path) {
   if (typeof path !== 'string' || path.includes('\0')) return null
   // Asked of every file listed.
   if (PLAIN.test(path) && !UNTIDY.test(path)) return path.toLowerCase()

@@ -3751,6 +3751,7 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "ryu-js",
  "scrypt",
  "serde",

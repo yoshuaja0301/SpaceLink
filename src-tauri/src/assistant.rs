@@ -461,6 +461,8 @@ fn commands(program: &str, home: Option<&str>) -> String {
   {run} {MEMORY} overview --as "this app"{end}
 - Before answering about the user, their work or past decisions:
   {run} {MEMORY} recall "words to look for" --as "this app"{end}
+- To answer a question from the user's notes, with the source beside each sentence:
+  {run} {MEMORY} recall "the question" --cite --as "this app"{end}
 - When you learn something that will matter later:
   {run} {MEMORY} remember "one fact" --topic "About me" --as "this app"{end}
 - When a piece of work is finished:
@@ -522,7 +524,7 @@ mod tests {
             match app.id {
                 // Which it is is not known: the name it gives itself counts.
                 "other" => assert!(after("--app").is_empty(), "{}", app.text),
-                "commands" => assert_eq!(after("--as"), ["this"; 7], "{}", app.text),
+                "commands" => assert_eq!(after("--as"), ["this"; 8], "{}", app.text),
                 id => assert_eq!(after("--app"), [id], "{}", app.text),
             }
         }

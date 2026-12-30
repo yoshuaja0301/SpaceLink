@@ -67,6 +67,26 @@ describe('DialogHost', () => {
     expect(useAppStore.getState().dialog).not.toBeNull()
   })
 
+  it('stays open and says why, until what was typed can be taken', async () => {
+    render(<DialogHost />)
+    let answer: string | null | undefined
+    await act(async () => {
+      void useAppStore.getState().askText('In which folder?', 'Answers', { whyNot: (typed) => (typed === '..' ? 'There can be no folder with this name.' : null) }).then((value) => { answer = value })
+    })
+    const field = screen.getByLabelText('Name')
+    const type = (value: string) => act(async () => void fireEvent.change(field, { target: { value } }))
+    const send = () => act(async () => void fireEvent.submit(field.closest('form')!))
+    await type(' .. ')
+    await send()
+    expect(answer).toBeUndefined()
+    expect(screen.getByRole('alert').textContent).toBe('There can be no folder with this name.')
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    await type('Asked')
+    expect(screen.queryByRole('alert')).toBeNull()
+    await send()
+    expect(answer).toBe('Asked')
+  })
+
   it('resolves askConfirm true only when confirmed', async () => {
     render(<DialogHost />)
     let yes: boolean | undefined

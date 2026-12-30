@@ -199,6 +199,96 @@ describe('names', () => {
     expect(part(said, 'End') / ends.length).toBeGreaterThan((part(said, 'Other') / others.length) * 1.5)
   })
 
+  it('what an answer rests on always says its name with its number, from far, from both sides and on a phone', () => {
+    const cited = [3, 50, 120, 200, 310].map((at, k) => ({ path: lit.brain!.paths[at]!, number: k + 1 }))
+    const said = () => [...names.layer.querySelectorAll<HTMLElement>('.is-source')].filter(({ style }) => Number(style.opacity) > 0.6).map(({ textContent }) => textContent).sort()
+    const wanted = ['1Note number 3', '2Note number 50', '3Note number 120', '4Note number 200', '5Note number 310']
+    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+      start(manyNotes(400), width, height)
+      around.still = true
+      lit.sources(cited)
+      for (let k = 0; k < 6; k++) {
+        camera.yaw = k
+        lay(2)
+        expect(said()).toEqual(wanted)
+        expect(faults()).toEqual([])
+      }
+    }
+    lit.sources([])
+    lay(2)
+    expect(said()).toEqual([])
+  })
+
+  it.each([
+    ['beside another', 1200, 800],
+    ['on a phone', 330, 640],
+  ])('and none of those names lies on a ring, its own or that of another, where there is room %s', (_, width, height) => {
+    start(manyNotes(400), width, height)
+    around.still = true
+    const spot = (i: number) => names.spot(lit, i, { ...around, eye: camera.look(around.height) })
+    let covered = 0
+    let near = 0
+    let away = 0
+    for (let k = 0; k < 24; k++) {
+      camera.yaw = (k / 24) * Math.PI * 2
+      // One on this side, and the two that are nearest to it in the picture, but not in the same place.
+      const one = lit.brain!.paths.findIndex((_, i) => spot(i).front > 0.7)
+      const here = spot(one)
+      const others = lit.brain!.paths
+        .map((_, i) => ({ i, away: Math.hypot(spot(i).x - here.x, spot(i).y - here.y) }))
+        .filter(({ away }) => away > 40)
+        .sort((a, b) => a.away - b.away)
+        .slice(0, 2)
+        .map(({ i }) => i)
+      const cited = [one, ...others]
+      lit.sources(cited.map((i, at) => ({ path: lit.brain!.paths[i]!, number: at + 1 })))
+      lay(2)
+      const said = written().filter(({ kind }) => kind === 'source')
+      expect(said).toHaveLength(3)
+      for (const box of said) {
+        const own = spot(cited.find((i) => lit.brain!.paths[i]!.endsWith(`/${box.text}.md`))!)
+        away = Math.max(away, Math.hypot(Math.max(box.x - own.x, 0, own.x - box.x - box.w), Math.max(box.y - own.y, 0, own.y - box.y - box.h)))
+        for (const i of cited) {
+          const { x, y } = spot(i)
+          near++
+          if (covers(box, { x: x - 13, y: y - 13, w: 26, h: 26 })) covered++
+        }
+      }
+    }
+    expect(near).toBe(24 * 9)
+    expect(covered).toBe(0)
+    // It still stands beside its note.
+    expect(away).toBeLessThan(45)
+  })
+
+  it('and has every number of a note that gets another one, also when it is pointed at', () => {
+    around.still = true
+    const path = lit.brain!.paths[3]!
+    const said = (kind: string) => [...names.layer.querySelectorAll(kind)].map(({ textContent }) => textContent)
+    lit.sources([{ path, number: 1 }])
+    lay()
+    expect(said('.is-source')).toEqual(['1Note number 3'])
+    lit.sources([{ path, number: 1 }, { path, number: 2 }])
+    lay()
+    expect(said('.is-source')).toEqual(['1, 2Note number 3'])
+    lit.point(3)
+    lay()
+    expect([said('.is-source'), said('.is-loud')]).toEqual([[], ['1, 2Note number 3']])
+  })
+
+  it('and only once, also when somebody changes it or one is among the notes', () => {
+    around.still = true
+    camera.zoom = 2.4
+    lay()
+    const [{ text }] = written().filter(({ kind }) => kind === 'note') as unknown as [{ text: string }]
+    const path = lit.brain!.paths.find((one) => one.endsWith(`/${text}.md`))!
+    lit.sources([{ path, number: 1 }])
+    lit.happen({ word: 'changed', note: path, at: 0, who: { key: 'x', kind: 'person', name: 'Dewi' } })
+    lit.advance(0.3)
+    lay()
+    expect(written().filter((one) => one.text === text).map(({ kind }) => kind)).toEqual(['source'])
+  })
+
   it('beside a note that something happened to stands who it was', () => {
     lit.happen({ word: 'changed', note: lit.brain!.paths[3]!, at: 0, who: { key: 'x', kind: 'person', name: 'Dewi' } })
     lit.advance(0.3)

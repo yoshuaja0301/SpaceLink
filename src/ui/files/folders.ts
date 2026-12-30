@@ -75,6 +75,9 @@ export async function moveFolder(from: string, to: string): Promise<boolean> {
     pushToast(refusal, 'error')
     return false
   }
+  if (adapter?.models) await import('../keptFolders').then(({ keepUnder }) => keepUnder(adapter.models!, from, to)).catch(() => {})
+  // Another vault was opened meanwhile.
+  if (store().adapter !== adapter) return false
   const isMoved = await movingFolder(from, to, filesIn(from), (path) => (isMarkdown(path) ? renameNote : renameFile)(path, to + path.slice(from.length)))
   if (!isMoved) return false
   useEmptyFolders.setState(({ folders }) => ({ folders: folders.map((folder) => movedPath(folder, from, to)) }))

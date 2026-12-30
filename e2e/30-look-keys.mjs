@@ -678,8 +678,8 @@ async function walk(browser, { name, width, height, touch, scheme }) {
         await line.getByRole('button', { name: /^Change/ }).click()
         await other.keyboard.press('Control+j')
         await part.getByText('SpaceLink does not use the Control key on a Mac.').first().waitFor()
-        await other.keyboard.press('Meta+j')
-        await line.getByText('⌘J').waitFor()
+        await other.keyboard.press('Alt+Meta+j')
+        await line.getByText('⌥⌘J').waitFor()
         await line.getByRole('button', { name: /^Change/ }).click()
         await part.getByRole('textbox', { name: /^New keys/ }).evaluate((input) =>
           input.dispatchEvent(new KeyboardEvent('keydown', { key: '∆', code: 'KeyJ', altKey: true, bubbles: true, cancelable: true })),

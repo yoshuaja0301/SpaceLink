@@ -666,7 +666,7 @@ changed by it. [TASKS.md](TASKS.md#the-review) has the rest.
 | Tool | What it does |
 |---|---|
 | `memory_overview` | Who you are, the latest work by any AI app, and the topics, for the start of a conversation |
-| `recall` | Searches the notes and returns the best passages within a size limit, and the notes linked to them. It can keep to notes with a property (`[status:open]`), a tag or a folder, and run a search you bookmarked |
+| `recall` | Searches the notes and returns the best passages within a size limit, and the notes linked to them. It can keep to notes with a property (`[status:open]`), a tag or a folder, and run a search you bookmarked. With `cite` it gives what a question is answered with: numbered passages, each with its lines, and what replaced or contradicts them |
 | `table` | Notes as rows by their properties: those of a [base](BASES.md#for-ai-apps), of a filter such as `status == "open"`, or both |
 | `remember` | Adds one dated line to a topic, such as *About me* |
 | `save_conversation` | Saves a summary in `Memory/Conversations/` |
@@ -735,6 +735,7 @@ with the right path (*An app without MCP*):
 ```
 spacelink-desktop memory overview --as "OpenBot"
 spacelink-desktop memory recall "shop login" --as "OpenBot"
+spacelink-desktop memory recall "Why did we choose the hall?" --cite --as "OpenBot"
 spacelink-desktop memory table "Work/Invoices.base#Open" --as "OpenBot"
 spacelink-desktop memory table --filter "status == 'open'" --columns "status, due" --sort "due desc" --as "OpenBot"
 spacelink-desktop memory read "Work/Plan.canvas" --as "OpenBot"

@@ -3588,3 +3588,152 @@ describe('a key that was taken away', () => {
     expect(await probeServer(origin, 'x'.repeat(48))).toMatchObject({ error: 'That token was not accepted. Copy it again from the server window.' })
   })
 })
+
+describe('the hash of a text', () => {
+  const sha = (text: string): string => createHash('sha256').update(text).digest('hex')
+  /** What was asked of the server since `watching`. */
+  async function countingReads<T>(run: () => Promise<T>): Promise<{ reads: number; given: T }> {
+    const real = globalThis.fetch
+    let reads = 0
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.includes('/api/file') && (init?.method ?? 'GET') === 'GET') reads++
+      return real(url, init)
+    })
+    try {
+      return { given: await run(), reads }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+
+  it('is known of what was read, without asking', async () => {
+    const remote = await connect()
+    const text = await remote.read('Home.md')
+    let asked = -1
+    const real = globalThis.fetch
+    vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) => (asked++, real(...args)))
+    asked = 0
+    expect(await remote.hashOf!('Home.md', text)).toBe(sha(text))
+    expect(asked).toBe(0)
+    vi.unstubAllGlobals()
+  })
+
+  it('is that of the file, however its lines end', async () => {
+    await writeFile(join(vault, 'Home.md'), 'one\r\ntwo\r\n')
+    const { given } = await countingReads(async () => (await connect()).hashOf!('Home.md', 'one\ntwo\n'))
+    expect(given).toBe(sha('one\r\ntwo\r\n'))
+  })
+
+  it('is asked for once when this device has not read the note, and is null for another text', async () => {
+    const remote = await connect()
+    const text = await onDisk('Home.md')
+    expect(await remote.hashOf!('Home.md', `${text}!`)).toBeNull()
+    expect(await remote.hashOf!('Home.md', text)).toBe(sha(text))
+    expect(await remote.hashOf!('None.md', text)).toBeNull()
+  })
+
+  it('is null for a text the vault holds no more, and leaves what is known of the note', async () => {
+    const remote = await connect()
+    const before = await remote.read('Home.md')
+    await writeFile(join(vault, 'Home.md'), 'other\n')
+    expect(await remote.read('Home.md')).toBe('other\n')
+    expect(await remote.hashOf!('Home.md', before)).toBeNull()
+    expect(await remote.hashOf!('Home.md', 'other\n')).toBe(sha('other\n'))
+  })
+
+  it('waits for a save that is on its way', async () => {
+    const remote = await connect()
+    const before = await remote.read('Home.md')
+    const saved = remote.write('Home.md', 'typed\n', before)
+    expect(await remote.hashOf!('Home.md', 'typed\n')).toBe(sha('typed\n'))
+    await saved
+  })
+
+  it('is null when the server is away', async () => {
+    const remote = await connect()
+    vi.stubGlobal('fetch', async () => Promise.reject(new TypeError('Failed to fetch')))
+    expect(await remote.hashOf!('Home.md', 'x')).toBeNull()
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('the AI models of a server', () => {
+  /** The server under test, which says as well that it knows models. */
+  function withModels(answer: (path: string, init: RequestInit) => Response | undefined): string[] {
+    const real = globalThis.fetch
+    const seen: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      const path = url.slice(origin.length)
+      seen.push(`${init.method ?? 'GET'} ${path}`)
+      const given = path.startsWith('/api/models') ? answer(path, init) : undefined
+      if (given) return given
+      const response = await real(url, init)
+      if (!path.startsWith('/api/vault')) return response
+      const said = (await response.json()) as { features: string[] }
+      return Response.json({ ...said, features: [...said.features.filter((one) => one !== 'models'), 'models'] })
+    })
+    return seen
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('are there only when it says so', async () => {
+    const real = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const response = await real(url, init)
+      return url.endsWith('/api/vault') ? Response.json({ ...((await response.json()) as object), features: ['history'] }) : response
+    })
+    expect((await connect()).models).toBeUndefined()
+  })
+
+  it('are asked with the sign-in and the name of this device, and an answer is heard', async () => {
+    let sent: RequestInit = {}
+    withModels((path, init) => {
+      if (path !== '/api/models/ask') return Response.json({ uses: {}, mayUse: true })
+      sent = init
+      return new Response('event: start\ndata: {"service":"Claude"}\n\nevent: end\ndata: {"found":"no"}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    })
+    const { models } = await connect()
+    expect(await models!.state()).toMatchObject({ mayUse: true, mayChange: false })
+    const heard: string[] = []
+    await models!.ask({ question: 'x', earlier: [], passages: [], replaced: [], disagree: [] }, (event) => heard.push(event.kind))
+    expect(heard).toEqual(['start', 'end'])
+    expect(sent.headers).toMatchObject({ authorization: `Bearer ${TOKEN}`, 'x-spacelink-device': describeDevice() })
+  })
+
+  it('say no with the words and the status of the server', async () => {
+    withModels(() => Response.json({ error: 'No AI model is turned on for answers.' }, { status: 409 }))
+    const { models } = await connect()
+    await expect(models!.set({ limit: null })).rejects.toMatchObject({ message: 'No AI model is turned on for answers.', status: 409 })
+  })
+
+  it('are asked anew once the stream is back, and whoever waits is told', async () => {
+    const streams: { onopen: (() => void) | null }[] = []
+    vi.stubGlobal(
+      'EventSource',
+      class extends EventTarget {
+        onopen: (() => void) | null = null
+        constructor() {
+          super()
+          streams.push(this)
+        }
+        close(): void {}
+      },
+    )
+    let isKnown = false
+    withModels(() => (isKnown ? Response.json({ uses: {}, mayUse: true }) : Response.json({ error: 'No such endpoint' }, { status: 404 })))
+    const remote = await connect()
+    const stop = remote.watch!(() => {})
+    expect(await remote.models!.state()).toBeNull()
+    isKnown = true
+    expect(await remote.models!.state()).toBeNull()
+    const back = vi.fn()
+    const stopWaiting = remote.models!.watch!(back)
+    streams[0]!.onopen!()
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(await remote.models!.state()).toMatchObject({ mayUse: true })
+    stopWaiting()
+    streams[0]!.onopen!()
+    expect(back).toHaveBeenCalledTimes(1)
+    stop()
+  })
+})

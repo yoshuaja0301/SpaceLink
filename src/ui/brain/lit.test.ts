@@ -329,6 +329,101 @@ describe('what is asked for', () => {
   })
 })
 
+describe('what an answer rests on', () => {
+  const [one, other, third] = [ends[4]!, ends[5]!, ends[6]!]
+  /** How far a note stands out, and whether it does so in the accent. */
+  const out = (path: string) => [...lit.neurons!.state.subarray(lit.placeOf(path) * 4 + 2, lit.placeOf(path) * 4 + 4)]
+  const numbers = () => Object.fromEntries([...lit.sourced()].map((i) => [paths[i], lit.numberOf(paths[i]!)]))
+
+  /** Of a band every point is there twice, and its two ends once more. */
+  const lines = () => drawn().bands / 32
+
+  it('stands out in the accent with a ring and a line to the middle, one note after the other, and all else is dim', () => {
+    expect(lit.sources([{ path: one, number: 1 }])).toBe(true)
+    pass(2)
+    expect([out(one), out(other)]).toEqual([[1, 1], [0, 0]])
+    expect(lit.dim).toBeCloseTo(0.2)
+    expect(drawn()).toMatchObject({ sparks: 0, rings: 1, arcs: 0 })
+    expect(lines()).toBe(1)
+    lit.sources([{ path: one, number: 1 }, { path: other, number: 2 }])
+    pass(2)
+    expect([out(one), out(other)]).toEqual([[1, 1], [1, 1]])
+    expect([drawn().rings, lines()]).toEqual([2, 2])
+    lit.sources([])
+    pass(2)
+    expect(drawn().bands).toBe(0)
+    expect([out(one), out(other)]).toEqual([[0, 0], [0, 0]])
+    expect(lit.dim).toBe(1)
+    expect(drawn().rings).toBe(0)
+  })
+
+  it('has every number of a note that is there twice, and nothing for one that is not in the brain', () => {
+    lit.sources([{ path: one, number: 1 }, { path: 'Gone.md', number: 2 }, { path: one, number: 3 }, { path: other, number: 4 }])
+    expect(numbers()).toEqual({ [one]: '1, 3', [other]: '4' })
+    expect(lit.numberOf(third)).toBe('')
+  })
+
+  it('is nothing new when it is told again, and then there is nothing to draw', () => {
+    lit.sources([{ path: one, number: 1 }])
+    pass(3)
+    lit.hand({ touch: () => {} } as never)
+    expect(lit.sources([{ path: one, number: 1 }])).toBe(false)
+    expect(lit.next()).toBe(Infinity)
+  })
+
+  it('makes way for what is searched for, and comes back after it', () => {
+    lit.sources([{ path: one, number: 1 }])
+    lit.find([other])
+    pass(2)
+    expect([out(one), out(other), numbers()]).toEqual([[0, 0], [1, 1], {}])
+    lit.find([])
+    pass(2)
+    expect([out(one), out(other), numbers()]).toEqual([[1, 1], [0, 0], { [one]: '1' }])
+  })
+
+  it('goes with its note into the next brain, and a note that comes only then is lit there', () => {
+    lit.sources([{ path: one, number: 1 }, { path: 'Home/New.md', number: 2 }])
+    pass(2)
+    lit.setBrain(brainWith(['Home/New.md', ...paths]))
+    pass(2)
+    expect([out(one), out('Home/New.md')]).toEqual([[1, 1], [1, 1]])
+    expect(lit.numberOf('Home/New.md')).toBe('2')
+  })
+
+  it('stands there at once where nothing is to move', () => {
+    lit.setStill(true)
+    lit.sources([{ path: one, number: 1 }])
+    lit.advance(0.016)
+    expect(out(one)).toEqual([1, 1])
+    expect(lit.dim).toBeCloseTo(0.2)
+    lit.hand({ touch: () => {} } as never)
+    expect(lit.next()).toBe(Infinity)
+  })
+
+  it('has lines that begin at the notes and meet in the middle of the brain', () => {
+    lit.sources([{ path: one, number: 1 }, { path: other, number: 2 }])
+    pass(2)
+    const strokes = new Strokes()
+    lit.fill({ strokes, eye: new Camera().look(900), grow: 1, dense: 1, breath: 0 } as unknown as Frame, [0, 0, 1], [])
+    const point = (nth: number) => [...strokes.band.subarray(nth * BAND_SIZE, nth * BAND_SIZE + 3)]
+    for (const [k, path] of [one, other].entries()) {
+      const at = [0, 0, 0]
+      lit.where(lit.placeOf(path), at)
+      point(k * 32).forEach((part, j) => expect(part).toBeCloseTo(at[j]!, 4))
+    }
+    expect(point(31)).toEqual(point(63))
+    expect(Math.hypot(...point(31))).toBeLessThan(0.3)
+  })
+
+  it('has one ring where a note of it is chosen, and no line goes through any', () => {
+    lit.sources([{ path: one, number: 1 }, { path: other, number: 2 }])
+    lit.choose(lit.placeOf(one))
+    pass(2)
+    expect(drawn().rings).toBe(2)
+    expect([...lit.busy()].sort()).toEqual([lit.placeOf(one), lit.placeOf(other)].sort())
+  })
+})
+
 describe('without movement', () => {
   it('a light stands and goes after twice the time, and nothing travels or widens', () => {
     lit.setStill(true)

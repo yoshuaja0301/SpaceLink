@@ -394,7 +394,7 @@ const MAX_LINKS: usize = 40;
 /// Only the last part of the path matters: a link among the folders leads
 /// everyone to the same file already. A link to a file that is not there yet
 /// gives that file, which the write then makes.
-fn real_file(file: &Path) -> PathBuf {
+pub(crate) fn real_file(file: &Path) -> PathBuf {
     // Not on Windows, where the answer is spelled `\\?\C:\…`, which nobody
     // typed and a message would show.
     #[cfg(not(windows))]

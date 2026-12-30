@@ -31,7 +31,7 @@ const makeHigh = (buttons: number, more = 0): void => {
 }
 
 const PANELS = ['Files', 'Search', 'Tags', 'Starred and bookmarks']
-const ALL = [...PANELS, 'New note', 'Daily note', 'Graph view', 'Living brain', 'Changes', 'Tasks', 'Review', 'Record sound', 'Switch to dark theme', 'Settings']
+const ALL = [...PANELS, 'New note', 'Daily note', 'Graph view', 'Living brain', 'Ask your notes', 'Changes', 'Tasks', 'Review', 'Record sound', 'Switch to dark theme', 'Settings']
 
 /** What a pack has in the bar, which can change. */
 const useNow = create<{ badges: Record<string, PackButton['badge']> }>(() => ({ badges: {} }))
@@ -99,7 +99,7 @@ afterEach(() => {
 const draw = (): void => void render(<Ribbon onOpenSettings={() => {}} />)
 
 describe('the bar at the left', () => {
-  it('has the living brain right after the graph, and no "More" where all of it fits', () => {
+  it('has the living brain right after the graph, Ask after that, and no "More" where all of it fits', () => {
     draw()
     expect(inBar()).toEqual(ALL)
   })
@@ -108,7 +108,7 @@ describe('the bar at the left', () => {
     draw()
     // One pixel too low for all: two go, as "More" takes a place itself.
     makeHigh(ALL.length, -1)
-    expect(inBar()).toEqual([...ALL.slice(0, 10), 'More', 'Switch to dark theme', 'Settings'])
+    expect(inBar()).toEqual([...ALL.slice(0, 11), 'More', 'Switch to dark theme', 'Settings'])
     press(more())
     expect(inMenu()).toEqual(['Review', 'Record sound'])
   })
@@ -126,7 +126,7 @@ describe('the bar at the left', () => {
     makeHigh(2)
     expect(inBar()).toEqual(always)
     press(more())
-    expect(inMenu()).toEqual(['New note', 'Daily note', 'Graph view', 'Changes', 'Tasks', 'Review', 'Record sound', 'Switch to dark theme'])
+    expect(inMenu()).toEqual(['New note', 'Daily note', 'Graph view', 'Ask your notes', 'Changes', 'Tasks', 'Review', 'Record sound', 'Switch to dark theme'])
   })
 
   it('has them back once there is room', () => {
@@ -162,7 +162,7 @@ describe('the bar at the left', () => {
 
 describe('"More"', () => {
   beforeEach(() => {
-    height = heightFor(12)
+    height = heightFor(ALL.length - 2)
     draw()
   })
 
