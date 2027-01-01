@@ -306,6 +306,7 @@ const THEME_ORDER: ThemeName[] = ['light', 'dark', 'system']
 export interface CommandSpec {
   id: string
   title: string
+  also?: readonly string[]
   section: (typeof SECTIONS)[number]
   /** Canonical binding (`Mod+Shift+D`); rendered per platform on the way out. */
   shortcut?: string

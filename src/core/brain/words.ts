@@ -183,12 +183,12 @@ export function saidOfToday(all: readonly Happening[], now: number): string {
   return `${day === null ? 'Earlier today' : `On ${day}`}: ${count(all.length, 'change')} by ${namesOf(whoseOf(all), 2, false)}. ${LIST}`
 }
 
-/** The name of the picture: `Living brain: 600 notes in 8 folders, 974 links. Press l for a list.` */
+/** The name of the picture: `Neurons: 600 notes in 8 folders, 974 links. Press l for a list.` */
 export function nameOf({ paths, links }: Pick<Brain, 'paths' | 'regions' | 'links'>): string {
-  if (paths.length === 0) return 'Living brain. There are no notes yet.'
+  if (paths.length === 0) return 'Neurons. There are no notes yet.'
   // Counted by their names: small folders share a region.
   const folders = new Set(paths.map(topOf))
   folders.delete('')
   const where = folders.size === 0 ? '' : ` in ${count(folders.size, 'folder')}`
-  return `Living brain: ${count(paths.length, 'note')}${where}, ${count(links.length / 2, 'link')}. Press l for a list.`
+  return `Neurons: ${count(paths.length, 'note')}${where}, ${count(links.length / 2, 'link')}. Press l for a list.`
 }

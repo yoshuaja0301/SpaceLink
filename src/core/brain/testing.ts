@@ -2,12 +2,6 @@
 import type { NotePath } from '../../types'
 import { dice } from './numbers'
 import type { BrainInput } from './places'
-import { brainShape } from './shape'
-import type { Shape } from './shape'
-
-let shape: Shape | null = null
-/** The full skin, made once for all the tests of a file. */
-export const testShape = (): Shape => (shape ??= brainShape(5))
 
 /** `links` as pairs of names. */
 export const inputOf = (paths: readonly NotePath[], links: readonly (readonly [NotePath, NotePath])[] = [], memory = ''): BrainInput => ({
@@ -40,7 +34,7 @@ export function vaultOf(count: number, each = 1.6): BrainInput {
 }
 
 /**
- * Where two brains or shapes are not the same to the last byte, `''` when they
+ * Where two networks are not the same to the last byte, `''` when they
  * are. A test framework looks at a million numbers for minutes.
  */
 export function differenceOf(a: unknown, b: unknown, where = 'it'): string {

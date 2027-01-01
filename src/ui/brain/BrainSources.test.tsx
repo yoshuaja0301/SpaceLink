@@ -40,5 +40,5 @@ it('is a list of buttons that say the number and the note, and a button that put
   fireEvent.click(screen.getByRole('button', { name: 'Put out the lights of the sources' }))
   expect(onClose).toHaveBeenCalledOnce()
   // It neither says the question nor the answer.
-  expect(screen.getByRole('region', { name: 'Sources, lit in the brain' }).textContent).toBe('Sources, lit in the brain1, 3, 4Plan2Budget')
+  expect(screen.getByRole('region', { name: 'Sources, lit in Neurons' }).textContent).toBe('Sources, lit in Neurons1, 3, 4Plan2Budget')
 })

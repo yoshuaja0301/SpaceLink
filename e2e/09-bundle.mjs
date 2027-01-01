@@ -63,13 +63,17 @@ const inEntry = (pattern) => entry.sources.filter((source) => pattern.test(sourc
  * through; raise it deliberately when there is a reason to.
  */
 const ENTRY_GZIP_BUDGET = 260 * 1024
-/** Of a view that somebody opens on a phone to look at: all that is fetched before it is drawn. */
-const BRAIN_GZIP_BUDGET = 44 * 1024
-/** What it looks like from near, fetched when the brain has been on the screen for a while. */
-const NEAR_GZIP_BUDGET = 8 * 1024
+/**
+ * Of a view that somebody opens on a phone to look at: all that is fetched before it is drawn.
+ * Two of these are for what a hand needs from the first moment on: what it holds stays in it while
+ * the network still moves or the window changes, and a folder goes with the keys as well, and the picture with it.
+ */
+const BRAIN_GZIP_BUDGET = 46 * 1024
+/** The names in it, and what hears the hands: fetched beside the first picture, which does not wait for them. */
+const LATER_GZIP_BUDGET = 8 * 1024
 /** Asking the notes, with how an answer is found and shown, and the settings of the models. Nobody fetches it who does not ask. */
 const ASK_GZIP_BUDGET = 40 * 1024
-/** What draws it where there is no graphics card. It bends the skin and has the arms of each neuron too, or that would be the poorer brain. */
+/** What draws it where there is no graphics card. It has every arm and bends with the hand too, or that would be the poorer picture. */
 const FLAT_GZIP_BUDGET = 11 * 1024
 
 const { browser, page, problems } = await boot()
@@ -135,28 +139,28 @@ try {
     must(all.some((chunk) => chunk.sources.some((source) => source.endsWith('/demoVault.ts'))), 'the demo was not built at all: does this step still look for the right name?')
   })
 
-  await step('the living brain is not in it, and is small', async () => {
-    const drawn = /\/src\/ui\/brain\/(arms|BrainView|glPicture|flatPicture|flatDraw|near|picture|scene|shaders|view)\.tsx?$/
+  await step('the picture of neurons is not in it, and is small', async () => {
+    const drawn = /\/src\/ui\/brain\/(BrainView|glPicture|flatPicture|flatDraw|hands|later|names|picture|scene|shaders|view)\.tsx?$/
     const found = inEntry(drawn)
     must(found.length === 0, `${found.length} of its modules are in the entry chunk, e.g. ${found[0]}`)
     const own = all.filter((chunk) => chunk.sources.some((source) => drawn.test(source)))
-    // Fetched where there is no graphics card, and elsewhere once the brain is on the screen.
+    // Fetched where there is no graphics card, and elsewhere once the neurons are on the screen.
     const flat = own.filter((chunk) => chunk.sources.some((source) => /\/brain\/flat(Picture|Draw)\.ts$/.test(source)))
-    const near = own.filter((chunk) => chunk.sources.every((source) => /\/brain\/(arms|near)\.ts$/.test(source)))
-    const first = own.filter((chunk) => !flat.includes(chunk) && !near.includes(chunk))
-    must(first.length > 0 && flat.length > 0 && near.length > 0, 'no brain was built at all: does this step still look for the right names?')
+    const later = own.filter((chunk) => chunk.sources.every((source) => /\/brain\/(hands|later|names)\.ts$/.test(source)))
+    const first = own.filter((chunk) => !flat.includes(chunk) && !later.includes(chunk))
+    must(first.length > 0 && flat.length > 0 && later.length > 0, 'none of it was built at all: does this step still look for the right names?')
     const sizeOf = (chunks) => chunks.reduce((total, chunk) => total + chunk.gzip, 0)
     must(sizeOf(first) <= BRAIN_GZIP_BUDGET, `it is ${kb(sizeOf(first))} gzipped, over the ${kb(BRAIN_GZIP_BUDGET)} it may be`)
-    must(sizeOf(near) <= NEAR_GZIP_BUDGET, `what it is from near is ${sizeOf(near)} bytes gzipped, over the ${NEAR_GZIP_BUDGET} it may be`)
+    must(sizeOf(later) <= LATER_GZIP_BUDGET, `its names and hands are ${sizeOf(later)} bytes gzipped, over the ${LATER_GZIP_BUDGET} they may be`)
     // What draws it is there twice, to be used beside the page or in it. Nobody fetches both.
     const draws = flat.filter((chunk) => !chunk.sources.some((source) => source.endsWith('/flatPicture.ts')))
     const flatSize = sizeOf(flat) - sizeOf(draws) + Math.max(0, ...draws.map(({ gzip }) => gzip))
     must(flatSize <= FLAT_GZIP_BUDGET, `its picture without a card is ${flatSize} bytes gzipped, over the ${FLAT_GZIP_BUDGET} it may be`)
     // The places are worked out beside the page, by a file of its own.
-    const maker = /\/src\/core\/brain\/(shape|places|regions|ways)\.ts$/
+    const maker = /\/src\/core\/brain\/(arms|cell|places|regions|stands)\.ts$/
     const made = first.flatMap((chunk) => chunk.sources.filter((source) => maker.test(source)))
-    must(made.length === 0, `the picture brings along what makes the brain: ${made[0]}`)
-    return `${sizeOf(first)} of ${BRAIN_GZIP_BUDGET} bytes gzipped in ${first.length} file(s), ${sizeOf(near)} of ${NEAR_GZIP_BUDGET} more from near, and ${flatSize} of ${FLAT_GZIP_BUDGET} more without a card`
+    must(made.length === 0, `the picture brings along what makes the places: ${made[0]}`)
+    return `${sizeOf(first)} of ${BRAIN_GZIP_BUDGET} bytes gzipped in ${first.length} file(s), ${sizeOf(later)} of ${LATER_GZIP_BUDGET} more for names and hands, and ${flatSize} of ${FLAT_GZIP_BUDGET} more without a card`
   })
 
   await step('asking the notes is not in it, and the settings of the models are not either', async () => {

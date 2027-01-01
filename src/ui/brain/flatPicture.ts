@@ -1,23 +1,26 @@
 /**
- * SpaceLink — the brain without a graphics card, on a flat canvas. It is drawn
- * beside the page, point by point: then the page has time for whoever writes
- * in it meanwhile. Here is only what is asked for, and what is shown.
+ * SpaceLink — the neurons without a graphics card, on a flat canvas. They are
+ * drawn beside the page, point by point: then the page has time for whoever
+ * writes in it meanwhile. Here is only what is asked for, and what is shown.
  */
-import { WAY } from '../../core/brain/known'
-import type { Shape } from '../../core/brain/shape'
-import type { Drawn, Order, Sight } from './flatDraw'
-import { Lit, lively } from './lit'
+import { KINDS } from '../../core/brain/known'
+import { twigsOf } from '../../core/brain/twigs'
+import type { Drawn, Going, Order, Sight } from './flatDraw'
 import { paceOf } from './loop'
-import { BAND_SIZE, SPARK_SIZE } from './picture'
-import type { Colour, Frame, Neurons, Picture } from './picture'
+import { STATE, fadesBy } from './picture'
+import type { Cells, Picture, Route, Run } from './picture'
 import { clamp } from './view'
 
-/** More fibres than this are a cloud in which nobody sees one more. */
-const MOST_FIBRES = 4000
 /** Points a picture has at most while something moves: the next one takes its place before anybody could look closely. */
-const MOST_MOVING = 1_050_000
-/** And while it only turns by itself: more of them would be sharper, and so seldom that it goes in steps. */
-const MOST_TURNING = 1_200_000
+const MOST_MOVING = 1_300_000
+/** And while it only sways by itself: with more of them it would go in steps. */
+const MOST_SWAYING = 2_100_000
+/** So much of that is left where the computer is far behind. */
+const FAR_BEHIND = 0.36
+/** Ways that are kept by those who draw. With more than these all are told anew. */
+const MOST_WAYS = 400
+/** From about so far away all of them are seen. */
+const WHOLE = 8
 /** How fast the parts of a picture become as much work as each other. */
 const EVENS = 0.1
 /** Milliseconds after which the last picture is drawn with all of its points, when no other follows it. */
@@ -25,44 +28,34 @@ const STANDS = 120
 
 type News = Omit<Order, 'sight' | 'room' | 'part'>
 
-/** A neuron on light skin: dark, but not without its colour. */
-const inkOf = (tone: Colour): Colour => lively(tone, 1.8).map((one) => one * 0.74) as Colour
-
-/** The notes with a light on them. */
-function glowsOf({ count, lit, state }: Neurons, { time, still }: Pick<Frame, 'time' | 'still'>): Float32Array {
-  const all: number[] = []
-  for (let i = 0; i < count; i++) {
-    const strong = lit[i * 4 + 3]! && (lit[i * 4 + 3]! / 255) * Lit.strength(time - state[i * 4]!, state[i * 4 + 1]!, still)
-    if (strong > 0.02) all.push(i, strong)
-  }
-  return Float32Array.from(all)
-}
-
 export class FlatPicture implements Picture {
   readonly kind = 'flat'
-  readonly setSkin: Picture['setSkin']
-  readonly setNeurons: Picture['setNeurons']
+  readonly setCells: Picture['setCells']
   readonly touch: Picture['touch']
-  readonly ease: Picture['ease']
+  readonly settled: Picture['settled']
   readonly draw: Picture['draw']
+  readonly ease: Picture['ease']
   readonly stop: Picture['stop']
 
-  constructor(canvas: HTMLCanvasElement, shape: Shape) {
-    /** What is shown. It is only as large as the brain, and while something moves it has fewer points than the screen. */
+  constructor(canvas: HTMLCanvasElement) {
+    /** What is shown. While something moves it may have fewer points than the screen. */
     const layer = document.createElement('canvas')
     const c = layer.getContext('2d')
     if (!c) throw new Error('no canvas')
     layer.setAttribute('aria-hidden', 'true')
+    layer.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%'
     const pace = () => paceOf(canvas.parentElement)
 
-    /** All that those who draw have to know, and what they were not told yet. */
-    const known: News = { shape }
-    let news: News = { shape }
-    let neurons: Neurons | null = null
+    let cells: Cells | null = null
+    /** What those who draw were not told yet. */
+    let news: News = {}
     let touched: [number, number] | null = null
+    /** The ways they know. */
+    const known = new Set<number>()
     /** What was asked for last, and with how many points at most. */
-    let sight: Omit<Sight, 'fine' | 'isRough' | 'care'> | null = null
+    let sight: (Omit<Sight, 'links' | 'runs' | 'isRough'> & { links: Run[]; runs: Run[] }) | null = null
     let most = 0
+    let isRough = false
     let isWaiting = false
     let isMaking = false
     let stands = 0
@@ -84,51 +77,73 @@ export class FlatPicture implements Picture {
 
     const show = (): void => {
       const begun = performance.now()
-      const { left, top, rows, width, whole } = drawn[0]!
-      const last = drawn.at(-1)!
-      const first = top + rows[0]
-      const high = last.top + last.rows[1] - first
+      const { width } = drawn[0]!
+      const { top, rows } = drawn.at(-1)!
       if (!layer.parentNode) canvas.after(layer)
       if (layer.width !== width) layer.width = width
-      if (layer.height !== high) layer.height = high
-      // Else the browser would keep what stood there, only to have it painted over.
-      c.clearRect(0, 0, width, high)
+      if (layer.height !== top + rows) layer.height = top + rows
       let work = 0
       let before = 0
-      drawn.forEach(({ room, top, rows: [from, to], took }, k) => {
-        c.putImageData(new ImageData(new Uint8ClampedArray(room, 0, width * to * 4), width), 0, top - first, 0, from, width, to - from)
+      drawn.forEach(({ room, top, rows, took }, k) => {
+        c.putImageData(new ImageData(new Uint8ClampedArray(room, 0, width * rows * 4), width), 0, top)
         work += took
         // All of them are waited for: so the one that needs longer than the one above it gets less of the next picture. Where neither took any time there is no border.
         if (k && most < Infinity) borders[k] = clamp(begins(k) + (EVENS * (took - before)) / (took + before), EVENS, 1 - EVENS)
         before = took
       })
-      const part = (one: number, all: number): string => `${(one / all) * 100}%`
-      Object.assign(layer.style, { position: 'absolute', left: part(left, whole[0]), top: part(first, whole[1]), width: part(width, whole[0]), height: part(high, whole[1]) })
       pace()?.done(work + performance.now() - begun)
     }
+
+    // The page has them for the other picture anyway: so they are not fetched twice.
+    const twigs = Array.from({ length: KINDS * 2 }, (_, k) => twigsOf(k % KINDS, k < KINDS))
+    /** All that they have to know of the network. */
+    const all = (): News =>
+      cells ? { lines: linesOf(cells.brain), before: cells.before && { lines: linesOf(cells.before), row: cells.brain.regions.length }, own: cells.own, state: cells.state, now: cells.now, twigs } : {}
+    const linesOf = ({ arms, cords }: Cells['brain']) => ({ arms, cords })
+
+    /** The runs of a picture. A way that was not told yet is told with it. */
+    const going = (runs: Run[], ways: Route[]): Going[] =>
+      runs.map(({ route, ...run }) => {
+        if (!known.has(route.id)) {
+          known.add(route.id)
+          ways.push(route)
+        }
+        return { ...run, id: route.id }
+      })
 
     /** One picture at a time. What is asked for meanwhile comes after it, and only the last of it. */
     const make = (points: number): void => {
       clearTimeout(stands)
       most = points
       isWaiting = isMaking
-      if (isMaking || !sight || ended) return
+      if (isMaking || !sight || !cells || ended) return
       isMaking = true
       const beside = pace()
       if (beside) beside.busy = true
-      if (touched && neurons) {
-        const [from, to] = touched
-        news.touched = { from, life: neurons.life.slice(from * 2, to * 2), lit: neurons.lit.slice(from * 4, to * 4), state: neurons.state.slice(from * 4, to * 4) }
+      if (touched && !news.state) news.touched = { from: touched[0], state: cells.state.slice(touched[0] * STATE, touched[1] * STATE) }
+      touched = null
+      const { width, height, dense, scale, links, runs } = sight
+      const fine = Math.min(1, Math.sqrt(most / (width * height)))
+      if (news.lines || known.size > MOST_WAYS) {
+        known.clear()
+        news.forgets = true
       }
-      const { width, height, dense, eye } = sight
-      // One that is far behind has fewer while it turns by itself as well, but still no corners.
-      const fine = Math.min(1, Math.sqrt((most * (most > MOST_MOVING && step > 1 ? 0.36 : 1)) / (width * height)))
-      const smaller = { ...sight, width: Math.round(width * fine), height: Math.round(height * fine), dense: dense * fine, eye: { ...eye, scale: eye.scale * fine }, fine, isRough: most < Infinity, care: most > MOST_MOVING ? 2 : step === 0 ? 1 : 0 } as const
+      const ways: Route[] = []
+      const smaller: Sight = {
+        ...sight,
+        width: Math.round(width * fine),
+        height: Math.round(height * fine),
+        dense: dense * fine,
+        scale: scale * fine,
+        links: going(links, ways),
+        runs: going(runs, ways),
+        isRough,
+      }
+      if (ways.length > 0) news.ways = ways
       const [told, before] = [news, drawn]
       news = {}
-      touched = null
       drawn = []
-      tell.forEach((one, k) => one({ ...told, sight: smaller, room: before[k]?.room, part: [k, begins(k), begins(k + 1)] }))
+      tell.forEach((one, k) => one({ ...told, sight: smaller, room: before[k]?.room, part: [k, begins(k), k === tell.length - 1 ? 1 : begins(k + 1)] }))
     }
 
     const heard = (one: Drawn): void => {
@@ -139,7 +154,12 @@ export class FlatPicture implements Picture {
       show()
       if (isMaking) return
       if (isWaiting) make(most)
-      else if (most < Infinity && pace()?.wait === Infinity) stands = window.setTimeout(() => make(Infinity), STANDS)
+      else if (most < Infinity && pace()?.wait === Infinity) {
+        stands = window.setTimeout(() => {
+          isRough = false
+          make(Infinity)
+        }, STANDS)
+      }
     }
 
     const endWorkers = (): void => {
@@ -154,7 +174,9 @@ export class FlatPicture implements Picture {
       const hear = import('./flatDraw').then((it) => it.drawer(heard))
       tell = [(order) => void hear.then((draw) => ended || draw(order))]
       borders = []
-      news = { ...known }
+      drawn = []
+      news = all()
+      known.clear()
       if (!isMaking) return
       isMaking = false
       make(most)
@@ -177,41 +199,52 @@ export class FlatPicture implements Picture {
       inPage()
     }
 
-    this.setSkin = (tints) => {
-      known.tints = news.tints = tints
-    }
-    this.setNeurons = (given) => {
-      const { brain: { fibres: { ends, ways }, bundles, many }, ...own } = given
-      neurons = given
+    this.setCells = (given) => {
+      cells = given
       touched = null
-      known.dots = news.dots = { ...own, fibres: { ends: ends.slice(0, MOST_FIBRES * 2), ways: ways.slice(0, MOST_FIBRES * WAY * 3) }, bundles, many }
+      news = all()
     }
     this.touch = (from, to) => {
-      const [a, b] = touched ?? [from, to]
-      touched = [Math.min(a, from), Math.max(b, to)]
+      touched = [Math.min(touched?.[0] ?? from, from), Math.max(touched?.[1] ?? to, to)]
+    }
+    this.settled = () => {
+      news.before = null
     }
     this.ease = (now) => {
       step = now
     }
-    this.draw = ({ strokes, ...frame }) => {
-      const { regions, accent, base, light } = frame.paint
+    this.draw = (frame) => {
+      if (!cells) return
+      const { eye, paint, seen, moves, ...rest } = frame
+      if (moves) news.now = cells.now
+      const { cells: many, twigs } = seen
+      const last = twigs.at(-1)
       sight = {
-        ...frame,
-        bands: strokes.band.slice(0, strokes.bands * BAND_SIZE),
-        sparks: strokes.spark.slice(0, strokes.sparks * SPARK_SIZE),
-        glows: neurons ? glowsOf(neurons, frame) : new Float32Array(0),
-        inks: [...regions, accent, base].map((tone) => (light ? inkOf(tone) : tone)),
+        ...rest,
+        // The scene writes its numbers into the same lists each time.
+        tones: rest.tones.slice(),
+        shifts: rest.shifts.slice(),
+        pulls: rest.pulls.slice(),
+        spots: rest.spots.slice(),
+        list: seen.list.slice(0, last ? last[0] + last[1] : many),
+        cells: many,
+        twigs,
+        matrix: eye.matrix,
+        at: eye.at,
+        scale: eye.scale,
+        focus: eye.distance,
+        fades: fadesBy(WHOLE / eye.distance),
+        light: paint.light,
+        accent: paint.accent,
       }
       const wait = pace()?.wait ?? Infinity
-      make(wait === 0 ? MOST_MOVING * 0.6 ** step : wait < Infinity ? MOST_TURNING : Infinity)
+      isRough = wait === 0 && step > 0
+      make(wait === 0 ? MOST_MOVING * 0.6 ** step : wait < Infinity ? MOST_SWAYING * (step > 1 ? FAR_BEHIND : 1) : Infinity)
     }
     this.stop = () => {
       ended = true
-      clearTimeout(stands)
       endWorkers()
       layer.remove()
     }
   }
-
-  settled(): void {}
 }

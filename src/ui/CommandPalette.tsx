@@ -88,7 +88,8 @@ interface ScoredCommand {
 /**
  * Commands are matched against `"Section: Title"` so that typing "view split"
  * or "editor bold" works. The resulting ranges are shifted back onto the title
- * alone, since that is all the row shows.
+ * alone, since that is all the row shows. The other words of a command find it
+ * too, and nothing of the title is marked then.
  */
 function commandRows(commands: Command[], query: string): Row[] {
   const scored: ScoredCommand[] = []
@@ -100,15 +101,17 @@ function commandRows(commands: Command[], query: string): Row[] {
         return
       }
       const match = fuzzyMatch(query, `${command.section}: ${command.title}`)
-      if (!match) return
+      const others = (command.also ?? []).map((words) => fuzzyMatch(query, words)?.score ?? -Infinity)
+      const score = Math.max(match?.score ?? -Infinity, ...others)
+      if (score === -Infinity) return
       const offset = command.section.length + 2
       const ranges: MatchRange[] = []
-      for (const [from, to] of match.ranges) {
+      for (const [from, to] of match?.ranges ?? []) {
         const start = Math.max(0, from - offset)
         const end = to - offset
         if (end > start) ranges.push([start, end])
       }
-      scored.push({ command, order, score: match.score, ranges })
+      scored.push({ command, order, score, ranges })
     })
 
   // Group by section, keeping the sections in the order they first appear.

@@ -51,6 +51,8 @@ describe('the source', () => {
       if (name === 'ui/brain/lit.ts') expect([...happen.matchAll(calls)].length).toBeGreaterThan(5)
       expect([...outside.matchAll(calls)].filter(([, what]) => what === 'glow'), name).toEqual([])
       if (name === 'ui/brain/lit.ts') expect(outside).not.toMatch(/this\.run\(/)
+      // What a glow does to a cell nobody else asks for.
+      else expect(text, name).not.toMatch(/\.shine\(/)
     }
   })
 })

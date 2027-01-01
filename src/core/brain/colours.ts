@@ -1,5 +1,5 @@
 /**
- * SpaceLink — the colours of the brain. Regions have quiet ones. The bright
+ * SpaceLink — the colours of the network. Regions have quiet ones. The bright
  * ones belong to those who do something, and amber to what waits for the
  * reader. The accent of the theme is not here: it is read where it is used.
  *
@@ -26,6 +26,9 @@ export const REGION_TONES: Record<Look, readonly string[]> = {
   light: ['#ac8087', '#c59d8f', '#9b896c', '#a2a989', '#72937d', '#7cafab', '#6293a1', '#8ea8c5', '#8d88a7', '#bd9cb4'],
 }
 
+/** The memory has no colour of a folder: it is almost white, and on paper almost ink. */
+export const MEMORY_COLOUR: Pair = { dark: '#e6dff5', light: '#474059' }
+
 const YOURS: Pair = { dark: '#d59bff', light: '#8d35cc' }
 
 /** The apps many people have, by what is in their id or their name. */
@@ -47,11 +50,8 @@ export const BRIGHT: Record<Look, readonly string[]> = {
   light: [WAITS.light, YOURS.light, ...APPS.map(({ colour }) => colour.light), ...OTHERS.light],
 }
 
-/** The colour of a region, by its `tone`. */
-export function toneOf(tone: number, look: Look): string {
-  const tones = REGION_TONES[look]
-  return tones[tone % tones.length]!
-}
+/** The colour of a region, by its `tone`: those of the folders, and after them the one of the memory. */
+export const toneOf = (tone: number, look: Look): string => REGION_TONES[look][tone] ?? MEMORY_COLOUR[look]
 
 /** The colour of whoever did something. Grey where nobody said who, and for programs outside. */
 export function colourOf(who: Who | null, look: Look): string {

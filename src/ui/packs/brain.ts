@@ -1,7 +1,9 @@
 /**
- * SpaceLink — the living brain: the notes as a brain that turns, and what is
- * done to them as it happens. This holds the names and the ways in; the brain
- * is fetched when it is first opened.
+ * SpaceLink — *Neurons*: the notes as a network of nerve cells, and what is done
+ * to them as it happens. This holds the names and the ways in; the picture is
+ * fetched when it is first opened. Its kind of tab, its commands and its link are
+ * called `brain`, as they were when it first came: tabs, keys and links that
+ * somebody has go on working.
  */
 import { lazy } from 'react'
 
@@ -13,7 +15,7 @@ import type { Pack } from './types'
 const store = () => useAppStore.getState()
 const view = () => import('../brain/BrainView')
 
-/** Opens the brain at one note: where it is on the screen already, else in this pane. */
+/** Opens the neurons at one note: where it is on the screen already, else in this pane. */
 export function showInBrain(path: NotePath): void {
   const { panes, activePaneId, openView } = store()
   const shown = panes.filter(({ tabs, activeTabId }) => tabs.some(({ id, kind }) => id === activeTabId && kind === 'brain'))
@@ -24,16 +26,18 @@ export function showInBrain(path: NotePath): void {
 }
 
 const item = (path: NotePath | null): ContextMenuItem[] =>
-  path !== null && store().notes.has(path) ? [{ id: 'show-in-brain', label: 'Show in the brain', icon: 'brain', onSelect: () => showInBrain(path) }] : []
+  path !== null && store().notes.has(path) ? [{ id: 'show-in-brain', label: 'Show in Neurons', icon: 'brain', onSelect: () => showInBrain(path) }] : []
 
 const open = (): void => store().openView('brain')
 
 export const brain: Pack = {
   commands: ({ activePath }) => [
-    { id: 'brain:open', title: 'Open living brain', section: 'View', enabled: () => store().adapter !== null, run: open },
+    // Whoever knows them by their first name, or by its Indonesian word, still finds them.
+    { id: 'brain:open', title: 'Open neurons', also: ['Open living brain', 'otak'], section: 'View', enabled: () => store().adapter !== null, run: open },
     {
       id: 'brain:note',
-      title: 'Show this note in the brain',
+      title: 'Show this note in Neurons',
+      also: ['Show this note in the brain', 'otak'],
       section: 'View',
       enabled: () => activePath !== null && store().notes.has(activePath),
       run: () => showInBrain(activePath!),
@@ -41,6 +45,6 @@ export const brain: Pack = {
   ],
   fileMenu: ({ path }) => item(path),
   tabMenu: ({ kind, path }) => (kind === 'note' ? item(path) : []),
-  useRibbon: () => [{ icon: 'brain', label: 'Living brain', run: open }],
-  tabs: { brain: { title: () => 'Living brain', icon: 'brain', view: lazy(view) } },
+  useRibbon: () => [{ icon: 'brain', label: 'Neurons', run: open }],
+  tabs: { brain: { title: () => 'Neurons', icon: 'brain', view: lazy(view) } },
 }

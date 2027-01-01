@@ -763,7 +763,7 @@ that is written behind the command.
 
 `write` makes a new note. To replace one that is there it needs `--version`, which `read`
 gave. `--why` is the reason, for you: it stands beside the change in the history, and beside
-the suggestion when the app may only suggest. A light in the [living brain](BRAIN.md) shows
+the suggestion when the app may only suggest. A light in [Neurons](NEURONS.md) shows
 where the change was made.
 
 The switches, the hidden folders and what each app may do count here too. Answers go to
@@ -1185,7 +1185,7 @@ spacelink-desktop memory write "Kerja/Harga.md" "Seluruh isi catatan." --why "Di
 
 `write` membuat catatan baru. Untuk mengganti catatan yang sudah ada, perlu `--version`, yang
 diberikan oleh `read`. `--why` adalah alasannya, dan tampil di samping perubahan itu di
-riwayat. Di [otak yang hidup](BRAIN.md#panduan-singkat-bahasa-indonesia) terlihat catatan
+riwayat. Di [Neurons](NEURONS.md#panduan-singkat-bahasa-indonesia) terlihat catatan
 mana yang diubah.
 
 Di PC yang memakai catatan PC lain, isi juga alamat dan token PC itu di bagian

@@ -103,7 +103,7 @@ export class TestVault {
 }
 
 /** A picture that only remembers what it was told. */
-export function testScene(): Scene & { lit: Happening[]; rings: string[]; asked: string[] } {
+export function testScene(): Scene & { lit: Happening[]; rings: string[]; asked: string[]; chosen: string | null } {
   const asked: string[] = []
   const lit: Happening[] = []
   const scene = {
@@ -123,10 +123,16 @@ export function testScene(): Scene & { lit: Happening[]; rings: string[]; asked:
     people: () => {},
     neighbours: () => {},
     find: (paths: readonly string[]) => void asked.push(`find ${paths.join()}`),
-    choose: (path: string | null) => void asked.push(`choose ${path}`),
+    choose: (path: string | null, folder: string | null = null) => void asked.push(`choose ${path ?? folder}`),
+    folder: () => scene.chosen,
+    /** The folder that was pressed in it. */
+    chosen: null as string | null,
     turnTo: (path: string) => void asked.push(`turn to ${path}`),
     whole: () => void asked.push('whole'),
-    aim: () => ({ yaw: asked.length, pitch: 0, zoom: 1, x: 0, y: 0 }),
+    freeFolders: () => void asked.push('free'),
+    isHeld: false,
+    onMoved: () => {},
+    aim: () => ({ yaw: asked.length, pitch: 0, zoom: 1, x: 0, y: 0, z: 0 }),
     where: () => null,
     onChoose: () => {},
     onOthers: () => {},

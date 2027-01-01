@@ -293,6 +293,43 @@ describe('the card by key', () => {
     expect(document.activeElement).toBe(row)
   })
 
+  it('does not come for a name that glides under a mouse that lies still, until that moves', async () => {
+    seed({ 'A.md': 'x', 'Target.md': TARGET })
+    const { container } = render(
+      <>
+        <div className="brain-stage">
+          <button data-preview="Target.md">Target</button>
+        </div>
+        <HoverLinks />
+      </>,
+    )
+    const [stage, name] = [container.querySelector('.brain-stage')!, container.querySelector('button')!]
+    const move = (target: Element, clientX: number, buttons = 0) =>
+      void fireEvent(target, Object.assign(new MouseEvent('pointermove', { bubbles: true, clientX, clientY: 9, buttons }), { pointerType: 'mouse' }))
+    over(stage, { clientX: 50, clientY: 9 })
+    move(stage, 60)
+    over(name, { clientX: 60, clientY: 9 })
+    await wait(1000)
+    expect(card()).toBeNull()
+    // Some browsers say once more where it is when the page has changed.
+    move(name, 60)
+    // And the picture may be turned meanwhile.
+    move(name, 62, 1)
+    await wait(1000)
+    expect(card()).toBeNull()
+    move(name, 63)
+    await wait(400)
+    expect(card()?.getAttribute('aria-label')).toBe('Preview of Target Note')
+    // Another one that comes there in its place takes the card away, as if the mouse had left.
+    over(stage, { clientX: 63, clientY: 9 })
+    await wait(300)
+    expect(card()).toBeNull()
+    // Where the mouse goes to it, it comes as always.
+    over(name, { clientX: 70, clientY: 9 })
+    await wait(400)
+    expect(card()).not.toBeNull()
+  })
+
   it('comes with the space bar on a link that is read', async () => {
     seed({ 'A.md': 'See [[Target]].', 'Target.md': TARGET })
     const { container } = render(<App />)

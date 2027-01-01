@@ -1,7 +1,8 @@
 /**
- * SpaceLink — the small sums the brain is made of, and numbers made of names:
- * the same on every device, so that every device makes the same brain.
+ * SpaceLink — the small sums the network is made of, and numbers made of names:
+ * the same on every device, so that every device makes the same network.
  */
+import type { Point } from './places'
 
 export const clamp = (value: number, least: number, most: number): number => (value < least ? least : value > most ? most : value)
 export const lerp = (a: number, b: number, part: number): number => a + (b - a) * part
@@ -37,4 +38,12 @@ export function dice(seed: number): () => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
+}
+
+/** A direction, each as likely as any other. */
+export function anyWay(random: () => number): Point {
+  const up = random() * 2 - 1
+  const around = random() * 2 * Math.PI
+  const flat = Math.sqrt(1 - up * up)
+  return [flat * Math.cos(around), up, flat * Math.sin(around)]
 }

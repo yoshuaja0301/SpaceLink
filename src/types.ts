@@ -1092,6 +1092,8 @@ export type SidebarPanel = 'files' | 'search' | 'tags' | 'starred' | null
 export interface Command {
   id: string
   title: string
+  /** Other words it is found by in the palette, such as what it was called before. They are not shown. */
+  also?: readonly string[]
   /** Group label shown in the palette, e.g. "Editor". */
   section: string
   /** Human readable shortcut, e.g. "Ctrl+P". */

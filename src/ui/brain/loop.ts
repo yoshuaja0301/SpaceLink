@@ -1,6 +1,6 @@
 /**
- * SpaceLink — when the brain is drawn: at once for what moves, seldom at rest,
- * and never while nobody sees it. There is one timer or one frame that is
+ * SpaceLink — when the neurons are drawn: at once for what moves, seldom at rest,
+ * and never while nobody sees them. There is one timer or one frame that is
  * waited for, and never both.
  */
 
@@ -71,9 +71,11 @@ export interface LoopWork {
   frame(seconds: number): number
   /** Frames take this many milliseconds, which is too long. */
   slow(milliseconds: number): void
+  /** A picture that was made beside the page is seen from now on. */
+  shown?(): void
 }
 
-export function startLoop(stage: HTMLElement, { frame, slow }: LoopWork, now: () => number = () => performance.now()): Loop {
+export function startLoop(stage: HTMLElement, { frame, slow, shown }: LoopWork, now: () => number = () => performance.now()): Loop {
   let ask = 0
   let timer = 0
   let last = now()
@@ -158,6 +160,7 @@ export function startLoop(stage: HTMLElement, { frame, slow }: LoopWork, now: ()
     done(took) {
       pace.busy = false
       learn(work + took)
+      if (!ended) shown?.()
       if (!due || ended) return
       cancel()
       // Nobody sees more of them than the screen shows.

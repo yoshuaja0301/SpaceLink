@@ -616,7 +616,7 @@ putting an old copy back over it. Where a later change touched the very same
 lines, that cannot be worked out, and you are asked which of the two texts stays.
 An undo is a change like any other: it is in the history, and can be undone.
 
-The [living brain](BRAIN.md) shows the same changes as lights in a picture of your notes.
+[Neurons](NEURONS.md) shows the same changes as lights in a picture of your notes.
 
 ### Why it was changed
 

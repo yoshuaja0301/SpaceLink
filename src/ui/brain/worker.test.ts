@@ -1,4 +1,4 @@
-/** The brain made beside the page, and what stands in when that does not work. */
+/** The network made beside the page, and what stands in when that does not work. */
 import { describe, expect, it } from 'vitest'
 
 import type { BrainInput } from '../../core/brain/places'
@@ -42,11 +42,19 @@ it('hands over every list of numbers once, and nothing else', () => {
   expect(found).toContain(list.buffer)
 })
 
+it('hands over all of a network, and leaves the links with whoever asked for it', () => {
+  const asked: Asked = { paths: ['Work/A.md', 'Home/B.md'], links: Uint32Array.of(0, 1), memory: '' }
+  let handed: ArrayBuffer[] = []
+  let brain: Told['brain'] | null = null
+  answer((told, hand) => ([brain, handed] = [told.brain, hand]))(asked)
+  const { at, own, region, node, trees, arms, cords } = brain!
+  for (const list of [at, own, region, node, arms.line, arms.said, cords.line, cords.said, ...trees.flatMap((tree) => [tree.at, tree.parent])]) expect(handed).toContain(list.buffer)
+  expect(handed).not.toContain(asked.links.buffer)
+})
+
 describe('the maker with a worker', () => {
-  it('asks for one brain at a time, and of those that wait only for the last', async () => {
+  it('asks for one network at a time, and of those that wait only for the last', async () => {
     const { worker, maker } = start()
-    worker.work()
-    expect((await maker.shape()).count).toBeGreaterThan(1000)
     const all = [maker.brain(of('A.md')), maker.brain(of('B.md')), maker.brain(of('C.md'))]
     expect(worker.asked).toHaveLength(1)
     worker.work()
@@ -64,7 +72,6 @@ describe('the maker with a worker', () => {
     const asked = maker.brain(of('A.md'))
     worker.break()
     expect((await asked)!.paths).toEqual(['A.md'])
-    expect((await maker.shape()).count).toBeGreaterThan(1000)
     expect((await maker.brain(of('B.md')))!.paths).toEqual(['B.md'])
     expect(worker.ended).toBe(true)
   })
@@ -82,7 +89,6 @@ describe('the maker with a worker', () => {
     const asked = maker.brain(of('A.md'))
     maker.stop()
     expect(await asked).toBeNull()
-    worker.work()
     worker.work()
     expect(await maker.brain(of('B.md'))).toBeNull()
   })

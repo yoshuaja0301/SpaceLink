@@ -1,5 +1,5 @@
 /**
- * SpaceLink — the brain as a list: the same facts as ordinary text, for a
+ * SpaceLink — the neurons as a list: the same facts as ordinary text, for a
  * screen reader and for whoever would rather read. It is made of the same
  * happenings as the lights, so it cannot say something else.
  */

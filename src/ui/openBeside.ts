@@ -1,4 +1,4 @@
-/** SpaceLink — Ask and the living brain, side by side. */
+/** SpaceLink — Ask and the neurons, side by side. */
 import { useAppStore } from '../state/store'
 import { isNarrowViewport } from './useNarrowLayout'
 

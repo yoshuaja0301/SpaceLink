@@ -1,9 +1,9 @@
-/** What stands around the picture of the brain, and the list that takes its place. */
+/** What stands around the picture of the neurons, and the list that takes its place. */
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Brain } from '../../core/brain/places'
-import { saveVaultList } from '../../core/vaultLists'
+import { loadVaultList, saveVaultList } from '../../core/vaultLists'
 import { useAppStore } from '../../state/store'
 import type { CitedNote, NotePath } from '../../types'
 import { currentLayout, openLayout } from '../layout'
@@ -18,7 +18,7 @@ configure({ asyncUtilTimeout: 5_000 })
 
 const made = vi.hoisted(() => ({ scene: null as unknown, blind: false, slow: null as Promise<void> | null, late: null as Promise<void> | null, started: 0, aims: [] as unknown[] }))
 vi.mock('./scene', () => ({
-  openScene: async (root: HTMLElement, _shape: unknown, aim: unknown) => {
+  openScene: async (root: HTMLElement, aim: unknown) => {
     made.started += 1
     made.aims.push(aim)
     await made.late
@@ -33,12 +33,11 @@ vi.mock('./scene', () => ({
 /** One region for each folder, and the links as they are given. */
 vi.mock('./maker', () => ({
   startMaker: () => ({
-    shape: async () => ({}),
     brain: async ({ paths, links }: Pick<Brain, 'paths' | 'links'>) => {
       await made.slow
       const names = [...new Set(paths.map((path) => (path.includes('/') ? path.split('/')[0]! : 'Not in a folder')))]
       const region = paths.map((path) => names.indexOf(path.includes('/') ? path.split('/')[0]! : 'Not in a folder'))
-      return { paths, links, region, regions: names.map((name, place) => ({ name, count: region.filter((one) => one === place).length })) }
+      return { paths, links, region, regions: names.map((name, place) => ({ key: name, name, count: region.filter((one) => one === place).length })) }
     },
     stop: () => {},
   }),
@@ -66,12 +65,12 @@ async function open(seed: Record<NotePath, string> = SEED, options?: { hasHistor
 }
 const view = async (): Promise<HTMLElement> => {
   render(<BrainView paneId={store().activePaneId} />)
-  const region = await screen.findByRole('region', { name: 'Living brain' })
+  const region = await screen.findByRole('region', { name: 'Neurons' })
   // The list comes a moment later than the rest.
   await act(async () => void (await import('./BrainList')))
   return region
 }
-const press = (key: string, at: Element = screen.getByRole('region', { name: 'Living brain' }), more = {}): void => void fireEvent.keyDown(at, { key, ...more })
+const press = (key: string, at: Element = screen.getByRole('region', { name: 'Neurons' }), more = {}): void => void fireEvent.keyDown(at, { key, ...more })
 const choose = (...given: Parameters<Scene['onChoose']>): void => act(() => scene.onChoose(...given))
 const button = (name: string | RegExp): HTMLElement => screen.getByRole('button', { name })
 const systemSays = (query: string): void => {
@@ -109,7 +108,9 @@ describe('before there is something to see', () => {
   it('an empty vault says so, and its first note is made here', async () => {
     await open({})
     await view()
-    expect(screen.getByText('There are no notes yet. The first one becomes the first neuron.')).toBeTruthy()
+    const words = screen.getByText('There are no notes yet. The first one becomes the first neuron.')
+    // Above it one sees what will be there: a neuron, only as an outline.
+    expect(words.previousElementSibling?.classList).toContain('brain-outline')
     expect(screen.queryByRole('search')).toBeNull()
     fireEvent.click(button('New note'))
     await vi.waitFor(() => expect(store().notes.size).toBe(1))
@@ -144,7 +145,7 @@ describe('the picture', () => {
     await open()
     await view()
     expect(await screen.findByRole('heading', { name: 'What happened' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Show the brain' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show the neurons' })).toBeNull()
     press('l')
     expect(screen.getByRole('heading', { name: 'What happened' })).toBeTruthy()
   })
@@ -487,6 +488,39 @@ describe('one note', () => {
   })
 })
 
+describe('one folder', () => {
+  const pressed = (folder: string): void => {
+    scene.chosen = folder
+    choose(null, 'no')
+  }
+  const last = () => scene.asked.filter((one) => one.startsWith('choose')).at(-1)
+
+  it('that is chosen stays so whatever comes, also after a note, is read out with its keys, and is let go with Escape', async () => {
+    await open()
+    await view()
+    choose('Work/Plan.md', 'no')
+    pressed('Work')
+    expect(last()).toBe('choose Work')
+    expect(screen.getByText('Work, 3 notes. Alt and the arrows move it.')).toBeTruthy()
+    // Moving it makes another network, and so does anybody who writes a note.
+    await act(async () => vault.write(ANNA, 'Work/New.md', ''))
+    await screen.findByText('Work, 4 notes. Alt and the arrows move it.')
+    expect(last()).toBe('choose Work')
+    press('Escape')
+    expect(last()).toBe('choose null')
+  })
+
+  it('is let go for a note, and does not come back when that is closed', async () => {
+    await open()
+    await view()
+    pressed('Work')
+    act(() => showInBrain('Home.md'))
+    await screen.findByRole('region', { name: 'Home' })
+    fireEvent.click(button('Close'))
+    expect(last()).toBe('choose null')
+  })
+})
+
 describe('two brains side by side', () => {
   it('a note is shown in the one in the pane that is used', async () => {
     await open()
@@ -503,7 +537,7 @@ describe('two brains side by side', () => {
     await act(async () => void (await import('./BrainList')))
     showInBrain('Work/Plan.md')
     const card = await screen.findByRole('region', { name: 'Plan' })
-    expect(screen.getAllByRole('region', { name: 'Living brain' }).map((brain) => brain.contains(card))).toEqual([false, true])
+    expect(screen.getAllByRole('region', { name: 'Neurons' }).map((brain) => brain.contains(card))).toEqual([false, true])
   })
 })
 
@@ -532,6 +566,21 @@ describe('the search', () => {
     expect(screen.queryByRole('heading', { name: 'What happened' })).toBeNull()
     fireEvent.submit(field)
     expect(store().activeNote()?.path).toBe('Work/Plan.md')
+  })
+
+  it('turns to it once more when the same is searched again, and not while it only goes on', async () => {
+    await open()
+    await view()
+    const turned = () => scene.asked.filter((one) => one.startsWith('turn to ')).length
+    const field = screen.getByRole('searchbox')
+    fireEvent.change(field, { target: { value: 'plan' } })
+    await vi.waitFor(() => expect(turned()).toBe(1))
+    await act(async () => void (await vault.write(ANNA, 'Work/Plan B.md', '# Plan B\n')))
+    await act(async () => void (await new Promise((done) => setTimeout(done, 600))))
+    expect(turned()).toBe(1)
+    press('Escape', field)
+    fireEvent.change(field, { target: { value: 'plan' } })
+    await vi.waitFor(() => expect(turned()).toBe(2))
   })
 
   it('that finds nothing says so, and Escape ends it', async () => {
@@ -585,7 +634,7 @@ describe('a question from the field', () => {
     store().openPath('Home.md', { paneId: second!.id })
     store().setActivePane(second!.id)
     render(<BrainView paneId={first!.id} />)
-    await screen.findByRole('region', { name: 'Living brain' })
+    await screen.findByRole('region', { name: 'Neurons' })
     typed('what about the budget')
     fireEvent.click(button('Ask'))
     expect(kinds()).toEqual(['brain', 'ask'])
@@ -608,7 +657,7 @@ describe('a question from the field', () => {
 describe('the notes an answer rests on', () => {
   const cite = (...paths: NotePath[]): void => act(() => useAsk.setState(({ cited }) => ({ cited: paths.map((path, at): CitedNote => cited[at] ?? { path, number: at + 1, at: 0 }) })))
   const told = () => scene.asked.filter((one) => one.startsWith('sources')).at(-1)
-  const chips = () => within(screen.getByRole('region', { name: 'Sources, lit in the brain' })).getAllByRole('button').map((one) => one.getAttribute('aria-label'))
+  const chips = () => within(screen.getByRole('region', { name: 'Sources, lit in Neurons' })).getAllByRole('button').map((one) => one.getAttribute('aria-label'))
 
   it('light up one after the other, stand beside the brain with their numbers, and a press turns it to one', async () => {
     await open()
@@ -623,7 +672,7 @@ describe('the notes an answer rests on', () => {
     expect(scene.asked).toContain('turn to Work/Budget.md')
     cite()
     expect(told()).toBe('sources ')
-    expect(screen.queryByRole('region', { name: 'Sources, lit in the brain' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Sources, lit in Neurons' })).toBeNull()
   })
 
   it('are there as well when the brain is opened only then', async () => {
@@ -656,9 +705,9 @@ describe('the notes an answer rests on', () => {
     await open()
     await view()
     cite('Work/Plan.md')
-    await screen.findByRole('region', { name: 'Sources, lit in the brain' })
+    await screen.findByRole('region', { name: 'Sources, lit in Neurons' })
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'old' } })
-    expect(screen.queryByRole('region', { name: 'Sources, lit in the brain' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Sources, lit in Neurons' })).toBeNull()
   })
 
   it('are in the list too, and lead to the notes there', async () => {
@@ -752,6 +801,22 @@ describe('what happened today', () => {
     expect(today().textContent).toContain('Nothing has changed yet.')
   })
 
+  it('can be played again also when nothing had happened before the tab was opened', async () => {
+    await open()
+    await view()
+    press(' ')
+    expect(scene.lit).toEqual([])
+    fireEvent.click(button('More choices'))
+    expect(screen.getByRole('menuitem', { name: /Play today again/ }).getAttribute('aria-disabled')).toBe('true')
+    press('Escape', screen.getByRole('menuitem', { name: /Play today again/ }))
+    await act(async () => void (await vault.write(CLAUDE, 'Work/Plan.md', '# Plan\n\nNow.\n')))
+    scene.lit.length = 0
+    fireEvent.click(button('More choices'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Play today again' }))
+    expect(screen.getByText(/^Earlier today, .* Claude Code changed "Plan"\.$/)).toBeTruthy()
+    expect(scene.lit).toEqual([expect.objectContaining({ note: 'Work/Plan.md', word: 'changed', earlier: true })])
+  })
+
   it('has what happens now at the top, with nothing invented for others', async () => {
     await morning()
     await view()
@@ -793,9 +858,9 @@ describe('what else is on the screen', () => {
   it('is one row of buttons whose name is right for the picture and for the list', async () => {
     await open()
     await view()
-    expect(within(screen.getByRole('group', { name: 'View' })).getByRole('button', { name: 'Whole brain' })).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'View' })).getByRole('button', { name: 'All neurons' })).toBeTruthy()
     press('l')
-    expect(within(screen.getByRole('group', { name: 'View' })).getByRole('button', { name: 'Show the brain' })).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'View' })).getByRole('button', { name: 'Show the neurons' })).toBeTruthy()
   })
 })
 
@@ -908,7 +973,7 @@ describe('the help', () => {
     await looksAt(3_900)
     expect(help()).toBeNull()
     await looksAt(200)
-    expect(help()!.textContent).toContain('The slow glow is only the brain breathing. A coloured light is something that happened.')
+    expect(help()!.textContent).toContain('The slow glow along the arms means nothing. A coloured light is something that happened.')
     expect(help()!.contains(document.activeElement)).toBe(false)
     // The keys may still be where the brain was opened from.
     press('Escape', document.body)
@@ -959,14 +1024,16 @@ describe('the help', () => {
     await open()
     await view()
     fireEvent.click(button('What do the lights mean?'))
-    expect(help()!.textContent).toContain('Each note is a neuron, each link a fibre')
+    expect(help()!.textContent).toContain('Each note is a neuron, and each folder a large one')
     expect(help()!.textContent).toContain('scroll to come nearer')
-    expect(help()!.textContent).toContain('With keys: arrows turn it, n and p go from note to note, Enter opens one, l is the list.')
+    expect(help()!.textContent).toContain('take one and pull. A note swings back, and a folder stays where you put it')
+    expect(help()!.textContent).toContain('With keys: arrows turn them, n and p go from note to note, Enter opens one, f goes to its folder, Alt and arrows move that, 0 shows all of them, l is the list.')
     cleanup()
     systemSays('pointer: coarse')
     await view()
     fireEvent.click(button('What do the lights mean?'))
     expect(help()!.textContent).toContain('use two fingers to come nearer')
+    expect(help()!.textContent).toContain('hold one for a moment, and pull')
     expect(help()!.textContent).not.toContain('With keys')
   })
 })
@@ -1000,4 +1067,37 @@ describe('the menu', () => {
     expect(document.activeElement).toBe(button('More choices'))
     expect(screen.getByRole('region', { name: 'Home' })).toBeTruthy()
   })
+
+  it('puts the folders back, and says so only where somebody moved one', async () => {
+    await open()
+    await view()
+    const back = () => screen.queryByRole('menuitem', { name: /^Put the folders back/ })
+    fireEvent.click(button('More choices'))
+    expect(back()).toBeNull()
+    act(() => scene.onMoved('Work', [1, 0, 0]))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Put the folders back/ }))
+    expect(scene.asked).toContain('free')
+    expect(loadVaultList('brainFolders', names())).toEqual([])
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(button('More choices'))
+    expect(back()).toBeNull()
+  })
+})
+
+it('speaks of neurons only, wherever one can read or hear it', async () => {
+  localStorage.clear()
+  await open()
+  const holder = await view()
+  const said = (): string => [holder.textContent, ...[...holder.querySelectorAll('*'), holder].flatMap((one) => ['title', 'aria-label', 'placeholder'].map((name) => one.getAttribute(name)))].join('\n')
+  act(() => scene.onMoved('Work', [1, 0, 0]))
+  choose('Home.md', 'no')
+  fireEvent.click(button('More choices'))
+  expect(said()).toContain('Put the folders back')
+  expect(said()).not.toMatch(/brain/i)
+  fireEvent.click(button('What do the lights mean?'))
+  expect((await screen.findByRole('dialog')).textContent).toContain('Moving neurons changes nothing in your notes.')
+  expect(said()).not.toMatch(/brain/i)
+  press('l')
+  expect(await screen.findByRole('button', { name: 'Show the neurons' })).toBeTruthy()
+  expect(said()).not.toMatch(/brain/i)
 })

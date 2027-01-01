@@ -178,10 +178,10 @@ describe('the name of the picture', () => {
   const brain = (paths: string[], links: number): Parameters<typeof nameOf>[0] => ({ paths, regions: [], links: new Uint32Array(links * 2) })
 
   it('counts notes, folders and links', () => {
-    expect(nameOf(brain(['A/1.md', 'A/2.md', 'B/c/3.md'], 974))).toBe('Living brain: 3 notes in 2 folders, 974 links. Press l for a list.')
-    expect(nameOf(brain(['A/1.md'], 1))).toBe('Living brain: 1 note in 1 folder, 1 link. Press l for a list.')
-    expect(nameOf(brain(['1.md', '2.md'], 0))).toBe('Living brain: 2 notes, 0 links. Press l for a list.')
-    expect(nameOf(brain(Array.from({ length: 1200 }, (_, i) => `F${i % 60}/${i}.md`), 16_183))).toBe('Living brain: 1,200 notes in 60 folders, 16,183 links. Press l for a list.')
-    expect(nameOf(brain([], 0))).toBe('Living brain. There are no notes yet.')
+    expect(nameOf(brain(['A/1.md', 'A/2.md', 'B/c/3.md'], 974))).toBe('Neurons: 3 notes in 2 folders, 974 links. Press l for a list.')
+    expect(nameOf(brain(['A/1.md'], 1))).toBe('Neurons: 1 note in 1 folder, 1 link. Press l for a list.')
+    expect(nameOf(brain(['1.md', '2.md'], 0))).toBe('Neurons: 2 notes, 0 links. Press l for a list.')
+    expect(nameOf(brain(Array.from({ length: 1200 }, (_, i) => `F${i % 60}/${i}.md`), 16_183))).toBe('Neurons: 1,200 notes in 60 folders, 16,183 links. Press l for a list.')
+    expect(nameOf(brain([], 0))).toBe('Neurons. There are no notes yet.')
   })
 })

@@ -1,4 +1,4 @@
-/** Who makes the brain, and what comes of asking twice. */
+/** Who makes the network, and what comes of asking twice. */
 import { describe, expect, it } from 'vitest'
 
 import type { BrainInput } from '../../core/brain/places'
@@ -7,7 +7,7 @@ import { startMaker } from './maker'
 const of = (...paths: string[]): BrainInput => ({ paths, links: new Uint32Array(0), memory: '' })
 
 describe('the maker', () => {
-  it('gives the brain of the notes it was asked for', async () => {
+  it('gives the network of the notes it was asked for', async () => {
     const maker = startMaker()
     expect((await maker.brain(of('Home.md', 'Work/Plan.md')))?.paths).toEqual(['Home.md', 'Work/Plan.md'])
     maker.stop()
@@ -57,11 +57,5 @@ describe('the maker', () => {
       expect((await maker.brain(of('Home.md')))?.paths).toEqual(['Home.md'])
       maker.stop()
     })
-  })
-
-  it('has one shape for all of them', async () => {
-    const maker = startMaker()
-    expect(await maker.shape()).toBe(await maker.shape())
-    maker.stop()
   })
 })

@@ -1,4 +1,4 @@
-/** SpaceLink — the note that is chosen in the brain: what it is, who last changed it, and the ways to open it. */
+/** SpaceLink — the note that is chosen among the neurons: what it is, who last changed it, and the ways to open it. */
 import type { JSX } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 
@@ -19,8 +19,12 @@ export function placeOf(brain: Brain | null, path: NotePath): { links: number; r
   return { links, region: brain.regions[brain.region[at]!]?.name ?? null }
 }
 
-/** `Kenapa Rust, Proyek SpaceLink, 28 links.`, for whoever cannot see the picture. */
-export function asSpoken(brain: Brain | null, path: NotePath): string {
+/** `Kenapa Rust, Proyek SpaceLink, 28 links.`, or what a chosen folder is and which keys move it, for whoever cannot see the picture. */
+export function asSpoken(brain: Brain | null, path: NotePath | null, folder: string | null = null): string {
+  if (path === null) {
+    const one = brain?.regions.find(({ key }) => key === folder)
+    return one ? `${one.name}, ${count(one.count, 'note')}. Alt and the arrows move it.` : ''
+  }
   const { links, region } = placeOf(brain, path)
   return `${[plainName(path), region, count(links, 'link')].filter(Boolean).join(', ')}.`
 }

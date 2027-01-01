@@ -446,7 +446,7 @@ describe('what can be done with an answer', () => {
   it('is shown in the brain, where its sources are lit anew though they were put out', async () => {
     await answered(sentence('It needs no runtime.', [[1, RUNTIME, 5]]), end())
     const [before] = useAsk.getState().cited
-    fireEvent.click(button('Show in the brain'))
+    fireEvent.click(button('Show in Neurons'))
     const { cited } = useAsk.getState()
     expect(cited).toEqual([before])
     expect(cited[0]).not.toBe(before)

@@ -2,7 +2,8 @@
 import { expect, it } from 'vitest'
 
 import type { Happening, Who } from '../../core/brain/lights'
-import { noteOf, rowsOf } from './HereNow'
+import { rowsOf } from './HereNow'
+import { noteOf } from './useBrain'
 
 const NOW = new Date(2026, 4, 12, 18).getTime()
 const hour = (h: number, day = 12): number => new Date(2026, 4, day, h).getTime()

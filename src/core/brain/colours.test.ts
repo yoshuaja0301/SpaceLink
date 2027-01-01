@@ -1,11 +1,11 @@
 /** The colours of the brain, and how far apart they are to the eye. */
 import { describe, expect, it } from 'vitest'
 
-import { BRIGHT, REGION_TONES, WAITS, colourOf, toneOf } from './colours'
+import { BRIGHT, MEMORY_COLOUR, REGION_TONES, WAITS, colourOf, toneOf } from './colours'
 import type { Look } from './colours'
 import { YOU } from './lights'
 import type { Who } from './lights'
-import { TONES } from './regions'
+import { MEMORY_TONE, TONES } from './regions'
 
 const LOOKS: Look[] = ['dark', 'light']
 
@@ -35,6 +35,12 @@ const person = (id: string, name = id): Who => ({ key: `person:account:${id}`, k
 describe.each(LOOKS)('in the %s look', (look) => {
   it('nobody who does something looks like a folder', () => {
     expect(nearest(REGION_TONES[look], BRIGHT[look])).toBeGreaterThanOrEqual(25)
+  })
+
+  it('nobody who does something looks like the memory, and no folder does', () => {
+    expect(nearest([MEMORY_COLOUR[look]], BRIGHT[look])).toBeGreaterThanOrEqual(25)
+    expect(nearest([MEMORY_COLOUR[look]], REGION_TONES[look])).toBeGreaterThanOrEqual(20)
+    expect(toneOf(MEMORY_TONE, look)).toBe(MEMORY_COLOUR[look])
   })
 
   it('nobody looks like somebody else, nor like what waits', () => {

@@ -1,1185 +1,1226 @@
 /**
- * SpaceLink — draws the brain without a graphics card: point by point into a
- * list of numbers. A canvas needs far longer for the same, most of all for
- * thousands of thin lines, and this can be done beside the page.
+ * SpaceLink — the neurons without a graphics card: every point of the picture
+ * is worked out here, one by one, with the same sums that the card does. This
+ * runs beside the page, in up to three workers that each draw a part of the
+ * rows.
+ *
+ * What is far from where one looks is soft, and what is soft needs few points:
+ * so it is drawn on coarser sheets, each half as fine as the next, which are
+ * laid smoothly below the sharp one. That is as good to look at, and many times
+ * less work.
  */
-import type { Shape } from '../../core/brain/shape'
-import { PART, ROUND, WAY } from '../../core/brain/known'
-import { armsOf, KINDS } from './arms'
-import { ARC, BAND_SIZE, RING, SPARK_SIZE } from './picture'
-import type { Colour, Frame, Neurons } from './picture'
-import { bodyOf, clamp, ease, mix, rounded, rounder } from './view'
+import { ARM_SAID, BUNDLE, CORD_SAID, PIECE, WAY } from '../../core/brain/known'
+import { clamp, lengthOf, lerp, smooth } from '../../core/brain/numbers'
+import type { Brain } from '../../core/brain/places'
+import { PULL, SHIFT, bent } from '../../core/brain/pull'
+import type { Twig } from '../../core/brain/twigs'
+import { BLUR, CORNERS, HALO, LINK, LIT, MEANT, STATE, strengthOf } from './picture'
+import type { Colour, Frame, Route, Run, Spark } from './picture'
 
-/** Every so many of the points of a way. */
-const EVERY = 4
-/** A fibre is never seen to leave its curve by more than this many points, for each `care`. */
-const LEAVES = [1, 0.5, 0.25]
-/** And for that no part of it is cut into more than this many. */
-const BENDS = 8
-/** A unit of the brain is so many points wide where all of them are drawn: with fewer, corners would be seen. */
-const FROM_NEAR = 700
-/** So many times more points for the arcs, or one would see corners where they turn. */
-const FINER = 3
-const FINE = rounded(WAY, FINER)
-/** Up to so many pixels a length of the brain's own measure a triangle of the skin is not cut, and it is never cut into more a side. */
-const PLAIN = 460
-const FINEST = 6
-/** With more notes than this each has a smaller light around it. And of more fibres than this one sees no corner from far. */
-const CROWD = 1500
-/** One fold is before another where the skin is this much farther away from one point to the next. */
-const JUMP = 0.025
-/** Something is behind the skin when it is this much deeper. */
-const BEHIND = 0.05
-/** So many pixels wide a neuron begins to be a cell with arms, and with more than so many of them later. */
-const CELL = 12
-const MOST_CELLS = 40
-/** So many fibres are looked at for the slow glow that goes along a few of them. */
-const MOST_GLOWS = 600
-/** On a finer screen than this one point of the skin is enough for two of the picture, across and down: it is soft everywhere. */
-const FINE_SCREEN = 1.4
-/** And on any other while the brain turns, as long as the picture has not lost more of its points than this. */
-const ROUGH = 0.55
-/** Nothing of the brain is farther from its middle, with all that is around it. */
-const REACH = 1.25
-/** So many pixels around its own part each one knows of the skin: a neuron at the edge is hidden in both parts or in none. */
-const BESIDE = 72
+/** What is drawn of a network. */
+export type Lines = Pick<Brain, 'arms' | 'cords'>
 
-/** What there is to know for one picture. */
-export type Sight = Omit<Frame, 'strokes'> & {
-  bands: Float32Array
-  sparks: Float32Array
-  /** The widths of the bands are for a picture this many times as large. */
-  fine: number
-  /** The brain turns, and the next picture comes soon. */
+/** A run, but its way is only named: that is told once. */
+export type Going = Omit<Run, 'route'> & { id: number }
+
+/** What is new in one picture. */
+export interface Sight extends Pick<Frame, 'width' | 'height' | 'dense' | 'time' | 'still' | 'sway' | 'tones' | 'shifts' | 'pulls' | 'pulled' | 'shown' | 'grown' | 'dim' | 'strong' | 'spots' | 'under' | 'sparks'> {
+  matrix: Float32Array
+  /** Where one looks from. */
+  at: Frame['eye']['at']
+  scale: number
+  /** How deep it is where it is sharp, and how fast what is behind that grows faint. */
+  focus: number
+  fades: number
+  light: boolean
+  accent: Colour
+  /** `Seen`, and only what is used of its list. */
+  list: Int32Array
+  cells: number
+  twigs: Frame['seen']['twigs']
+  links: Going[]
+  runs: Going[]
+  /** Another picture follows at once: small bends may be left out. */
   isRough: boolean
-  /** 2: nothing has a corner. 1: it is turned by hand, and hardly anybody would see one. 0: so it is on a slow computer. */
-  care: 0 | 1 | 2
-  /** Two numbers each: a note that is lit just now, and how much. */
-  glows: Float32Array
-  /** The bodies of the neurons: those of the regions in their order, the accent, and what belongs to no region. */
-  inks: Colour[]
 }
 
-/** Only what is drawn of the notes: a large vault has many more fibres. */
-export type Dots = Omit<Neurons, 'brain'> & Record<'fibres' | 'bundles', { ends: Uint32Array; ways: Float32Array }> & { many: Uint32Array }
-
-/** What a picture is made of. Whatever is left out is as it was the last time. */
+/** What one that draws is told. All but the last three only when it is new. */
 export interface Order {
-  shape?: Shape
-  tints?: Uint8Array
-  dots?: Dots
-  /** Notes that are lit differently now, from this one on. */
-  touched?: { from: number } & Pick<Neurons, 'life' | 'lit' | 'state'>
+  lines?: Lines
+  /** The network before, and the row in which its regions begin. Null: it is gone. */
+  before?: { lines: Lines; row: number } | null
+  own?: Float32Array
+  now?: Float32Array
+  /** The arms of all kinds of neurons. */
+  twigs?: readonly (readonly Twig[])[]
+  state?: Float32Array
+  touched?: { from: number; state: Float32Array }
+  ways?: Route[]
+  /** Those that were told before are not needed any more. */
+  forgets?: boolean
   sight: Sight
-  /** Memory of a picture before, to be used again. */
+  /** Room for the picture, from the one before. */
   room?: ArrayBuffer
-  /** Which part of the picture, from the top, and from where to where it goes: 0 is where the brain begins, and 1 where it ends. */
-  part: readonly [number, number, number]
+  /** Which part of the picture this is, and where it begins and ends: 0 at the top, 1 below. */
+  part: [k: number, begins: number, ends: number]
 }
 
-/** The part of the picture in which there is something. */
 export interface Drawn {
   room: ArrayBuffer
   part: number
-  left: number
-  top: number
   width: number
-  /** Those of its rows that are ready, from the first to before the last. */
-  rows: [number, number]
-  /** Of the whole picture. */
-  whole: [number, number]
+  /** The first of its rows, and how many. */
+  top: number
+  rows: number
   /** Milliseconds it took. */
   took: number
 }
 
-/** Which parts of an arc: those the skin hides, and those that lie on it. */
-const UNDER = 0
-const OVER = 1
+/** From so many points of softness on, every second one of them is enough, then every fourth, and every eighth. */
+const SOFT = [2.2, 5.5, 11]
+/** And from so many on for a round light, that far out. */
+const HALOS_SOFT = [30, 70, 150, 300]
+/** Points between two corners of a line, about: nobody sees more of them. */
+const CORNER = 6
+const CORNER_ROUGH = 9
 
-/** Colours are one number, as in the picture: from the highest 8 bits on how solid, blue, green, red. */
 const RED_BLUE = 0xff00ff
-const SOLID = 255 << 24
-const WHITE = -1
+const HALF = 0x800080
 
-const pack = (tone: readonly number[]): number => tone.reduce((all, one, k) => all | ((clamp(one, 0, 1) * 255 + 0.5) << (k * 8)), SOLID)
+/** A sine from a list: many are needed, and none of them exactly. */
+const TURN = 8192
+const SINE = Float32Array.from({ length: TURN }, (_, i) => Math.sin((i / TURN) * 2 * Math.PI))
+const sine = (x: number): number => SINE[(x * (TURN / 2 / Math.PI)) & (TURN - 1)]!
+const cosine = (x: number): number => sine(x + Math.PI / 2)
 
-/** One colour over another, so much of 256 of it, as a whole number. Red and blue are worked out at once, and so are green and what is solid. */
-function laid(below: number, one: number, a: number): number {
-  const less = 256 - a
-  return (((Math.imul(below & RED_BLUE, less) + Math.imul(one & RED_BLUE, a) + 0x800080) >>> 8) & RED_BLUE) | ((Math.imul((below >>> 8) & RED_BLUE, less) + Math.imul((one >>> 8) & RED_BLUE, a) + 0x800080) & ~RED_BLUE)
+/** Soft light by the square of how far out it is, 0 to 1. */
+const HALOS = 1024
+const HALO_AT = Float32Array.from({ length: HALOS + 2 }, (_, i) => {
+  const far = Math.min(1, i / HALOS)
+  return (Math.exp(-5 * far) * 0.8 + Math.exp(-40 * far) * 0.5) * (1 - Math.sqrt(far))
+})
+/** And that around a light that runs, by how far it is for its width. */
+const SHINE = Float32Array.from({ length: 258 }, (_, i) => Math.exp(-((i / 64) ** 2) * 0.9))
+
+const byte = (one: number): number => (one <= 0 ? 0 : one >= 1 ? 255 : (one * 255 + 0.5) | 0)
+/** Red and blue in one number: so two are done with one sum. Green goes with how solid it is. */
+const redBlue = (r: number, b: number): number => (byte(b) << 16) | byte(r)
+
+/**
+ * Lays a colour on what is there. `a` of 256 is how solid it is, `c` is that times how bright it is here, and `less` how
+ * much is seen of what was there. No sum can become more than 255: what is laid down is never brighter than it is solid.
+ */
+const shaded = (below: number, rb: number, green: number, a: number, c: number, less = 256 - a): number =>
+  (((Math.imul(below & RED_BLUE, less) + Math.imul(rb, c) + HALF) >>> 8) & RED_BLUE) |
+  ((Math.imul((below >>> 8) & RED_BLUE, less) + Math.imul(green, c) + Math.imul(0xff0000, a) + HALF) & ~RED_BLUE)
+
+/** Two numbers of 0 to 510 beside each other: what is more than 255 becomes 255. */
+const full = (two: number): number => {
+  const over = two & 0x1000100
+  return (two | (over - (over >>> 8))) & RED_BLUE
 }
-const blend = (below: number, one: number, much: number): number => laid(below, one, (much + 0.5) | 0)
+/** The same where light is added: that may be brighter than it is solid. `rb` and `ga` are what comes on it already. */
+const shone = (below: number, rb: number, ga: number, less: number): number =>
+  full((((Math.imul(below & RED_BLUE, less) + HALF) >>> 8) & RED_BLUE) + rb) | (full((((Math.imul((below >>> 8) & RED_BLUE, less) + HALF) >>> 8) & RED_BLUE) + ga) << 8)
 
-type Puts = (on: Int32Array, o: number, one: number, much: number) => void
-const over: Puts = (on, o, one, much) => {
-  if (much >= 0.5) on[o] = blend(on[o]!, one, much)
+/** `smooth` from 0 to 1. */
+const ramp = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x))
+
+/** Something to draw on. A sheet that is not the sharp one has one point for `each` times as many, and a little more than the picture around it. */
+interface Sheet {
+  each: number
+  all: Int32Array
+  w: number
+  h: number
+  /** Where its first point is, in points of its own size. */
+  left: number
+  top: number
+  /** From where to where there is something in each row. */
+  from: Int32Array
+  till: Int32Array
 }
-/** Adds light: it never becomes brighter than white. */
-const add: Puts = (on, o, one, much) => {
-  const was = on[o]!
-  let sum = 0
-  for (let k = 0; k < 32; k += 8) {
-    const old = (was >>> k) & 255
-    sum |= (old + (((one >>> k) & 255) * much * (1 - old / 255)) / 256 + 0.5) << k
+/** The sharp sheet. Before it are the coarser ones for what is behind, the coarsest first, and after it those for what is near. */
+const SHARP = 4
+const SHEETS = 8
+/** More cells than there will ever be. */
+const MANY = 2 ** 20
+const newSheets = (): Sheet[] =>
+  Array.from({ length: SHEETS }, (_, k) => ({ each: 1 << Math.abs(k - SHARP), all: new Int32Array(0), w: 0, h: 0, left: 0, top: 0, from: new Int32Array(0), till: new Int32Array(0) }))
+/** On which sheet something belongs that is so soft where it is sharpest. */
+const sheetFor = (soft: number, isNear: boolean, from = SOFT): number => {
+  let k = 0
+  while (soft >= from[k]!) k++
+  return isNear ? SHARP + Math.min(k, SHEETS - 1 - SHARP) : SHARP - k
+}
+
+/** How far the ends of the arms of a neuron move by themselves, for a body of size 1. */
+const WAVE = 0.66
+
+/** Around each arm: the middle of it, and how far it goes from there. */
+function balls({ arms: { count, line } }: Lines): Float32Array {
+  const all = new Float32Array(count * 4)
+  for (let k = 0; k < count; k++) {
+    const o = k * PIECE * 4
+    for (let j = 0; j < 3; j++) all[k * 4 + j] = (line[o + j]! + line[o + (PIECE - 1) * 4 + j]!) / 2
+    for (let i = o; i < o + PIECE * 4; i += 4) all[k * 4 + 3] = Math.max(all[k * 4 + 3]!, lengthOf(line[i]! - all[k * 4]!, line[i + 1]! - all[k * 4 + 1]!, line[i + 2]! - all[k * 4 + 2]!) + line[i + 3]!)
   }
-  on[o] = sum
+  return all
 }
 
-/** For each solidity, and in it for each colour that is as weak as that: how bright it is without the transparency. */
-const WHOLE = Uint8Array.from({ length: 65536 }, (_, i) => Math.min(255, ((i & 255) * 255) / Math.max(1, i >> 8) + 0.5))
+/** How a line is drawn: whole, in sheaths, or as light. */
+const ROUND = 0
+const SHEATHS = 1
+const SHINES = 2
+/** The length of one sheath of a bundle. */
+const SHEATH = 0.078
+/** From so many points of half its thickness on, a line is round. */
+const ROUNDS = 2
+/** The light comes from above, and a little from the left. */
+const LAMP_X = -0.55
+const LAMP_Y = 0.84
 
-/** The colour between two. */
-const mean = (one: number, two: number): number => (one & two) + (((one ^ two) >>> 1) & 0x7f7f7f7f)
-
-/** What stands across both of these ways, of length 1. */
-function across([a, b, c]: number[], [x, y, z]: number[]): number[] {
-  const all = [b! * z! - c! * y!, c! * x! - a! * z!, a! * y! - b! * x!]
-  const long = Math.hypot(...all)
-  return all.map((one) => one / long)
+/** A network that is drawn, the row in which its regions begin, and on which sheet each of its lines is. */
+interface Net {
+  lines: Lines
+  row: number
+  balls: Float32Array
+  arms: Uint8Array
+  cords: Uint8Array
 }
+const netOf = (lines: Lines, row: number): Net => ({ lines, row, balls: balls(lines), arms: new Uint8Array(lines.arms.count), cords: new Uint8Array(lines.cords.count) })
 
-/** The colours in a list whose other numbers may be of another kind. */
-const coloursOf = ({ buffer, byteOffset, byteLength }: Float32Array | Uint8Array) => new Int32Array(buffer, byteOffset, byteLength / 4)
+/** Hears what is to be drawn. What it was told once stays here. */
+export function drawer(tell: (drawn: Drawn, hand: ArrayBuffer[]) => void): (order: Order) => void {
+  const sheets = newSheets()
+  let twigs: NonNullable<Order['twigs']> = []
+  /** The network of now, and the one before it. */
+  const nets: [Net | null, Net | null] = [null, null]
+  let own: Float32Array = new Float32Array(0)
+  let state = own
+  let places = own
+  const ways = new Map<number, Route>()
 
-/** 256 numbers for 0 to 1. */
-const table = (from: (part: number) => number): Float32Array => Float32Array.from({ length: 256 }, (_, i) => from(i / 255))
-/** The light around a neuron, by the square of how far away it is: so there is no root for each of its points. */
-const GLEAM = table((square) => Math.exp(square * -2.5) * (1 - Math.sqrt(square) * 0.6))
-/** The light of what happens: how much, and how white. */
-const SHINE = table((r) => (1 - r) * mix(0.31, 1, ease(0.3, 0.12, r)))
-const PALE = table((r) => 90 * ease(0.25, 0.12, r))
-
-/** The side of the small pictures of the arms of a neuron, as they are from far. From near each arm is drawn by itself. */
-const STAR = 80
-/** The arms from near, as what draws with a card has them. */
-const LIMBS = Array.from({ length: KINDS }, (_, kind) => armsOf(kind + 1))
-/** Points of the skin that one of its triangles gets when it is cut. */
-const CUTS = ((FINEST + 1) * (FINEST + 2)) / 2
-
-/** Numbers for each corner of the skin: where it is, how deep, and its colour, as weak as it is transparent. */
-const SPOT = 7
-/** Others: its place in the brain, the way out from there, and how much that goes to the eye. */
-const FORM = 7
-
-/** The triangles that were one before they were cut stand side by side in the list. They are a patch, and there are at least so many of these. */
-const PATCHES = 3000
-/** Then none is so large that a fold of it stands out farther from its three corners. */
-const STANDS = 0.07
-
-/** By day: the colour of the light, and of the valleys. */
-const LAMP = [0.99, 0.96, 1.13]
-const VALLEY = [0.72, 0.68, 0.84]
-/** In the dark: how much of each colour comes back. */
-const GLOW = [0.9, 0.93, 1.26]
-
-/** What draws one brain, a part of it or all: each picture as it is ordered. */
-export function flatDrawing(shape: Shape): (order: Order) => Drawn {
-  let tints: Uint8Array = new Uint8Array(shape.count * 4)
-  let dots: Dots | null = null
-  const { round } = shape
-  const faces = shape.levels.at(-1)!
-  /** Triangles in a patch. */
-  let patch = 1
-  while (faces.length / 12 / patch > PATCHES) patch *= 4
-  /** What is known of each point of the skin in this picture: nothing, where it is, or its colour too. */
-  const known = new Uint8Array(shape.count)
-  let rim: number[]
-  /** The skin, and how deep it is there. */
-  let flesh = new Int32Array(0)
-  let deep = new Float32Array(0)
-  /** Its points that cover only a part, each with what it becomes. */
-  let soft = new Int32Array(0)
-  const spot = new Float32Array((shape.count + CUTS) * SPOT)
-  const form = new Float32Array(shape.count * FORM)
-  /** The places by which a triangle is bent: its corners, a third of the way from each of them to each of the others, and its middle. */
-  const bend = new Float64Array(30)
-  /** How much of each of these is in each point of a triangle that is cut, and how much of its corners alone. */
-  const parts = new Float64Array(CUTS * 13)
-  const to = new Float32Array(6)
-  /** How deep a triangle is, and its colour: where it begins, and how much more to the right and down. */
-  const slopes = new Float64Array(15)
-  /** Takes a place of the brain into this part of the picture: how far right it is, how far down, and how deep. */
-  const lens = new Float64Array(12)
-  /** The line that is drawn just now. Four numbers a point: x, y, how strong, and which part of an arc it is or how wide a branch. */
-  const line1 = new Float32Array(2000)
-  let way: Float32Array = line1
-  const edges = new Float64Array(12)
-  /** The first and the last row of the skin whose colour is seen, or is mixed into one that is. */
-  const shows = new Int32Array(2)
-  const stars = new Map<number, Uint8Array>()
-  const fine = new Float32Array(FINE * 3)
-  const seenWay = new Float32Array(WAY * 4)
-  /** The arcs as they are in this picture: they are drawn in two goes. */
-  const seenArcs: Float32Array[] = []
-  /** What is asked for just now. The functions stay from one picture to the next: were they made anew for each, the browser would forget now and then how to do it quickly. */
   let sight: Sight
-  let eye: Sight['eye']
-  let light: boolean
-  let dense: number
-  let grow: number
-  /** How much is seen of all that joins the notes. */
-  let joins: number
-  /** From near the neurons are what one came for, and the rest stands back. */
-  let calm: number
-  /** So many pixels of a screen that is not fine is a length of the brain's own measure. */
-  let large: number
-  /** Into how many a side each triangle of the skin is cut: 1 from far. */
-  let cut: number
-  let regions: number[]
-  let base: number
-  /** Each colour is already as weak as it is transparent, so that nothing has to be divided when more is put over it. */
-  let picture: Int32Array
-  let left: number
-  let top: number
-  let w: number
-  /** The first and the last of its rows that are drawn. Beside them there is only skin, for it says what is hidden. */
-  let low: number
-  let high: number
-  /** Each point of the skin is so many of the picture from the next. */
-  let apart: number
-  let row: number
-  let lines: number
+  let { all, from: starts, till: stops, w, h, each, left, top } = sheets[SHARP]!
+  let [now, light, dense, dim, thin, faintest] = [0, false, 1, 1, 0.42, 0.1]
 
-  /** Says to `lens` where this part of the picture begins. */
-  function aim(): void {
-    const { matrix } = eye
-    for (let k = 0; k < 4; k++) {
-      const far = (lens[8 + k] = matrix[k * 4 + 3]!)
-      lens[k] = (matrix[k * 4]! * sight.width) / 2 + (sight.width / 2 - left - 0.5) * far
-      lens[4 + k] = (matrix[k * 4 + 1]! * sight.height) / -2 + (sight.height / 2 - top - 0.5) * far
+  /* ---- where something is ---- */
+
+  /** What came out last: x and y in points, and how deep. */
+  const to = new Float64Array(3)
+  const at = [0, 0, 0]
+  /** Puts a place on the picture, that is shifted and bent already: it floats, and is seen from where one looks. */
+  function see(x: number, y: number, z: number): void {
+    const { sway, matrix: m, width, height } = sight
+    if (sway !== 0) {
+      const a = x + sway * (sine(y * 1.7 + now * 0.43) + 0.5 * sine(z * 2.3 - now * 0.31))
+      const b = y + sway * (sine(x * 1.5 + now * 0.37 + 1) + 0.5 * sine(z * 1.9 + now * 0.29))
+      z += sway * sine(x * 1.3 - now * 0.33 + 2)
+      x = a
+      y = b
     }
+    const deep = m[3]! * x + m[7]! * y + m[11]! * z + m[15]!
+    to[0] = (((m[0]! * x + m[4]! * y + m[8]! * z + m[12]!) / deep) * 0.5 + 0.5) * width
+    to[1] = (0.5 - ((m[1]! * x + m[5]! * y + m[9]! * z + m[13]!) / deep) * 0.5) * height
+    to[2] = deep
   }
-
-  /** Where a place of the brain is in this part of the picture, and how deep. */
-  const place = (x: number, y: number, z: number, out = to, o = 0): void => {
-    const far = lens[8]! * x + lens[9]! * y + lens[10]! * z + lens[11]!
-    out[o] = (lens[0]! * x + lens[1]! * y + lens[2]! * z + lens[3]!) / far
-    out[o + 1] = (lens[4]! * x + lens[5]! * y + lens[6]! * z + lens[7]!) / far
-    out[o + 2] = far
+  /** The same for a place that belongs to the row `f`, and by `part` to `g`. `at` is where it is in the network. */
+  function put(x: number, y: number, z: number, f: number, g: number, part: number, isBent: boolean): void {
+    const { shifts, pulls, pulled } = sight
+    const a = f * SHIFT
+    const b = g * SHIFT
+    const size = lerp(shifts[a + 3]!, shifts[b + 3]!, part)
+    x = x * size + lerp(shifts[a]!, shifts[b]!, part)
+    y = y * size + lerp(shifts[a + 1]!, shifts[b + 1]!, part)
+    z = z * size + lerp(shifts[a + 2]!, shifts[b + 2]!, part)
+    at[0] = x
+    at[1] = y
+    at[2] = z
+    if (isBent) bent(at, pulls, pulled)
+    see(at[0]!, at[1]!, at[2]!)
   }
-
-  /** How much this way goes to the eye from that place. It is longer than 1, by how far the eye is. */
-  const toEye = (all: ArrayLike<number>, o: number, x: number, y: number, z: number): number => all[o]! * (eye.at[0] - x) + all[o + 1]! * (eye.at[1] - y) + all[o + 2]! * (eye.at[2] - z)
-
-  /** One edge of what is filled. It is inside where this is not less than 0: so much more for each point to the right and down, and what it is at a place. */
-  const edge = (k: number, right: number, down: number, x: number, y: number, there: number): void => {
-    const side = right || 1e-9
-    edges[k] = side
-    edges[k + 1] = -down / side
-    edges[k + 2] = x + (down * y - there) / side
-  }
-
-  /* ---- the skin ---- */
-
-  /** Where a point of the skin is. */
-  function put(i: number): void {
-    const { breath, folded, little } = sight
-    const j = i * ROUND
-    const o = i * SPOT
-    const f = i * FORM
-    const sunk = breath * 0.006 - round[j + 3]! * folded
-    for (let k = 0; k < 3; k++) form[f + k] = (round[j + k]! + round[j + 4 + k]! * sunk + (round[j + 7] === PART.little ? little[k]! : 0)) * grow
-    place(form[f]!, form[f + 1]!, form[f + 2]!, spot, o)
-    spot[o]! /= apart
-    spot[o + 1]! /= apart
-    known[i] = 1
-  }
-
-  /** What colour the light gives it. */
-  function lights(i: number): void {
-    const { folded, dim } = sight
-    const [ex, ey, ez] = eye.at
-    const [lx, ly, lz] = eye.lamp
-    const [bx, by, bz] = eye.back
-    const j = i * ROUND
-    const o = i * SPOT
-    const f = i * FORM
-    known[i] = 2
-    const x = form[f]!
-    const y = form[f + 1]!
-    const z = form[f + 2]!
-    // The light falls as on the card.
-    for (let k = 3; k < 6; k++) form[f + k] = mix(round[j + 1 + k]!, round[j + 5 + k]!, folded)
-    const long = far(form, f + 3) || 1
-    const nx = (form[f + 3]! /= long)
-    const ny = (form[f + 4]! /= long)
-    const nz = (form[f + 5]! /= long)
-    const vx = ex - x
-    const vy = ey - y
-    const vz = ez - z
-    const front = (form[f + 6] = (nx * vx + ny * vy + nz * vz) / Math.sqrt(vx * vx + vy * vy + vz * vz))
-    const nv = 1 - clamp(front, 0, 1)
-    const height1 = mix(0.6, round[j + 11]!, folded)
-    const edge = nv * nv * Math.sqrt(nv)
-    const crown = ease(-0.75, 0.55, height1)
-    const day = 0.5 + 0.5 * (nx * lx + ny * ly + nz * lz)
-    const depth = ease(-0.85, 0.75, x * bx + y * by + z * bz)
-    const end = round[j + 7] === PART.stem ? ease(-1.05, -0.6, y / grow) * ease(-0.22, -0.5, y / grow) * (light ? 0.55 : 0.42) : 1
-    let a: number
-    if (light) {
-      a = Math.min(1, mix(0.8, 0.56, crown) + edge * 0.4) * end * mix(0.8, 1, dim)
-      for (let k = 0; k < 3; k++) {
-        const own = tints[i * 4 + k]! * LAMP[k]!
-        let one = mix(255, own, 0.74) * (0.72 + 0.38 * day)
-        one = mix(one * mix(VALLEY[k]!, own / 255, 0.45), one, crown)
-        one = mix(one, mix(rim[k]!, own * 0.55, 0.35), edge * 0.52)
-        spot[o + 3 + k] = Math.min(255, mix(mix(one, 240, 0.38), one, depth)) * a
-      }
-    } else {
-      a = Math.min(1, mix(0.74, 0.36, crown) + edge * 0.3) * end
-      const all = mix(0.58, 1.08, depth) * mix(0.62, 1, dim) * mix(1, 0.62, calm) * end
-      const mine = (0.03 + 0.52 * day * day * crown + 0.12 * ease(0.15, 0.95, height1) * day + 0.28 * edge) * all
-      const rims = (0.42 * edge + 0.035 * (1 - crown)) * all
-      // On the card the light is added. Here a point can only be as bright as it is solid. If it were not
-      // solid enough each of the three colours would end at its own time, and blue would become grey.
-      for (let k = 0; k < 3; k++) a = Math.max(a, (spot[o + 3 + k] = tints[i * 4 + k]! * GLOW[k]! * mine + rim[k]! * rims) / 255)
-      for (let k = 0; k < 3; k++) spot[o + 3 + k]! /= Math.max(1, a)
-    }
-    spot[o + 6] = Math.min(1, a) * 255
-  }
-
-  /** The colours of three corners, those that are not known yet. */
-  function lightAll(a: number, b: number, c: number): void {
-    if (known[a] === 1) lights(a)
-    if (known[b] === 1) lights(b)
-    if (known[c] === 1) lights(c)
-  }
-
-  /** Whether nothing of a patch can be seen: it is beside this part of the picture, or quite on the other side, where the brain is before it. */
-  function unseen(f: number): boolean {
-    const out = [0, 0, 0, 0, 0]
-    for (let k = f; k < f + patch * 2.25; k += Math.ceil(patch * 0.75)) {
-      const i = faces[k]!
-      if (known[i] === 0) put(i)
-      const x = spot[i * SPOT]!
-      const y = spot[i * SPOT + 1]!
-      const more = (STANDS * grow * eye.scale) / spot[i * SPOT + 2]! / apart + 9
-      if (x < -more) out[0]!++
-      if (x > row + more) out[1]!++
-      if (y < -more) out[2]!++
-      if (y > lines + more) out[3]!++
-      if (toEye(round, i * ROUND + 4, form[i * FORM]!, form[i * FORM + 1]!, form[i * FORM + 2]!) < -0.5 * eye.distance) out[4]!++
-    }
-    return out.includes(3)
-  }
-
-  /** Always all of its triangles: with fewer the fine folds of the little brain would be crumpled paper. */
-  function skin(): void {
-    known.fill(0)
-    rim = sight.paint.rim.map((one) => one * 255)
-    if (cut > 1) cutting()
-    for (let f = 0; f < faces.length; f += 3) {
-      const a = faces[f]!
-      if (f % (patch * 3) === 0 && round[a * ROUND + 7] !== PART.stem && unseen(f)) {
-        f += patch * 3 - 3
-        continue
-      }
-      if (known[a] === 0) put(a)
-      const b = faces[f + 1]!
-      const c = faces[f + 2]!
-      if (known[b] === 0) put(b)
-      if (known[c] === 0) put(c)
-      if (cut === 1) triangle(a * SPOT, b * SPOT, c * SPOT, a, b, c)
-      else bent(a, b, c)
-    }
-  }
-
-  /** The same for each triangle: how it is cut. */
-  function cutting(): void {
-    for (let r = 0, o = 0; r <= cut; r++) {
-      for (let q = 0; q <= r; q++, o += 13) {
-        const w = [1 - r / cut, (r - q) / cut, q / cut]
-        parts[o + 9] = 6 * w[0]! * w[1]! * w[2]!
-        for (let k = 0; k < 3; k++) {
-          const own = w[k]!
-          parts[o + 10 + k] = own
-          parts[o + k] = own * own * own
-          for (let n = 0; n < 2; n++) parts[o + 3 + k * 2 + n] = 3 * own * own * w[(k + 1 + n) % 3]!
-        }
-      }
-    }
-  }
-
-  /** How much a side of a triangle is bent whose ends turn that much to the eye. What is cut begins as flat as it was. */
-  const bends = (one: number, two: number): number => ease(0.5, 0.25, Math.min(one, two)) * ease(PLAIN, PLAIN * 1.3, large)
-
-  /** A triangle as many small ones, which are bent so that they go on without a corner where the next one begins. */
-  function bent(a: number, b: number, c: number): void {
-    const [ax, bx, cx] = [spot[a * SPOT]!, spot[b * SPOT]!, spot[c * SPOT]!]
-    const [ay, by, cy] = [spot[a * SPOT + 1]!, spot[b * SPOT + 1]!, spot[c * SPOT + 1]!]
-    // It is hardly larger than it was.
-    if (Math.max(ax, bx, cx) < -9 || Math.min(ax, bx, cx) > row + 9 || Math.max(ay, by, cy) < -9 || Math.min(ay, by, cy) > lines + 9) return
-    lightAll(a, b, c)
-    const [af, bf, cf] = [form[a * FORM + 6]!, form[b * FORM + 6]!, form[c * FORM + 6]!]
-    // One that looks away may still come forward a little where it is bent.
-    if (af <= 0 && bf <= 0 && cf <= 0) return
-    // Only where the skin turns away does one see that it is bent. Both that a side belongs to say the same of it, or there would be a gap between them.
-    const [ab, bc, ca] = [bends(af, bf), bends(bf, cf), bends(cf, af)]
-    if (ab + bc + ca === 0) return triangle(a * SPOT, b * SPOT, c * SPOT)
-    for (let j = 27; j < 30; j++) bend[j] = 0
-    for (let k = 0, o = 9; k < 3; k++) {
-      const one = (k === 0 ? a : k === 1 ? b : c) * FORM
-      for (let n = 0; n < 2; n++, o += 3) {
-        const next = (k + 1 + n) % 3
-        const two = (next === 0 ? a : next === 1 ? b : c) * FORM
-        const side = k + next === 1 ? ab : k + next === 3 ? bc : ca
-        let out = 0
-        for (let j = 0; j < 3; j++) out += (form[two + j]! - form[one + j]!) * form[one + 3 + j]! * side
-        for (let j = 0; j < 3; j++) {
-          const own = (bend[k * 3 + j] = form[one + j]!)
-          const third = (bend[o + j] = own + (form[two + j]! - own - out * form[one + 3 + j]!) / 3)
-          bend[27 + j] = bend[27 + j]! + third / 4 - own / 12
-        }
-      }
-    }
-    const first = shape.count * SPOT
-    const all = ((cut + 1) * (cut + 2)) / 2
-    for (let i = first, o = 0; o < all * 13; i += SPOT, o += 13) {
-      let x = 0
-      let y = 0
-      let z = 0
-      for (let k = 0; k < 10; k++) {
-        const own = parts[o + k]!
-        x += own * bend[k * 3]!
-        y += own * bend[k * 3 + 1]!
-        z += own * bend[k * 3 + 2]!
-      }
-      place(x, y, z, spot, i)
-      spot[i] = spot[i]! / apart
-      spot[i + 1] = spot[i + 1]! / apart
-      for (let k = 3; k < SPOT; k++) spot[i + k] = parts[o + 10]! * spot[a * SPOT + k]! + parts[o + 11]! * spot[b * SPOT + k]! + parts[o + 12]! * spot[c * SPOT + k]!
-    }
-    for (let r = 0, i = first; r < cut; r++) {
-      const down = (r + 1) * SPOT
-      for (let q = 0; q <= r; q++, i += SPOT) {
-        triangle(i, i + down, i + down + SPOT)
-        if (q < r) triangle(i, i + down + SPOT, i + SPOT)
-      }
-    }
-  }
-
-  /** Its corners in `spot`, and which points of the skin they are when their colour is not known yet. */
-  function triangle(a: number, b: number, c: number, i = -1, j = -1, k = -1): void {
-    const ax = spot[a]!
-    const ay = spot[a + 1]!
-    const bx = spot[b]! - ax
-    const by = spot[b + 1]! - ay
-    const cx = spot[c]! - ax
-    const cy = spot[c + 1]! - ay
-    const area = bx * cy - cx * by
-    // Seen from behind.
-    if (area >= 0) return
-    // From the highest of its corners to the lowest.
-    let t = a
-    let m = b
-    let l = c
-    if (by < 0) [t, m] = [b, a]
-    if (spot[l + 1]! < spot[m + 1]!) [m, l] = [l, m]
-    if (spot[m + 1]! < spot[t + 1]!) [t, m] = [m, t]
-    const ty = spot[t + 1]!
-    const my = spot[m + 1]!
-    const ly = spot[l + 1]!
-    const first = Math.max(0, Math.ceil(ty))
-    const last = Math.min(lines, Math.ceil(ly))
-    if (first >= last) return
-    // Beside its own rows this part only asks how deep the skin is.
-    if (i >= 0 && first <= shows[1]! && last > shows[0]!) lightAll(i, j, k)
-    const tx = spot[t]!
-    const mx = spot[m]!
-    const long = (spot[l]! - tx) / (ly - ty)
-    const upper = (mx - tx) / (my - ty)
-    const lower = (spot[l]! - mx) / (ly - my)
-    // How much more of the second corner and of the third is in a point for each to the right and down.
-    const br = cy / area
-    const bd = -cx / area
-    const cr = -by / area
-    const cd = bx / area
-    const x0 = Math.floor(tx)
-    const p = x0 - ax
-    const q = first - ay
-    const bp = br * p + bd * q
-    const cp = cr * p + cd * q
-    for (let k = 0; k < 5; k++) {
-      const own = spot[a + 2 + k]!
-      const second = spot[b + 2 + k]! - own
-      const third = spot[c + 2 + k]! - own
-      slopes[k] = own + second * bp + third * cp
-      slopes[5 + k] = second * br + third * cr
-      slopes[10 + k] = second * bd + third * cd
-    }
-    // Two colours in one number, each with 8 bits behind the point.
-    const two = (k: number, half = 0): number => (((slopes[k + 2]! * 256 + half) << 16) + ((slopes[k]! * 256 + half) | 0)) | 0
-    let one = two(1, 128)
-    let other = two(2, 128)
-    let z = slopes[0]!
-    const oneRight = two(6)
-    const otherRight = two(7)
-    const zRight = slopes[5]!
-    const oneDown = two(11)
-    const otherDown = two(12)
-    const zDown = slopes[10]!
-    const depths = deep
-    const colours = flesh
-    for (let y = first; y < last; y++, z += zDown, one = (one + oneDown) | 0, other = (other + otherDown) | 0) {
-      const far = tx + (y - ty) * long
-      const near = y < my ? tx + (y - ty) * upper : mx + (y - my) * lower
-      const from = Math.max(0, Math.ceil(Math.min(far, near)))
-      const right = from - x0
-      let deepness = z + zRight * right
-      let red = (one + Math.imul(oneRight, right)) | 0
-      let green = (other + Math.imul(otherRight, right)) | 0
-      for (let o = y * row + from, end = y * row + Math.min(row, Math.ceil(Math.max(far, near))); o < end; o++) {
-        if (deepness < depths[o]!) {
-          depths[o] = deepness
-          colours[o] = ((red >>> 8) & RED_BLUE) | (green & ~RED_BLUE)
-        }
-        deepness += zRight
-        red = (red + oneRight) | 0
-        green = (green + otherRight) | 0
-      }
-    }
-  }
-
   /**
-   * An edge that is all or nothing would be stairs. Where something ends, at
-   * the outside or before another fold, its last points cover only a part, and
-   * what is behind it is seen beside them.
+   * The same for a place on a line, that has `many` points from the one with the number `first` on: `u` is how far along
+   * it that is, 0 to 1. Gives the fourth number there, and that is also how much it belongs to `g` if nobody says so.
    */
-  function soften(): void {
-    const two = row * 2
-    let n = 0
-    for (let at = Math.max(2, shows[0]! + 2) * row, end = Math.min(lines - 2, shows[1]! - 1) * row; at < end; at += row) {
-      // Not across the end of a row: from near the skin goes on to both sides of the picture.
-      for (let i = at + 2; i < at + row - 2; i++) {
-        const most = deep[i]! + JUMP
-        if (most === Infinity || !(deep[i - 2]! > most || deep[i + 2]! > most || deep[i - two]! > most || deep[i + two]! > most)) continue
-        let here = 0
-        // Red and blue, and green and what is solid, of all that is behind it.
-        let one = 0
-        let other = 0
-        for (let line = i - two; line <= i + two; line += row) {
-          for (let k = line - 2; k <= line + 2; k++) {
-            if (deep[k]! <= most) here++
-            else {
-              one += flesh[k]! & RED_BLUE
-              other += (flesh[k]! >>> 8) & RED_BLUE
-            }
-          }
-        }
-        const many = 25 - here
-        const behind = (((one >>> 16) / many) << 16) | ((one & 0xffff) / many) | (((other >>> 16) / many) << 24) | (((other & 0xffff) / many) << 8)
-        soft[n++] = i
-        // Two points inside a straight edge it is whole, and at the edge hardly there.
-        soft[n++] = blend(behind, flesh[i]!, clamp(here / 12 - 1.02, 0, 1) * 256)
-      }
-    }
-    for (; n > 0; n -= 2) flesh[soft[n - 2]!] = soft[n - 1]!
+  function putOn(line: Float32Array, first: number, many: number, u: number, f: number, g: number, isBent: boolean, part?: number): number {
+    const i = Math.min(many - 2, Math.floor(u * (many - 1)))
+    const t = u * (many - 1) - i
+    const o = (first + i) * 4
+    const fourth = lerp(line[o + 3]!, line[o + 7]!, t)
+    put(lerp(line[o]!, line[o + 4]!, t), lerp(line[o + 1]!, line[o + 5]!, t), lerp(line[o + 2]!, line[o + 6]!, t), f, g, part ?? fourth, isBent)
+    return fourth
   }
 
-  /** Lays the skin over what is in the brain. Between two of its points it is as the mean of both. */
-  function cover(): void {
-    const skin = flesh
-    const all = picture
-    const lie = (o: number, one: number): void => {
-      // It is already as weak as it is transparent, and what is below it becomes so here.
-      const below = all[o]!
-      all[o] = below === 0 ? one : one + laid(below, 0, (one >>> 24) + 1)
-    }
-    for (let y = low; y <= high; y++) {
-      const above = Math.floor(y / apart) * row
-      const below = Math.ceil(y / apart) * row
-      let next = mean(skin[above]!, skin[below]!)
-      for (let i = 1, o = y * w; i < row; i++, o += apart) {
-        const one = next
-        next = mean(skin[above + i]!, skin[below + i]!)
-        if ((one | next) === 0) continue
-        if (one) lie(o, one)
-        if (apart > 1) lie(o + 1, mean(one, next))
-      }
-    }
+  /** What is far is fainter, and what is very near to the eye goes out of the way. */
+  const seenAt = (deep: number): number => Math.max(deep > sight.focus ? Math.exp((sight.focus - deep) / sight.fades) : 1, faintest) * smooth(0.16, 0.55, deep / sight.focus)
+  /** How soft it is, in points. */
+  const blurAt = (deep: number): number => Math.min((Math.abs(deep - sight.focus) / deep) * BLUR, BLUR) * dense
+  /** Something soft covers more, and each point of it less. */
+  const thins = (r: number, blur: number): number => (r + 0.45) / (r + blur * 0.95 + 0.45)
+  /** The same for one place of something. */
+  const sheetOf = (blur: number, deep: number): number => sheetFor(blur / dense, deep < sight.focus)
+
+  function useSheet(k: number): void {
+    ;({ all, from: starts, till: stops, w, h, each, left, top } = sheets[k]!)
   }
 
-  /** Whether the skin lies before this place. */
-  function hidden(x: number, y: number, far: number): boolean {
-    const i = Math.round(x / apart)
-    const j = Math.round(y / apart)
-    return i >= 0 && i < row && deep[j * row + i]! < far - BEHIND
+  /** Something is drawn around here, so far out. Gives where that is on the sheet, and from where to where its columns and its rows go. */
+  function box(x: number, y: number, reach: number): [x: number, y: number, x0: number, x1: number, y0: number, y1: number] {
+    const cx = x / each - 0.5 - left
+    const cy = y / each - 0.5 - top
+    const r = reach / each
+    const x0 = Math.max(0, Math.ceil(cx - r))
+    const x1 = Math.min(w - 1, Math.floor(cx + r))
+    const y0 = Math.max(0, Math.ceil(cy - r))
+    const y1 = x0 > x1 ? -1 : Math.min(h - 1, Math.floor(cy + r))
+    for (let y = y0; y <= y1; y++) {
+      if (x0 < starts[y]!) starts[y] = x0
+      if (x1 > stops[y]!) stops[y] = x1
+    }
+    return [cx, cy, x0, x1, y0, y1]
   }
 
   /* ---- lines ---- */
 
-  /** One point of a line. */
-  function lay(n: number, at: ArrayLike<number>, o: number, more: number, strong: number): void {
-    place(at[o]! * more, at[o + 1]! * more, at[o + 2]! * more)
-    way[n * 4] = to[0]!
-    way[n * 4 + 1] = to[1]!
-    way[n * 4 + 2] = strong
+  /** The points of the line that is drawn now, in points of the sheet: where, how thick, how soft, how solid, and how far along it that is. */
+  const row = (): Float64Array => new Float64Array(WAY)
+  const X = row()
+  const Y = row()
+  const R = row()
+  const S = row()
+  const A = row()
+  const L = row()
+  /** How far each is from the first, in points of the sheet. */
+  const D = row()
+  /** From each to the next: the direction, how far, and the colour. */
+  const U = row()
+  const V = row()
+  const N = row()
+  const RB = row()
+  const GA = row()
+  /** How bright a colour may become before one of its parts is more than there is. */
+  const CAP = row()
+  /**
+   * The colour from one corner to the next: from `a` to `b` by `part`, so bright, and with so much white. `i` and `j`: in
+   * a list of many colours, where they are.
+   */
+  function dye(k: number, a: ArrayLike<number>, b: ArrayLike<number>, part: number, bright: number, white: number, i = 0, j = i): void {
+    const red = lerp(a[i]!, b[j]!, part) * bright + white
+    const green = lerp(a[i + 1]!, b[j + 1]!, part) * bright + white
+    const blue = lerp(a[i + 2]!, b[j + 2]!, part) * bright + white
+    RB[k] = redBlue(red, blue)
+    GA[k] = byte(green)
+    CAP[k] = 1 / Math.max(0.01, Math.min(1, Math.max(red, green, blue)))
   }
+  /** The same for an arm or a bundle, from the row `f` to `g`: by day it is a little pale, in the dark so bright, and a glow of 0 to 1 goes along it. */
+  function ink(k: number, f: number, g: number, part: number, glow: number, bright: number, more: number, pale: number): void {
+    const white = light ? pale * (1 - glow) : 0
+    dye(k, sight.tones, sight.tones, part, light ? 1 - white : bright + more * glow, white, f * 3, g * 3)
+  }
+  /** What goes along a line slowly, 0 to 1, so far away from its brightest place. */
+  const glowOf = (away: number): number => (sight.still ? 0 : Math.exp(-away * away))
+  /** Of a line in sheaths, in points of the sheet: the length of one, of half of one without the gap, and how much of them is seen. */
+  let piece = 1
+  let sheath = 0
+  let sheathed = 1
+  /** Which end of a line is round: none, the first (-1), or the corner with this number, its last. */
+  let tip = 0
+  /** Of a line that shines. */
+  let isLit = false
+  let glowing: Colour = [0, 0, 0]
 
-  /** The line in `way`, thin and faint, as one of thousands. Along the longer of its sides each of its parts begins where the one before ended. */
-  function thread(count: number, wide: number, tone: number): void {
-    const on = picture
-    const weak = Math.min(1.7, wide) * 65536
-    for (let o = 4; o < count * 4; o += 4) {
-      // It goes along the rows, or is steep and goes along the columns: `u` along, and `v` across.
-      const s = Math.abs(way[o]! - way[o - 4]!) < Math.abs(way[o + 1]! - way[o - 3]!) ? 1 : 0
-      const p = way[o + s]! < way[o - 4 + s]! ? o : o - 4
-      const q = o * 2 - 4 - p
-      const u0 = way[p + s]!
-      const u1 = way[q + s]!
-      const v0 = way[p + 1 - s]!
-      const v1 = way[q + 1 - s]!
-      const rise = (v1 - v0) / (u1 - u0)
-      // One row more on both sides: that belongs to the next part of the picture, and half of what is between them to this one.
-      const least = s === 1 ? 0 : Math.max(0, low - 1)
-      const most = s === 1 ? w - 1.01 : Math.min(on.length / w - 1.01, high + 1)
-      const one = u0 + (least - v0) / rise
-      const two = u0 + (most - v0) / rise
-      const from = Math.ceil(Math.max(s === 1 ? low : 0, u0, Math.min(one, two)))
-      const to = Math.min(s === 1 ? high : w - 1, Math.ceil(u1) - 1, Math.floor(Math.max(one, two)))
-      if (!(from <= to)) continue
-      // A steep line has more of its points in each row.
-      const each = Math.sqrt(1 + rise * rise) * weak
-      const a0 = way[p + 2]! * each
-      const more = (way[q + 2]! * each - a0) / (u1 - u0)
-      const su = s === 1 ? w : 1
-      const sv = s === 1 ? 1 : w
-      // In whole numbers it is much faster.
-      const rises = (rise * 65536) | 0
-      const mores = more | 0
-      let v = ((v0 + (from - u0) * rise) * 65536) | 0
-      let a = (a0 + (from - u0) * more + 128) | 0
-      // Two points beside each other, and each has the more of it the nearer it is.
-      for (let at = from * su, end = to * su; at <= end; at += su, v += rises, a += mores) {
-        const second = Math.imul((v >>> 8) & 255, a) >>> 16
-        const first = (a >>> 8) - second
-        const o = at + Math.imul(v >> 16, sv)
-        on[o] = laid(on[o]!, tone, first)
-        on[o + sv] = laid(on[o + sv]!, tone, second)
-      }
-    }
+  function corner(k: number, r: number, blur: number, solid: number): void {
+    X[k] = to[0]! / each - 0.5 - left
+    Y[k] = to[1]! / each - 0.5 - top
+    R[k] = r / each
+    S[k] = (0.62 + blur) / each
+    A[k] = solid * thins(r, blur)
   }
 
   /**
-   * The line in `way`, with another one in its middle. Its parts meet in the middle of each bend and none of them
-   * goes farther, so that where they meet there is neither a gap nor a dot. `only`: those parts of an arc, or all.
-   * With `dark` it is a round branch instead, with light on its middle, and the last number of a point is how wide
-   * it is to one side.
+   * Draws the line through the first `n` corners. Each piece ends where the next one begins, on the line that halves
+   * the bend: so no point is drawn twice, and none is left out.
    */
-  function line(count: number, wide: number, soft: number, narrow: number, thin: number, tone: number, only: number, puts = over, dark = 0): void {
-    const on = picture
-    const all = way
-    const core = Math.max(1, narrow) / 2 + 0.5
-    const strong = thin * Math.min(1, narrow)
-    for (let o = 4; o < count * 4; o += 4) {
-      const s0 = all[o - 2]!
-      const s1 = all[o + 2]!
-      const r0 = all[o - 1]!
-      const r1 = all[o + 3]!
-      if ((only >= 0 && r1 !== only) || s0 + s1 < 0.01) continue
-      const reach = dark ? Math.max(r0, r1) + 0.5 : Math.max(1, wide) / 2 + 0.5
-      const x0 = all[o - 4]!
-      const y0 = all[o - 3]!
-      const x1 = all[o]!
-      const y1 = all[o + 1]!
-      const first = Math.max(low, Math.ceil(Math.min(y0, y1) - reach))
-      const last = Math.min(high, Math.max(y0, y1) + reach)
-      const long = Math.hypot(x1 - x0, y1 - y0)
-      if (first > last || long === 0) continue
-      const dx = (x1 - x0) / long
-      const dy = (y1 - y0) / long
-      // The two sides, and where it meets the part before and the one after.
-      edge(0, -dy, dx, x0, y0, reach)
-      edge(3, dy, -dx, x0, y0, reach)
-      const before = Math.max(0, o - 8)
-      const after = Math.min(count * 4 - 4, o + 4)
-      edge(6, x1 - all[before]!, y1 - all[before + 1]!, x0, y0, 0)
-      edge(9, x0 - all[after]!, y0 - all[after + 1]!, x1, y1, 0)
-      for (let y = first; y <= last; y++) {
-        let from = 0
-        let to = w - 1
-        for (let k = 0; k < 12; k += 3) {
-          const x = edges[k + 1]! * y + edges[k + 2]!
-          if (edges[k]! > 0) from = Math.max(from, x)
-          else to = Math.min(to, x)
+  function stroke(n: number, how: number, more = 0): void {
+    for (let k = 0; k < n - 1; k++) {
+      const x = X[k + 1]! - X[k]!
+      const y = Y[k + 1]! - Y[k]!
+      const long = Math.sqrt(x * x + y * y)
+      N[k] = long
+      D[k + 1] = D[k]! + long
+      U[k] = long > 1e-6 ? x / long : k ? U[k - 1]! : 1
+      V[k] = long > 1e-6 ? y / long : k ? V[k - 1]! : 0
+    }
+    let tx = U[0]!
+    let ty = V[0]!
+    for (let k = 0; k < n - 1; k++) {
+      let nx = U[k]!
+      let ny = V[k]!
+      let isFold = false
+      if (k < n - 2) {
+        nx += U[k + 1]!
+        ny += V[k + 1]!
+        // It goes back on itself: there each piece has an end of its own.
+        isFold = nx * U[k]! + ny * V[k]! < 0.15
+        if (isFold) {
+          nx = U[k]!
+          ny = V[k]!
         }
-        for (let x = Math.ceil(from); x <= to; x++) {
-          const away = Math.abs((y - y0) * dx - (x - x0) * dy)
-          const part = clamp(((x - x0) * dx + (y - y0) * dy) / long, 0, 1)
-          const seen = mix(s0, s1, part) * 256
-          if (dark) {
-            const half = mix(r0, r1, part)
-            over(on, y * w + x, blend(dark, tone, 256 * Math.sqrt(Math.max(0, 1 - (away * away) / half / half))), seen * clamp(half + 0.5 - away, 0, 1))
-          } else {
-            const a = soft * clamp(reach - away, 0, 1)
-            const c = strong * clamp(core - away, 0, 1)
-            puts(on, y * w + x, tone, (a + c - a * c) * seen)
-          }
+      }
+      if (N[k]! > 1e-6) segment(k, tx, ty, nx, ny, how, more)
+      tx = isFold ? U[k + 1]! : nx
+      ty = isFold ? V[k + 1]! : ny
+    }
+  }
+
+  /** From where to where each row of a piece goes. */
+  let spans = new Int32Array(0)
+  function segment(k: number, tx: number, ty: number, nx: number, ny: number, how: number, more: number): void {
+    const ax = X[k]!
+    const ay = Y[k]!
+    const bx = X[k + 1]!
+    const by = Y[k + 1]!
+    const ux = U[k]!
+    const uy = V[k]!
+    const wide = Math.max(R[k]! + S[k]!, R[k + 1]! + S[k + 1]!) + more
+    const y0 = Math.max(0, Math.ceil(Math.min(ay, by) - wide))
+    const y1 = Math.min(h - 1, Math.floor(Math.max(ay, by) + wide))
+    const x0 = Math.max(0, Math.ceil(Math.min(ax, bx) - wide))
+    const x1 = Math.min(w - 1, Math.floor(Math.max(ax, bx) + wide))
+    if (y0 > y1 || x0 > x1) return
+    if (spans.length < h * 2) spans = new Int32Array(h * 2)
+    const span = spans
+    // How far each of the four sides goes to the side in one row. One that lies flat leans so much that a row is on one side of it or on the other.
+    const leans = (x: number, y: number): number => x / (y > -1e-5 && y < 1e-5 ? 1e-5 : y)
+    const lean = leans(ux, uy)
+    const half = Math.abs(leans(wide, uy))
+    const slope = leans(ty, tx)
+    const slopes = leans(ny, nx)
+    for (let y = y0; y <= y1; y++) {
+      const mid = ax + (y - ay) * lean
+      const begins = ax - (y - ay) * slope
+      const ends = bx - (y - by) * slopes
+      // What lies on the border of two pieces belongs to one of them.
+      const from = Math.max(x0, Math.ceil(mid - half), tx > -1e-5 ? Math.ceil(begins) : 0, nx > -1e-5 ? 0 : Math.floor(ends) + 1)
+      const till = Math.min(x1, Math.floor(mid + half), tx > -1e-5 ? x1 : Math.floor(begins), nx > -1e-5 ? Math.ceil(ends) - 1 : x1)
+      span[y * 2] = from
+      span[y * 2 + 1] = till
+      if (from > till) continue
+      if (from < starts[y]!) starts[y] = from
+      if (till > stops[y]!) stops[y] = till
+    }
+    if (how === SHINES) return shines(k, y0, y1)
+    // The light goes smoothly from one piece to the next.
+    const lamp = (x: number, y: number): number => -(y * LAMP_X + x * LAMP_Y) / Math.sqrt(x * x + y * y)
+    solids(k, y0, y1, lamp(tx, ty), lamp(nx, ny), how === SHEATHS)
+  }
+
+  /** A line that is round where it is thick, with the light from above. In sheaths it has gaps, and a thread goes through them. */
+  function solids(k: number, y0: number, y1: number, lamp: number, then: number, isSheathed: boolean): void {
+    const ax = X[k]!
+    const ay = Y[k]!
+    const ux = U[k]!
+    const uy = V[k]!
+    const long = N[k]!
+    const rb = RB[k]!
+    const green = GA[k]!
+    const cap = CAP[k]!
+    const on = ux / long
+    const r0 = R[k]!
+    const rs = R[k + 1]! - r0
+    const a0 = A[k]! * 256
+    const as = A[k + 1]! * 256 - a0
+    const p0 = L[k]!
+    const ps = L[k + 1]! - p0
+    const sharp = 1 / (S[k]! + S[k + 1]!)
+    const thick = (r0 + rs / 2) * each
+    const much = smooth(ROUNDS, 5, thick)
+    const least = 1 + much * ((light ? 0.8 : 0.5) - 1)
+    const front = much * (light ? 0.26 : 0.5)
+    const side = much * (light ? 0.1 : 0.3) * lamp
+    const sides = much * (light ? 0.1 : 0.3) * then - side
+    const soft = each / 2 / sharp - 0.62
+    const thread = (thins(thick * 0.34, soft) / thins(thick, soft)) * 0.55
+    // How far this piece is from the end that is round.
+    const [gone, goes] = tip < 0 ? [D[k]!, long] : [D[tip]! - D[k]!, -long]
+    const isTip = tip !== 0 && Math.min(gone, gone + goes) < Math.max(r0, r0 + rs)
+    const pic = all
+    const span = spans
+    for (let y = y0; y <= y1; y++) {
+      const from = span[y * 2]!
+      const many = span[y * 2 + 1]! - from
+      if (many < 0) continue
+      let beside = (y - ay) * ux - (from - ax) * uy
+      let part = ((from - ax) * ux + (y - ay) * uy) / long
+      let r = r0 + rs * part
+      let solid = a0 + as * part
+      // How far beside it is for how wide it is there. In one row of so short a piece that goes evenly.
+      let x = beside / r
+      const next = many > 0 ? ((beside - uy * many) / (r + rs * on * many) - x) / many : 0
+      const up = side + sides * (part + (on * many) / 2)
+      for (let o = y * w + from, last = o + many; o <= last; o++, beside -= uy, part += on, r += rs * on, solid += as * on, x += next) {
+        let away = beside < 0 ? -beside : beside
+        if (isTip) {
+          const over = r - gone - goes * part
+          if (over > 0) away = Math.sqrt(away * away + over * over)
         }
+        const q = (away - r) * sharp + 0.5
+        if (q >= 1) continue
+        let cover = q <= 0 ? 1 : 1 - q * q * (3 - 2 * q)
+        if (isSheathed) {
+          const p = p0 + ps * part
+          const gap = Math.abs(p - Math.floor(p) - 0.5) * piece + Math.max(0, away - r * 0.35) * 0.7
+          cover = Math.max(cover * (1 - sheathed * ramp((gap - sheath) * sharp + 0.5)), thread * (1 - ramp((away - r * 0.34) * sharp + 0.5)))
+        }
+        cover *= solid
+        const a = (cover + 0.5) | 0
+        if (a <= 0) continue
+        let shade = 1
+        if (much > 0) shade = Math.min(cap, least + (x * x < 1 ? front * Math.sqrt(1 - x * x) + up * x : x < 0 ? -up : up))
+        pic[o] = shaded(pic[o]!, rb, green, a, (cover * shade + 0.5) | 0)
       }
     }
   }
 
-  /**
-   * The fibre in `way` once more, without corners: along the same curve as on
-   * the card (`rounder`), with more points only where that is seen to leave the
-   * straight way. Says how many there are now: none of one that is not in the picture.
-   */
-  function curve(count: number): number {
-    const all = count * 4
-    let above = Infinity
-    let below = -Infinity
-    for (let o = 0; o < all; o += 4) {
-      const y = (seenWay[o + 1] = way[o + 1]!)
-      if (y < above) above = y
-      if (y > below) below = y
-      seenWay[o] = way[o]!
-      seenWay[o + 2] = way[o + 2]!
-    }
-    // In a bend it goes a little farther than its points.
-    const more = 1 + (below - above) / 8
-    if (below < low - more || above > high + more) return 0
-    const least = 16 * LEAVES[sight.care]!
-    let to = 4
-    for (let c = 4; c < all; c += 4) {
-      const b = c - 4
-      const a = b > 0 ? b - 4 : b
-      const d = c + 4 < all ? c + 4 : c
-      const bx = seenWay[b]!
-      const by = seenWay[b + 1]!
-      const cx = seenWay[c]!
-      const cy = seenWay[c + 1]!
-      const ax = seenWay[a]!
-      const ay = seenWay[a + 1]!
-      const dx = seenWay[d]!
-      const dy = seenWay[d + 1]!
-      // A sixteenth of this is how far its middle is beside the straight way, and so it goes no farther than that out of the picture.
-      const beside = Math.max(Math.abs(bx + cx - ax - dx), Math.abs(by + cy - ay - dy))
-      if (beside > least && Math.max(by, cy) + beside > low && Math.min(by, cy) - beside < high && Math.max(bx, cx) + beside > 0 && Math.min(bx, cx) - beside < w) {
-        const parts = Math.min(BENDS, Math.ceil(Math.sqrt(beside / least)))
-        const more = seenWay[c + 2]! - seenWay[b + 2]!
-        for (let part = 1; part < parts; part++, to += 4) {
-          const t = part / parts
-          way[to] = bx + 0.5 * t * (cx - ax + t * (2 * ax - 5 * bx + 4 * cx - dx + t * (3 * (bx - cx) + dx - ax)))
-          way[to + 1] = by + 0.5 * t * (cy - ay + t * (2 * ay - 5 * by + 4 * cy - dy + t * (3 * (by - cy) + dy - ay)))
-          way[to + 2] = seenWay[b + 2]! + more * t
+  /** A light in short square pieces, as a computer sends, and the glow around it. `L` says how far along it is in pieces, and `S` how far behind its head, 0 to 1. */
+  function shines(k: number, y0: number, y1: number): void {
+    const ax = X[k]!
+    const ay = Y[k]!
+    const ux = U[k]!
+    const uy = V[k]!
+    const long = N[k]!
+    const on = ux / long
+    const [red, green, blue] = glowing as [number, number, number]
+    const a0 = A[k]!
+    const s0 = S[k]!
+    const p0 = L[k]!
+    const as = A[k + 1]! - a0
+    const ss = S[k + 1]! - s0
+    const ps = L[k + 1]! - p0
+    const r = (R[k]! + R[k + 1]!) / 2
+    const soft = 1 / (r + (light ? 5 : 13) * dense)
+    const glows = 64 / ((isLit ? 5 : 7.5) * dense)
+    const box = piece * 0.34
+    const pic = all
+    const span = spans
+    for (let y = y0; y <= y1; y++) {
+      const from = span[y * 2]!
+      let beside = (y - ay) * ux - (from - ax) * uy
+      let part = ((from - ax) * ux + (y - ay) * uy) / long
+      for (let o = y * w + from, last = y * w + span[y * 2 + 1]!; o <= last; o++, beside -= uy, part += on) {
+        const away = beside < 0 ? -beside : beside
+        const far = away * soft
+        if (far >= 1) continue
+        const p = p0 + ps * part
+        const x = Math.abs((p - Math.floor(p) - 0.36) * piece)
+        const inside = clamp(0.5 + (box - x) / 1.6, 0, 1) * clamp(0.5 + (r - away) / 1.4, 0, 1)
+        const thread = clamp(0.5 + (r * 0.42 - away) / 1.4, 0, 1)
+        const lies = isLit ? Math.max(thread * 0.72, inside * 0.9) : Math.max(inside, thread * 0.55)
+        const halo = SHINE[Math.min(257, (away * glows) | 0)]! * (far < 0.7 ? 1 : 1 - ramp((far - 0.7) / 0.3))
+        // How far behind the head: there it is white, and it grows faint towards the end.
+        const gone = clamp(1 - (s0 + ss * part), 0, 1)
+        const strong = isLit ? 0.85 : gone * Math.sqrt(gone)
+        const white = isLit ? 0.12 : gone ** 9 * 0.85 + 0.06
+        const seen = a0 + as * part
+        if (light) {
+          const a = Math.max(lies * lerp(strong, 1, 0.35 * gone), halo * 0.13 * strong) * seen
+          const much = Math.min(256, (a * 256 + 0.5) | 0)
+          const deep = 1 - 0.14 * white
+          if (much > 0) pic[o] = shaded(pic[o]!, redBlue(red * deep, blue * deep), byte(green * deep), much, much)
+          continue
         }
+        const a = lies * strong * seen
+        const glow = halo * strong * strong * (isLit ? 0.2 : 0.34) * seen
+        if (a + glow < 0.002) continue
+        const one = a * (1 - white) + glow
+        const two = a * white
+        const rb = redBlue(red * one + two, blue * one + two)
+        const ga = (byte(a) << 16) | byte(green * one + two)
+        pic[o] = isLit ? most(pic[o]!, rb, ga) : shone(pic[o]!, rb, ga, 256 - ((a * 256) | 0))
       }
-      way[to] = cx
-      way[to + 1] = cy
-      way[to + 2] = seenWay[c + 2]!
-      to += 4
-    }
-    return to / 4
-  }
-
-  function fibres({ fibres: { ends, ways }, region }: Dots): void {
-    const lines = ends.length / 2
-    const toneOf = (line: number): number => regions[region[ends[line * 2]!]!] ?? base
-    const weak = clamp((1000 / Math.max(1, lines)) ** 0.6, 0.12, 1) * (light ? 0.3 : 0.34) * (sight.strong ? 0.5 : 1) * joins * (1 - 0.5 * calm)
-    const wide = Math.max(0.8, 0.8 * dense)
-    const each = large > FROM_NEAR ? 1 : EVERY
-    for (let line = 0; line < lines; line++) {
-      let n = 0
-      for (let i = 0; i < WAY; i += each) lay(n++, ways, (line * WAY + i) * 3, grow, weak)
-      thread(each > 1 && lines > CROWD ? n : curve(n), wide, toneOf(line))
-    }
-    if (sight.still) return
-    // The slow glow goes along the same fibres as on the card.
-    for (let line = 0; line < lines; line += Math.ceil(lines / MOST_GLOWS)) {
-      const seed = (Math.imul(line * 7 + 1, 0x9e3779b1) >>> 16) / 65536
-      const far = ((sight.time / (90 + 50 * ((seed * 7.31) % 1)) + seed * 13.7) % 1) * 14 - 0.2
-      if (far > 1.2) continue
-      const at = (seed * 57.3) % 1 < 0.5 ? far : 1 - far
-      for (let i = 0; i < WAY; i++) lay(i, ways, (line * WAY + i) * 3, grow, 0.3 * Math.exp(-(((i / (WAY - 1) - at) / 0.1) ** 2)) * joins)
-      thread(curve(WAY), 1.2 * dense, blend(toneOf(line), WHITE, 50))
     }
   }
+  /** Of what is there and what comes on it, the brighter: ways that lie on each other do not become brighter for it. */
+  const most = (below: number, rb: number, ga: number): number =>
+    Math.max(below & 255, rb & 255) | (Math.max((below >>> 8) & 255, ga & 255) << 8) | (Math.max((below >>> 16) & 255, rb >>> 16) << 16) | (Math.max(below >>> 24, ga >>> 16) << 24)
 
-  /** What goes from one folder to another, each a soft band and a thin line in it: only the parts that the skin hides, or those that lie on it. */
-  function arcs({ bundles: { ends, ways }, many }: Dots, which: number): void {
-    const part = joins * mix(0.3, 1, ease(0.55, 1, (eye.distance * sight.height) / eye.scale / 2))
-    many.forEach((notes, k) => {
-      way = seenArcs[k] ??= new Float32Array(FINE * 4)
-      if (which === UNDER) {
-        rounder(ways, k * WAY * 3, WAY, FINER, fine)
-        let before = OVER
-        for (let i = 0; i < FINE; i++) {
-          // It begins and ends softly, and not as a band that is cut off.
-          lay(i, fine, i * 3, grow, part * Math.min(1, i / FINER, (FINE - 1 - i) / FINER))
-          const here = hidden(to[0]!, to[1]!, to[2]!) ? UNDER : OVER
-          way[i * 4 + 3] = Math.min(here, before)
-          before = here
-        }
+  /* ---- arms, and what goes from folder to folder ---- */
+
+  /** 255 where an arm is not in this part of the picture, and 128 more where something pulls at it. */
+  function sortArms({ lines: { arms }, balls: ball, arms: into, row }: Net): void {
+    const { shifts, pulls, pulled, width, scale, focus } = sight
+    const here = sheets[SHARP]!
+    for (let k = 0; k < arms.count; k++) {
+      into[k] = 255
+      const r = row + arms.said[k * ARM_SAID]!
+      put(ball[k * 4]!, ball[k * 4 + 1]!, ball[k * 4 + 2]!, r, r, 0, false)
+      let far = ball[k * 4 + 3]! * shifts[r * SHIFT + 3]! + sight.sway * 1.9
+      let isBent = 0
+      for (let i = 0; i < pulled * PULL; i += PULL) {
+        if (lengthOf(pulls[i]! - at[0]!, pulls[i + 1]! - at[1]!, pulls[i + 2]! - at[2]!) - far >= pulls[i + 3]!) continue
+        isBent = 128
+        far += lengthOf(pulls[i + 4]!, pulls[i + 5]!, pulls[i + 6]!) + pulls[i + 7]! * pulls[i + 3]!
       }
-      const wide = Math.min(26 * dense, (clamp(0.0052 * Math.sqrt(notes), 0.007, 0.05) * eye.scale * grow) / eye.distance)
-      line(FINE, Math.max(2 * dense, wide * 1.6), 0.13, Math.max(dense, wide * 0.3), 0.42, regions[ends[k * 2]!] ?? base, which)
-    })
-    way = line1
-  }
-
-  /* ---- the neurons ---- */
-
-  /** Does something for each point that is not farther than this from a place: how far away it is, to the right and down. */
-  function around(cx: number, cy: number, far: number, what: (o: number, away: number, right: number, down: number) => void): void {
-    for (let j = Math.max(low, Math.ceil(cy - far)); j <= Math.min(high, cy + far); j++) {
-      const half = Math.sqrt(far * far - (j - cy) * (j - cy))
-      for (let i = Math.max(0, Math.ceil(cx - half)), end = Math.min(w - 1, cx + half); i <= end; i++) what(j * w + i, Math.sqrt((i - cx) * (i - cx) + (j - cy) * (j - cy)), i - cx, j - cy)
-    }
-  }
-
-  /** The light of what happens. In the dark it is added to what is there. */
-  function shine(x: number, y: number, far: number, tone: number, strong: number, puts = light ? over : add): void {
-    around(x, y, far, (o, away) => {
-      const at = ((away / far) * 255) | 0
-      puts(picture, o, light ? tone : blend(tone, WHITE, PALE[at]!), strong * SHINE[at]! * 256)
-    })
-  }
-
-  /** From which size on, in pixels, a neuron begins to be a cell. Where there would be too many all of them do so later. */
-  function cellsFrom({ at, up, count }: Dots): number {
-    let many = 0
-    for (let o = 0; o < count * 4; o += 4) {
-      const [x, y, z] = [at[o]! * grow, at[o + 1]! * grow, at[o + 2]! * grow]
-      if (toEye(up, o, x, y, z) < 0) continue
-      // In the whole picture, for each of its parts has to say the same.
-      place(x, y, z)
-      if (Math.abs((to[0]! + left) / sight.width - 0.5) < 0.5 && Math.abs((to[1]! + top) / sight.height - 0.5) < 0.5 && bodyOf((at[o + 3]! * eye.scale) / to[2]! / dense) > CELL) many++
-    }
-    return CELL * Math.max(1, Math.sqrt(many / MOST_CELLS))
-  }
-
-  const far = (all: Float32Array, o: number): number => Math.hypot(all[o]!, all[o + 1]!, all[o + 2]!)
-
-  function neurons(dots: Dots): void {
-    const { at, from, up, life, lit, state, region, count } = dots
-    const isCrowd = count > CROWD
-    const many = regions.length
-    const tones = [...regions, pack(sight.paint.accent), base]
-    const inks = sight.inks.map(pack)
-    const whose = coloursOf(lit)
-    const bright = new Float32Array(count)
-    const { glows, time, glide, dim } = sight
-    const crowd = mix(0.6, 1, clamp(Math.sqrt(900 / count), 0.22, 1))
-    const least = cellsFrom(dots)
-    for (let k = 0; k < glows.length; k += 2) bright[glows[k]!] = glows[k + 1]!
-    for (let i = 0; i < count; i++) {
-      const o = i * 4
-      const born = ease(life[i * 2]!, life[i * 2]! + 1.3, time)
-      const there = born * (1 - ease(life[i * 2 + 1]!, life[i * 2 + 1]! + 1.5, time))
-      if (there < 0.01) continue
-      // On its way from one place to another it goes around the brain, not through it.
-      let x = mix(from[o]!, at[o]!, glide)
-      let y = mix(from[o + 1]!, at[o + 1]!, glide)
-      let z = mix(from[o + 2]!, at[o + 2]!, glide)
-      const more = glide < 1 ? grow * mix(1, mix(far(from, o), far(at, o), glide) / (Math.hypot(x, y, z) || 1), 0.85) : grow
-      x *= more
-      y *= more
-      z *= more
-      place(x, y, z)
-      const [px, py, deep] = [to[0]!, to[1]!, to[2]!]
-      const plain = bodyOf((mix(from[o + 3]!, at[o + 3]!, glide) * eye.scale) / deep / dense)
-      // It is never larger than this, with its light and its arms.
-      const most = Math.max(plain * 16, 9) * dense
-      if (py < low - most || py > high + most || px < -most || px > w + most) continue
-      const isBehind = hidden(px, py, deep)
-      const glow = Math.min(1, bright[i]!)
-      const marked = state[o + 2]!
-      const isPlain = isCrowd && glow === 0 && marked === 0
-      // One of thousands on the far side adds nothing one could see.
-      if (isBehind && isPlain) continue
-      const front = toEye(up, o, x, y, z) / deep
-      const facing = ease(-0.35, 0.35, front) * (isBehind ? 0.15 : 1)
-      // How much of a cell it is. One that is as large as that need not grow much to be seen.
-      const near = ease(least, least * 2, plain) * there
-      const size = plain * dense * (1 + mix(1.1, 0.25, near) * glow + 0.4 * marked) * mix(0.75, 1, facing) * there * (1 + 0.5 * Math.sin(Math.PI * born))
-      const seen = 256 * clamp(there * mix(0.3, 1, facing) * mix(dim, 1, Math.max(glow, marked)), 0, 1)
-      const own = marked > 0.5 && state[o + 3] === 1 ? many : Math.min(region[i]!, many + 1)
-      const who = whose[i]! | SOLID
-      const wide = Math.max(size * 3, 8 * dense) * 1.05
-      const shines = glow * mix(0.45, 1, facing)
-      // Light alone is lost on skin that is bright itself. Below it lies the colour of who is there.
-      if (glow > 0 && !light) shine(px, py, wide, who, shines * 0.55, over)
-      const ink = blend(inks[own]!, who, glow * 256)
-      const seed = up[o + 3]!
-      const star = size > 5.7 * dense && near < 1 ? starOf(1 + (Math.floor(seed * 97) % 5)) : null
-      const reach = size * 4
-      if (near > 0 && !isBehind && px > -reach && px < w + reach && py > low - reach && py < high + reach) {
-        // Its own right, up and out: around the way out it is turned by its own number.
-        const out = [up[o]!, up[o + 1]!, up[o + 2]!]
-        const first = across(out, Math.abs(out[1]!) < 0.9 ? [0, 1, 0] : [1, 0, 0])
-        const second = across(out, first)
-        const [c, s] = [Math.cos(seed * 6.2832), Math.sin(seed * 6.2832)]
-        const body = (size * deep) / eye.scale / 2
-        const ways = [first.map((one, k) => (one * c + second[k]! * s) * body), first.map((one, k) => (second[k]! * c - one * s) * body), out.map((one) => one * body)]
-        limbs(LIMBS[Math.floor(((seed * 91.7) % 1) * KINDS)]!, [x, y, z], ways, crowd, size / 2, ink, (seen / 256) * near)
+      const [px, py, deep] = to as unknown as [number, number, number]
+      if (deep + far < focus * 0.17) continue
+      const nearest = Math.max(deep - far, focus * 0.1)
+      if (deep - far > focus * 0.1) {
+        const more = (far * scale) / nearest + blurAt(nearest) + blurAt(deep + far) + 2
+        if (px + more < 0 || px - more > width || py + more < here.top || py - more > here.top + here.h) continue
       }
-      neuron(px, py, size, tones[own]!, ink, glow, seen, star, isPlain && !star, near, seed)
-      if (glow > 0) shine(px, py, wide, who, shines)
+      into[k] = sheetOf(deep - far > focus ? blurAt(deep - far) : deep + far < focus ? blurAt(deep + far) : 0, deep) | isBent
     }
   }
 
-  /** The arms of one neuron as they are from near. `ways` are its right, its up and its out, as long as its body is wide to one side. */
-  function limbs(points: number[], middle: number[], ways: number[][], crowd: number, body: number, ink: number, strong: number): void {
-    const dark = blend(SOLID, ink, light ? 184 : 108)
-    const pale = light ? ink : blend(ink, WHITE, 80)
-    const at = [0, 0, 0]
+  /** The arms of the folders that belong on this sheet. A slow glow goes along each, at a time of its own, towards the body. */
+  function drawArms({ lines: { arms }, balls: ball, arms: on, row }: Net, sheet: number, shown: number): void {
+    const { shifts, scale, grown, focus } = sight
+    const { said, line } = arms
+    const corners = (sight.isRough ? CORNER_ROUGH : CORNER) * each
+    for (let k = 0; k < arms.count; k++) {
+      if ((on[k]! & 127) !== sheet) continue
+      const o = k * ARM_SAID
+      const r = row + said[o]!
+      const begins = said[o + 1]!
+      const ends = said[o + 2]!
+      const phase = said[o + 3]!
+      // At the beginning they grow out of the body.
+      const till = grown >= 1 ? 1 : Math.min(1, (grown * 1.15 - begins) / Math.max(1e-3, ends - begins))
+      if (till <= 0) continue
+      const size = shifts[r * SHIFT + 3]! * scale
+      put(ball[k * 4]!, ball[k * 4 + 1]!, ball[k * 4 + 2]!, r, r, 0, false)
+      const many = clamp(Math.ceil((ball[k * 4 + 3]! * 2 * size) / Math.max(to[2]!, focus * 0.1) / corners), 1, PIECE - 1)
+      let isOut = false
+      for (let i = 0; i <= many; i++) {
+        const u = (i / many) * till
+        const thick = putOn(line, k * PIECE, PIECE, u, r, r, on[k]! > 127)
+        const depth = to[2]!
+        if (depth < focus * 0.1) isOut = true
+        const px = (thick * size * (grown < 1 ? Math.min(1, (till - u) * (PIECE - 1) * 0.4) : 1)) / depth
+        corner(i, Math.max(px, thin), blurAt(depth), seenAt(depth) * Math.min(1, px / thin) * shown * dim * (light ? 1 : 0.95))
+      }
+      if (isOut) continue
+      const turn = 10 + 4 * ((phase * 7.31) % 1)
+      const crest = 1.45 - 2.4 * ((now / turn + phase) % 1)
+      for (let i = 0; i < many; i++) ink(i, r, r, 0, glowOf((lerp(begins, ends, ((i + 0.5) / many) * till) - crest) / 0.16), 0.74, 0.5, 0.16)
+      // It begins round, inside the one that it leaves.
+      tip = -1
+      stroke(many + 1, ROUND)
+      tip = 0
+    }
+  }
+
+  /** The bundles between folders: thin threads in sheaths, one short piece after the other, as the long fibres of nerves have. */
+  function drawCords({ lines: { cords }, cords: on, row }: Net, sheet: number, shown: number): void {
+    const { scale, grown, pulled, focus } = sight
+    const { said, line } = cords
+    const much = shown * dim * smooth(0.6, 1, grown) * (light ? 0.9 : 0.92)
+    if (much <= 0) return
+    for (let n = 0; n < cords.count; n++) {
+      if (on[n] !== sheet) continue
+      const o = n * CORD_SAID
+      const f = row + said[o]!
+      const g = row + said[o + 1]!
+      const seen = said[o + 2]!
+      const long = said[o + 3]!
+      const phase = said[o + 4]!
+      let nearest = Infinity
+      let blur = Infinity
+      for (let i = 0; i < BUNDLE; i++) {
+        const part = i / (BUNDLE - 1)
+        const thick = putOn(line, n * BUNDLE, BUNDLE, part, f, g, pulled > 0, part)
+        const depth = to[2]!
+        const px = (thick * scale) / depth
+        const soft = blurAt(depth)
+        blur = Math.min(blur, soft)
+        nearest = Math.min(nearest, depth)
+        corner(i, Math.max(px, thin), soft, seenAt(depth) * Math.min(1, px / thin) * seen * much)
+        L[i] = (part * long) / SHEATH
+      }
+      if (nearest < focus * 0.1) continue
+      const turn = 9 + 5 * ((phase * 5.7) % 1)
+      const goes = -0.3 + 1.6 * ((now / turn + phase) % 1)
+      const crest = phase > 0.5 ? 1 - goes : goes
+      for (let i = 0; i < BUNDLE - 1; i++) {
+        const part = (i + 0.5) / (BUNDLE - 1)
+        ink(i, f, g, smooth(0.15, 0.85, part), glowOf((part - crest) / 0.09), 0.92, 0.55, 0.22)
+      }
+      const size = scale / focus
+      piece = (SHEATH * size) / each
+      sheath = piece / 2 - Math.max(dense, 0.0065 * size) / each
+      // Where it is soft the sheaths are one line.
+      sheathed = smooth(26, 6, (blur / dense) * 4)
+      stroke(BUNDLE, SHEATHS)
+    }
+  }
+
+  /* ---- cells ---- */
+
+  /** The cells of this part of the picture, the farthest first, and on which sheet the arms of each are. */
+  let cells = new Float64Array(0)
+  let twigsOn = new Uint8Array(0)
+  function sortCells(): void {
+    const { list, cells: count, spots } = sight
+    const here = sheets[SHARP]!
+    twigsOn = new Uint8Array(spots.length / 4).fill(255)
+    cells = new Float64Array(count)
     let n = 0
-    for (let i = 0; i < points.length; i += 8) {
-      const [a, b, c, thick] = [points[i]!, points[i + 1]!, points[i + 2]!, points[i + 3]!]
-      const square = a * a + b * b
-      const more = mix(crowd, 1, Math.exp(-Math.sqrt(square)))
-      for (let j = 0; j < 3; j++) at[j] = middle[j]! + (ways[0]![j]! * a + ways[1]![j]! * b + ways[2]![j]! * (c - 0.035 * square)) * more
-      const wide = thick * body
-      lay(n, at, 0, 1, 0)
-      // Thinner than a point it becomes fainter instead. What goes down behind a fold is not seen.
-      way[n * 4 + 2] = hidden(to[0]!, to[1]!, to[2]!) ? 0 : strong * Math.min(1, wide / 0.55 / dense)
-      way[n * 4 + 3] = Math.max(wide, 0.55 * dense)
-      // Each piece begins and ends with no thickness.
-      if (++n === 1 || thick > 0) continue
-      line(n, 0, 0, 0, 0, pale, -1, over, dark)
-      n = 0
+    for (let k = 0; k < count; k++) {
+      const i = list[k]!
+      const y = spots[i * 4 + 1]! * dense
+      const deep = spots[i * 4 + 2]!
+      const blur = blurAt(deep)
+      const edge = spots[i * 4 + 3]! * dense * 9 + blur + 3
+      if (y + edge < here.top || y - edge > here.top + here.h) continue
+      twigsOn[i] = sheetOf(blur, deep)
+      // Numbers alone are sorted many times faster than by asking which of two is before the other: so each has in it how deep it is, and whose that is.
+      cells[n++] = Math.round(deep * (state[i * STATE + 7]! > MEANT ? 1e2 : 1e5)) * MANY + i
     }
+    cells = cells.subarray(0, n).sort().reverse()
   }
 
-  /** What one sees in a cell: its skin catches the light at the edge, and in it is a heart, and something in that. The place is in parts of the body, `far` from the middle. */
-  function cell(x: number, y: number, far: number, ink: number): number {
-    const z = Math.sqrt(Math.max(0, 1 - far * far))
-    const day = Math.max(0, 0.72 * z - 0.42 * x - 0.55 * y)
-    const heart = ease(0.52, 0.4, Math.hypot(x - 0.1, y - 0.06))
-    const seed = ease(0.24, 0.12, Math.hypot(x - 0.02, y + 0.02))
-    if (light) return blend(blend(ink, WHITE, 256 * (0.26 + 0.3 * day)), blend(SOLID, ink, 180), 256 * Math.max((1 - z) ** 1.6, heart / 2, seed))
-    const pale = blend(ink, WHITE, 82)
-    const skin = blend(blend(SOLID, ink, 256 * Math.min(1, 0.52 + 0.5 * day)), pale, 140 * (1 - z) * (1 - z))
-    return blend(blend(skin, blend(SOLID, pale, 256 * Math.min(1, 0.8 + 0.3 * day)), 256 * heart), WHITE, 190 * seed)
+  /** The colours of a cell, and what light is on it. */
+  const tone: Colour = [0, 0, 0]
+  const lit: Colour = [0, 0, 0]
+  /** How bright the light on it is now, how far out in its arms, how much of it stays, and how much is seen of the cell. */
+  let shining = 0
+  let front = 0
+  let stays = 0
+  let bright = 1
+  function look(i: number): void {
+    const { tones, accent, still } = sight
+    const o = i * STATE
+    const row = own[i * 4 + 1]! * 3
+    // First how old it is. One that shines already in its arms is not let out into them again.
+    front = now - state[o]!
+    shining = Math.min(1, state[o + 2]! * strengthOf(front, Math.abs(state[o + 1]!), still))
+    front = state[o + 1]! < 0 ? 9 : front * 1.5
+    stays = state[o + 7]!
+    for (let j = 0; j < 3; j++) {
+      tone[j] = tones[row + j]!
+      lit[j] = stays > 0 ? lerp(accent[j]!, state[o + 4 + j]!, shining) : state[o + 4 + j]!
+    }
+    bright = Math.max(dim, state[o + 3]!, Math.min(1, shining * 1.4))
   }
 
-  /** One neuron: light around it, arms, and a round body that becomes a cell the nearer it is. In the light of somebody it has their colour. */
-  function neuron(cx: number, cy: number, size: number, tone: number, ink: number, glow: number, seen: number, arms: Uint8Array | null, isSmall: boolean, near: number, seed: number): void {
-    const on = picture
-    const body = Math.max(0.7, size * 0.51) + 0.5
-    const far = Math.max(body, size * (isSmall ? 1.5 : 1.8))
-    const part = 255 / far / far
-    const gleam = (light ? 0.2 : 0.26) * (isSmall ? 0.6 : 1) * seen
-    // The arms are of the same stuff as the body. Their picture is as wide as six of it.
-    const limb = blend(ink, WHITE, light ? 0 : 38)
-    const strong = ((light ? 0.6 : 0.5) * seen * (1 - near)) / 255
-    if (arms) {
-      const line = Math.sqrt(arms.length / 2)
-      const mid = (line - 1) / 2
-      const each = mid / 3 / size
-      const most = size * 2.9
-      const end = Math.min(w - 1, cx + most)
-      for (let j = Math.max(low, Math.ceil(cy - most)); j <= Math.min(high, cy + most); j++) {
-        const v = (j - cy) * each + mid
-        const first = (v | 0) * line
-        const down = v - (v | 0)
-        for (let i = Math.max(0, Math.ceil(cx - most)); i <= end; i++) {
-          const u = (i - cx) * each + mid
-          const at = first + (u | 0)
-          const right = u - (u | 0)
-          const none = arms[line * line + at]!
-          if (none) i += Math.ceil((none - right) / each) - 1
-          else over(on, j * w + i, limb, strong * mix(mix(arms[at]!, arms[at + 1]!, right), mix(arms[at + line]!, arms[at + line + 1]!, right), down))
+  /** The arms of a small neuron. Each is turned in its own way, spread a little towards who looks, and moves softly. */
+  function drawTwigs(i: number, all: readonly Twig[]): void {
+    const { at: eye, scale, spots, still, focus, isRough, strong } = sight
+    const deep = spots[i * 4 + 2]!
+    const half = spots[i * 4 + 3]! * dense
+    if (deep < focus * 0.16) return
+    look(i)
+    const me = i * 4
+    const size = places[me + 3]!
+    const u = own[i * 4]! * 2 * Math.PI
+    const v = ((own[i * 4]! * 57.31) % 1) * 1.4 - 0.7
+    const cu = Math.cos(u)
+    const su = Math.sin(u)
+    const cv = Math.cos(v)
+    const sv = Math.sin(v)
+    // Towards who looks.
+    let ex = eye[0] - places[me]!
+    let ey = eye[1] - places[me + 1]!
+    let ez = eye[2] - places[me + 2]!
+    const away = lengthOf(ex, ey, ez)
+    ex /= away
+    ey /= away
+    ez /= away
+    const waves = still ? 0 : WAVE
+    const one = now * 0.55 + u * 3
+    const two = now * 0.47 + u * 5
+    const near = smooth(2.5, 11, half / dense)
+    const least = strong ? 0.7 : 0.34
+    // Thorns are a third as long as the body is wide: nobody sees them when that is a point, or when they are as soft.
+    const hasThorns = !isRough && half > 8 * dense + 6 * blurAt(deep)
+    const corners = (isRough ? CORNER_ROUGH : CORNER) * each
+    const step = clamp(Math.ceil(corners / (half * 0.32)), 1, PIECE)
+    for (const { points, isThorn } of all) {
+      if (isThorn && !hasThorns) continue
+      const last = points.length - 1
+      let n = 0
+      for (let j = 0; ; j = Math.min(j + (isThorn ? 1 : step), last)) {
+        const point = points[j]!
+        const x = point[0]
+        const y = point[1]
+        const z = point[2]
+        const thick = point[3]
+        const out = point[4]
+        const q = cv * y - sv * z
+        let a = cu * x - su * q
+        let b = su * x + cu * q
+        const c = sv * y + cv * z
+        const wave = waves * out * out
+        const right = a + wave * sine(one + b * 0.5)
+        b += wave * cosine(two + a * 0.5)
+        a = right
+        const front = (a * ex + b * ey + c * ez) * 0.55
+        see(places[me]! + (a - ex * front) * size, places[me + 1]! + (b - ey * front) * size, places[me + 2]! + (c - ez * front) * size)
+        const depth = to[2]!
+        if (depth < focus * 0.12) {
+          n = 0
+          break
         }
+        const r = (thick * size * scale) / depth
+        const seen = Math.max(lerp(least, 1, near * (1 - 0.55 * out * out)), glowAt(out))
+        corner(n, Math.max(r, thin), blurAt(depth), seenAt(depth) * Math.min(1, r / thin) * smooth(0.45, 1.1, lengthOf(x, y, z)) * bright * seen)
+        L[n++] = out
+        if (j === last) break
       }
-    }
-    for (let j = Math.max(low, Math.ceil(cy - far)); j <= Math.min(high, cy + far); j++) {
-      const down = (j - cy) * (j - cy)
-      const half = Math.sqrt(far * far - down)
-      for (let i = Math.max(0, Math.ceil(cx - half)), end = Math.min(w - 1, cx + half); i <= end; i++) {
-        const o = j * w + i
-        const square = (i - cx) * (i - cx) + down
-        over(on, o, tone, gleam * GLEAM[(square * part) | 0]!)
-        if (square >= body * body * (1 + 0.3 * near)) continue
-        let away = Math.sqrt(square)
-        let own = light ? ink : blend(ink, WHITE, 256 * mix(0.15 * (1 - glow), 1, 0.75 * Math.max(0, 1 - away / size / 0.42)))
-        if (near > 0) {
-          // None is quite round.
-          const turn = Math.atan2(j - cy, i - cx)
-          away *= 1 + near * (0.07 * Math.sin(turn * 3 + seed * 40) + 0.05 * Math.sin(turn * 5 + seed * 90))
-          if (away >= body) continue
-          own = blend(own, cell((i - cx) / body, (j - cy) / body, away / body, ink), 256 * near)
-        }
-        over(on, o, own, Math.min(1, body - away) * seen)
+      if (n < 2) continue
+      for (let k = 0; k < n - 1; k++) {
+        const out = (L[k]! + L[k + 1]!) / 2
+        dyeTwig(k, glowAt(out), near * (1 - 0.55 * out * out))
       }
+      tip = n - 1
+      stroke(n, ROUND)
+      tip = 0
     }
   }
+  /** The light goes from the body out to the ends of the arms: how much of it is so far out, 0 to 1. */
+  function glowAt(out: number): number {
+    if (shining <= 0) return stays * 0.85
+    const crest = (out - front) / 0.1
+    return Math.min(1, Math.max(shining * (0.75 * (1 - smooth(front - 0.3, front, out)) + 0.9 * Math.exp(-crest * crest)), stays * 0.85))
+  }
+  function dyeTwig(k: number, much: number, fine: number): void {
+    if (light) return dye(k, tone, lit, much, 1, 0)
+    // A little brighter near by, with the light on it, and where that is strongest nearly white.
+    const own = (0.92 + 0.24 * fine) * (1 - much * 0.75)
+    const on = much * (0.9 * (1 - much * 0.75) + 0.8625)
+    dye(k, tone, lit, on / (own + on), own + on, 0.09 * much)
+  }
 
-  /** The picture of the arms, made once. */
-  function starOf(kind: number): Uint8Array {
-    const old = stars.get(kind)
-    if (old) return old
-    const line = STAR + 1
-    const all = new Uint8Array(line * line * 2)
-    stars.set(kind, all)
-    const mid = STAR / 2
-    const random = (k: number) => {
-      const x = Math.sin(k * 12.99 + kind * 78.2) * 43758.5
-      return x - Math.floor(x)
+  /** A body, and in it a small square of light: a neuron has a nucleus there, and this one belongs to a computer. */
+  function drawBody(i: number): void {
+    const { spots } = sight
+    const deep = spots[i * 4 + 2]!
+    const half = spots[i * 4 + 3]! * dense
+    look(i)
+    const size = half * (1 + 0.22 * shining)
+    const P = Math.max(size, 0.9 * dense)
+    const seen = seenAt(deep) * Math.min(1, size / (0.9 * dense))
+    const solid = seen * bright
+    if (solid < 0.004) return
+    const big = Math.sqrt(own[i * 4 + 2]!)
+    const core = own[i * 4 + 3]!
+    const blur = blurAt(deep)
+    const x = spots[i * 4]! * dense
+    const y = spots[i * 4 + 1]! * dense
+    const reach = P * (1.13 + 0.5 * core) + 0.62 + blur
+    let [cx, cy, x0, x1, y0, y1] = box(x, y, reach)
+    if (y0 > y1) return
+    // A soft one is drawn on a coarse sheet of its own first: the ones for the lines are not needed any more. The square in it is a little sharper than its edge.
+    const on = reach < 16 ? SHARP : sheetOf(blur * 0.6, Infinity)
+    if (on < SHARP) {
+      spread(x0, x1 + 1, top + y0, top + y1 + 1, on)
+      begin(on, -1)
+      ;[cx, cy, x0, x1, y0, y1] = box(x, y, reach)
     }
-    const arm = (x: number, y: number, way: number, long: number, thin: number, forks: number): void => {
-      const bend = way + (random(way * 3 + forks) - 0.5) * 0.7
-      const [ex, ey] = [x + Math.cos(bend) * long, y + Math.sin(bend) * long]
-      for (let t = 0; t <= 1; t += 0.5 / long) {
-        const px = mix(mix(x, x + Math.cos(way) * long * 0.5, t), mix(x + Math.cos(way) * long * 0.5, ex, t), t)
-        const py = mix(mix(y, y + Math.sin(way) * long * 0.5, t), mix(y + Math.sin(way) * long * 0.5, ey, t), t)
-        for (let j = Math.floor(py - thin); j <= py + thin + 1; j++) {
-          for (let i = Math.floor(px - thin); i <= px + thin + 1; i++) all[j * line + i] = Math.max(all[j * line + i]!, clamp(thin / 2 + 0.5 - Math.hypot(i - px, j - py), 0, 1) * 255)
+    // One that is large keeps its light in the middle, however soft its edge is. What is behind it is hidden, also where it is so far away that it is faint itself.
+    const hides = Math.max(thins(P, blur), smooth(1, 3, (P + 0.45) / (blur * 0.95 + 0.45))) * 256
+    const there = on < SHARP ? 1 : solid
+    const most = Math.max(shining, stays)
+    const [r, g, b] = tone
+    const [r2, g2, b2] = lit
+    const seed = own[i * 4]! * 2 * Math.PI
+    // A small one is round, and nothing jumps when it comes nearer.
+    const uneven = smooth(3.5 * dense, 6 * dense, P)
+    const c1 = Math.cos(seed) * 0.075 * uneven
+    const s1 = Math.sin(seed) * 0.075 * uneven
+    const c3 = Math.cos(seed * 3) * 0.05 * uneven
+    const s3 = Math.sin(seed * 3) * 0.05 * uneven
+    const near = smooth(3.5 * dense, 13 * dense, P)
+    // Near by one sees that it is a small processor: with pins on its four sides, and a square in it.
+    const chip = smooth(11 * dense, 20 * dense, P * (1 + 0.35 * big * big))
+    const square = P * lerp(0.4, lerp(0.27, 0.25, big * big), near)
+    const soft = 1 / (1.4 + 2 * blur)
+    const sharp = 1 / (1.24 + 2 * blur)
+    const every = square * 0.62
+    const widest = square * 1.56 + 1 / soft
+    const inner = (own: number, on: number): number => (light ? lerp(lerp(own * 0.62, 1, 1 - near), on * 0.92, most * near) : lerp(lerp(own, 1, 0.62 + 0.3 * near) * lerp(0.8, 0.92, near), lerp(on, 1, 0.8), most))
+    const r1 = inner(r, r2)
+    const g1 = inner(g, g2)
+    const b1 = inner(b, b2)
+    // The memory has a second skin.
+    const outer = Math.max(P * 0.032, 0.5 * dense)
+    const outerSeen = thins(outer, blur) * core * there * (light ? 0.85 : 0.68) * 256
+    const rb = redBlue(lerp(r, r2, most), lerp(b, b2, most))
+    const green = byte(lerp(g, g2, most))
+    const steps = near > 0 ? SKINS : 0
+    dyeSkin(steps, big, near, most)
+    const skin = skins
+    const pic = all
+    for (let y = y0; y <= y1; y++) {
+      const dy = (y - cy) * each
+      // Of a circle around it only the points within.
+      const wide = Math.sqrt(Math.max(0, reach * reach - dy * dy)) / each
+      const till = Math.min(x1, Math.floor(cx + wide))
+      for (let x = Math.max(x0, Math.ceil(cx - wide)), o = y * w + x; x <= till; x++, o++) {
+        const dx = (x - cx) * each
+        const far = Math.sqrt(dx * dx + dy * dy) + 1e-9
+        let R = P
+        let lamp = 0
+        if (uneven > 0) {
+          const co = dx / far
+          const si = -dy / far
+          const cc = co * co
+          const ss = si * si
+          // Its outline is not quite round: a little farther out in three places, and in five.
+          R *= 1 + si * ((3 - 4 * ss) * c1 + (16 * ss * ss - 20 * ss + 5) * c3) + co * ((4 * cc - 3) * s1 + (16 * cc * cc - 20 * cc + 5) * s3)
+          lamp = co * LAMP_X + si * LAMP_Y
         }
+        const q = (far - R) * sharp + 0.5
+        if (q >= 1) {
+          const a = core > 0 ? ((1 - ramp((Math.abs(far - R * 1.42) - outer) * sharp + 0.5)) * outerSeen) | 0 : 0
+          if (a > 0) pic[o] = shaded(pic[o]!, rb, green, a, a)
+          continue
+        }
+        const c = q <= 0 ? 1 : 1 - q * q * (3 - 2 * q)
+        const part = Math.min(1, far / R)
+        const k = ((part * steps + 0.5) | 0) * 4
+        const mine = skin[k]! + skin[k + 1]! * part * lamp
+        const on = skin[k + 2]!
+        const white = skin[k + 3]!
+        let red = r * mine + r2 * on + white
+        let grn = g * mine + g2 * on + white
+        let blue = b * mine + b2 * on + white
+        const qx = dx < 0 ? -dx : dx
+        const qy = dy < 0 ? -dy : dy
+        const longer = qx > qy ? qx : qy
+        if (longer < widest) {
+          const other = qx > qy ? qy : qx
+          const ex = longer - square * 0.78
+          const ey = other - square * 0.78
+          let inside = 1 - ramp(((ey > 0 ? Math.sqrt(ex * ex + ey * ey) : ex) - square * 0.22) * soft + 0.5)
+          if (chip > 0) {
+            const along = Math.abs(((other / every + 0.5) % 1) - 0.5) * every
+            const pin = other > square * 0.93 ? 0 : (1 - ramp((Math.abs(longer - square * 1.36) - square * 0.2) * soft + 0.5)) * (1 - ramp((along - square * 0.11) * soft + 0.5)) * chip
+            const cut = (1 - ramp((Math.abs(longer - square * 0.58) - square * 0.055) / each + 0.5)) * chip * 0.55
+            inside = Math.max(inside * (1 - cut), pin * 0.85)
+          }
+          red += (r1 - red) * inside
+          grn += (g1 - grn) * inside
+          blue += (b1 - blue) * inside
+        }
+        const a = (c * hides * there + 0.5) | 0
+        const less = 256 - Math.max(a, (c * hides) | 0)
+        pic[o] = shaded(pic[o]!, redBlue(red, blue), byte(grn), a, a, less)
       }
-      if (forks === 0) return
-      arm(ex, ey, bend - 0.42, long * 0.72, thin * 0.62, forks - 1)
-      arm(ex, ey, bend + 0.38, long * 0.66, thin * 0.62, forks - 1)
     }
-    for (let k = 0; k < 7; k++) arm(mid, mid, ((k + random(k) * 0.6) / 7) * Math.PI * 2, mid * (0.22 + 0.15 * random(k + 9)), STAR * 0.02, 2)
-    // Most of it is empty: how many of its points one after another add nothing.
-    for (let i = line * STAR - 2; i >= 0; i--) all[line * line + i] = all[i]! | all[i + 1]! | all[i + line]! | all[i + line + 1]! ? 0 : Math.min(255, all[line * line + i + 1]! + 1)
-    return all
+    if (on === SHARP) return
+    for (let k = on + 1; k < SHARP; k++) begin(k, k - 1)
+    lay(sheets[SHARP - 1]!, sheets[SHARP]!, Math.round(solid * 256))
+    useSheet(SHARP)
+  }
+
+  /** Of a body, by how far out it is: how much of its own colour, how much more in the light from above, how much of the light on it, and white. */
+  const SKINS = 256
+  const skins = new Float64Array((SKINS + 1) * 4)
+  function dyeSkin(steps: number, big: number, near: number, most: number): void {
+    for (let k = 0; k <= steps; k++) {
+      const part = k / SKINS
+      const z = Math.sqrt(1 - part * part)
+      const rim = (1 - z) ** 1.6
+      const moat = (1 - smooth(0.4, 0.58, part)) * near
+      let mine = 0
+      let lamp = 0
+      let others = 0
+      let white = 0
+      if (light) {
+        const pale = moat * 0.82 * (1 - most * 0.5)
+        const less = lerp(lerp(0.68, 1, big), 1, near)
+        const shade = lerp(1, 0.86 + 0.2 * z, near)
+        const rest = (1 - pale) * (1 - most)
+        mine = less * shade * rest
+        lamp = 0.1 * near * rest
+        others = (1 - moat * 0.55) * most
+        white = (1 - less) * shade * rest + pale * (1 - most) + moat * 0.55 * most
+      } else {
+        const dark = moat * 0.8
+        const full = Math.max(shining * 0.8, stays * 0.85) * (1 - moat * 0.6)
+        mine = (lerp(lerp(0.7, 1.05, big), 0.44 + 0.24 * z + 0.66 * rim, near) * (1 - dark) + 0.16 * dark) * (1 - full)
+        lamp = 0.26 * near * (1 - dark) * (1 - full)
+        others = shining * lerp(0.75, 0.55 + 0.5 * rim, near) * (1 - full) + lerp(1, 0.62 + 0.55 * rim, near) * full
+      }
+      skins[k * 4] = mine
+      skins[k * 4 + 1] = lamp
+      skins[k * 4 + 2] = others
+      skins[k * 4 + 3] = white
+    }
   }
 
   /* ---- what is made anew in every frame ---- */
 
-  /** A ring, or the part of one from `turn` on: a thin line, and a soft one below it. */
-  function ring(x: number, y: number, size: number, tone: number, strong: number, turn: number): void {
-    const soft = Math.max(4 * dense, size * 0.3125) / 2 + 0.5
-    const thin = ((sight.strong ? 3 : 1.7) * dense) / 2 + 0.5
-    around(x, y, size + soft, (o, far, right, down) => {
-      let away = Math.abs(far - size)
-      if (away > soft) return
-      const past = (Math.atan2(down, right) - turn) / Math.PI / 2 + 2
-      // Beside the arc: how far it is to the nearer of its ends.
-      if (turn >= 0 && past % 1 > 0.775) away = Math.min(...[turn, turn + Math.PI * 1.55].map((at) => Math.hypot(Math.cos(at) * size - right, Math.sin(at) * size - down)))
-      const below = 0.22 * strong * clamp(soft - away, 0, 1)
-      over(picture, o, tone, 256 * (below + strong * clamp(thin - away, 0, 1) * (1 - below)))
-    })
+  /** Puts the corners of a run, from its head back. Gives how deep the middle of it is, 0 where it cannot be seen. */
+  function along({ head, long, thick, seen, each: one, kind }: Going, { line, f, g, long: all }: Route, steps: number): number {
+    const { pulled, scale, focus } = sight
+    let middle = 0
+    for (let k = 0; k <= steps; k++) {
+      const gone = Math.max(0, head - (long * k) / steps)
+      putOn(line, 0, WAY, clamp(gone / all, 0, 1), f, g, pulled > 0)
+      const depth = to[2]!
+      if (depth < focus * 0.12) return 0
+      if (kind === LINK) corner(k, Math.max((thick * scale) / depth, 0.55 * dense), blurAt(depth), seenAt(depth) * seen)
+      else {
+        corner(k, thick * dense * clamp(1.2 * Math.sqrt(focus / depth), 0.7, 1.6), 0, (0.5 + 0.5 * seenAt(depth)) * seen)
+        S[k] = k / steps
+      }
+      L[k] = kind === LINK ? gone / one : (kind === LIT ? 0 : head / one) - gone / one
+      if (k === steps >> 1) middle = depth
+    }
+    return middle
   }
 
-  function strokes(): void {
-    const { bands, sparks } = sight
-    const tones = coloursOf(bands)
-    // Two corners a point. Where a band ends, the next one begins with a corner that is not seen.
-    let n = 0
-    for (let o = 0; o < bands.length; o += BAND_SIZE) {
-      if (bands[o + 3] !== -1) continue
-      // The first corner of each band stands there twice, and the last one is on the other side.
-      if (bands[o + BAND_SIZE + 3] !== -1) lay(n++, bands, o, 1, (tones[o + 8]! >>> 24) / 255)
-      if (bands[o + BAND_SIZE * 2 + 3] !== -1 && n > 0) {
-        const wide = bands[o + 7]! * 1.3 * sight.fine
-        line(n, wide, 0, wide, 1, tones[o + 8]! | SOLID, -1, light ? over : add)
-        n = 0
+  /** What goes along a way: a link that leaves a neuron, as a thread in its sheaths, or a light. */
+  function drawRun(run: Going): void {
+    const way = ways.get(run.id)
+    if (!way) return
+    const { head, long, kind, colour: a, to: b = a } = run
+    const steps = clamp(Math.ceil((long / way.long) * (sight.isRough ? 32 : 48)), 2, 48)
+    const deep = along(run, way, steps)
+    if (deep === 0) return
+    const size = sight.scale / deep
+    piece = (run.each * size) / each
+    if (kind === LINK) {
+      for (let k = 0; k < steps; k++) dye(k, a, b, smooth(0.1, 0.9, (head - (long * (k + 0.5)) / steps) / way.long), light ? 1 : 0.92, 0)
+      sheath = piece / 2 - Math.max(1.2 * dense, 0.0011 * size) / each
+      sheathed = 1
+      return stroke(steps + 1, SHEATHS)
+    }
+    isLit = kind === LIT
+    glowing = a
+    // The pieces of what stays lit go along it. Those of a light that runs go with its head.
+    if (isLit && !sight.still) for (let k = 0; k <= steps; k++) L[k]! += now * 1.5
+    stroke(steps + 1, SHINES, (light ? 5 : 13) * dense)
+  }
+
+  function drawSpark({ x, y, size, kind, thick, colour, seen }: Spark): void {
+    const [cx, cy, x0, x1, y0, y1] = box(x * dense, y * dense, size * dense + each)
+    const R = (size * dense) / each
+    const rb = redBlue(colour[0], colour[2])
+    const green = byte(colour[1])
+    const wide = thick * dense * (sight.strong ? 1.6 : 1)
+    const near = HALOS / (R * R)
+    const [much, solid] = light ? [0.3, 0.3] : [1, 0.25]
+    for (let y = y0; y <= y1; y++) {
+      const dy = Math.abs(y - cy)
+      for (let x = x0, o = y * w + x0; x <= x1; x++, o++) {
+        const dx = Math.abs(x - cx)
+        if (kind === HALO) {
+          const far = (dx * dx + dy * dy) * near
+          if (far >= HALOS) continue
+          const i = far | 0
+          const a = (HALO_AT[i]! + (HALO_AT[i + 1]! - HALO_AT[i]!) * (far - i)) * seen * 256
+          const c = Math.min(256, (a * much + 0.5) | 0)
+          const s = Math.min(255, (a * solid) | 0)
+          all[o] = shone(all[o]!, ((Math.imul(rb, c) + HALF) >>> 8) & RED_BLUE, (s << 16) | ((green * c + 128) >>> 8), 256 - s)
+        } else if (kind !== CORNERS || Math.min(dx, dy) > R * 0.52) {
+          const a = (clamp(wide / 2 + 0.5 - Math.abs(Math.max(dx, dy) - R + wide), 0, 1) * seen * 256 + 0.5) | 0
+          if (a > 0) all[o] = shaded(all[o]!, rb, green, a, a)
+        }
       }
     }
-    const colours = coloursOf(sparks)
-    for (let o = 0; o < sparks.length; o += SPARK_SIZE) {
-      place(sparks[o]!, sparks[o + 1]!, sparks[o + 2]!)
-      const [x, y] = [to[0]!, to[1]!]
-      const r = Math.max(1, (sparks[o + 3]! * eye.scale) / to[2]! / 2)
-      const tone = colours[o + 4]! | SOLID
-      const strong = (colours[o + 4]! >>> 24) / 255
-      const kind = sparks[o + 5]!
-      if (kind < RING) shine(x, y, r, tone, strong * 0.9)
-      else ring(x, y, r * 0.8, tone, strong, kind < ARC ? -1 : (kind - ARC) * Math.PI * 2)
+  }
+
+  /* ---- the sheets ---- */
+
+  /** Two rows of the coarser sheet as one: red and blue, and after them green and how solid it is. */
+  let lanes = new Int32Array(0)
+  /** Puts a point on another, and only so much of it is seen. */
+  const over = (below: number, rb: number, ga: number, solid: number): number =>
+    below === 0 && solid === 256 ? rb | (ga << 8) : shone(below, (Math.imul(rb, solid) >>> 8) & RED_BLUE, (Math.imul(ga, solid) >>> 8) & RED_BLUE, 256 - (ga >>> 16))
+  /** Lays a sheet smoothly over the next finer one. `solid` of 256 is how much is seen of it. */
+  function lay(from: Sheet, on: Sheet, solid = 256): void {
+    const { all: coarse, w: half, h: rows } = from
+    const { all: fine, w: wide } = on
+    if (lanes.length < half * 2) lanes = new Int32Array(half * 2)
+    const line = lanes
+    const shift = from.left * 2 - on.left
+    const down = from.top * 2 - on.top
+    for (let y = Math.max(0, down + 2); y < Math.min(on.h, down + rows * 2 - 2); y++) {
+      // Of the two rows it lies between, the nearer one counts three times as much.
+      const row = (y - down) >> 1
+      const other = row + ((y - down) & 1 ? 1 : -1)
+      // The points on both sides of the first and the last one get something of it too, and all of them are on the finer sheet.
+      const begins = Math.max(1, Math.min(from.from[row]!, from.from[other]!) - 1, (1 - shift) >> 1)
+      const ends = Math.min(half - 2, Math.max(from.till[row]!, from.till[other]!) + 1, (wide - 1 - shift) >> 1)
+      if (begins > ends) continue
+      for (let x = begins - 1, p = row * half + x, q = other * half + x; x <= ends + 1; x++, p++, q++) {
+        const one = coarse[p]!
+        const two = coarse[q]!
+        line[x] = (one & RED_BLUE) * 3 + (two & RED_BLUE)
+        line[half + x] = ((one >>> 8) & RED_BLUE) * 3 + ((two >>> 8) & RED_BLUE)
+      }
+      const start = begins * 2 + shift
+      if (start < on.from[y]!) on.from[y] = start
+      const stop = Math.min(wide - 1, ends * 2 + 1 + shift)
+      if (stop > on.till[y]!) on.till[y] = stop
+      const last = y * wide + stop
+      let rb0 = line[begins - 1]!
+      let ga0 = line[half + begins - 1]!
+      let rb = line[begins]!
+      let ga = line[half + begins]!
+      for (let x = begins, o = y * wide + start; x <= ends; x++, o += 2) {
+        const rb1 = line[x + 1]!
+        const ga1 = line[half + x + 1]!
+        if ((ga0 | ga | ga1) !== 0) {
+          const two = rb * 3 + 0x80008
+          const four = ga * 3 + 0x80008
+          fine[o] = over(fine[o]!, ((two + rb0) >>> 4) & RED_BLUE, ((four + ga0) >>> 4) & RED_BLUE, solid)
+          if (o < last) fine[o + 1] = over(fine[o + 1]!, ((two + rb1) >>> 4) & RED_BLUE, ((four + ga1) >>> 4) & RED_BLUE, solid)
+        }
+        rb0 = rb
+        ga0 = ga
+        rb = rb1
+        ga = ga1
+      }
     }
   }
 
-  /** A canvas wants each colour as bright as it is, and how transparent it is beside it. */
-  function finish(): void {
-    const all = picture
-    for (let i = low * w, end = (high + 1) * w; i < end; i++) {
-      const one = all[i]!
-      // Nothing, or all of it.
-      if (one === 0 || one >>> 24 === 255) continue
-      const solid = (one >>> 16) & 0xff00
-      all[i] = (one & SOLID) | (WHOLE[solid | ((one >>> 16) & 255)]! << 16) | (WHOLE[solid | ((one >>> 8) & 255)]! << 8) | WHOLE[solid | (one & 255)]!
+  /** A canvas wants each colour as bright as it is, and how solid it is beside it. */
+  function finish({ all: pic, from, till, w, h }: Sheet): void {
+    for (let y = 0; y < h; y++) {
+      for (let o = y * w + from[y]!, last = y * w + till[y]!; o <= last; o++) {
+        const one = pic[o]!
+        // Nothing, or all of it.
+        if (one === 0 || one >>> 24 === 255) continue
+        const r = one & 255
+        const g = (one >>> 8) & 255
+        const b = (one >>> 16) & 255
+        // Light that was added is brighter than it is solid. A canvas cannot have that: so it becomes as solid.
+        let solid = one >>> 24
+        if (r > solid) solid = r
+        if (g > solid) solid = g
+        if (b > solid) solid = b
+        const whole = 255 / solid
+        pic[o] = (solid << 24) | ((b * whole + 0.5) << 16) | ((g * whole + 0.5) << 8) | (r * whole + 0.5)
+      }
     }
   }
+
+  /** Makes the coarse sheets, down to this one, as large as a part of the picture and a little more around it. */
+  function spread(x0: number, x1: number, y0: number, y1: number, coarsest: number): void {
+    for (let k = SHARP - 1; k >= coarsest; k--) {
+      // An even number, so that `lay` begins with both points that one of the coarser sheet lies on.
+      x0 = ((x0 >> 2) << 1) - 2
+      x1 = (x1 >> 1) + 2
+      y0 = (y0 >> 1) - 1
+      y1 = (y1 >> 1) + 2
+      Object.assign(sheets[k]!, { left: x0, top: y0, w: x1 - x0, h: y1 - y0 })
+    }
+  }
+
+  /** An empty sheet, with what is on the next coarser one smoothly on it. */
+  function begin(k: number, coarser: number): void {
+    const sheet = sheets[k]!
+    const points = sheet.w * sheet.h
+    if (sheet.all.length < points) sheet.all = new Int32Array(points)
+    else sheet.all.fill(0, 0, points)
+    if (sheet.from.length < sheet.h) {
+      sheet.from = new Int32Array(sheet.h)
+      sheet.till = new Int32Array(sheet.h)
+    }
+    sheet.from.fill(sheet.w)
+    sheet.till.fill(-1)
+    if (sheets[coarser]) lay(sheets[coarser], sheet)
+    useSheet(k)
+  }
+
+  /** By a few places of it, on which sheet a line belongs. */
+  function sheetAlong(line: Float32Array, first: number, many: number, f: number, g: number, isWay: boolean): number {
+    let blur = Infinity
+    let deep = 0
+    for (let u = 0; u <= 1; u += 1 / 8) {
+      putOn(line, first, many, u, f, g, sight.pulled > 0, isWay ? undefined : u)
+      const soft = blurAt(Math.max(to[2]!, sight.focus * 0.1))
+      if (soft < blur) [blur, deep] = [soft, to[2]!]
+    }
+    // Between two of these places it may be a little sharper.
+    return sheetOf(blur * 0.8, deep)
+  }
+  function sortCords({ lines: { cords }, cords: into, row }: Net): void {
+    const { said, line } = cords
+    for (let n = 0; n < cords.count; n++) into[n] = sheetAlong(line, n * BUNDLE, BUNDLE, row + said[n * CORD_SAID]!, row + said[n * CORD_SAID + 1]!, false)
+  }
+  /** The same for each of the links. */
+  let linksOn: number[] = []
+
+  /** All lines that lie on one sheet, from below to above. */
+  function fill(k: number): void {
+    const { list, twigs: seen, shown, links } = sight
+    drawSparks(k, sight.under, false)
+    nets.forEach((net, n) => net && drawCords(net, k, shown[n]!))
+    nets.forEach((net, n) => net && shown[n]! > 0 && drawArms(net, k, shown[n]!))
+    seen.forEach(([from, count], kind) => {
+      for (let n = from; n < from + count; n++) if (twigsOn[list[n]!] === k) drawTwigs(list[n]!, twigs[kind]!)
+    })
+    links.forEach((run, n) => linksOn[n] === k && drawRun(run))
+  }
+
+  /** Large round lights go on coarse sheets too, those of what happens before all neurons. */
+  const sheetUnder = ({ kind, size }: Spark, isNear: boolean): number => (kind === HALO ? sheetFor(size, isNear, HALOS_SOFT) : SHARP)
+  const drawSparks = (k: number, sparks: Spark[], isNear: boolean): void => sparks.forEach((one) => sheetUnder(one, isNear) === k && drawSpark(one))
 
   return (order) => {
     const begun = performance.now()
     const { touched, room, part: [part, begins, ends] } = order
-    if (order.tints) tints = order.tints
-    if (order.dots) dots = order.dots
-    if (dots && touched) {
-      dots.life.set(touched.life, touched.from * 2)
-      dots.lit.set(touched.lit, touched.from * 4)
-      dots.state.set(touched.state, touched.from * 4)
-    }
+    if (order.lines) nets[0] = netOf(order.lines, 0)
+    if (order.before !== undefined) nets[1] = order.before && netOf(order.before.lines, order.before.row)
+    ;({ own = own, now: places = places, twigs = twigs, state = state } = order)
+    if (touched) state.set(touched.state, touched.from * STATE)
+    if (order.forgets) ways.clear()
+    for (const one of order.ways ?? []) ways.set(one.id, one)
     sight = order.sight
-    const { width, height, paint, dim } = sight
-    eye = sight.eye
-    light = paint.light
-    dense = sight.dense
-    grow = sight.grow
-    joins = sight.grown * mix(0.25, 1, dim) * sight.glide
-    calm = 1 - ease(0.2, 0.55, (eye.distance * height) / eye.scale / 2)
-    // As on the card: so that a corner stands out by less than half a pixel.
-    large = eye.scale / eye.distance / dense
-    cut = large < PLAIN ? 1 : Math.min([1, 2, FINEST][sight.care]!, Math.ceil(Math.sqrt(large / 300)))
-    regions = paint.regions.map(pack)
-    base = pack(paint.base)
+    ;({ time: now, light, dense, dim } = sight)
+    thin = (sight.strong ? 0.7 : 0.42) * dense
+    faintest = sight.strong ? 0.45 : 0.1
 
-    // What is empty around the brain is left out: with it, bringing the picture onto the screen would take far longer.
-    left = top = -0.5
-    aim()
-    place(0, 0, 0)
-    const by = (REACH * grow * eye.scale) / Math.sqrt(to[2]! ** 2 - (REACH * grow) ** 2)
-    const seen = (middle: number, most: number) => [Math.floor(clamp(middle - by, 0, most - 2)), Math.ceil(clamp(middle + by, 2, most))] as const
-    const [from, right] = seen(to[0]!, width)
-    const [above, below] = seen(to[1]!, height)
-    const rows = below - above
-    const first = Math.round(rows * begins)
-    const last = Math.max(first + 1, Math.round(rows * ends))
-    const more = Math.round(BESIDE * dense)
-    // The points of the skin are at the same places in each part.
-    const before = Math.max(0, first - more) & -2
-    const h = Math.min(rows, last + more) - before
-    left = from
-    top = above + before
-    aim()
-    w = (right - left + 1) & -2
-    low = first - before
-    high = last - before - 1
-    const size = w * h
-    picture = new Int32Array(room && room.byteLength >= size * 4 ? room : new ArrayBuffer(size * 4), 0, size).fill(0)
-    apart = dense > (sight.isRough ? ROUGH : FINE_SCREEN) ? 2 : 1
-    row = Math.ceil(w / apart) + 1
-    lines = Math.ceil(h / apart) + 1
-    if (deep.length < row * lines) {
-      deep = new Float32Array(row * lines)
-      flesh = new Int32Array(row * lines)
-      soft = new Int32Array(row * lines * 2)
+    const { width, height } = sight
+    const first = Math.round(height * begins)
+    const rows = Math.max(1, Math.round(height * ends) - first)
+    const sharp = sheets[SHARP]!
+    const size = width * rows
+    Object.assign(sharp, { w: width, h: rows, top: first, all: new Int32Array(room && room.byteLength >= size * 4 ? room : new ArrayBuffer(size * 4), 0, size) })
+    spread(0, width, first, first + rows, 0)
+    for (let k = SHARP + 1; k < SHEETS; k++) {
+      const { left, top, w, h } = sheets[SHARP * 2 - k]!
+      Object.assign(sheets[k]!, { left, top, w, h })
     }
-    shows[0] = Math.floor(low / apart) - 2
-    shows[1] = Math.ceil(high / apart) + 2
-    deep.fill(Infinity)
-    flesh.fill(0)
+    for (const net of nets) {
+      if (!net) continue
+      sortArms(net)
+      sortCords(net)
+    }
+    sortCells()
+    linksOn = sight.links.map(({ id }) => {
+      const way = ways.get(id)
+      return way ? sheetAlong(way.line, 0, WAY, way.f, way.g, true) : 255
+    })
 
-    // First the skin, for it says what is hidden. But it is laid over what is in the brain.
-    skin()
-    soften()
-    if (dots) {
-      fibres(dots)
-      arcs(dots, UNDER)
+    // From the coarsest sheet to the sharp one, and then what is before that.
+    for (const k of [0, 1, 2, 3, SHARP, 7, 6, 5]) {
+      begin(k, k > SHARP ? k + 1 : k - 1)
+      fill(k)
     }
-    cover()
-    if (dots) {
-      arcs(dots, OVER)
-      neurons(dots)
+    lay(sheets[SHARP + 1]!, sharp)
+    // Nothing goes over the bodies but what happens.
+    useSheet(SHARP)
+    for (const one of cells) drawBody(one % MANY)
+    sight.runs.forEach(drawRun)
+    if (sight.sparks.some((one) => sheetUnder(one, true) > SHARP)) {
+      for (const k of [7, 6, 5]) {
+        begin(k, k + 1)
+        drawSparks(k, sight.sparks, true)
+      }
+      lay(sheets[SHARP + 1]!, sharp)
+      useSheet(SHARP)
     }
-    strokes()
-    finish()
-    return { room: picture.buffer as ArrayBuffer, part, left, top, width: w, rows: [low, high + 1], whole: [width, height], took: performance.now() - begun }
-  }
-}
-
-/** Hears what is to be drawn. The first order brings the shape, and it stays here. */
-export function drawer(tell: (drawn: Drawn, hand: ArrayBuffer[]) => void): (order: Order) => void {
-  let draw: ReturnType<typeof flatDrawing> | null = null
-  return (order) => {
-    if (order.shape) draw = flatDrawing(order.shape)
-    const drawn = draw!(order)
-    tell(drawn, [drawn.room])
+    drawSparks(SHARP, sight.sparks, true)
+    finish(sharp)
+    const done = sharp.all.buffer as ArrayBuffer
+    tell({ room: done, part, width, top: first, rows, took: performance.now() - begun }, [done])
   }
 }
 

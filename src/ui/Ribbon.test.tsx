@@ -31,7 +31,7 @@ const makeHigh = (buttons: number, more = 0): void => {
 }
 
 const PANELS = ['Files', 'Search', 'Tags', 'Starred and bookmarks']
-const ALL = [...PANELS, 'New note', 'Daily note', 'Graph view', 'Living brain', 'Ask your notes', 'Changes', 'Tasks', 'Review', 'Record sound', 'Switch to dark theme', 'Settings']
+const ALL = [...PANELS, 'New note', 'Daily note', 'Graph view', 'Neurons', 'Ask your notes', 'Changes', 'Tasks', 'Review', 'Record sound', 'Switch to dark theme', 'Settings']
 
 /** What a pack has in the bar, which can change. */
 const useNow = create<{ badges: Record<string, PackButton['badge']> }>(() => ({ badges: {} }))
@@ -99,7 +99,7 @@ afterEach(() => {
 const draw = (): void => void render(<Ribbon onOpenSettings={() => {}} />)
 
 describe('the bar at the left', () => {
-  it('has the living brain right after the graph, Ask after that, and no "More" where all of it fits', () => {
+  it('has the neurons right after the graph, Ask after that, and no "More" where all of it fits', () => {
     draw()
     expect(inBar()).toEqual(ALL)
   })
@@ -113,15 +113,15 @@ describe('the bar at the left', () => {
     expect(inMenu()).toEqual(['Review', 'Record sound'])
   })
 
-  it('never puts the panels, the brain or the settings there, and what makes a note last', () => {
+  it('never puts the panels, the neurons or the settings there, and what makes a note last', () => {
     draw()
-    const always = [...PANELS, 'Living brain', 'More', 'Settings']
+    const always = [...PANELS, 'Neurons', 'More', 'Settings']
     makeHigh(always.length + 4)
-    expect(inBar()).toEqual([...PANELS, 'New note', 'Daily note', 'Graph view', 'Living brain', 'More', 'Switch to dark theme', 'Settings'])
+    expect(inBar()).toEqual([...PANELS, 'New note', 'Daily note', 'Graph view', 'Neurons', 'More', 'Switch to dark theme', 'Settings'])
     makeHigh(always.length + 3)
-    expect(inBar()).toEqual([...PANELS, 'New note', 'Daily note', 'Graph view', 'Living brain', 'More', 'Settings'])
+    expect(inBar()).toEqual([...PANELS, 'New note', 'Daily note', 'Graph view', 'Neurons', 'More', 'Settings'])
     makeHigh(always.length + 1)
-    expect(inBar()).toEqual([...PANELS, 'New note', 'Living brain', 'More', 'Settings'])
+    expect(inBar()).toEqual([...PANELS, 'New note', 'Neurons', 'More', 'Settings'])
     // Lower than any window is: they are still there.
     makeHigh(2)
     expect(inBar()).toEqual(always)

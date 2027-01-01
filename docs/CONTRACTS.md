@@ -328,7 +328,7 @@ export function downloadBlob(fileName: string, blob: Blob): boolean
 export type VaultList =
   | 'starred' | 'starredOrder' | 'recentSearches' | 'explorer.open'
   | 'reviewSeen' | 'tasksReminded' | 'weekWritten' | 'workspaces' | 'canvasLocked'
-  | 'clips' | 'websites' | 'moves' | 'brain' | 'asked' | 'askChoices'
+  | 'clips' | 'websites' | 'moves' | 'brain' | 'brainFolders' | 'asked' | 'askChoices'
 export type VaultNames = readonly string[]
 export function namesOf(adapter: VaultAdapter): VaultNames
 export function loadVaultList(list: VaultList, names: VaultNames): string[]
@@ -351,8 +351,10 @@ links to it have followed, so that a page closed before that goes on with it whe
 the vault is opened again in the same browser; one of which some files could not be
 moved is kept until they are. It waits while another vault of the same name is open,
 and is free for any window once the one that moves it has left the vault. `brain` has one
-entry, how the living brain is shown there, as JSON; under no name of a vault (`[]`) it says
-whether this device was told what the lights mean. An entry of `asked` is a conversation
+entry, how the neurons are shown there, as JSON; under no name of a vault (`[]`) it says
+whether this device was told what the lights mean. An entry of `brainFolders` is a folder that
+was put somewhere else by hand, as JSON: its name and where it is, `["Work",0.4,-0.1,0.2]`; the last
+40 are kept. An entry of `asked` is a conversation
 with the notes, as JSON, and `askChoices` has one entry, how to ask. **`asked` holds the
 words of notes**, so whoever signs an account out forgets it with `forgetListOf`;
 `askChoices` holds none and may stay. All of these start empty, and only
@@ -1795,12 +1797,12 @@ export function openModelSettings(): void
 export function takeWanted(): boolean
 ```
 
-- `cited` is what the brain lights: **one entry for each number on the screen, in their
+- `cited` is what Neurons lights: **one entry for each number on the screen, in their
   order**, so `cited[0].number` is 1. A number belongs to a passage, so two passages of one note are
   two entries. It grows with every sentence that was checked, and `at` is when that
   was. It is empty from a new question until its first sentence, after `again` and `refused`, and when
   the notes do not say. Without a model it holds the passages that are shown.
-- The brain reads `cited` and nothing else of the store: neither the question nor the answer
+- Neurons reads `cited` and nothing else of the store: neither the question nor the answer
   is for it.
 - The store is all that `useAsk.ts` brings with it. What finds and asks is fetched with
   the first question.
@@ -1848,8 +1850,8 @@ export function takeWanted(): boolean
 - `openAppLink(link)` and `searchFor(query)` in `ui/appLinks.ts` follow a `spacelink:`
   link and show the search, from anywhere. There are four such links:
   `spacelink:search?q=…`, `spacelink:folder?path=…`, `spacelink:graph` and `spacelink:brain`.
-- `showNote(path)` of `ui/brain/BrainView.tsx` turns the living brain to a note, also when the
-  brain is only opened after that. `ui/packs/brain.ts` fetches it: import nothing of
+- `showNote(path)` of `ui/brain/BrainView.tsx` turns the neurons to a note, also when they
+  are only opened after that. `ui/packs/brain.ts` fetches it: import nothing of
   `ui/brain/` that the first screen would bring along.
 - `currentLayout()` and `openLayout(layout)` in `ui/layout.ts` take down what is open
   and bring it back. Opening saves first, keeps the tab of a text that could not be

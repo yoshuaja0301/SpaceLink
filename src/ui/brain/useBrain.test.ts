@@ -5,6 +5,7 @@ import { groupsOf, said, saidOfMany } from '../../core/brain/words'
 import { loadVaultList, saveVaultList } from '../../core/vaultLists'
 import { useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
+import { putFolder } from './folders'
 import { choicesOf, helpIsNew, helpWasSeen, inputOf, linesOf, startFeed } from './useBrain'
 import type { Feed } from './useBrain'
 import { ANNA, CLAUDE, CODEX, ME, TestVault, testScene } from './testVault'
@@ -17,14 +18,14 @@ vi.mock('../../core/vault/remoteVault', async (real) => ({
   watchReach: (_: unknown, tell: () => void) => ((reach.tell = tell), () => {}),
 }))
 /** The places are somebody else's: here only which notes are asked for. */
-const asked = vi.hoisted(() => ({ paths: [] as string[][], fails: false, stopped: 0, index: 0 }))
+const asked = vi.hoisted(() => ({ paths: [] as string[][], moved: [] as string[], fails: false, stopped: 0, index: 0 }))
 vi.mock('./maker', () => ({
   startMaker: () => ({
-    shape: async () => ({}),
-    brain: async ({ paths }: { paths: string[] }) => {
+    brain: async ({ paths, moved }: { paths: string[]; moved: { key: string; at: number[] }[] }) => {
       if (asked.fails) throw new Error('no room')
       asked.paths.push(paths)
-      return { paths }
+      asked.moved.push(moved.map(({ key, at }) => `${key} at ${at.join()}`).join('; '))
+      return { paths, regions: [{ key: '/memory' }] }
     },
     stop: () => void (asked.stopped += 1),
   }),
@@ -71,7 +72,7 @@ beforeEach(() => {
   vi.useFakeTimers({ now: NOON })
   useAppStore.setState(PRISTINE, true)
   Object.assign(reach, { since: null })
-  Object.assign(asked, { paths: [], fails: false, stopped: 0, index: 0 })
+  Object.assign(asked, { paths: [], moved: [], fails: false, stopped: 0, index: 0 })
 })
 afterEach(() => {
   feed?.stop()
@@ -730,6 +731,79 @@ describe('the places', () => {
   })
 })
 
+describe('a folder that somebody moved', () => {
+  it('has the next network at once, is there again the next time, and nothing is written into the vault', async () => {
+    await open()
+    await start()
+    const write = vi.spyOn(store().adapter!, 'write')
+    expect(feed.facts().moved).toBe(false)
+    scene.onMoved('Work', [1, 2, 0])
+    scene.onMoved('/memory', [0, 0.5, 0])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked.moved).toEqual(['', 'Work at 1,2,0', 'Work at 1,2,0; /memory at 0,0.5,0'])
+    expect(feed.facts().moved).toBe(true)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(asked.moved).toHaveLength(3)
+    expect(write).not.toHaveBeenCalled()
+    feed.stop()
+    await start()
+    expect(asked.moved.at(-1)).toBe('Work at 1,2,0; /memory at 0,0.5,0')
+    expect(feed.facts().moved).toBe(true)
+  })
+
+  it('goes back by itself, or with all others, also when it had been moved only a moment before', async () => {
+    await open()
+    await start()
+    scene.onMoved('Work', [1, 2, 0])
+    scene.onMoved('/memory', [0, 0.5, 0])
+    scene.onMoved('Work', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked.moved.at(-1)).toBe('/memory at 0,0.5,0')
+    const before = scene.asked.length
+    feed.freeFolders()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked.moved.at(-1)).toBe('')
+    // The picture hears first that it is to wait for nothing.
+    expect(scene.asked.slice(before)).toEqual(['free', 'brain of 4'])
+    expect(feed.facts().moved).toBe(false)
+    // One that is asked back though it never went is put at its place all the same.
+    scene.onMoved('Work', null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(scene.asked.slice(before)).toEqual(['free', 'brain of 4', 'brain of 4'])
+  })
+
+  it('in another window, or in another picture in this one, stands there as well', async () => {
+    await open()
+    await start()
+    const names = store().listsOf
+    putFolder(names, 'Work', [1, 2, 0], () => true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked.moved.at(-1)).toBe('Work at 1,2,0')
+    expect(feed.facts().moved).toBe(true)
+    saveVaultList('brainFolders', names, [])
+    window.dispatchEvent(new StorageEvent('storage', { key: 'spacelink.brainFolders@vault' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked.moved.at(-1)).toBe('')
+    expect(feed.facts().moved).toBe(false)
+    const before = asked.moved.length
+    feed.stop()
+    putFolder(names, 'Work', [1, 2, 0], () => true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked.moved).toHaveLength(before)
+  })
+
+  it('and is gone since then is forgotten, and does not count as moved', async () => {
+    await open()
+    await start()
+    scene.onMoved('Work', [1, 2, 0])
+    for (const path of ['Work/Plan.md', 'Work/Budget.md']) await vault.remove(CLAUDE, path)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(feed.facts().moved).toBe(false)
+    scene.onMoved('/memory', [0, 0.5, 0])
+    expect(loadVaultList('brainFolders', store().listsOf)).toEqual(['["/memory",0,0.5,0]'])
+  })
+})
+
 describe('what happened before', () => {
   const day = async (): Promise<void> => {
     await open()
@@ -763,6 +837,43 @@ describe('what happened before', () => {
     feed.play()
     hide(true)
     expect(feed.facts().playing).toBe(false)
+  })
+
+  it('goes on to what has happened since, each once, also when the history is asked again', async () => {
+    await day()
+    const all = async () => {
+      scene.lit.length = 0
+      feed.play()
+      await vi.advanceTimersByTimeAsync(10_000)
+      return scene.lit.map(said)
+    }
+    const morning = ['Claude Code changed "Plan".', 'Codex CLI created "Budget".']
+    expect(await all()).toEqual(morning)
+    await vault.write(ANNA, 'Home.md', '# Home\n\nNew.\n')
+    expect(feed.facts().last).toBe(feed.facts().lately[0]!.at)
+    expect(await all()).toEqual([...morning, 'Anna changed "Home".'])
+    expect(scene.lit.every(({ earlier }) => earlier)).toBe(true)
+    // The connection was away, and the server tells all of it once more.
+    vault.back()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await all()).toEqual([...morning, 'Anna changed "Home".'])
+    // The list has it once: with what happened now.
+    expect(feed.facts().earlier.map(said)).toEqual([...morning].reverse())
+    expect(feed.facts().lately.map(said)).toEqual(['Anna changed "Home".'])
+  })
+
+  it('waits while somebody has a neuron in the hand, and goes on when it is let go', async () => {
+    await day()
+    feed.play()
+    expect(scene.lit).toHaveLength(1)
+    Object.assign(scene, { isHeld: true })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(scene.lit).toHaveLength(1)
+    expect(feed.facts().playing).toBe(true)
+    Object.assign(scene, { isHeld: false })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(scene.lit).toHaveLength(2)
+    expect(feed.facts().line).toBeNull()
   })
 
   it('that the server does not tell is said, and there is nothing to play', async () => {

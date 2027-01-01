@@ -1,6 +1,6 @@
 /**
  * SpaceLink — who changed something today, each with the last they did, and how
- * much waits for the reader. It stands at the top right of the brain, and in
+ * much waits for the reader. It stands at the top right of the picture, and in
  * the list.
  */
 import type { JSX } from 'react'
@@ -12,6 +12,7 @@ import { said } from '../../core/brain/words'
 import { useAppStore } from '../../state/store'
 import type { NotePath } from '../../types'
 import { clockOf, count } from '../changeWords'
+import { noteOf } from './useBrain'
 import type { Facts } from './useBrain'
 
 /** So many have a row of their own. */
@@ -36,9 +37,6 @@ export function rowsOf({ lately, earlier }: Pick<Facts, 'lately' | 'earlier'>, n
   }
   return [...rows.values()].sort((a, b) => b.one.at - a.one.at)
 }
-
-/** Where the note of a happening is now. */
-export const noteOf = ({ word, note, to }: Happening): NotePath => (word === 'renamed' && to !== undefined ? to : note)
 
 /** `2 wait for you`, and the way there. Nothing while nothing waits. */
 export function Waits(): JSX.Element | null {

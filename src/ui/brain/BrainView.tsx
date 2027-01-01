@@ -1,7 +1,7 @@
 /**
- * SpaceLink — the living brain, over the whole tab: the notes as a brain that
- * turns, and every change as a light where it happened. The picture itself is
- * in `scene.ts`; this is what stands around it.
+ * SpaceLink — *Neurons*, over the whole tab: the notes as a network of nerve
+ * cells that one can turn and pull, and every change as a light where it
+ * happened. The picture itself is in `scene.ts`; this is what stands around it.
  */
 import type { JSX, KeyboardEvent, RefObject } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -26,19 +26,19 @@ import { isNarrowViewport } from '../useNarrowLayout'
 import { resolveTheme } from '../useTheme'
 import { BrainCard, asSpoken } from './BrainCard'
 import { BrainMenu } from './BrainMenu'
-import { HereNow, noteOf } from './HereNow'
 import { fetchFlat, openScene } from './scene'
 import type { Scene } from './scene'
-import { helpIsNew, helpWasSeen, useBrain, useChoices } from './useBrain'
+import { helpIsNew, helpWasSeen, noteOf, useBrain, useChoices } from './useBrain'
 import '../../styles/brain.css'
 import './ask.css'
 
-/** Fetched once the brain is on the screen, so that the picture does not wait for it. */
+/** Fetched once the neurons are on the screen, so that the picture does not wait for it. */
 const BrainList = fetched(null, async () => ({ default: (await import('./BrainList')).BrainList }))
 const BrainHelp = fetched(null, async () => ({ default: (await import('./BrainHelp')).BrainHelp }))
+const HereNow = fetched(null, async () => ({ default: (await import('./HereNow')).HereNow }))
 const BrainSources = fetched(null, async () => ({ default: (await import('./BrainSources')).BrainSources }))
 
-/** A note that is to be shown, until it is: the brain may be opened only for it. */
+/** A note that is to be shown, until it is: the view may be opened only for it. */
 let asked: NotePath | null = null
 const askedHere = new Set<() => void>()
 export function showNote(path: NotePath): void {
@@ -48,18 +48,18 @@ export function showNote(path: NotePath): void {
 
 /** What happened today is not played again within this time. */
 const AGAIN_MS = 60 * 60_000
-/** The brain turns to what was found once nothing was typed for so long. */
+/** The picture turns to what was found once nothing was typed for so long. */
 const TURN_MS = 350
-/** The first time the brain is looked at for so long before it is explained. */
+/** The first time it is looked at for so long before it is explained. */
 const SEEN_MS = 4_000
 /** Below this charge nothing is played by itself. */
 const LOW = 0.2
-/** With less room than this the panels beside the brain make way: the right one, and in a window narrower than `BOTH` the left one too. */
+/** With less room than this the panels beside the picture make way: the right one, and in a window narrower than `BOTH` the left one too. */
 const ROOM = 480
 const BOTH = 900
 
 /**
- * Folds the panels that leave the brain too little room, and brings them back
+ * Folds the panels that leave the picture too little room, and brings them back
  * when it is left. One that is opened or closed by hand meanwhile stays so.
  */
 function useRoom(holder: RefObject<HTMLElement | null>): void {
@@ -69,7 +69,7 @@ function useRoom(holder: RefObject<HTMLElement | null>): void {
     const store = () => useAppStore.getState()
     const byHand = { left: false, right: false }
     let isMine = false
-    /** Another tab with the brain may have folded them. */
+    /** Another tab with this view may have folded them. */
     let didFold = false
     const quietly = (does: () => void): void => {
       didFold = isMine = true
@@ -141,11 +141,12 @@ export function foundIn(paths: readonly NotePath[], query: string): NotePath[] {
 
 const NONE: readonly never[] = []
 
-/** The outline of a brain, until the brain itself is there. */
+/** One neuron with a chip in it, until the others are there. */
 const Outline = (): JSX.Element => (
   <svg className="brain-outline" viewBox="0 0 240 180" aria-hidden="true">
-    <path d="M24 92C20 54 56 22 104 20c56-3 108 24 112 66 2 22-10 38-32 42-12 2-20 0-32 2-24 6-52 6-78-4C48 120 28 116 24 92Z" />
-    <path d="M150 132c14-6 40-6 48 2 6 12-10 24-28 22-14-2-24-12-20-24Zm-22 2c0 14 4 26 10 34" />
+    <path d="M121 62c17-1 29 11 28 28-1 16-13 27-29 27-17-1-28-12-28-29 1-15 12-25 29-26Z" />
+    <path d="M122 62c0-17 5-24 16-40M130 38l-13-15M149 85c17-3 27-8 45-25M178 73l24 5M143 108c12 11 17 23 19 48M157 131l25 9M100 110c-14 6-24 13-37 31M76 124l-25-5M96 74c-11-11-22-17-44-21M71 60 58 36" />
+    <path className="is-chip" d="M110 79h22v22h-22zM115 79v-5M121 79v-5M127 79v-5M115 101v5M121 101v5M127 101v5M110 84h-5M110 90h-5M110 96h-5M132 84h5M132 90h5M132 96h5" />
   </svg>
 )
 
@@ -183,6 +184,8 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
   const list = choices.list || blind || facts.broken
   const [region, setRegion] = useState<string | null>(null)
   const [chosen, setChosen] = useState<NotePath | null>(null)
+  /** Or a folder, by the key of its region. */
+  const [folder, setFolder] = useState<string | null>(null)
 
   const open = useCallback(
     (path: NotePath, how: 'here' | 'new' | 'side'): void => {
@@ -205,14 +208,13 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
     let over = false
     let made: Scene | null = null
     const begin = async (): Promise<void> => {
-      const shape = await feed.shape()
-      if (over) return
-      made = await openScene(root, shape, aim.current)
+      made = await openScene(root, aim.current)
       if (over) return made?.stop()
       if (made === null) return setBlind(true)
       made.onChoose = (path, how) => {
         if (path !== null && how !== 'no') return open(path, how)
         setChosen(path)
+        setFolder(made!.folder())
       }
       made.onOthers = () => {
         setRegion('Other folders')
@@ -247,8 +249,8 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
     if (chosen === null || notes.has(chosen)) return
     setChosen(renamed?.from === chosen && notes.has(renamed.to) ? renamed.to : null)
   }, [chosen, notes, renamed])
-  // The brain may be made anew after the note was asked for.
-  useEffect(() => scene?.choose(chosen), [scene, chosen, brain])
+  // The network may be made anew after the note was asked for.
+  useEffect(() => scene?.choose(chosen, folder), [scene, chosen, folder, brain])
   useEffect(() => {
     if (!brain) return
     for (const part of [BrainList, BrainHelp, BrainSources]) void part.prefetch()
@@ -261,6 +263,7 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
   const turnTo = useCallback((path: NotePath): void => {
     if (!useAppStore.getState().notes.has(path)) return
     setChosen(path)
+    setFolder(null)
     setWanted(path)
   }, [])
   useEffect(() => {
@@ -270,7 +273,7 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
   }, [wanted, scene, brain])
   useEffect(() => {
     const look = (): void => {
-      // There may be a brain in the other pane as well.
+      // The other pane may show the neurons as well.
       if (asked === null || (paneId !== undefined && useAppStore.getState().activePaneId !== paneId)) return
       const path = asked
       asked = null
@@ -282,20 +285,21 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
     askedHere.add(look)
     return () => void askedHere.delete(look)
   }, [choose, turnTo, paneId])
-  const spokenNote = useMemo(() => (chosen === null ? '' : asSpoken(brain, chosen)), [chosen, brain])
+  const spokenNote = useMemo(() => asSpoken(brain, chosen, folder), [chosen, folder, brain])
   const news = facts.lately.find((one) => noteOf(one) === chosen)
 
   /* ---- the search ---- */
 
   const [query, setQuery] = useState('')
   const isSearching = query.trim() !== ''
-  // Where no brain can be made the notes themselves are looked through. With one, what is typed into a note is no reason to look again.
+  // Where no network can be made the notes themselves are looked through. With one, what is typed into a note is no reason to look again.
   const found = useMemo(() => (isSearching ? foundIn(brain?.paths ?? [...notes.keys()], query) : NONE), [isSearching, query, brain, brain ? null : notes])
   const foundWords = !isSearching ? '' : found.length === 0 ? 'No note has this in its name. Ask your notes instead.' : `${count(found.length, 'note')}. Enter opens "${displayName(found[0]!)}".`
   useEffect(() => scene?.find(found), [scene, found])
   const turnedFor = useRef('')
   useEffect(() => {
     // A note that comes or goes meanwhile is no reason to turn again.
+    if (!isSearching) turnedFor.current = ''
     if (!scene || !brain || found.length === 0 || turnedFor.current === query) return undefined
     const timer = setTimeout(() => {
       turnedFor.current = query
@@ -307,9 +311,9 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
       scene.turnTo(found.find((path) => places.get(path) === most)!)
     }, TURN_MS)
     return () => clearTimeout(timer)
-  }, [scene, brain, found, query])
+  }, [scene, brain, found, query, isSearching])
 
-  /** Ask is where answers are drawn: it comes beside the brain, and what an answer rests on is lit here. */
+  /** Ask is where answers are drawn: it comes beside the neurons, and what an answer rests on is lit here. */
   const askThis = (): void => {
     if (!isSearching) return
     if (paneId !== undefined) useAppStore.getState().setActivePane(paneId)
@@ -328,11 +332,11 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
   /** `soon` and then `new`: it comes by itself, the first time on this device. */
   const [help, setHelp] = useState<'no' | 'soon' | 'new' | 'asked'>(() => (helpIsNew() ? 'soon' : 'no'))
   const isHelp = help === 'new' || help === 'asked'
-  // Not over a brain that is only just appearing, and not over what the reader is at.
+  // Not over a picture that is only just appearing, and not over what the reader is at.
   const isLookedAt = scene !== null && brain !== null && chosen === null && !isSearching
   useEffect(() => {
     if (help !== 'soon' || !isLookedAt) return undefined
-    // The brain in the other pane may have said it meanwhile.
+    // The same view in the other pane may have said it meanwhile.
     const timer = setTimeout(() => setHelp(helpIsNew() ? 'new' : 'no'), SEEN_MS)
     return () => clearTimeout(timer)
   }, [help, isLookedAt])
@@ -415,6 +419,7 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
       if (event.key === 'Escape') {
         if (isHelp) return closeHelp
         if (chosen !== null) return () => setChosen(null)
+        if (folder !== null) return () => setFolder(null)
         if (query !== '') return () => setQuery('')
         return sources.length > 0 ? () => setPutOut(cited[0]) : undefined
       }
@@ -434,14 +439,14 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
 
   const isEmpty = notes.size === 0 && !loading
   const isComing = !isEmpty && !list && (scene === null || brain === null)
-  const canPlay = !list && facts.earlier.length > 0
+  const canPlay = !list && facts.last !== null
   const day = facts.away === null ? '' : dayOf(facts.away, now)
   const awayWords = facts.away === null ? '' : `Not connected since ${day === 'today' ? '' : `${day} `}${clockOf(facts.away)}.`
   // In the list nobody needs to be told how to get there.
   const spoken = list && facts.spoken.endsWith('Press l for the list.') ? '' : facts.spoken
 
   return (
-    <section ref={holder} className={`brain${list ? ' is-list' : ''}${facts.away !== null ? ' is-away' : ''}`} aria-label="Living brain" onKeyDown={onKeyDown} onFocus={(event) => void (hadKeys.current = event.target)}>
+    <section ref={holder} className={`brain${list ? ' is-list' : ''}${facts.away !== null ? ' is-away' : ''}`} aria-label="Neurons" onKeyDown={onKeyDown} onFocus={(event) => void (hadKeys.current = event.target)}>
       <div className="brain-top">
         {!isEmpty && (
           <form
@@ -494,7 +499,7 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
       )}
       {isEmpty && (
         <div className="brain-coming">
-          {list && <Outline />}
+          <Outline />
           <p>There are no notes yet. The first one becomes the first neuron.</p>
           {mayMake && (
             <button type="button" className="btn btn-primary" onClick={() => void useAppStore.getState().createNoteFromTitle('Untitled')}>
@@ -538,12 +543,12 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
 
       <div className="brain-tools" role="group" aria-label="View">
         {!list && (
-          <button type="button" className="brain-button" aria-label="Whole brain" title="Whole brain (0)" onClick={() => scene?.whole()}>
+          <button type="button" className="brain-button" aria-label="All neurons" title="All neurons (0)" onClick={() => scene?.whole()}>
             <Icon name="brain" size={16} />
           </button>
         )}
         {!blind && !facts.broken && (
-          <button type="button" className="brain-button" aria-label={list ? 'Show the brain' : 'Show as a list'} title={`${list ? 'Show the brain' : 'Show as a list'} (l)`} onClick={toggleList}>
+          <button type="button" className="brain-button" aria-label={list ? 'Show the neurons' : 'Show as a list'} title={`${list ? 'Show the neurons' : 'Show as a list'} (l)`} onClick={toggleList}>
             <Icon name={list ? 'brain' : 'menu'} size={16} />
           </button>
         )}
@@ -560,12 +565,13 @@ export default function BrainView({ paneId }: { tab?: Tab; paneId?: string }): J
         </button>
         <BrainMenu
           choices={[
-            { id: 'turn', label: 'Turn slowly when at rest', on: turns, ...(still && { off: 'Nothing moves while it is held still.' }), run: () => choose({ turn: !turns }) },
+            ...(facts.moved ? [{ id: 'back', label: 'Put the folders back', hint: 'Each to its own place', run: () => feed?.freeFolders() }] : []),
+            { id: 'turn', label: 'Sway a little when at rest', on: turns, ...(still && { off: 'Nothing moves while it is held still.' }), run: () => choose({ turn: !turns }) },
             { id: 'still', label: 'Hold still', hint: 'No movement at all; lights only', on: still, run: () => choose({ still: !still }) },
             { id: 'say', label: 'Say what happens', hint: 'For screen readers', on: choices.say, run: () => choose({ say: !choices.say }) },
             {
               id: 'play',
-              label: facts.earlier.length > 0 && new Date(facts.earlier[0]!.at).toDateString() !== new Date(now).toDateString() ? 'Play the last day again' : 'Play today again',
+              label: facts.last !== null && new Date(facts.last).toDateString() !== new Date(now).toDateString() ? 'Play the last day again' : 'Play today again',
               ...(!canPlay && { off: list ? 'It is played in the picture, and not in the list.' : 'There is nothing to play.' }),
               run: () => void feed?.play(),
             },

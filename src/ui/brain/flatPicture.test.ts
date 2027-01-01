@@ -1,40 +1,37 @@
 /**
- * The brain without a graphics card. There is no canvas here, and nothing can
+ * The neurons without a graphics card. There is no canvas here, and nothing can
  * be done beside the page: a list of numbers has what would be seen, and the
  * drawing is done at once, or only when a test says so.
  */
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ballOf } from '../../core/brain/ball'
-import { PART, ROUND, WAY } from '../../core/brain/known'
+import { BUNDLE, KINDS, PIECE, WAY } from '../../core/brain/known'
 import { YOU } from '../../core/brain/lights'
-import { brainShape } from '../../core/brain/shape'
-import type { Shape } from '../../core/brain/shape'
-import { noFibres } from '../../core/brain/ways'
+import type { Brain, Point as Place } from '../../core/brain/places'
+import { PULL, bent, noShifts, putPulls, setShift } from '../../core/brain/pull'
 import { drawer } from './flatDraw'
 import type { Drawn, Order } from './flatDraw'
 import { FlatPicture } from './flatPicture'
-import { Lit } from './lit'
 import { startLoop } from './loop'
-import type { Loop } from './loop'
-import { ARC, RING, Strokes } from './picture'
-import type { Colour, Frame, Neurons } from './picture'
-import { skinOf } from './skin'
-import { brainWith, manyNotes, testShape } from './testing'
-import { bodyOf, Camera, NEAREST, project } from './view'
+import { CORNERS, HALO, LINK, LIT, PULSE, SQUARE, STATE } from './picture'
+import type { Cells, Colour, Frame, Route, Run, Spark } from './picture'
+import { startScene } from './scene'
+import type { Scene } from './scene'
+import { TestClock, TestPicture, brainWith, manyNotes } from './testing'
 
-const paths = Array.from({ length: 30 }, (_, i) => `${i % 2 ? 'Work' : 'Home'}/Note ${i}.md`)
-const links = Array.from({ length: 29 }, (_, i) => [paths[i]!, paths[i + 1]!] as [string, string])
+vi.setConfig({ testTimeout: 60_000 })
+
 const RED: Colour = [1, 0, 0]
 const BLUE: Colour = [0, 0, 1]
 const GREY: Colour = [0.5, 0.5, 0.5]
+const GREEN: Colour = [0, 1, 0]
 
 /** Draws beside the page. What it is told is copied, as it would be. */
 class TestWorker {
   static all: TestWorker[] = []
   /** Whether each picture is ready at once. */
   static isQuick = true
-  /** How a computer is where none can be started, or none ever comes. */
+  /** How a computer is where none can be started. */
   static fails = false
   /** How long each part takes, where a test has to know. */
   static takes: ((drawn: Drawn) => number) | null = null
@@ -68,24 +65,23 @@ class TestWorker {
 let shown: { data: Uint8ClampedArray; width: number; height: number }
 let puts: number
 let stage: HTMLElement
-let canvas: HTMLCanvasElement
-let lit: Lit
 let picture: FlatPicture
 let cores: number
 
-const begin = (shape: Shape = testShape()): FlatPicture => {
+const begin = (many = 1): FlatPicture => {
+  picture?.stop()
+  cores = many * 2
+  TestWorker.all = []
   stage = document.createElement('div')
-  canvas = stage.appendChild(document.createElement('canvas'))
-  return (picture = new FlatPicture(canvas, shape))
+  return (picture = new FlatPicture(stage.appendChild(document.createElement('canvas'))))
 }
 
+const { requestAnimationFrame, cancelAnimationFrame, setTimeout, clearTimeout } = window
 beforeEach(() => {
-  TestWorker.all = []
   TestWorker.isQuick = true
   TestWorker.fails = false
   TestWorker.takes = null
   puts = 0
-  cores = 4
   shown = { data: new Uint8ClampedArray(0), width: 0, height: 0 }
   vi.stubGlobal('Worker', TestWorker)
   vi.stubGlobal('ImageData', class {
@@ -101,872 +97,908 @@ beforeEach(() => {
     })
   }
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-    clearRect: () => (shown = { ...shown, data: new Uint8ClampedArray(shown.data.length) }),
-    putImageData: ({ data, width }: ImageData, x: number, y: number, left: number, top: number, wide: number, high: number) => {
+    putImageData: ({ data }: ImageData, _: number, y: number) => {
       puts++
-      for (let j = top; j < top + high; j++) shown.data.set(data.subarray((j * width + left) * 4, (j * width + left + wide) * 4), ((y + j) * shown.width + x + left) * 4)
+      shown.data.set(data, y * shown.width * 4)
     },
+    measureText: () => ({ width: 20 }),
   } as never)
-  lit = new Lit()
-  lit.setBrain(brainWith(paths, links))
-  lit.advance(4)
   begin()
-  picture.setSkin(skinOf(testShape(), lit.brain!.skin, [RED, BLUE], GREY))
-  picture.setNeurons(lit.neurons!)
 })
 afterEach(() => {
   picture.stop()
   vi.useRealTimers()
+  Object.assign(window, { requestAnimationFrame, cancelAnimationFrame, setTimeout, clearTimeout })
+  Object.assign(globalThis, { clearTimeout })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
+/* ---- a small network, made by hand ---- */
+
 const W = 600
 const H = 400
-const camera = new Camera()
-camera.fit(W, H)
-const draw = (more: Partial<Frame> = {}): Frame => {
-  const frame: Frame = {
-    width: W,
-    height: H,
-    dense: 1,
-    eye: camera.look(H),
-    paint: { light: false, base: GREY, rim: [0.7, 0.7, 1], accent: [0.6, 0.5, 1], regions: [RED, BLUE] },
-    time: lit.time,
-    still: false,
-    breath: 0,
-    grow: 1,
-    folded: 1,
-    little: [0, 0, 0],
-    glide: 1,
-    dim: 1,
-    grown: 1,
-    strong: false,
-    strokes: new Strokes(),
-    ...more,
+/** How far away that is which one looks at, and how many points a length of 1 has there. */
+const AWAY = 8
+const LARGE = 100
+/** Looks straight ahead: `[0, 0, 0]` is in the middle of the picture, and what has a larger z is nearer. */
+const eyeAt = (width = W, height = H, large = LARGE): Frame['eye'] => {
+  const scale = large * AWAY
+  return {
+    matrix: Float32Array.from([(2 * scale) / width, 0, 0, 0, 0, (2 * scale) / height, 0, 0, 0, 0, 0, -1, 0, 0, 0, AWAY]),
+    ...{ at: [0, 0, AWAY], right: [1, 0, 0], top: [0, 1, 0], back: [0, 0, 1], distance: AWAY, scale },
   }
-  lit.fill(frame, frame.paint.accent, frame.paint.regions)
-  picture.draw(frame)
-  return frame
 }
+/** Where a place of the network is in the picture. */
+const placeOf = ([x, y, z]: Place): [number, number] => [W / 2 + (x * LARGE * AWAY) / (AWAY - z), H / 2 - (y * LARGE * AWAY) / (AWAY - z)]
+
+const straight = (points: number, from: Place, to: Place, last: (part: number) => number): number[] =>
+  Array.from({ length: points }, (_, i) => i / (points - 1)).flatMap((part) => [...from.map((one, j) => one + (to[j]! - one) * part), last(part)])
+interface Arm {
+  from: Place
+  to: Place
+  thick?: number
+  row?: number
+  /** Where it begins and ends on the way out of its body, 0 to 1. */
+  out?: [number, number]
+}
+const armsOf = (arms: Arm[]): Brain['arms'] => ({
+  count: arms.length,
+  line: Float32Array.from(arms.flatMap(({ from, to, thick = 0.1 }) => straight(PIECE, from, to, () => thick))),
+  said: Float32Array.from(arms.flatMap(({ row = 0, out = [0, 1] }) => [row, ...out, 0.5])),
+})
+const cordOf = (from: Place, to: Place, thick: number, long: number): Brain['cords'] => ({
+  count: 1,
+  line: Float32Array.from(straight(BUNDLE, from, to, () => thick)),
+  said: Float32Array.from([0, 1, 1, long, 0.3]),
+})
+/** A way from the first row to the second one, as straight as an arrow. */
+const wayOf = (id: number, from: Place, to: Place): Route => ({ id, f: 0, g: 1, long: Math.hypot(...from.map((one, j) => one - to[j]!)), line: Float32Array.from(straight(WAY, from, to, (part) => part)) }) as Route
+
+/** Lines, and `count` cells of which no one is in the picture yet. */
+const cellsOf = ({ arms = [], cords, count = 0 }: { arms?: Arm[]; cords?: Brain['cords']; count?: number } = {}): Cells => ({
+  brain: { regions: [{}, {}], arms: armsOf(arms), cords: cords ?? { count: 0, line: new Float32Array(0), said: new Float32Array(0) } } as unknown as Brain,
+  before: null,
+  count,
+  now: new Float32Array(count * 4),
+  own: Float32Array.from({ length: count * 4 }, (_, o) => (o % 4 === 0 ? 0.13 : 0)),
+  state: Float32Array.from({ length: count * STATE }, (_, o) => (o % STATE === 0 ? -1000 : o % STATE === 1 ? 1 : 0)),
+})
+/** A body in the picture: where it is, half of how wide, and how deep. */
+interface Body {
+  x: number
+  y: number
+  half: number
+  deep?: number
+  /** Which of the kinds of arms it has. */
+  arms?: number
+}
+const withBodies = (bodies: Body[]): Pick<Frame, 'spots' | 'seen'> => {
+  const kinds = Array.from({ length: KINDS * 2 }, (_, kind) => bodies.flatMap(({ arms }, i) => (arms === kind ? [i] : [])))
+  let from = bodies.length
+  return {
+    spots: Float32Array.from(bodies.flatMap(({ x, y, half, deep = AWAY }) => [x, y, deep, half])),
+    seen: {
+      list: Int32Array.from([...bodies.map((_, i) => i), ...kinds.flat()]),
+      cells: bodies.length,
+      twigs: kinds.map(({ length }) => [(from += length) - length, length] as const),
+    },
+  }
+}
+
+const frameOf = (more: Partial<Frame> = {}): Frame => ({
+  ...{ width: W, height: H, dense: 1, eye: eyeAt() },
+  paint: { light: false, accent: GREEN, waits: GREY },
+  ...{ time: 100, still: true, sway: 0, moves: false },
+  tones: Float32Array.from([...RED, ...BLUE, ...GREY, ...GREY]),
+  shifts: noShifts(4),
+  ...{ pulls: new Float32Array(PULL * 5), pulled: 0, shown: [1, 0], grown: 1, dim: 1, strong: false },
+  ...withBodies([]),
+  ...{ under: [], links: [], runs: [], sparks: [] },
+  ...more,
+})
+const BY_DAY: Pick<Frame, 'paint'> = { paint: { light: true, accent: GREEN, waits: GREY } }
 
 /** What is seen at a place of the whole picture: red, green and blue as they are on black, and how solid it is. */
 type Point = [number, number, number, number]
 type Seen = (x: number, y: number) => Point
-const look = (width = W, height = H): Seen => {
-  const layer = stage.querySelectorAll('canvas')[1]!
-  const part = (name: 'left' | 'top' | 'width' | 'height') => parseFloat(layer.style[name]) / 100
-  const { data, width: wide, height: high } = shown
-  const [left, top, right, low] = [part('left'), part('top'), part('width'), part('height')]
+/** Puts the cells where in the network they are that are seen there. */
+const stand = ({ now }: Cells, { spots }: Pick<Frame, 'spots'>): void => {
+  for (let o = 0; o < spots.length; o += 4) {
+    const [x, y, deep, half] = spots.subarray(o) as unknown as [number, number, number, number]
+    now.set([x - W / 2, H / 2 - y, 0, half].map((one) => (one * deep) / LARGE / AWAY), o)
+    now[o + 2] = AWAY - deep
+  }
+}
+const draw = (cells: Cells, more: Partial<Frame> = {}): Seen => {
+  const frame = frameOf(more)
+  stand(cells, frame)
+  picture.setCells(cells)
+  picture.draw(frame)
+  return look()
+}
+/** What is on the canvas now, and stays when something else is drawn. */
+const copy = (): typeof shown => ({ ...shown, data: shown.data.slice() })
+const look = (): Seen => {
+  const { data, width, height } = copy()
   return (x, y) => {
-    const i = Math.floor(((x + 0.5) / width - left) / right * wide)
-    const j = Math.floor(((y + 0.5) / height - top) / low * high)
-    if (i < 0 || j < 0 || i >= wide || j >= high) return [0, 0, 0, 0]
-    const o = (j * wide + i) * 4
+    const [i, j] = [Math.floor(x), Math.floor(y)]
+    if (i < 0 || j < 0 || i >= width || j >= height) return [0, 0, 0, 0]
+    const o = (j * width + i) * 4
     const a = data[o + 3]!
     return [(data[o]! * a) / 255, (data[o + 1]! * a) / 255, (data[o + 2]! * a) / 255, a]
   }
 }
-/** Only the skin. */
-const skinAlone = (more: Partial<Frame> = {}): Seen => {
-  picture.setNeurons(only())
-  draw(more)
-  return look(more.width, more.height)
-}
-/** No notes, and none of what joins them but what is said. */
-const only = (more: Partial<Neurons['brain']> = {}): Neurons => ({ ...lit.neurons!, count: 0, brain: { ...lit.brain!, fibres: noFibres(), bundles: noFibres(), many: new Uint32Array(0), ...more } })
-/** The first place where these colours, as they are seen on black, differ by more than this. */
+/** How bright that is. */
+const bright = ([r, g, b]: Point): number => Math.max(r, g, b)
+/** Points in a row from one place to another, both of them with it. */
+const row = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+/** Whether nothing at all is seen. */
+const isEmpty = (): boolean => shown.data.every((one) => one === 0)
+/** All the light that there is. */
+const sum = (): number => shown.data.reduce((all, one, o) => (o % 4 === 3 ? all + one : all), 0)
+/** The first place where two pictures, as they are seen on black, differ by more than this. */
 const firstOff = (a: Uint8ClampedArray, b: Uint8ClampedArray, most: number): number =>
   a.findIndex((one, o) => Math.abs(o % 4 === 3 ? one - b[o]! : (one * a[o | 3]! - b[o]! * b[o | 3]!) / 255) > most)
-const apart = (a: Point, b: Point): number => Math.max(...a.map((one, k) => Math.abs(one - b[k]!)))
-/** The most that two pictures differ around a place. */
-const differ = (a: Seen, b: Seen, x: number, y: number, far = 1): number => {
-  let most = 0
-  for (let j = -far; j <= far; j++) for (let i = -far; i <= far; i++) most = Math.max(most, apart(a(Math.floor(x) + i, Math.floor(y) + j), b(Math.floor(x) + i, Math.floor(y) + j)))
-  return most
-}
-/** Where a point of the brain is in the picture. */
-const placeOf = ({ eye }: Frame, [x, y, z]: ArrayLike<number> & Iterable<number>): [number, number] => {
-  const to = [0, 0, 0]
-  project(eye.matrix, x!, y!, z!, to)
-  return [to[0]! * W, to[1]! * H]
-}
-const noteAt = (i: number) => lit.neurons!.at.subarray(i * 4, i * 4 + 3)
-/** A way in a slight bend across the front of the brain. */
-const bent = Float32Array.from({ length: 30 }, (_, i) => [Math.floor(i / 3) * 0.05 - 0.2, 0.004 * (Math.floor(i / 3) - 4.5) ** 2, 1.1][i % 3]!)
 
-describe('the flat picture', () => {
-  it('has a brain in the middle and nothing at the edges', () => {
-    draw()
-    const seen = look()
-    expect(seen(W * 0.5, H * 0.45)[3]).toBeGreaterThan(60)
-    for (const [x, y] of [[0.02, 0.02], [0.98, 0.5], [0.5, 0.02], [0.02, 0.98]] as const) expect(seen(W * x, H * y)[3]).toBe(0)
+/** An arm from the left to the right, 20 points wide. */
+const across: Arm = { from: [-1.5, 0, 0], to: [1.5, 0, 0] }
+
+describe('the arms of a folder', () => {
+  it('have its colour, are as wide as they are, and round: the light comes from above', () => {
+    const at = draw(cellsOf({ arms: [{ ...across, thick: 0.105 }, { from: [0, -1.5, 0], to: [1, -1.5, 0], row: 1 }] }))
+    const [r, g, b, a] = at(300, 200)
+    expect([g, b]).toEqual([0, 0])
+    expect(a).toBeGreaterThan(235)
+    expect(r).toBeGreaterThan(100)
+    expect(at(350, 350)[0]).toBe(0)
+    expect(at(350, 350)[2]).toBeGreaterThan(100)
+    const wide = row(150, 250).filter((y) => at(300, y)[3] > 127)
+    expect(wide.length).toBeGreaterThanOrEqual(20)
+    expect(wide.length).toBeLessThanOrEqual(22)
+    // It is brighter above than below, and has soft edges.
+    expect(at(300, 194)[0]).toBeGreaterThan(at(300, 206)[0] * 1.3)
+    expect(row(185, 195).some((y) => at(300, y)[3] > 20 && at(300, y)[3] < 235)).toBe(true)
+    // By day they are ink, a little pale.
+    const day = draw(cellsOf({ arms: [across] }), BY_DAY)(300, 200)
+    expect(day[0]).toBeGreaterThan(day[1] + 100)
+    expect(day[3]).toBeGreaterThan(235)
   })
 
-  it('has the colours of the regions, brighter on the folds than between them', () => {
-    skinAlone()
-    const { data } = shown
-    let red = 0
-    let blue = 0
-    const bright: number[] = []
-    for (let o = 0; o < data.length; o += 4) {
-      if (data[o + 3]! < 60) continue
-      if (data[o]! > data[o + 2]! * 1.4) red++
-      if (data[o + 2]! > data[o]! * 1.4) blue++
-      bright.push((Math.max(data[o]!, data[o + 1]!, data[o + 2]!) * data[o + 3]!) / 255)
+  it('are one line, however many pieces they are drawn in', () => {
+    const bend = armsOf([across])
+    // Its middle hangs down.
+    for (let i = 0; i < PIECE; i++) bend.line[i * 4 + 1] = Math.cos((i / (PIECE - 1) - 0.5) * 3) * -0.8
+    const cells = cellsOf()
+    for (const [thick, name] of [[0.1, 'thick'], [0.012, 'thin']] as const) {
+      for (let i = 0; i < PIECE; i++) bend.line[i * 4 + 3] = thick
+      const at = draw({ ...cells, brain: { ...cells.brain, arms: bend } })
+      const solid = row(170, 430).map((x) => Math.max(...row(150, 330).map((y) => at(x, y)[3])))
+      expect(Math.max(...solid) - Math.min(...solid), name).toBeLessThan(name === 'thick' ? 2 : 40)
     }
-    expect(red).toBeGreaterThan(500)
-    expect(blue).toBeGreaterThan(500)
-    bright.sort((a, b) => a - b)
-    expect(bright[Math.floor(bright.length * 0.9)]).toBeGreaterThan(bright[Math.floor(bright.length * 0.1)]! * 2.5)
   })
 
-  it('has a whole stem, and not only its sides', () => {
-    const shape = testShape()
-    const frame = draw({ grown: 0 })
-    const seen = skinAlone()
-    let rows = 0
-    for (let at = -0.98; at < -0.85; at += 0.01) {
-      // From one side of it to the other, as high as this.
-      const across: number[] = []
-      let y = 0
-      for (let i = 0; i < shape.count; i++) {
-        if (shape.part[i] !== PART.stem || Math.abs(shape.at[i * 3 + 1]! - at) > 0.02) continue
-        const [px, py] = placeOf(frame, shape.at.subarray(i * 3, i * 3 + 3))
-        across.push(px)
-        y = py
+  it('begin round, so that they come out of the one they leave without a corner', () => {
+    const at = draw(cellsOf({ arms: [across] }))
+    // It begins at 150.
+    expect(at(152, 200)[3]).toBeGreaterThan(235)
+    expect(at(152, 192)[3]).toBe(0)
+    expect(at(161, 192)[3]).toBeGreaterThan(235)
+  })
+
+  it('grow out of the body at the beginning, those farther out later', () => {
+    const cells = cellsOf({ arms: [{ ...across, out: [0, 0.5] }, { from: [-1.5, 1, 0], to: [1.5, 1, 0], out: [0.5, 1] }] })
+    const far = (grown: number, y: number): number => {
+      const at = draw(cells, { grown })
+      return row(0, W - 1).filter((x) => at(x, y)[3] > 60).length
+    }
+    expect(far(0, 200)).toBe(0)
+    expect(far(0.2, 200)).toBeGreaterThan(60)
+    expect(far(0.2, 200)).toBeLessThan(200)
+    expect(far(0.2, 100)).toBe(0)
+    expect(far(0.6, 200)).toBeGreaterThan(290)
+    expect(far(0.6, 100)).toBeGreaterThan(20)
+    expect(far(1, 100)).toBeGreaterThan(290)
+  })
+
+  it('a slow glow goes along them, but not where nothing may move by itself', () => {
+    const glowing = (still: boolean): number => {
+      const cells = cellsOf({ arms: [across] })
+      const all = row(0, 40).map((time) => bright(draw(cells, { still, time })(300, 196)))
+      return Math.max(...all) - Math.min(...all)
+    }
+    expect(glowing(false)).toBeGreaterThan(40)
+    expect(glowing(true)).toBe(0)
+  })
+
+  it('are soft and faint far behind, and only soft before', () => {
+    /** The most of an arm that is so much nearer, and over how many points its edge goes. */
+    const edgeAt = (z: number): [number, number] => {
+      const at = draw(cellsOf({ arms: [{ from: [-1.5, 0, z], to: [1.5, 0, z], thick: 0.3 }] }))
+      const most = at(300, 200)[3]
+      return [most, row(100, 200).filter((y) => at(300, y)[3] > most * 0.1 && at(300, y)[3] < most * 0.9).length]
+    }
+    const [here, sharp] = edgeAt(0)
+    const [behind, soft] = edgeAt(-6)
+    const [before, softer] = edgeAt(2)
+    expect(here).toBeGreaterThan(235)
+    expect(before).toBeGreaterThan(190)
+    expect(behind).toBeLessThan(120)
+    expect(behind).toBeGreaterThan(10)
+    expect(sharp).toBeLessThan(3)
+    expect(soft).toBeGreaterThan(5)
+    expect(softer).toBeGreaterThan(5)
+    // With more contrast it stays easy to see.
+    const strong = draw(cellsOf({ arms: [{ from: [-1.5, 0, -6], to: [1.5, 0, -6], thick: 0.3 }] }), { strong: true })
+    expect(strong(300, 200)[3]).toBeGreaterThan(behind * 1.4)
+  })
+
+  it.each([['behind', -1], ['before', 1]] as const)('nothing jumps while they go out of focus, %s it', (_, way) => {
+    let last: { data: Uint8ClampedArray; all: number } | null = null
+    for (let blur = 0; blur < 11.6; blur += 0.1) {
+      const z = way > 0 ? (AWAY * blur) / (15 + blur) : (-AWAY * blur) / (15 - blur)
+      // As wide on the screen wherever it is: only how soft it is changes, and how faint.
+      const large = (AWAY - z) / AWAY
+      draw(cellsOf({ arms: [{ from: [-4 * large, 0, z], to: [4 * large, 0.9 * large, z], thick: 0.04 * large }] }), { strong: true })
+      const now = { data: copy().data, all: sum() / Math.max(0.45, Math.exp(Math.min(0, z) / 2.2)) }
+      if (last) {
+        expect(firstOff(now.data, last.data, 26), `${blur}`).toBe(-1)
+        expect(Math.abs(now.all / last.all - 1), `${blur}`).toBeLessThan(0.06)
       }
-      if (across.length < 4) continue
-      rows++
-      const [from, to] = [Math.min(...across), Math.max(...across)]
-      const solid = [0.2, 0.35, 0.5, 0.65, 0.8].map((part) => seen(Math.floor(from + (to - from) * part), Math.floor(y))[3])
-      expect(Math.min(...solid), `${at}`).toBeGreaterThan(Math.max(...solid) * 0.4)
+      last = now
     }
-    expect(rows).toBeGreaterThan(3)
   })
 
-  it('a colour stays what it is where the light is strongest', () => {
-    // One folder, and all of it in the light. The red and the green of a blue must not go on when the blue can become no brighter.
-    const tone: Colour = [0.27, 0.45, 1]
-    picture.setNeurons(only())
-    picture.setSkin(new Uint8Array(testShape().count * 4).map((_, i) => [...tone, 1][i % 4]! * 255))
-    const frame = draw()
-    const paint = { ...frame.paint, rim: tone }
-    draw({ paint })
-    const { data } = shown
-    let bright = 0
-    for (let o = 0; o < data.length; o += 4) {
-      if (data[o + 3]! < 60 || data[o + 2]! < 40) continue
-      // At its brightest it is the same blue as beside it.
-      if (data[o + 2]! > 250) {
-        bright++
-        expect(data[o + 1]! / data[o + 2]!).toBeLessThan(0.41)
-      }
-      // The light has a colour of its own, which is a little blue: there may be less of red and green, and never more.
-      expect(data[o]! / data[o + 2]!).toBeLessThan(0.3)
-      expect(data[o + 1]! / data[o + 2]!).toBeLessThan(0.48)
-    }
-    expect(bright).toBeGreaterThan(100)
+  it('are nowhere when they are beside the picture, or behind the eye', () => {
+    draw(cellsOf({ arms: [{ from: [5, 0, 0], to: [8, 0, 0] }, { from: [0, 9, 0], to: [0, 5, 0] }, { from: [-1, 0, 9], to: [1, 0, 12] }] }))
+    expect(isEmpty()).toBe(true)
   })
 
-  it('draws a neuron for each note, and what is behind the brain fainter', () => {
-    const { at, up, life } = lit.neurons!
-    picture.setNeurons(only())
-    draw({ grown: 0 })
-    const none = look()
-    life.fill(1e9)
-    picture.setNeurons(lit.neurons!)
-    const fronts: number[] = []
-    const backs: number[] = []
-    for (let i = 0; i < 30; i++) {
-      const [x, y, z] = at.subarray(i * 4, i * 4 + 3) as unknown as [number, number, number]
-      // Each alone, or one before it could be taken for it.
-      life[i * 2] = 0
-      picture.touch(i, i + 1)
-      const frame = draw({ grown: 0 })
-      life[i * 2] = 1e9
-      picture.touch(i, i + 1)
-      const more = differ(look(), none, ...placeOf(frame, [x, y, z]))
-      expect(more).toBeGreaterThan(0)
-      const front = up[i * 4]! * (frame.eye.at[0] - x) + up[i * 4 + 1]! * (frame.eye.at[1] - y) + up[i * 4 + 2]! * (frame.eye.at[2] - z)
-      ;(front < -1 ? backs : front > 1 ? fronts : []).push(more)
-    }
-    expect(Math.max(...backs)).toBeLessThan(Math.max(...fronts) * 0.5)
+  it('go with their folder, become fainter while it goes, and the ones of before are there until then', () => {
+    const cells = cellsOf({ arms: [across] })
+    const shifts = noShifts(4)
+    setShift(shifts, 0, [0, 0, 0], [0.5, 1, 0], 1)
+    setShift(shifts, 2, [0, 0, 0], [0, -1, 0], 0.5)
+    const at = draw({ ...cells, before: cells.brain }, { shifts, shown: [1, 0.5] })
+    expect(at(300, 200)[3]).toBe(0)
+    expect(at(420, 100)[3]).toBeGreaterThan(235)
+    // The first row of the network before comes after both rows of this one. It is half as large there.
+    expect(at(300, 300)[3]).toBeGreaterThan(100)
+    expect(at(300, 300)[3]).toBeLessThan(155)
+    expect(at(420, 300)[3]).toBe(0)
+    expect(row(280, 320).filter((y) => at(300, y)[3] > 60).length).toBeLessThan(13)
+    picture.settled()
+    picture.draw(frameOf({ shifts, shown: [1, 0] }))
+    expect(look()(300, 300)[3]).toBe(0)
+    expect(look()(420, 100)[3]).toBeGreaterThan(235)
   })
 
-  it('a neuron that looks this way but has the brain before it does not shine through', () => {
-    const { at: eye } = camera.look(H)
-    const long = Math.hypot(...eye)
-    const { at, from, up } = lit.neurons!
-    const strong = ([[0, 1.3], [1, -1.3]] as const).map(([note, far]) => {
-      picture.setNeurons(only())
-      draw({ grown: 0 })
-      const none = look()
-      for (let j = 0; j < 3; j++) {
-        at[note * 4 + j] = from[note * 4 + j] = (eye[j]! / long) * far
-        up[note * 4 + j] = eye[j]! / long
-      }
-      // The others are not there yet.
-      lit.neurons!.life.fill(1e9)
-      lit.neurons!.life[note * 2] = 0
-      picture.setNeurons(lit.neurons!)
-      const frame = draw({ grown: 0 })
-      return differ(look(), none, ...placeOf(frame, noteAt(note)))
+  it('bend where something is pulled, and do not tear', () => {
+    const pulls = new Float32Array(PULL * 5)
+    const pulled = putPulls([{ at: [0, 0, 0], reach: 1.2, body: 0.1, by: [0, 0.8, 0], near: 0 }], pulls)
+    const at = draw(cellsOf({ arms: [across] }), { pulls, pulled })
+    const place = (x: number): [number, number] => {
+      const to = [x, 0, 0]
+      bent(to, pulls, pulled)
+      return placeOf(to as Place)
+    }
+    expect(at(300, 200)[3]).toBe(0)
+    for (const x of [-1.4, -0.8, -0.55, 0, 0.3, 0.8, 1.4]) expect(at(...place(x))[3], `${x}`).toBeGreaterThan(150)
+    for (const x of row(160, 440)) expect(Math.max(...row(80, 230).map((y) => at(x, y)[3])), `${x}`).toBeGreaterThan(230)
+  })
+
+  it('one that is pulled into the picture from beside it is seen', () => {
+    const pulls = new Float32Array(PULL * 5)
+    const pulled = putPulls([{ at: [0, 3, 0], reach: 1.5, body: 0.1, by: [0, -3, 0], near: 0 }], pulls)
+    const cells = cellsOf({ arms: [{ from: [-0.5, 3, 0], to: [0.5, 3, 0] }] })
+    draw(cells)
+    expect(isEmpty()).toBe(true)
+    expect(draw(cells, { pulls, pulled })(300, 200)[3]).toBeGreaterThan(200)
+  })
+
+  it('are dim when something else is meant, and thin ones are wider where more contrast is wished for', () => {
+    const thin = cellsOf({ arms: [{ from: [-1.5, -0.005, 0], to: [1.5, -0.005, 0], thick: 0.003 }] })
+    const most = draw(cellsOf({ arms: [across] }))(300, 200)[3]
+    expect(draw(cellsOf({ arms: [across] }), { dim: 0.3 })(300, 200)[3] / most).toBeCloseTo(0.3, 1)
+    expect(draw(thin)(300, 201)[3]).toBeLessThan(5)
+    expect(draw(thin, { strong: true })(300, 201)[3]).toBeGreaterThan(8)
+  })
+
+  it('soft ones go on to the edge of the picture', () => {
+    for (const z of [-3, -8, -30]) {
+      // So far to the left that is there.
+      const edge = (W / 2 / LARGE / AWAY) * (AWAY - z)
+      const far = edge / 3
+      const at = draw(cellsOf({ arms: [1, -1].map((side) => ({ from: [side * (edge - far), 0, z], to: [side * (edge + far), 0, z], thick: 0.8 })) }), { strong: true })
+      const most = at(20, 200)[3]
+      expect(most, `${z}`).toBeGreaterThan(20)
+      for (const x of [0, 1, W - 1]) expect(Math.abs(at(x, 200)[3] - most), `${z} ${x}`).toBeLessThan(most * 0.05)
+    }
+  })
+
+  it('float where the scene says so', () => {
+    const cells = cellsOf({ arms: [{ ...across, thick: 0.02 }] })
+    const highest = (time: number): number => {
+      const at = draw(cells, { sway: 0.1, still: false, time })
+      return row(150, 250).findIndex((y) => at(300, y)[3] > 100)
+    }
+    const all = row(0, 12).map(highest)
+    expect(Math.max(...all) - Math.min(...all)).toBeGreaterThan(8)
+  })
+})
+
+describe('what goes from folder to folder', () => {
+  const cords = cordOf([-2, 0, 0], [2, 0, 0], 0.05, 4)
+  /** How solid it is along its middle. */
+  const along = (at: Seen, from = 110, to = 490): number[] => row(from, to).map((x) => at(x, 200)[3])
+  /** How often it goes from more to less. */
+  const pieces = (all: number[]): number => {
+    const half = (Math.max(...all) + Math.min(...all)) / 2
+    return all.filter((one, i) => i > 0 && one <= half && all[i - 1]! > half).length
+  }
+
+  it('is made of short pieces with gaps, from the colour of the one to that of the other', () => {
+    const at = draw(cellsOf({ cords }))
+    const all = along(at)
+    // One for each 0.078, on a way of 380 points.
+    expect(pieces(all)).toBeGreaterThan(44)
+    expect(pieces(all)).toBeLessThan(53)
+    // The thread within them goes through the gaps.
+    expect(Math.min(...all)).toBeGreaterThan(40)
+    expect(Math.min(...all)).toBeLessThan(Math.max(...all) * 0.75)
+    const [left, right] = [at(110, 200), at(490, 200)]
+    expect(left[0]).toBeGreaterThan(left[2] * 3)
+    expect(right[2]).toBeGreaterThan(right[0] * 3)
+  })
+
+  it('is one soft line where it is out of focus', () => {
+    const { line, said } = cords
+    const behind = { count: 1, said, line: line.map((one, o) => (o % 4 === 2 ? -9 : one * 2)) }
+    const all = along(draw(cellsOf({ cords: behind })), 200, 400)
+    expect(Math.min(...all)).toBeGreaterThan(5)
+    expect(Math.max(...all) - Math.min(...all)).toBeLessThan(8)
+  })
+
+  it('comes after the arms have grown, and is dim when something else is meant', () => {
+    draw(cellsOf({ cords }), { grown: 0.6 })
+    expect(isEmpty()).toBe(true)
+    const most = Math.max(...along(draw(cellsOf({ cords }))))
+    expect(Math.max(...along(draw(cellsOf({ cords }), { dim: 0.3 })))).toBeLessThan(most * 0.4)
+  })
+})
+
+describe('a neuron', () => {
+  const [x, y] = [300, 200]
+  /** One note. */
+  const one = (more: Partial<Body> = {}): Pick<Frame, 'spots' | 'seen'> => withBodies([{ x, y, half: 60, ...more }])
+  /** A light on it. */
+  const lit = (cells: Cells, since: number, { takes = 3, strong = 1, keeps = 0, colour = BLUE, stays = 0 } = {}): Cells => {
+    cells.state.set([since, takes, strong, keeps, ...colour, stays])
+    return cells
+  }
+
+  it('has a body that is not quite round, and in it a chip: a square with pins on its four sides', () => {
+    const at = draw(cellsOf({ count: 1 }), one())
+    const far = row(0, 35).map((k) => row(40, 80).findIndex((r) => at(x + r * Math.cos(k / 5.7), y + r * Math.sin(k / 5.7))[3] < 127) + 40)
+    expect(Math.min(...far)).toBeGreaterThan(50)
+    expect(Math.max(...far)).toBeLessThan(70)
+    expect(Math.max(...far) - Math.min(...far)).toBeGreaterThan(3)
+    // The chip is nearly white, what lies around it dark, and the skin has the colour of the folder.
+    const [chip, moat, skin] = [at(x, y), at(x + 18, y - 18), at(x, y - 50)]
+    expect(Math.min(...chip)).toBeGreaterThan(160)
+    expect(bright(moat)).toBeLessThan(110)
+    expect(skin[0]).toBeGreaterThan(skin[1] * 3)
+    // Three pins on each side.
+    const square = 60 * 0.27
+    for (const [dx, dy] of [[0, 1], [0, -1], [1, 0], [-1, 0]] as const) {
+      const pins = row(-14, 14).map((k) => bright(at(x + dx * square * 1.36 + dy * k, y + dy * square * 1.36 + dx * k)))
+      expect(pins.filter((one, k) => k > 0 && one > 120 && pins[k - 1]! <= 120), `${dx} ${dy}`).toHaveLength(3)
+    }
+    // It catches the light from above.
+    expect(bright(at(x, y - 40))).toBeGreaterThan(bright(at(x, y + 40)))
+  })
+
+  it('is on paper a cell with a dark chip in it', () => {
+    const at = draw(cellsOf({ count: 1 }), { ...one(), ...BY_DAY })
+    expect(Math.min(...at(x + 18, y - 18).slice(0, 3))).toBeGreaterThan(130)
+    expect(bright(at(x, y))).toBeLessThan(190)
+    expect(at(x, y)[1]).toBeLessThan(40)
+  })
+
+  it('is a small light with a brighter square in it when it is small', () => {
+    const at = draw(cellsOf({ count: 1 }), one({ half: 3 }))
+    expect(at(x, y)[1]).toBeGreaterThan(at(x - 3, y)[1] + 20)
+    expect(row(290, 310).filter((x) => at(x, y)[3] > 100).length).toBeLessThan(8)
+    // It is never nothing, only fainter.
+    const tiny = draw(cellsOf({ count: 1 }), one({ half: 0.4 }))(x, y)
+    expect(tiny[3]).toBeGreaterThan(30)
+    expect(tiny[3]).toBeLessThan(200)
+  })
+
+  it('does not change its look at once while one comes nearer', () => {
+    let last: Uint8ClampedArray | null = null
+    for (let half = 2.6; half < 40; half += 0.1) {
+      draw(cellsOf({ count: 1 }), one({ half }))
+      const { data } = copy()
+      if (last) expect(firstOff(data, last, 60), `${half}`).toBe(-1)
+      last = data
+    }
+  })
+
+  it('hides what is behind it, also where it is so far away that it is faint itself', () => {
+    const arms = [{ from: [-1.5, 0, -7], to: [1.5, 0, -7], thick: 1, row: 1 } as Arm]
+    const behind = draw(cellsOf({ arms }), { strong: true })(x, y - 40)[2]
+    expect(behind).toBeGreaterThan(40)
+    expect(draw(cellsOf({ arms, count: 1 }), { ...one({ deep: 14 }), strong: true })(x, y - 40)[2]).toBeLessThan(behind * 0.2)
+    // A small one as well.
+    const middle = draw(cellsOf({ arms }), { dim: 0.3, strong: true })(x, y)[2]
+    expect(draw(cellsOf({ arms, count: 1 }), { ...one({ deep: 10, half: 10 }), dim: 0.3, strong: true })(x, y - 6)[2]).toBeLessThan(middle * 0.25)
+  })
+
+  it('is before all lines, also before those that are nearer', () => {
+    for (const z of [-5, 0, 3]) {
+      const large = (AWAY - z) / AWAY
+      const at = draw(cellsOf({ arms: [{ from: [-1.5 * large, -0.4 * large, z], to: [1.5 * large, -0.4 * large, z], thick: 0.05 * large, row: 1 }], count: 1 }), { ...one(), strong: true })
+      expect(at(x - 100, y + 40)[2], `${z}`).toBeGreaterThan(10)
+      expect(at(x, y + 40)[2], `${z}`).toBe(0)
+    }
+  })
+
+  it('the nearer one of two is before the other', () => {
+    const cells = cellsOf({ count: 2 })
+    cells.own[4 + 1] = 1
+    const two = (deep: [number, number]): Point => draw(cells, withBodies([{ x: 270, y, half: 40, deep: deep[0] }, { x: 330, y, half: 40, deep: deep[1] }]))(300, y)
+    expect(two([8, 8.2])[0]).toBeGreaterThan(two([8, 8.2])[2])
+    expect(two([8.2, 8])[2]).toBeGreaterThan(two([8.2, 8])[0])
+  })
+
+  it('one that is chosen is before those that are nearer, and one that is only linked to it is not', () => {
+    const cells = cellsOf({ count: 2 })
+    cells.own[4 + 1] = 1
+    const bodies = withBodies([{ x: 270, y, half: 40, deep: 8.2 }, { x: 330, y, half: 40, deep: 8 }])
+    const held = (much: number): Point => {
+      cells.state[7] = much
+      return draw(cells, bodies)(300, y)
+    }
+    const [linked, chosen] = [held(0.6), held(0.9)]
+    expect(linked[2]).toBeGreaterThan(linked[1])
+    // It is in the accent then.
+    expect(chosen[1]).toBeGreaterThan(chosen[2])
+  })
+
+  it('is soft out of focus, but the chip in it is seen for longer', () => {
+    const edge = (deep: number): number => {
+      const at = draw(cellsOf({ count: 1 }), one({ deep }))
+      const most = at(x, y - 40)[3]
+      return row(100, 170).filter((y) => at(x, y)[3] > most * 0.1 && at(x, y)[3] < most * 0.9).length
+    }
+    expect(edge(8)).toBeLessThan(4)
+    expect(edge(5)).toBeGreaterThan(8)
+    const at = draw(cellsOf({ count: 1 }), one({ deep: 5 }))
+    expect(bright(at(x, y))).toBeGreaterThan(bright(at(x + 18, y - 18)) + 40)
+  })
+
+  it('goes out of the way when it is very near to the eye', () => {
+    draw(cellsOf({ count: 1 }), one({ deep: 1.3 }))
+    expect(isEmpty()).toBe(true)
+  })
+
+  it('has arms from near, which move softly, and thorns on them', () => {
+    const cells = cellsOf({ count: 1 })
+    const around = (at: Seen): number => row(0, 719).filter((k) => at(x + 150 * Math.cos(k / 114.6), y + 150 * Math.sin(k / 114.6))[3] > 40).length
+    expect(around(draw(cells, one()))).toBe(0)
+    for (const arms of [0, 3, KINDS + 2]) expect(around(draw(cells, one({ arms }))), `${arms}`).toBeGreaterThan(8)
+    const pictures = [[false, 1], [false, 3], [true, 1], [true, 3]].map(([still, time]) => {
+      draw(cells, { ...one({ arms: 2 }), still: still as boolean, time: time as number })
+      return copy().data
     })
-    expect(strong[0]).toBeGreaterThan(150)
-    expect(strong[1]).toBeLessThan(strong[0]! * 0.5)
+    expect(firstOff(pictures[0]!, pictures[1]!, 60)).toBeGreaterThan(-1)
+    expect(firstOff(pictures[2]!, pictures[3]!, 0)).toBe(-1)
+    // Without the thorns there is less of it.
+    draw(cells, one({ arms: 2 }))
+    const withThorns = sum()
+    const { twigs, ...order } = TestWorker.all[0]!.orders.at(-1)!
+    let data!: Uint8Array
+    drawer(({ room }) => (data = new Uint8Array(room)))({ ...order, room: undefined, twigs: twigs!.map((all) => all.filter(({ isThorn }) => !isThorn)) })
+    expect(withThorns).toBeGreaterThan(data.reduce((all, one, o) => (o % 4 === 3 ? all + one : all), 0) * 1.01)
+    // From far nobody could see the arms.
+    draw(cells, one({ arms: 2 }))
+    const all = sum()
+    draw(cells, one())
+    const alone = sum()
+    expect(all).toBeGreaterThan(alone * 1.2)
   })
 
-  it('has thousands of neurons in it, and what lights up is seen among them', () => {
-    picture.setNeurons(lit.setBrain(manyNotes(3000)))
-    lit.advance(8)
-    draw({ grown: 0 })
-    const all = look()
-    const { data } = shown
-    const none = skinAlone({ grown: 0 })
-    let more = 0
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (apart(all(x, y), none(x, y)) > 30) more++
-    expect(data.length).toBeGreaterThan(0)
-    expect(more).toBeGreaterThan(3000)
-    picture.setNeurons(lit.neurons!)
-    lit.happen({ word: 'changed', note: lit.brain!.paths[7]!, at: 0, who: { key: YOU, kind: 'person', name: 'You' } })
-    lit.advance(0.5)
-    const frame = draw({ grown: 0 })
-    expect(differ(look(), all, ...placeOf(frame, noteAt(7)), 5)).toBeGreaterThan(60)
+  it('lights up in the colour of whoever is there, the arms after the body, and grows faint again', () => {
+    const at = (time: number, still = false): Seen => draw(lit(cellsOf({ count: 1 }), 100), { ...one({ arms: 2, half: 30 }), time, still })
+    const skin = (seen: Seen): Point => seen(x, y - 24)
+    expect(skin(at(99.9))[2]).toBeLessThan(40)
+    expect(skin(at(100.3))[2]).toBeGreaterThan(skin(at(100.3))[0] + 60)
+    expect(skin(at(106))[2]).toBeLessThan(60)
+    expect(skin(at(109))[2]).toBeLessThan(40)
+    // The light goes out along the arms.
+    const outer = (seen: Seen): number => Math.max(...row(0, 719).map((k) => seen(x + 105 * Math.cos(k / 114.6), y + 105 * Math.sin(k / 114.6))[2]))
+    expect(outer(at(100.15))).toBeLessThan(60)
+    expect(outer(at(100.8))).toBeGreaterThan(120)
+    // One that comes while the last is still there finds them lit.
+    const again = lit(cellsOf({ count: 1 }), 100)
+    again.state[1]! *= -1
+    expect(outer(draw(again, { ...one({ arms: 2, half: 30 }), time: 100.15, still: false }))).toBeGreaterThan(90)
+    // Where nothing may move it stands, and goes later.
+    expect(skin(at(105.5, true))[2]).toBeGreaterThan(150)
+    expect(skin(at(107, true))[2]).toBeLessThan(40)
   })
 
-  it('shows a spark and a ring for what happened, and none otherwise', () => {
-    // Along the fibres goes a light of its own.
-    const rest = { grown: 0 }
-    draw(rest)
-    const before = look()
-    lit.advance(0.6)
-    draw(rest)
-    const quiet = look()
-    lit.happen({ word: 'changed', note: paths[3]!, at: 0, who: { key: YOU, kind: 'person', name: 'You' } })
-    lit.advance(0.6)
-    const frame = draw(rest)
-    const after = look()
-    const [nx, ny] = placeOf(frame, noteAt(3))
-    let changed = 0
-    let light = 0
-    let far = 0
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        expect(apart(before(x, y), quiet(x, y))).toBeLessThan(3)
-        if (apart(after(x, y), quiet(x, y)) < 3) continue
-        const away = Math.hypot(x - nx, y - ny)
-        far = Math.max(far, away)
-        changed++
-        // In the dark light is added: nothing becomes darker.
-        if (after(x, y)[3] >= quiet(x, y)[3]) light++
-      }
-    }
-    expect(changed).toBeGreaterThan(100)
-    expect(light).toBe(changed)
-    // The ring is wider than the note and its light.
-    expect(far).toBeGreaterThan(12)
+  it('stays lit by the accent for as long as an answer rests on it, and stays bright when all else is dim', () => {
+    const cells = cellsOf({ count: 2 })
+    cells.state.set([-1000, 1, 0, 1, 0, 0, 0, 1])
+    const at = draw(cells, { ...withBodies([{ x: 200, y, half: 30 }, { x: 400, y, half: 30 }]), dim: 0.3 })
+    expect(at(200, y - 24)[1]).toBeGreaterThan(110)
+    expect(at(200, y - 24)[3]).toBe(255)
+    expect(at(400, y - 24)[3]).toBeLessThan(90)
   })
 
-  it('the ring of somebody who is at work is open, and turns', () => {
-    picture.setNeurons(only())
-    const none = (draw(), look())
-    /** Which parts of the way around are seen, of 40. */
-    const seen = (turn: number, kind: number): boolean[] => {
-      const strokes = new Strokes()
-      const { eye } = draw()
-      const at = eye.at.map((one) => (one / Math.hypot(...eye.at)) * 1.2)
-      const size = 0.6
-      strokes.addSpark(at[0]!, at[1]!, at[2]!, size, [1, 1, 1], 1, kind + turn)
-      const frame = draw({ strokes })
-      const [mx, my] = placeOf(frame, at)
-      const far = ((size * eye.scale) / (Math.hypot(...eye.at) - 1.2) / 2) * 0.8
-      const ring = look()
-      return Array.from({ length: 40 }, (_, k) => {
-        const way = ((k + 0.5) / 40) * Math.PI * 2
-        return differ(ring, none, mx + Math.cos(way) * far, my + Math.sin(way) * far) > 60
-      })
-    }
-    expect(seen(0, RING).every(Boolean)).toBe(true)
-    const [one, other] = [seen(0, ARC), seen(0.5, ARC)]
-    // Nearly a quarter of it is open, and in one place.
-    expect(one.filter((is) => !is).length).toBeGreaterThan(5)
-    expect(one.filter((is) => !is).length).toBeLessThan(12)
-    expect(one.filter((is, k) => is && !one.at(k - 1))).toHaveLength(1)
-    expect(other).toEqual([...one.slice(20), ...one.slice(0, 20)])
-  })
-
-  it('the light of somebody has the colour of theirs, and the note in it too', () => {
-    const orange: Colour = [1, 0.45, 0.1]
-    const { eye } = draw({ grown: 0 })
-    // A large note of the blue folder, in front of all.
-    const long = Math.hypot(...eye.at)
-    const { at, from, up, lit: lights, state, region } = lit.neurons!
-    const note = region.indexOf(1)
-    const o = note * 4
-    for (let j = 0; j < 3; j++) {
-      at[o + j] = from[o + j] = (eye.at[j]! / long) * 1.3
-      up[o + j] = eye.at[j]! / long
-    }
-    at[o + 3] = from[o + 3] = 0.05
-    lights.set([...orange.map((one) => one * 255), 255], o)
-    state.set([lit.time, 10], o)
-    picture.setNeurons(lit.neurons!)
-    const strength = vi.spyOn(Lit, 'strength').mockReturnValue(0)
-    draw({ grown: 0 })
-    const before = look()
-    strength.mockReturnValue(1)
-    const frame = draw({ grown: 0 })
-    const seen = look()
-    const [x, y] = placeOf(frame, noteAt(note))
-    const wide = ((0.05 * eye.scale) / (long - 1.3)) * 3 * 2.1 * 1.05
-    /** The mean colour around the note, at such a part of the light. */
-    const around = (what: Seen, part: number): Colour => {
-      const sum: Colour = [0, 0, 0]
-      for (let k = 0; k < 24; k++) {
-        const one = what(Math.floor(x + Math.cos((k / 24) * Math.PI * 2) * wide * part), Math.floor(y + Math.sin((k / 24) * Math.PI * 2) * wide * part))
-        for (let j = 0; j < 3; j++) sum[j]! += one[j]! / 24
-      }
-      return sum
-    }
-    // What the light brings is orange, and not white.
-    for (const part of [0.27, 0.35, 0.45]) {
-      const [r, g, b] = around(seen, part).map((one, j) => one - around(before, part)[j]!) as Colour
-      expect(r).toBeGreaterThan(20)
-      expect(g / r).toBeLessThan(0.6)
-      expect(b / r).toBeLessThan(0.3)
-    }
-    // And so is the body around its highlight.
-    const [r, , b] = around(seen, 0.12)
-    expect(b / r).toBeLessThan(0.55)
-  })
-
-  it('from near a neuron has arms, as dark as its body on light skin', () => {
-    const { eye } = draw()
-    const long = Math.hypot(...eye.at)
-    const { at, from, up, life, region } = lit.neurons!
-    const note = region.indexOf(1)
-    for (let j = 0; j < 3; j++) {
-      at[note * 4 + j] = from[note * 4 + j] = (eye.at[j]! / long) * 1.3
-      up[note * 4 + j] = eye.at[j]! / long
-    }
-    life.fill(1e9)
-    life[note * 2] = 0
-    const paint = { light: true, base: GREY, rim: GREY, accent: GREY, regions: [RED, [0.5, 0.7, 1]] as Colour[] }
-    picture.setSkin(new Uint8Array(testShape().count * 4).fill(255))
-    picture.setNeurons(only())
-    draw({ grown: 0, paint })
-    const none = look()
-    /** How much darker it is with the note, on a round way at so many times the size of its body. */
-    const around = (size: number, times: number): number[] => {
-      at[note * 4 + 3] = from[note * 4 + 3] = size
-      picture.setNeurons({ ...lit.neurons!, brain: only().brain })
-      const frame = draw({ grown: 0, paint })
-      const seen = look()
-      const [mx, my] = placeOf(frame, noteAt(note))
-      const far = ((size * eye.scale) / (long - 1.3)) * times
-      return Array.from({ length: 900 }, (_, k) => {
-        const [x, y] = [Math.floor(mx + Math.cos((k / 900) * Math.PI * 2) * far), Math.floor(my + Math.sin((k / 900) * Math.PI * 2) * far)]
-        return none(x, y)[0] - seen(x, y)[0]
-      })
-    }
-    const body = Math.max(...around(0.05, 0))
-    expect(body).toBeGreaterThan(40)
-    /** How many arms there are so far away from the middle. */
-    const count = (size: number, times: number): number => {
-      const isArm = around(size, times).map((dark) => dark > body * 0.3)
-      return isArm.filter((is, k) => is && !isArm.at(k - 1)).length
-    }
-    expect(Math.max(...around(0.05, 0.8))).toBeGreaterThan(body * 0.4)
-    // All of them are there, whichever way they go, and farther out they have branches.
-    expect(count(0.07, 0.6)).toBe(7)
-    expect(count(0.12, 1.2)).toBeGreaterThan(12)
-    // From far it is only a dot.
-    expect(Math.max(...around(0.012, 1.1))).toBeLessThan(body * 0.2)
-  })
-
-  it('from near a neuron is a cell: its skin catches the light, and in it is a heart', () => {
-    const { eye } = draw()
-    const long = Math.hypot(...eye.at)
-    const { at, from, up, life, region } = lit.neurons!
-    const note = region.indexOf(1)
-    for (let j = 0; j < 3; j++) {
-      at[note * 4 + j] = from[note * 4 + j] = (eye.at[j]! / long) * 1.3
-      up[note * 4 + j] = eye.at[j]! / long
-    }
-    life.fill(1e9)
-    life[note * 2] = 0
-    /** How bright it is at so many parts of the way from the middle to the edge, on the side that the light does not reach. */
-    const bright = (size: number): ((part: number) => number) => {
-      at[note * 4 + 3] = from[note * 4 + 3] = size
-      picture.setNeurons({ ...lit.neurons!, brain: only().brain })
-      const frame = draw({ grown: 0 })
-      const seen = look()
-      const [mx, my] = placeOf(frame, noteAt(note))
-      const body = (bodyOf((size * eye.scale) / (long - 1.3)) / 2) * 1.02
-      return (part) => Math.max(...seen(Math.floor(mx + 0.8 * part * body), Math.floor(my + 0.6 * part * body)).slice(0, 2))
-    }
-    const cell = bright(0.12)
-    expect(cell(0.25)).toBeGreaterThan(cell(0.7) + 25)
-    expect(cell(0.95)).toBeGreaterThan(cell(0.8) * 1.4)
-    // From far it is a small round light: brightest in its middle.
-    const dot = bright(0.02)
-    expect(dot(0)).toBeGreaterThanOrEqual(dot(0.9))
-  })
-
-  it('draws a line of one strength as one line, so that it has no dots where its parts meet', () => {
-    const along = (strength: (part: number) => number): number[] => {
-      picture.setNeurons(only())
-      const none = (draw({ grown: 0 }), look())
-      vi.spyOn(lit, 'fill').mockImplementationOnce((frame) => frame.strokes.addBand(bent, 10, [1, 1, 1], 5, strength))
-      const frame = draw({ grown: 0 })
-      const seen = look()
-      const out: number[] = []
-      for (let k = 1; k < 8; k++) {
-        const [ax, ay] = placeOf(frame, bent.subarray(k * 3, k * 3 + 3))
-        const [bx, by] = placeOf(frame, bent.subarray(k * 3 + 3, k * 3 + 6))
-        for (let t = 0; t < 1; t += 0.2) {
-          const [x, y] = [Math.floor(ax + (bx - ax) * t), Math.floor(ay + (by - ay) * t)]
-          // So much of what there was up to white is there now.
-          const old = none(x, y)[0]
-          out.push((seen(x, y)[0] - old) / (255 - old))
-        }
-      }
-      return out
-    }
-    const even = along(() => 0.6)
-    expect(Math.min(...even)).toBeGreaterThan(0.56)
-    expect(Math.max(...even)).toBeLessThan(0.64)
-    const rises = along((part) => part)
-    rises.forEach((one, k) => k > 0 && expect(one).toBeGreaterThan(rises[k - 1]! - 0.02))
-    expect(rises.at(-1)! - rises[0]!).toBeGreaterThan(0.5)
-  })
-
-  it('an arc that goes behind the brain does not end at its edge: it is seen through the skin', () => {
-    const { bundles, many } = lit.brain!
-    const arcs = many.length
-    expect(arcs).toBeGreaterThan(0)
-    const faint: number[] = []
-    const clear: number[] = []
-    for (let k = 0; k < 8; k++) {
-      camera.yaw = (k / 8) * Math.PI * 2
-      picture.setNeurons(only())
-      draw()
-      const none = look()
-      picture.setNeurons(only({ bundles, many }))
-      const frame = draw()
-      const seen = look()
-      const { eye } = frame
-      const long = Math.hypot(...eye.at)
-      for (let arc = 0; arc < arcs; arc++) {
-        for (let i = 3; i < WAY - 3; i++) {
-          const at = bundles.ways.subarray((arc * WAY + i) * 3, (arc * WAY + i) * 3 + 3)
-          const more = differ(seen, none, ...placeOf(frame, at), 2)
-          expect(more).toBeGreaterThan(2)
-          const front = (at[0]! * eye.at[0] + at[1]! * eye.at[1] + at[2]! * eye.at[2]) / long
-          if (front > 0.6) clear.push(more)
-          if (front < -0.6) faint.push(more)
-        }
-      }
-    }
-    const mean = (all: number[]) => all.reduce((sum, one) => sum + one, 0) / all.length
-    expect(faint.length).toBeGreaterThan(0)
-    expect(clear.length).toBeGreaterThan(0)
-    expect(mean(faint)).toBeLessThan(mean(clear))
-    camera.yaw = new Camera().yaw
-  })
-
-  it('from near a fibre has no corners', () => {
-    const near = new Camera()
-    near.fit(W, H)
-    near.zoom = 6
-    const eye = near.look(H)
-    const long = Math.hypot(...eye.at)
-    // A round way before the brain: a line that leaves out points of it would go beside them.
-    const side = [eye.at[2] / long, 0, -eye.at[0] / long]
-    const ways = new Float32Array(WAY * 3)
-    for (let i = 0; i < WAY; i++) {
-      const turn = (i / (WAY - 1)) * Math.PI
-      for (let j = 0; j < 3; j++) ways[i * 3 + j] = (eye.at[j]! / long) * 1.2 + (side[j]! * Math.cos(turn) + (j === 1 ? Math.sin(turn) : 0)) * 0.06
-    }
-    picture.setNeurons(only())
-    draw({ eye })
-    const none = look()
-    picture.setNeurons(only({ fibres: { ...noFibres(), ends: Uint32Array.of(0, 1), ways } }))
-    const frame = draw({ eye })
-    const seen = look()
-    for (let i = 1; i < WAY - 1; i++) expect(differ(seen, none, ...placeOf(frame, ways.subarray(i * 3, i * 3 + 3)))).toBeGreaterThan(8)
-  })
-
-  it.each([['at rest', false, 0], ['while the brain is turned', true, 0], ['on a slow computer', true, 1]])('from near a fibre is round between its points too, %s', (_, isTurned, step) => {
-    if (isTurned) {
-      const loop = startLoop(stage, { frame: () => 0, slow: () => {} })
-      onTestFinished(() => loop.stop())
-    }
-    picture.ease(step)
-    const near = new Camera()
-    near.fit(W, H)
-    near.zoom = 6
-    const eye = near.look(H)
-    const long = Math.hypot(...eye.at)
-    const side = [eye.at[2] / long, 0, -eye.at[0] / long]
-    /** A place on a quarter of a ring, or beyond it on the straight ways to it and from it. `part`: 0 to 1 is the ring. */
-    const place = (part: number): number[] => {
-      const turn = Math.min(1, Math.max(0, part)) * (Math.PI / 2)
-      const past = (part - Math.min(1, Math.max(0, part))) * (Math.PI / 2)
-      const [x, y] = [Math.cos(turn) - Math.sin(turn) * past, Math.sin(turn) + Math.cos(turn) * past]
-      return [0, 1, 2].map((j) => (eye.at[j]! / long) * 1.2 + (side[j]! * x + (j === 1 ? y : 0)) * 0.09)
-    }
-    // Two points in it and one at each end: straight from one to the next it would miss its middle.
-    const ways = Float32Array.from(Array.from({ length: WAY }, (_, i) => place((i - 11) / 3)).flat())
-    picture.setNeurons(only())
-    draw({ eye })
-    const none = look()
-    picture.setNeurons(only({ fibres: { ...noFibres(), ends: Uint32Array.of(0, 1), ways } }))
-    const frame = draw({ eye })
-    const seen = look()
-    expect(differ(seen, none, ...placeOf(frame, place(0.5) as never))).toBeGreaterThan(10)
-  })
-
-  it('nor has one from far, where not all of its points are looked at', () => {
-    const eye = camera.look(H)
-    const long = Math.hypot(...eye.at)
-    const side = [eye.at[2] / long, 0, -eye.at[0] / long]
-    const ways = new Float32Array(WAY * 3)
-    for (let i = 0; i < WAY; i++) {
-      const turn = (i / (WAY - 1)) * Math.PI
-      for (let j = 0; j < 3; j++) ways[i * 3 + j] = (eye.at[j]! / long) * 1.2 + (side[j]! * Math.cos(turn) + (j === 1 ? Math.sin(turn) : 0)) * 0.45
-    }
-    picture.setNeurons(only())
-    draw({ eye })
-    const none = look()
-    picture.setNeurons(only({ fibres: { ...noFibres(), ends: Uint32Array.of(0, 1), ways } }))
-    const frame = draw({ eye })
-    const seen = look()
-    // At its ends nobody knows how it would go on.
-    for (let i = 4; i < WAY - 4; i++) expect(differ(seen, none, ...placeOf(frame, ways.subarray(i * 3, i * 3 + 3))), `${i}`).toBeGreaterThan(8)
-  })
-
-  it('has soft edges, and no stairs', () => {
-    const seen = skinAlone()
-    const row = Array.from({ length: W }, (_, x) => seen(x, H * 0.45)[3])
-    const first = row.findIndex((one) => one > 0)
-    expect(row[first]!).toBeLessThan(row[first + 4]! * 0.4)
+  it('the memory has a second skin', () => {
+    const cells = cellsOf({ count: 1 })
+    const ring = (at: Seen): number => row(0, 71).filter((k) => row(74, 100).some((r) => at(x + r * Math.cos(k / 11.46), y + r * Math.sin(k / 11.46))[3] > 60)).length
+    expect(ring(draw(cells, one()))).toBe(0)
+    cells.own[3] = 1
+    expect(ring(draw(cells, one()))).toBe(72)
   })
 })
 
-/** The points of a skin as whoever draws it has them: where, how deep, the way out, the part, the way the skin looks, and the fold. */
-const roundOf = (at: ArrayLike<number>, ways: Float32Array): Float32Array =>
-  Float32Array.from({ length: (ways.length / 3) * ROUND }, (_, o) => {
-    const [i, k] = [Math.floor(o / ROUND) * 3, o % ROUND]
-    return k < 3 ? at[i + k]! : k === 3 || k === 7 ? 0 : k === 11 ? 1 : ways[i + ((k - 4) % 4)]!
+describe('what runs along the ways', () => {
+  const way = wayOf(1, [-2, 0, 0], [2, 0, 0])
+  const run = (more: Partial<Run> = {}): Run => ({ route: way, kind: PULSE, head: 3, long: 1.5, thick: 3, seen: 1, each: 0.08, colour: BLUE, ...more })
+  /** The brightest across the way at a place of it. */
+  const at = (seen: Seen, x: number): number => Math.max(...row(-3, 3).map((k) => Math.max(...seen(x + k, 200))))
+
+  it('is a light in short pieces, bright at its head and faint at its end', () => {
+    const seen = draw(cellsOf(), { runs: [run()] })
+    // The way begins at 100, and one of it is 100 points.
+    expect(at(seen, 396)).toBeGreaterThan(220)
+    expect(Math.min(...seen(396, 200).slice(0, 3))).toBeGreaterThan(110)
+    expect(at(seen, 340)).toBeLessThan(at(seen, 380))
+    expect(at(seen, 280)).toBeLessThan(at(seen, 340))
+    expect(at(seen, 230)).toBeLessThan(10)
+    expect(at(seen, 420)).toBeLessThan(30)
+    const all = row(330, 398).map((x) => bright(seen(x, 202)))
+    expect(all.filter((one, k) => k > 0 && one < 0.6 * all[k - 1]!).length).toBeGreaterThan(4)
+    // It glows softly around it.
+    expect(bright(seen(390, 208))).toBeGreaterThan(15)
+    // On paper it is ink.
+    const day = draw(cellsOf(), { runs: [run()], ...BY_DAY })
+    const [solid, x] = row(385, 398).map((x) => [day(x, 200)[3], x] as const).sort(([a], [b]) => b - a)[0]!
+    expect(solid).toBeGreaterThan(200)
+    expect(day(x, 200)[2]).toBeGreaterThan(day(x, 200)[0] + 100)
   })
 
-/** Two walls, the first one before the second: their edge is not upright, so that it would be stairs. */
-function walls(gap: number): Shape {
-  const corners = (z: number, from: number, slant: number): number[][] => [[from - slant, -0.8, z], [0.8, -0.8, z], [0.8, 0.8, z], [from + slant, 0.8, z]]
-  const all = [...corners(0.5, 0, 0.12), ...corners(0.5 - gap, -0.8, 0)]
-  const faces = Uint32Array.from([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7])
-  const ways = Float32Array.from(all.flatMap(() => [0, 0, 1]))
-  return { count: 8, half: 0, at: Float32Array.from(all.flat()), up: ways, nor: ways, fold: new Float32Array(8).fill(1), deep: new Float32Array(8), part: new Uint8Array(8), levels: [faces, faces], round: roundOf(all.flat(), ways) }
-}
-
-describe('the folds', () => {
-  const before = new Camera()
-  before.fit(W, H)
-  before.yaw = 0
-  before.pitch = 0
-
-  it.each([[1, 0.62], [2, 0.4]] as const)('no fold ends in stairs before the one behind it, on a screen of %i points to a pixel', (dense, step) => {
-    // As far as two folds of the real skin are from each other.
-    begin(walls(0.045)).setSkin(Uint8Array.from({ length: 32 }, (_, i) => (i % 4 === 3 ? 255 : i < 16 ? (i % 4 === 0 ? 255 : 0) : i % 4 === 2 ? 255 : 0)))
-    draw({ width: W * dense, height: H * dense, dense, eye: before.look(H * dense), paint: { light: false, base: GREY, rim: [0, 0, 0], accent: GREY, regions: [] } })
-    const { data, width, height } = shown
-    let rows = 0
-    let most = 0
-    for (let y = Math.floor(height * 0.3); y < height * 0.7; y++) {
-      const row = Array.from({ length: width }, (_, x) => {
-        const o = (y * width + x) * 4
-        return data[o]! + data[o + 2]! > 0 ? data[o]! / (data[o]! + data[o + 2]!) : 0
-      })
-      const at = row.findIndex((red) => red > 0.5)
-      if (at < 3) continue
-      rows++
-      // From one to the other in several steps, and none of them much larger than the others.
-      const steps = [-3, -2, -1, 0, 1, 2].map((k) => Math.abs(row[at + k + 1]! - row[at + k]!))
-      most = Math.max(most, ...steps)
-    }
-    expect(rows).toBeGreaterThan(50)
-    expect(most).toBeLessThan(step)
+  it('a way that stays lit is as bright everywhere, and two on each other are not brighter', () => {
+    const lit = run({ kind: LIT, head: 4, long: 4 })
+    const one = draw(cellsOf(), { runs: [lit] })
+    const all = row(120, 480).map((x) => at(one, x))
+    expect(Math.min(...all)).toBeGreaterThan(Math.max(...all) * 0.6)
+    const single = copy().data
+    draw(cellsOf(), { runs: [lit, lit] })
+    expect(firstOff(shown.data, single, 1)).toBe(-1)
+    // Its pieces go along it, but not where nothing may move by itself.
+    draw(cellsOf(), { runs: [lit], time: 100.02 })
+    expect(firstOff(shown.data, single, 0)).toBe(-1)
+    draw(cellsOf(), { runs: [lit], time: 100.02, still: false })
+    expect(firstOff(shown.data, single, 20)).toBeGreaterThan(-1)
   })
 
-  it('from near the skin has its own colour up to the edges of the picture', () => {
-    // On the left the one behind, which is blue, and on the right the one before it, which is red.
-    begin(walls(0.3)).setSkin(Uint8Array.from({ length: 32 }, (_, i) => (i % 4 === 3 || i % 4 === (i < 16 ? 0 : 2) ? 255 : 0)))
-    const near = new Camera()
-    near.fit(W, H)
-    near.yaw = near.pitch = 0
-    near.zoom = 4
-    draw({ eye: near.look(H), paint: { light: false, base: GREY, rim: [0, 0, 0], accent: GREY, regions: [] } })
-    const { data, width, height } = shown
-    expect(width).toBe(W)
-    for (let y = 10; y < height - 10; y++) {
-      for (const [x, k] of [[0, 0], [1, 0], [width - 2, 2], [width - 1, 2]] as const) expect(data[(y * width + x) * 4 + k], `${x}, ${y}`).toBe(0)
+  it('follows its way where that bends', () => {
+    const way = wayOf(1, [-2, 0, 0], [2, 0, 0])
+    const height = (part: number): number => Math.sin(part * Math.PI)
+    for (let i = 0; i < WAY; i++) way.line[i * 4 + 1] = height(i / (WAY - 1))
+    const seen = draw(cellsOf(), { runs: [run({ route: way, kind: LIT, head: 4, long: 4 })] })
+    for (const part of [0.1, 0.25, 0.4, 0.5, 0.7, 0.9]) {
+      const [x, y] = placeOf([part * 4 - 2, height(part), 0])
+      expect(Math.max(...row(-6, 6).map((k) => seen(x + k, y)[3])), `${part}`).toBeGreaterThan(100)
     }
   })
 
-  it('the arms of a neuron go down behind the fold beside it', () => {
-    begin(walls(0.3)).setSkin(new Uint8Array(32).fill(255))
-    const { at, from, up, life } = lit.neurons!
-    life.fill(1e9)
-    life[0] = 0
-    // On the wall behind, close to the edge of the one before it.
-    for (const all of [at, from]) all.set([-0.12, 0, 0.3, 0.12])
-    up.set([0, 0, 1])
-    const eye = before.look(H)
-    picture.setNeurons(only())
-    draw({ eye })
-    const none = look()
-    picture.setNeurons({ ...lit.neurons!, brain: only().brain })
-    const frame = draw({ eye })
-    const seen = look()
-    /** The most that is seen of it on a straight way up and down, so far beside it. */
-    const beside = (x: number): number => Math.max(...Array.from({ length: 80 }, (_, k) => differ(seen, none, ...placeOf(frame, [-0.12 + x, k / 200 - 0.2, 0.3]))))
-    expect(beside(-0.2)).toBeGreaterThan(60)
-    expect(beside(0.2)).toBeLessThan(20)
+  it('goes with its folders, and over the bodies', () => {
+    const shifts = noShifts(4)
+    setShift(shifts, 1, [0, 0, 0], [0, 1, 0], 1)
+    const seen = draw(cellsOf({ count: 1 }), { runs: [run({ kind: LIT, head: 4, long: 4 })], shifts, ...withBodies([{ x: 300, y: 150, half: 40 }]) })
+    // In the middle it is half of the way up.
+    expect(bright(seen(300, 200))).toBeLessThan(100)
+    const [on, beside] = [150, 170].map((y) => Math.max(...row(-6, 6).map((k) => seen(300 + k, y)[2])))
+    expect(on).toBeGreaterThan(beside! + 80)
   })
 
-  it('from near what is round has no corners', () => {
-    // A ball of few triangles: each of its sides is seen from near.
-    const ball = ballOf(1)
-    const at = Float32Array.from(ball.at)
-    const count = at.length / 3
-    const shape: Shape = { count, half: 0, at, up: at, nor: at, fold: new Float32Array(count).fill(1), deep: new Float32Array(count), part: new Uint8Array(count), levels: ball.levels, round: roundOf(at, at) }
-    begin(shape).setSkin(new Uint8Array(count * 4).fill(255))
-    /** By how much the edge is nearer to the middle at one place than at another. */
-    const off = (zoom: number): number => {
-      const near = new Camera()
-      near.fit(W, H)
-      near.zoom = zoom
-      const [width, height] = [W * 4, H * 4]
-      const { eye } = draw({ width, height, eye: near.look(height) })
-      const [mx, my] = placeOf({ eye } as Frame, [0, 0, 0]).map((one) => one * 4) as [number, number]
-      const seen = look(width, height)
-      const edges: number[] = []
-      for (let k = 0; k < 360; k++) {
-        const [x, y] = [Math.cos((k / 180) * Math.PI), Math.sin((k / 180) * Math.PI)]
-        let far = 760
-        while (far > 0 && seen(Math.floor(mx + x * far), Math.floor(my + y * far))[3] < 60) far--
-        edges.push(far)
-      }
-      return 1 - Math.min(...edges) / Math.max(...edges)
-    }
-    expect(off(1)).toBeLessThan(0.035)
+  it('from near each link is a thread in pieces, from one colour to the other, below the bodies', () => {
+    const link = run({ kind: LINK, head: 4, long: 4, thick: 0.03, each: 0.2, colour: RED, to: BLUE })
+    const seen = draw(cellsOf({ count: 1 }), { links: [link], ...withBodies([{ x: 300, y: 200, half: 40 }]) })
+    const all = row(110, 250).map((x) => seen(x, 200)[3])
+    expect(all.filter((one, k) => k > 0 && one < 200 && all[k - 1]! >= 200).length).toBeGreaterThan(5)
+    expect(seen(116, 200)[0]).toBeGreaterThan(seen(116, 200)[2])
+    expect(seen(484, 200)[2]).toBeGreaterThan(seen(484, 200)[0])
+    expect(seen(300, 170)[2]).toBe(0)
   })
 
-  it('the little brain keeps its fine folds when less is drawn', () => {
-    startLoops()
-    const shape = testShape()
-    const tints = new Uint8Array(shape.count * 4).fill(255)
-    begin().setSkin(tints)
-    loop.stop()
-    loop = startLoop(stage, { frame: () => 0, slow: () => {} })
-    const bright = (step: number): number[] => {
-      picture.ease(step)
-      const frame = draw({ width: W * 3, height: H * 3, eye: camera.look(H * 3), dense: 1.3 })
-      const seen = look()
-      // Where the little brain is, in points that are as large as those of the smallest picture.
-      const out: number[] = []
-      for (let i = shape.half * 2; i < shape.half * 3; i++) {
-        const { up, at } = shape
-        const front = [0, 1, 2].reduce((sum, j) => sum + up[i * 3 + j]! * (frame.eye.at[j]! - at[i * 3 + j]!), 0)
-        if (front < 1.5) continue
-        const [x, y] = placeOf(frame, at.subarray(i * 3, i * 3 + 3))
-        out.push(seen(Math.floor(x), Math.floor(y))[1])
-      }
-      return out
-    }
-    const all = bright(0)
-    const less = bright(1)
-    expect(all.length).toBeGreaterThan(20)
-    const off = all.map((one, i) => Math.abs(one - less[i]!)).sort((a, b) => a - b)
-    expect(off[Math.floor(off.length * 0.9)]).toBeLessThan(8)
+  it('is nothing when nobody knows its way any more', () => {
+    draw(cellsOf(), { runs: [run()] })
+    const { ways, ...order } = TestWorker.all[0]!.orders[0]!
+    expect(ways).toHaveLength(1)
+    let room!: ArrayBuffer
+    const isNothing = () => new Uint8Array(room).every((one) => one === 0)
+    const tell = drawer((drawn) => (room = drawn.room))
+    tell({ ...order, room: undefined })
+    expect(isNothing()).toBe(true)
+    tell({ ...order, ways: ways!, room: undefined })
+    expect(isNothing()).toBe(false)
+    tell({ ...order, forgets: true, room: undefined })
+    expect(isNothing()).toBe(true)
   })
 })
 
-let loop: Loop
-const startLoops = (): void => {
-  loop = startLoop(stage, { frame: () => Infinity, slow: () => {} })
+describe('sparks', () => {
+  const spark = (more: Partial<Spark> = {}): Spark => ({ x: 300, y: 200, size: 50, kind: SQUARE, thick: 2, colour: BLUE, seen: 1, ...more })
+  const onSquare = (at: Seen): number => row(251, 349).filter((x) => row(-3, 3).some((k) => at(x, 152 + k)[3] > 120)).length
+
+  it('are a square, only its corners, or soft light', () => {
+    const square = draw(cellsOf(), { sparks: [spark()] })
+    expect(onSquare(square)).toBeGreaterThan(96)
+    expect(square(300, 200)[3]).toBe(0)
+    const corners = draw(cellsOf(), { sparks: [spark({ kind: CORNERS })] })
+    expect(onSquare(corners)).toBeGreaterThan(30)
+    expect(onSquare(corners)).toBeLessThan(60)
+    const halo = draw(cellsOf(), { sparks: [spark({ kind: HALO })] })
+    expect(halo(300, 200)[2]).toBeGreaterThan(200)
+    expect(halo(315, 200)[2]).toBeLessThan(halo(305, 200)[2])
+    expect(halo(351, 200)[3]).toBe(0)
+  })
+
+  it('have thicker lines where more contrast is wished for', () => {
+    draw(cellsOf(), { sparks: [spark()] })
+    const all = sum()
+    draw(cellsOf(), { sparks: [spark()], strong: true })
+    expect(sum()).toBeGreaterThan(all * 1.4)
+  })
+
+  it('large light is as smooth and as bright as it would be point by point, below the neurons and above them', () => {
+    for (const where of ['under', 'sparks'] as const) {
+      const at = draw(cellsOf(), { [where]: [spark({ kind: HALO, size: 180 })] })
+      const all = row(300, 480).map((x) => at(x, 200)[2])
+      all.forEach((one, k) => k > 0 && expect(all[k - 1]! - one, `${where} ${k}`).toBeGreaterThanOrEqual(-2))
+      // `(e^-5q + e^-40q / 2) (1 - far)`, with q the square of how far out it is.
+      const far = 60 / 180
+      expect(at(360, 200)[2]).toBeGreaterThan((Math.exp(-5 * far * far) * 0.8 + Math.exp(-40 * far * far) * 0.5) * (1 - far) * 255 - 8)
+      expect(at(360, 200)[2]).toBeLessThan((Math.exp(-5 * far * far) * 0.8 + Math.exp(-40 * far * far) * 0.5) * (1 - far) * 255 + 8)
+    }
+    const body = withBodies([{ x: 300, y: 200, half: 40 }])
+    expect(draw(cellsOf({ count: 1 }), { ...body, under: [spark({ kind: HALO, size: 180 })] })(300, 170)[2]).toBe(0)
+    expect(draw(cellsOf({ count: 1 }), { ...body, sparks: [spark({ kind: HALO, size: 180 })] })(300, 170)[2]).toBeGreaterThan(80)
+  })
+})
+
+/* ---- the real network ---- */
+
+/** What the last frame of a scene was, after all this was done in it. */
+function takenFrom(brain: Brain, does: (scene: Scene, clock: TestClock) => void = () => {}): { frame: Frame; cells: Cells } {
+  const clock = new TestClock()
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 900, height: 600 } as DOMRect)
+  vi.stubGlobal('ResizeObserver', class { observe() {}; disconnect() {} })
+  const taken = new TestPicture()
+  const scene = startScene(document.createElement('div'), { now: clock.now, picture: () => taken })!
+  scene.setBrain(brain)
+  clock.pass(4000)
+  does(scene, clock)
+  clock.pass(500)
+  scene.stop()
+  return { frame: taken.frames.at(-1)!, cells: taken.brains.at(-1)! }
 }
+/** All that there is to see at once: lights that run, a chosen note, one that is held. */
+const busy = (brain: Brain): ReturnType<typeof takenFrom> =>
+  takenFrom(brain, (scene, clock) => {
+    const { paths } = brain
+    scene.sources([{ path: paths[1]!, number: 1 }, { path: paths[2]!, number: 2 }, { path: paths[0]!, number: 3 }])
+    scene.turnTo(paths[0]!)
+    clock.pass(3000)
+    scene.happen({ word: 'changed', note: paths[0]!, at: 0, who: { key: YOU, kind: 'person', name: 'You' } })
+    const { x, y } = scene.where(paths[0]!)!
+    scene.take(x, y)
+    scene.pull(40, 30)
+  })
+/** Its first note is linked to all others, near and far. */
+const small = brainWith(
+  Array.from({ length: 24 }, (_, i) => `${['Work', 'Home', 'Books'][i % 3]!}/Note ${i}.md`),
+  Array.from({ length: 23 }, (_, i): [string, string] => ['Work/Note 0.md', `${['Work', 'Home', 'Books'][(i + 1) % 3]!}/Note ${i + 1}.md`]),
+)
 
 describe('beside the page', () => {
-  it.each([['a few notes', false], ['so many that they become cells later', true]])('is drawn in parts that fit together without a seam, with %s', (_, isMany) => {
-    if (isMany) {
-      lit.setBrain(manyNotes(2000))
-      lit.advance(4)
-    } else lit.happen({ word: 'changed', note: paths[3]!, at: 0, who: { key: YOU, kind: 'person', name: 'You' } })
-    lit.advance(0.3)
-    const drawnBy = (many: number) => {
-      cores = many * 2
-      picture.stop()
-      TestWorker.all = []
-      begin().setSkin(skinOf(testShape(), lit.brain!.skin, [RED, BLUE], GREY))
-      picture.setNeurons(lit.neurons!)
-      expect(TestWorker.all).toHaveLength(many)
-      // From far, on a finer screen, from near with neurons in two of them, and from nearest, where one triangle may be in all of the parts.
-      return [[1, 1, 1], [2, 2, 1], [2, 1, 5], [1, 1, NEAREST]].map(([times, dense, zoom]) => {
-        camera.zoom = zoom!
-        draw({ width: W * times!, height: H * times!, dense, eye: camera.look(H * times!) })
-        return shown
-      })
-    }
-    const three = drawnBy(3)
-    drawnBy(1).forEach((one, k) => {
-      expect([three[k]!.width, three[k]!.height]).toEqual([one.width, one.height])
+  it('is drawn in parts that fit together without a seam', () => {
+    const held = busy(small)
+    expect([held.frame.links.length > 0, held.frame.pulled > 0, held.frame.runs.length > 0, held.frame.sparks.length > 0]).toEqual(Array(4).fill(true))
+    for (const { frame, cells } of [held, takenFrom(small), takenFrom(manyNotes(1500)), { ...held, frame: { ...held.frame, dense: 2, width: 1800, height: 1200, eye: { ...held.frame.eye, scale: held.frame.eye.scale * 2 } } }]) {
+      const [one, three] = [1, 3].map((many) => {
+        begin(many).setCells(cells)
+        picture.draw(frame)
+        expect(TestWorker.all).toHaveLength(many)
+        return copy()
+      }) as [typeof shown, typeof shown]
+      expect([three.width, three.height, one.width, one.height]).toEqual([frame.width, frame.height, frame.width, frame.height])
+      expect(one.data.some((one) => one > 200)).toBe(true)
       // The sums may end a hair apart.
-      expect(firstOff(three[k]!.data, one.data, 3)).toBe(-1)
-    })
-  })
-
-  it.each([
-    ['coarse', 4],
-    ['as it is drawn, with many triangles left out at once', 5],
-  ] as const)('leaves out what is beside the picture, but nothing that reaches into it, where the skin is %s', (_, level) => {
-    const [w, h] = level === 4 ? [W, H] : [180, 120]
-    if (level === 5) {
-      picture.stop()
-      const shape = brainShape(level)
-      begin(shape).setSkin(new Uint8Array(shape.count * 4).fill(128))
-    }
-    picture.setNeurons(only())
-    const near = new Camera()
-    near.fit(w, h)
-    // Turned so that there are folds at each of its sides.
-    for (const yaw of [0, 1, 2, 4]) {
-      near.zoom = level === 4 ? 5 : 7
-      near.yaw = yaw
-      near.pitch = level === 4 ? 0.2 : yaw / 5
-      const eye = near.look(h)
-      // By day the skin is as bright however much of it is seen.
-      const paint = { light: true, base: GREY, rim: GREY, accent: GREY, regions: [RED, BLUE] }
-      draw({ eye, paint, width: w, height: h })
-      const small = shown
-      // The same in the middle of a picture that is three times as large.
-      draw({ paint, width: w * 3, height: h * 3, eye: { ...eye, matrix: eye.matrix.map((one, k) => (k % 4 < 2 ? one / 3 : one)) } })
-      const large = new Uint8ClampedArray(small.data.length)
-      for (let y = 0; y < h; y++) large.set(shown.data.subarray(((y + h) * shown.width + w) * 4, ((y + h) * shown.width + w * 2) * 4), y * w * 4)
-      expect([small.width, small.height, shown.width, shown.height]).toEqual([w, h, w * 3, h * 3])
-      // Its last points know nothing of those beside them, and are not soft.
-      const inside = (data: Uint8ClampedArray) => data.map((one, o) => (Math.min((o >> 2) % w, w - 1 - ((o >> 2) % w), Math.floor(o / 4 / w), h - 1 - Math.floor(o / 4 / w)) < 4 ? 0 : one))
-      expect(firstOff(inside(small.data), inside(large), 3), `${yaw}`).toBe(-1)
+      expect(firstOff(three.data, one.data, 3)).toBe(-1)
     }
   })
 
-  it('works out the colour only of that skin which is seen', () => {
-    picture.setNeurons(only())
-    /** How much of the skin was asked for its colour. */
-    const asked = (zoom: number, part: Order['part']): number => {
-      const near = new Camera()
-      near.fit(W, H)
-      near.zoom = zoom
-      draw({ eye: near.look(H) })
-      const points = new Set<number>()
-      const { tints } = TestWorker.all.at(-1)!.orders[0]!
-      const order = { ...TestWorker.all.at(-1)!.orders.at(-1)!, shape: testShape(), dots: undefined, part }
-      drawer(() => {})({ ...order, tints: new Proxy(tints!, { get: (all, k) => (points.add(+String(k) >> 2), Reflect.get(all, k)) }) })
-      return points.size / testShape().count
+  it('fits together wherever a part ends', () => {
+    const { frame, cells } = busy(small)
+    begin().setCells(cells)
+    picture.draw(frame)
+    const whole = copy().data
+    const [order] = TestWorker.all[0]!.orders
+    for (const row of [101, 202, 233, 300, 351, 404, 487]) {
+      for (const part of [[0, 0, row / 600], [1, row / 600, 1]] as Order['part'][]) {
+        let out!: Drawn
+        drawer((drawn) => (out = drawn))({ ...structuredClone({ ...order!, room: undefined }), part })
+        const { room, top, rows, width } = out
+        expect([top, rows]).toEqual(part[0] ? [row, 600 - row] : [0, row])
+        expect(firstOff(new Uint8ClampedArray(room, 0, rows * width * 4), whole.subarray(top * width * 4, (top + rows) * width * 4), 3), `${row}`).toBe(-1)
+      }
     }
-    // Half of it is on the other side.
-    expect(asked(1, [0, 0, 1])).toBeLessThan(0.6)
-    expect(asked(1, [0, 0, 0.4])).toBeLessThan(0.25)
-    // And from near most of it is beside the picture.
-    expect(asked(5, [0, 0, 1])).toBeLessThan(0.2)
   })
 
-  it('fits together wherever a part ends, also where a fibre goes farther than its points', () => {
-    // Up and down again. Its two highest points are as high as each other, and between them it is higher.
-    const way = Array.from({ length: WAY }, (_, i) => [(i - 12.5) * 0.004, Math.min(i, WAY - i) * 0.03 - 0.36, 1.1]).flat()
-    picture.setNeurons(only({ fibres: { ...noFibres(), ends: new Uint32Array(2), ways: Float32Array.from(way) } }))
-    const near = new Camera()
-    near.fit(W, H)
-    near.yaw = near.pitch = 0
-    near.zoom = 5
-    const top = placeOf(draw({ eye: near.look(H), still: true }), [0, 0, 1.1])[1]
-    const [order] = TestWorker.all.at(-1)!.orders
-    const partOf = (part: Order['part']): Drawn => {
-      let out!: Drawn
-      drawer((drawn) => (out = drawn))({ ...structuredClone(order!), part })
-      return out
-    }
-    const all = partOf([0, 0, 1])
-    const whole = new Uint8ClampedArray(all.room)
-    for (let row = Math.floor(top) - 6; row < top + 6; row++) {
-      const at = (row - all.top) / all.rows[1]
-      for (const { room, top, rows, width } of [partOf([0, 0, at]), partOf([1, at, 1])]) {
-        const from = (top - all.top) * width * 4
-        const [first, last] = rows.map((row) => row * width * 4) as [number, number]
-        expect(firstOff(new Uint8ClampedArray(room).subarray(first, last), whole.subarray(from + first, from + last), 2), `${row}`).toBe(-1)
+  it('leaves out what is beside the picture, but nothing that reaches into it', () => {
+    const { frame, cells } = busy(manyNotes(400))
+    // The same, cut out of a picture that is larger on all sides.
+    const [w, h] = [516, 312]
+    const [left, top] = [(900 - w) / 2, (600 - h) / 2]
+    begin().setCells(cells)
+    picture.draw(frame)
+    const large = look()
+    const matrix = frame.eye.matrix.map((one, k) => one * [900 / w, 600 / h, 1, 1][k % 4]!)
+    const spots = frame.spots.map((one, o) => one - [left, top, 0, 0][o % 4]!)
+    const moved = (all: Spark[]): Spark[] => all.map((one) => ({ ...one, x: one.x - left, y: one.y - top }))
+    picture.draw({ ...frame, width: w, height: h, eye: { ...frame.eye, matrix }, spots, under: moved(frame.under), sparks: moved(frame.sparks) })
+    const cut = look()
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const [a, b] = [cut(x, y), large(x + left, y + top)]
+        // How the light falls on an arm is worked out for as much of each row as there is.
+        if (a.some((one, k) => Math.abs(one - b[k]!) > 12)) throw new Error(`${x} ${y}: ${a} and ${b}`)
       }
     }
   })
 
   it('gives less of the next picture to whoever needed longer for this one, and a still one always has the same parts', () => {
-    const parts = () => TestWorker.all.slice(-2).map(({ orders }) => orders.at(-1)!.part)
+    begin(2).setCells(cellsOf({ arms: [across] }))
+    const parts = () => TestWorker.all.map(({ orders }) => orders.at(-1)!.part)
     const halves = [[0, 0, 0.5], [1, 0.5, 1]]
-    loop = startLoop(stage, { frame: () => 0, slow: () => {} })
-    onTestFinished(() => loop.stop())
-    draw()
+    const again = () => picture.draw(frameOf())
+    const loop = startLoop(stage, { frame: () => 0, slow: () => {} })
+    again()
     expect(parts()).toEqual(halves)
     // Each row at the top is three times as much work.
-    TestWorker.takes = ({ part, rows: [from, to] }) => (to - from) * (part === 0 ? 3 : 1)
-    for (let i = 0; i < 60; i++) draw()
+    TestWorker.takes = ({ part, rows }) => rows * (part === 0 ? 3 : 1)
+    for (let i = 0; i < 60; i++) again()
     const [[, begins, ends], [, next, end]] = parts() as [Order['part'], Order['part']]
     expect([begins, end]).toEqual([0, 1])
     expect(next).toBe(ends)
     expect(ends).toBeGreaterThan(0.22)
     expect(ends).toBeLessThan(0.28)
+    // A still one between them changes nothing about that.
+    loop.stop()
+    again()
+    expect(parts()).toEqual(halves)
+    const goesOn = startLoop(stage, { frame: () => 0, slow: () => {} })
+    again()
+    expect(parts()[0]![2]).toBeCloseTo(ends, 5)
     // However long it took, something is left for each.
     TestWorker.takes = ({ part }) => (part === 0 ? 1000 : 0)
-    for (let i = 0; i < 60; i++) draw()
+    for (let i = 0; i < 60; i++) again()
     expect(parts()[0]![2]).toBeGreaterThan(0.05)
     // Or it would not be the same to the last point each time.
-    loop.stop()
+    goesOn.stop()
     for (let i = 0; i < 3; i++) {
-      draw()
+      again()
       expect(parts()).toEqual(halves)
     }
   })
 
   it('makes one picture at a time, and of those that were asked for meanwhile only the last', () => {
     TestWorker.isQuick = false
-    const orders = () => TestWorker.all.at(-1)!.orders
-    for (const time of [1, 2, 3]) draw({ time })
-    expect(orders().map(({ sight }) => sight.time)).toEqual([1])
-    expect(puts).toBe(0)
-    const [first, second] = TestWorker.all.slice(-2)
+    begin(2).setCells(cellsOf({ arms: [across] }))
+    const [first, second] = TestWorker.all
+    const times = () => second!.orders.map(({ sight }) => sight.time)
+    for (const time of [1, 2, 3]) picture.draw(frameOf({ time }))
+    expect(times()).toEqual([1])
     first!.work()
     // A part alone would tear it.
     expect(puts).toBe(0)
     second!.work()
     expect(puts).toBe(2)
-    expect(orders().map(({ sight }) => sight.time)).toEqual([1, 3])
+    expect(times()).toEqual([1, 3])
+  })
+
+  it('a picture that waits is not changed by what the scene writes into its lists meanwhile', () => {
+    TestWorker.isQuick = false
+    begin().setCells(cellsOf({ count: 2 }))
+    const frame = frameOf({ ...withBodies([{ x: 100, y: 100, half: 20 }, { x: 300, y: 100, half: 20 }]), pulled: 1 })
+    // There is more room in the list than is used.
+    frame.seen.list = Int32Array.from([...frame.seen.list, 7, 7, 7])
+    picture.draw(frame)
+    picture.draw(frame)
+    const lists = (of: Pick<Frame, 'tones' | 'shifts' | 'pulls' | 'spots'>) => [of.tones, of.shifts, of.pulls, of.spots].map((one) => [...one])
+    const was = lists(frame)
+    for (const one of [frame.tones, frame.shifts, frame.pulls, frame.spots, frame.seen.list]) one.fill(5)
+    const [worker] = TestWorker.all
+    worker!.work()
+    expect(worker!.orders).toHaveLength(2)
+    expect(lists(worker!.orders[1]!.sight)).toEqual(was)
+    expect([...worker!.orders[1]!.sight.list]).toEqual([0, 1])
   })
 
   it('says only what is new', () => {
-    draw()
-    draw()
-    const [first, second] = TestWorker.all.at(-1)!.orders
-    expect([first!.shape, first!.tints, first!.dots].every(Boolean)).toBe(true)
-    expect([second!.shape, second!.tints, second!.dots]).toEqual([undefined, undefined, undefined])
+    const cells = cellsOf({ arms: [across], count: 12 })
+    const orders = () => TestWorker.all[0]!.orders
+    draw({ ...cells, before: cells.brain })
+    picture.draw(frameOf())
+    expect([orders()[0]!.lines, orders()[0]!.before, orders()[0]!.own, orders()[0]!.state].every(Boolean)).toBe(true)
+    const { lines, before, own, state, touched } = orders()[1]!
+    expect([lines, before, own, state, touched]).toEqual(Array(5).fill(undefined))
     // The same memory goes back and forth.
-    expect(second!.room?.byteLength).toBeGreaterThan(0)
+    expect(orders()[1]!.room?.byteLength).toBe(W * H * 4)
     picture.touch(4, 6)
     picture.touch(8, 9)
-    draw()
-    const { touched, dots } = TestWorker.all.at(-1)!.orders[2]!
-    expect(dots).toBeUndefined()
-    expect(touched!.from).toBe(4)
-    expect(touched!.lit).toHaveLength(5 * 4)
+    picture.settled()
+    picture.draw(frameOf())
+    expect(orders()[2]).toMatchObject({ touched: { from: 4 }, before: null })
+    expect(orders()[2]!.touched!.state).toHaveLength(5 * STATE)
+    expect(orders()[2]!.state).toBeUndefined()
+  })
+
+  it('a neuron that moves takes its arms along, and where all of them are is only told when they move', () => {
+    const cells = cellsOf({ count: 1 })
+    const at = (x: number) => withBodies([{ x, y: 200, half: 15, arms: 2 }])
+    const orders = () => TestWorker.all[0]!.orders
+    draw(cells, at(150))
+    picture.draw(frameOf(at(150)))
+    expect(orders().map(({ now }) => !!now)).toEqual([true, false])
+    const before = copy().data
+    stand(cells, at(400))
+    picture.draw(frameOf({ ...at(400), moves: true }))
+    expect(orders()[2]!.now).toBeTruthy()
+    // It looks as before, but 250 points farther to the right. Only the arms turn a little to who looks.
+    const all = (data: Uint8ClampedArray, from: number): number => data.reduce((all, one, o) => (o % 4 === 3 && Math.abs(((o >> 2) % W) - from) < 110 ? all + one : all), 0)
+    const body = Math.PI * 15 * 15 * 255
+    expect(all(before, 150)).toBeGreaterThan(body * 1.2)
+    expect((all(shown.data, 400) - body) / (all(before, 150) - body)).toBeCloseTo(1, 0)
+    expect(all(shown.data, 150)).toBe(0)
+  })
+
+  it('a light that comes later is seen, though only its numbers are told', () => {
+    const cells = cellsOf({ count: 3 })
+    const three = withBodies([100, 300, 500].map((x) => ({ x, y: 200, half: 30 })))
+    draw(cells, three)
+    cells.state.set([99.7, 3, 1, 0, ...BLUE, 0], STATE)
+    picture.touch(1, 2)
+    picture.draw(frameOf(three))
+    const at = look()
+    expect([100, 300, 500].map((x) => at(x, 176)[2] > 100)).toEqual([false, true, false])
+  })
+
+  it('tells each way once, and lets go of the old ones when there are many', () => {
+    const runs = (from: number, count: number): Run[] => row(from, from + count - 1).map((id) => ({ route: wayOf(id, [-2, 0, 0], [2, 0, 0]), kind: PULSE, head: 3, long: 1, thick: 3, seen: 1, each: 0.08, colour: BLUE }))
+    draw(cellsOf(), { runs: runs(0, 3), links: runs(2, 2) })
+    const last = () => TestWorker.all[0]!.orders.at(-1)!
+    const ids = () => last().ways?.map(({ id }) => id)
+    expect(ids()!.sort()).toEqual([0, 1, 2, 3])
+    picture.draw(frameOf({ runs: runs(1, 4) }))
+    expect(ids()).toEqual([4])
+    for (let from = 5; from < 400; from += 50) picture.draw(frameOf({ runs: runs(from, 50) }))
+    picture.draw(frameOf({ runs: runs(1, 1) }))
+    expect(last().forgets).toBe(true)
+    expect(ids()).toEqual([1])
+    expect(isEmpty()).toBe(false)
+    // Another network has other ways.
+    draw(cellsOf(), { runs: runs(1, 1) })
+    expect([last().forgets, ids()]).toEqual([true, [1]])
   })
 
   it('has fewer points than the screen while something moves, and all of them as soon as it stands', () => {
@@ -974,35 +1006,34 @@ describe('beside the page', () => {
     let wait = 0
     const loop = startLoop(stage, { frame: () => wait, slow: () => {} })
     vi.advanceTimersByTime(40)
-    const large = { width: 3000, height: 2000, dense: 2, eye: camera.look(2000) }
-    const points = () => {
-      const { width, height } = TestWorker.all.at(-1)!.orders.at(-1)!.sight
-      return width * height
-    }
-    const isRough = () => TestWorker.all.at(-1)!.orders.at(-1)!.sight.isRough
-    const care = () => TestWorker.all.at(-1)!.orders.at(-1)!.sight.care
-    draw(large)
-    expect(points()).toBeLessThan(1_060_000)
-    expect(isRough()).toBe(true)
-    expect(care()).toBe(1)
+    picture.setCells(cellsOf({ arms: [across] }))
+    const large = () => picture.draw(frameOf({ width: 3000, height: 2000, dense: 2, eye: eyeAt(3000, 2000, 500) }))
+    const sight = () => TestWorker.all[0]!.orders.at(-1)!.sight
+    const points = () => sight().width * sight().height
+    large()
+    expect(points()).toBeLessThan(1_310_000)
+    expect(points()).toBeGreaterThan(1_290_000)
+    expect(sight().isRough).toBe(false)
+    // The lines are as wide as before for what there is of it.
+    expect([sight().dense / 2, sight().scale / (500 * AWAY)]).toEqual([expect.closeTo(sight().width / 3000, 3), expect.closeTo(sight().width / 3000, 3)])
+    // A device that is behind has fewer again, and simpler ones.
     const first = points()
-    // A device that is behind has fewer again.
     picture.ease(1)
-    draw(large)
+    large()
     expect(points()).toBeLessThan(first * 0.7)
-    expect(care()).toBe(0)
-    // While it only turns by itself it is sharper, and nothing has a corner.
+    expect(sight().isRough).toBe(true)
+    // While it only sways by itself it is sharper, and nothing has a corner.
     wait = 40
     vi.advanceTimersByTime(40)
-    draw(large)
-    expect(points()).toBeGreaterThan(1_150_000)
-    expect(points()).toBeLessThan(1_250_000)
-    expect(care()).toBe(2)
+    large()
+    expect(points()).toBeGreaterThan(2_050_000)
+    expect(points()).toBeLessThan(2_150_000)
+    expect(sight().isRough).toBe(false)
     // One that is far behind has fewer of them, or it would go in steps.
     picture.ease(2)
-    draw(large)
-    expect(points()).toBeLessThan(450_000)
-    expect(care()).toBe(2)
+    large()
+    expect(points()).toBeLessThan(800_000)
+    expect(sight().isRough).toBe(false)
     // The last of them was made while it moved, and nobody asks for another one.
     wait = Infinity
     loop.wake()
@@ -1010,60 +1041,61 @@ describe('beside the page', () => {
     const times = puts
     vi.advanceTimersByTime(1000)
     expect(puts).toBe(times)
-    draw(large)
+    large()
     expect(points()).toBe(6_000_000)
-    expect(isRough()).toBe(false)
+    expect(sight().isRough).toBe(false)
     loop.stop()
   })
 
   it('a picture that was made while it moved is made again with all of its points, when no other follows', () => {
     vi.useFakeTimers()
     TestWorker.isQuick = false
+    begin()
     let wait = 0
     const loop = startLoop(stage, { frame: () => wait, slow: () => {} })
     vi.advanceTimersByTime(40)
-    draw({ width: 3000, height: 2000, dense: 2, eye: camera.look(2000) })
+    picture.ease(1)
+    draw(cellsOf({ arms: [across] }), { width: 3000, height: 2000, dense: 2, eye: eyeAt(3000, 2000) })
     // It stands while the picture is still being made.
     wait = Infinity
     vi.advanceTimersByTime(1500)
-    const mine = TestWorker.all.slice(-2)
-    for (const one of mine) one.work()
+    const [mine] = TestWorker.all
+    mine!.work()
     vi.advanceTimersByTime(1000)
-    expect(mine[0]!.orders.map(({ sight }) => sight.width)).toEqual([expect.any(Number), 3000])
-    expect(mine[0]!.orders[0]!.sight.width).toBeLessThan(1300)
-    // And the lines are as wide as before.
-    expect(mine[0]!.orders[0]!.sight.fine).toBeCloseTo(mine[0]!.orders[0]!.sight.width / 3000, 2)
+    expect(mine!.orders.map(({ sight }) => [sight.width < 1300, sight.isRough])).toEqual([[true, true], [false, false]])
+    expect(mine!.orders[1]!.sight.width).toBe(3000)
     loop.stop()
   })
 
   it.each(['none can be started', 'none ever comes'])('is drawn in the page where %s', async (how) => {
-    picture.stop()
-    puts = 0
     TestWorker.fails = how === 'none can be started'
     TestWorker.isQuick = false
-    begin().setSkin(skinOf(testShape(), lit.brain!.skin, [RED, BLUE], GREY))
-    picture.setNeurons(lit.neurons!)
-    draw()
-    const mine = TestWorker.fails ? [] : TestWorker.all.slice(-2)
+    begin(2)
+    const cells = cellsOf({ arms: [across] })
+    picture.setCells(cells)
+    picture.draw(frameOf())
+    const mine = [...TestWorker.all]
+    expect(mine).toHaveLength(TestWorker.fails ? 0 : 2)
     const said = vi.fn()
     for (const one of mine) one.onerror!({ preventDefault: said })
     await vi.waitFor(() => expect(puts).toBe(1))
-    expect(look()(W * 0.5, H * 0.45)[3]).toBeGreaterThan(60)
+    expect(look()(300, 200)[3]).toBeGreaterThan(235)
     expect(mine.every(({ ended }) => ended)).toBe(true)
     expect(said).toHaveBeenCalledTimes(mine.length)
     // And the next one too.
-    draw()
+    picture.draw(frameOf())
     await vi.waitFor(() => expect(puts).toBe(2))
   })
 
   it('is for the eye only, and leaves nothing behind', () => {
     TestWorker.isQuick = false
-    draw()
-    const mine = TestWorker.all.slice(-2)
+    begin(2).setCells(cellsOf({ arms: [across] }))
+    picture.draw(frameOf())
+    const mine = TestWorker.all
     for (const one of mine) one.work()
     expect(stage.querySelectorAll('canvas')).toHaveLength(2)
     expect(stage.lastElementChild!.getAttribute('aria-hidden')).toBe('true')
-    draw()
+    picture.draw(frameOf())
     picture.stop()
     expect(stage.querySelectorAll('canvas')).toHaveLength(1)
     expect(mine.every(({ ended }) => ended)).toBe(true)
@@ -1076,6 +1108,6 @@ describe('beside the page', () => {
 
   it('does not start where there is no canvas', () => {
     vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null)
-    expect(() => new FlatPicture(document.createElement('canvas'), testShape())).toThrow('no canvas')
+    expect(() => new FlatPicture(document.createElement('canvas'))).toThrow('no canvas')
   })
 })

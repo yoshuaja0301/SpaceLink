@@ -1,14 +1,11 @@
 /**
- * SpaceLink — makes the brain beside the page where that is possible, and in
- * the page where it is not. Whoever asks does not notice which.
+ * SpaceLink — makes the network of neurons beside the page where that is
+ * possible, and in the page where it is not. Whoever asks does not notice which.
  */
 import type { Brain, BrainInput } from '../../core/brain/places'
-import type { Shape } from '../../core/brain/shape'
 import type { Asked, Told } from './worker'
 
 export interface Maker {
-  /** Made once, and kept for as long as the app is open. */
-  shape(): Promise<Shape>
   /** Null when it was asked for another one in the meantime. Fails where it cannot be made. */
   brain(input: BrainInput): Promise<Brain | null>
   stop(): void
@@ -25,29 +22,15 @@ const beside = (): Worker => new Worker(new URL('./worker.ts', import.meta.url),
 export function startMaker(start: () => Worker = beside): Maker {
   let worker: Worker | null = null
   let ask: (asked: Asked) => void
-  let gaveShape!: (shape: Shape) => void
-  let failed!: (error: unknown) => void
-  const shape = new Promise<Shape>((resolve, reject) => {
-    gaveShape = resolve
-    failed = reject
-  })
-  // Nobody has to ask for the shape before it is there.
-  shape.catch(() => {})
-  let hasShape = false
   let ended = false
   /** What is being made, and the last that was asked for since then. */
   let making: Waiting | null = null
   let next: Waiting | null = null
 
-  const heard = (told: Told): void => {
-    if ('shape' in told) {
-      hasShape = true
-      gaveShape(told.shape)
-      return
-    }
+  const heard = ({ brain }: Told): void => {
     const done = making
     making = null
-    done?.give(next || ended ? null : told.brain)
+    done?.give(next || ended ? null : brain)
     go()
   }
 
@@ -69,8 +52,7 @@ export function startMaker(start: () => Worker = beside): Maker {
         if (!ended) does(asked)
       })
       make.catch((error: unknown) => {
-        if (asked === null || !hasShape) failed(error)
-        if (asked === null || making?.input !== asked) return
+        if (making?.input !== asked) return
         const done = making
         making = null
         if (next) done.give(null)
@@ -85,7 +67,6 @@ export function startMaker(start: () => Worker = beside): Maker {
   const instead = (): void => {
     if (!worker || ended) return
     inPage()
-    if (!hasShape) ask(null)
     if (making) ask(making.input)
   }
 
@@ -102,10 +83,8 @@ export function startMaker(start: () => Worker = beside): Maker {
   } catch {
     inPage()
   }
-  ask!(null)
 
   return {
-    shape: () => shape,
     brain: (input) =>
       new Promise((give, fail) => {
         if (ended) return give(null)

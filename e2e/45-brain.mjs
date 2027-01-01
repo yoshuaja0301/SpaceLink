@@ -1,8 +1,9 @@
 /**
- * The living brain: what lights up is what happened, and nothing else is told.
+ * Neurons: what lights up is what happened, nothing else is told, and moving
+ * them moves nothing but the picture.
  *
  * A picture cannot be read, so three things are held against each other here:
- * the server's own history, the list the brain can be shown as, and the pixels.
+ * the server's own history, the list the neurons can be shown as, and the pixels.
  * With "Hold still" nothing moves by itself, and two pictures of the same moment
  * are the same to the byte. That is how it is seen that a light stands for one
  * thing that happened, and that somebody from whom a folder is hidden sees
@@ -36,7 +37,7 @@ const SHOTS = process.env.SPACELINK_E2E_SHOTS
 const TOKEN = 'e2e-token-'.padEnd(48, 'x')
 const TASK = 'Memory/Tasks/Sort the photos.md'
 /** What the glow at rest is said to be. */
-const BREATHING = 'The slow glow is only the brain breathing. A coloured light is something that happened.'
+const BREATHING = 'The slow glow along the arms means nothing. A coloured light is something that happened.'
 
 /** `Plan` is what most of them link to. */
 const NOTES = {
@@ -52,7 +53,7 @@ const NOTES = {
 }
 /** Pairs of notes with a link between them, either way. */
 const LINKED = 6
-/** What is asked from the brain, and what a made-up model answers out of `Plan` and `Budget`; the other one no note answers. */
+/** What is asked beside the neurons, and what a made-up model answers out of `Plan` and `Budget`; the other one no note answers. */
 const ASKED = 'When does the shop open, and what is the budget for?'
 const ANSWERED = ['It is open from May on.', 'The money goes into the shop.']
 const NOWHERE = 'Who owns the shop?'
@@ -64,6 +65,8 @@ const ZONE = (() => {
   // These names count the other way round.
   return east === 0 ? 'Etc/GMT' : `Etc/GMT${east > 0 ? '-' : '+'}${Math.abs(east)}`
 })()
+/** Milliseconds after which nobody stands at a note any more who did something there. */
+const GOES = 45_000
 /** So many notes are made at once by many writers, and then changed by one, one after another. */
 const MANY = 214
 
@@ -176,7 +179,7 @@ async function warmthIn(base64) {
   return all.sort((a, b) => b - a)[39]
 }
 
-/** How many pixels are as strongly amber as only the ring of a suggestion is. */
+/** How many pixels are as strongly amber as only the square of a suggestion is. */
 async function amberIn(base64) {
   const { data } = await pointsOf(base64)
   let found = 0
@@ -202,7 +205,7 @@ function counted(lines, what) {
 
 async function walk(browser, { name, width, height, touch, theme }) {
   const isWide = !touch
-  console.log(`== 45. living brain — ${name}, ${width} px ==`)
+  console.log(`== 45. neurons — ${name}, ${width} px ==`)
   const at = (what) => `${name}: ${what}`
   const scratch = await mkdtemp(join(tmpdir(), 'spacelink-brain-e2e-'))
   const folder = join(scratch, 'Notes')
@@ -284,7 +287,13 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await context.addInitScript(countFrames)
       if (card) await context.addInitScript(hideWhatDraws)
       const page = await context.newPage()
-      if (clock) await page.clock.install()
+      if (clock) {
+        // The clock comes with a `performance` that knows of no reload, and then the app starts as in a new window.
+        await page.addInitScript(() => (window.__entries = performance.getEntriesByType.bind(performance)))
+        await page.clock.install()
+        await page.addInitScript(() => (performance.getEntriesByType = window.__entries))
+        clocked.add(page)
+      }
       page.on('request', (request) => {
         const url = request.url()
         if (/^(https?|wss?):/.test(url) && !url.startsWith(origin)) problems.push(`[${name}] a request to another address: ${url}`)
@@ -310,7 +319,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await field.fill(label)
       await press(page.getByRole('option', { name: label }).first())
     }
-    const picture = (page) => page.getByRole('application', { name: /^Living brain: / })
+    const picture = (page) => page.getByRole('application', { name: /^Neurons: / })
     const view = (page) => page.locator('.brain')
     const help = (page) => page.getByRole('dialog', { name: 'What do the lights mean?' })
     const list = (page) => page.locator('.brain-list')
@@ -322,9 +331,9 @@ async function walk(browser, { name, width, height, touch, theme }) {
 
     /** Where the help was read. It comes by itself only once. */
     const told = new WeakSet()
-    /** Opens the brain, and leaves it as it is once it is known: without the help, and with nothing being played. */
+    /** Opens the neurons, and leaves them as they are once they are known: without the help, and with nothing being played. */
     const openBrain = async (page, { played = false } = {}) => {
-      await run(page, 'Open living brain')
+      await run(page, 'Open neurons')
       await picture(page).waitFor()
       if (!told.has(page)) {
         // Before it comes by itself, in the middle of something else.
@@ -335,7 +344,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       }
       await help(page).waitFor({ state: 'detached' })
       if (!played && (await line(page).getByRole('button', { name: 'Stop' }).count())) await line(page).getByRole('button', { name: 'Stop' }).click().catch(() => {})
-      await eventually(() => page.evaluate(() => window.__drawn.length > 0), 'the brain was never drawn')
+      await eventually(() => page.evaluate(() => window.__drawn.length > 0), 'the neurons were never drawn')
       if (!played) await eventually(async () => !/Earlier|^Now/.test(await lineOf(page)), 'it goes on playing')
     }
     const switchTo = async (page, label, wanted) => {
@@ -348,11 +357,14 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await page.keyboard.press('Escape')
       await page.getByRole('menu').waitFor({ state: 'detached' })
     }
-    /** The brain alone: who was here today, and what is said, stand on cards that lie over it. */
+    /** The picture alone: who was here today, and what is said, stand on cards that lie over it. */
     const photo = async (page, style = BARE) => (await picture(page).screenshot({ style })).toString('base64')
     /** Without the names: one that made room for the name at a light may stay where it went. */
     const photoOf = (page) => photo(page, `${BARE} .brain-names { visibility: hidden !important }`)
-    const nameAtLight = (page) => page.locator('.brain-name.is-lately')
+    /** Who did something stands at the note, and where one has gone from already only the name of the note does. */
+    const nameAtLight = (page) => page.locator('.brain-name:is(.is-lately, .is-who)')
+    /** What stands beside the light of a note the AI changed. On a phone there is room for who it was only. */
+    const saysWhose = (names, title) => names.length === 1 && (isWide ? new RegExp(`^Claude Code\\s+changed ${title}$`) : /^Claude Code$/).test(names[0].trim())
     /** A picture that stays the same: two in a row, some time apart, are the same bytes. */
     const steady = async (page, patience = 30_000) => {
       let last = await photo(page)
@@ -365,8 +377,14 @@ async function walk(browser, { name, width, height, touch, theme }) {
         must(Date.now() < deadline, 'the picture does not come to rest')
       }
     }
-    /** A light has a name beside it for as long as it burns. Without one, what does not change any more is the brain at rest. */
-    const noLight = (page) => eventually(async () => (await nameAtLight(page).count()) === 0, 'a light stays', 30_000)
+    /** The pages with a clock that can be put forward. */
+    const clocked = new WeakSet()
+    /** A light has a name beside it for as long as it burns, and longer. Without one, what does not change any more is the picture at rest. */
+    const noLight = async (page) => {
+      // Whether there is a name or not: under a menu that was closed just now it is missing for a moment.
+      if (clocked.has(page)) await page.clock.fastForward(GOES)
+      await eventually(async () => (await nameAtLight(page).count()) === 0, 'a light stays', GOES * 1.5)
+    }
     const lightsOut = async (page) => {
       await noLight(page)
       return steady(page)
@@ -379,7 +397,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
         () => picture(page).evaluate((one) => one.contains(document.activeElement)),
         async () => `after ${after} the keys are for ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))}`,
       )
-    /** On the other side of the brain a light and a ring are dim. With the keys one comes to the note, which is in the middle then, and it is let go again. */
+    /** On the far side a light and a square are dim. With the keys one comes to the note, which is in the middle then, and it is let go again. */
     const bringToFront = async (name) => {
       await switchTo(page, 'Hold still', true)
       await picture(page).focus()
@@ -408,7 +426,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
     await lab.addScriptTag({ content: String(pointsOf) })
     const difference = (one, two) => lab.evaluate(differenceOf, [one, two])
     const showList = async (page, wanted = true) => {
-      if (((await list(page).count()) > 0) !== wanted) await press(button(page, wanted ? 'Show as a list' : 'Show the brain'))
+      if (((await list(page).count()) > 0) !== wanted) await press(button(page, wanted ? 'Show as a list' : 'Show the neurons'))
       await list(page).waitFor({ state: wanted ? 'visible' : 'detached' })
     }
     const listed = async (page) => (await list(page).innerText()).replace(/\s+/g, ' ')
@@ -418,17 +436,17 @@ async function walk(browser, { name, width, height, touch, theme }) {
 
     /* ---- opening it ----------------------------------------------------------- */
 
-    const page = await newDevice()
+    const page = await newDevice({ clock: true })
 
     await step(at('it opens from the bar and from the palette, and says what the lights mean the first time'), async () => {
-      if (isWide) await page.getByRole('button', { name: 'Living brain', exact: true }).first().click()
-      else await run(page, 'Open living brain')
-      await isActive(page, 'Living brain')
-      // The keys are for the brain from when it is there.
+      if (isWide) await page.getByRole('button', { name: 'Neurons', exact: true }).first().click()
+      else await run(page, 'Open neurons')
+      await isActive(page, 'Neurons')
+      // The keys are for the picture from when it is there.
       await picture(page).waitFor()
       await hasKeys(page, 'opening it')
       await help(page).waitFor()
-      must((await drawnBy(page)) > 0, 'the help came before there was a brain to see')
+      must((await drawnBy(page)) > 0, 'the help came before there was something to see')
       must((await help(page).innerText()).includes(BREATHING), `it says ${await help(page).innerText()}`)
       await hasKeys(page, 'the help came')
       await shoot(page, 'help')
@@ -443,13 +461,13 @@ async function walk(browser, { name, width, height, touch, theme }) {
       told.add(page)
       await page.locator('.tab.is-active').first().press('Delete').catch(() => {})
       await openBrain(page)
-      must((await page.locator('.tab .tab-title', { hasText: 'Living brain' }).count()) === 1, 'it is open twice')
+      must((await page.locator('.tab .tab-title', { hasText: 'Neurons' }).count()) === 1, 'it is open twice')
       must((await help(page).count()) === 0, 'the help came a second time')
     })
 
     await step(at('its name says how many notes, folders and links there are'), async () => {
       const said = await picture(page).getAttribute('aria-label')
-      const [, notes, folders, links] = /^Living brain: (\d+) notes in (\d+) folders, (\d+) links\. Press l for a list\.$/.exec(said) ?? []
+      const [, notes, folders, links] = /^Neurons: (\d+) notes in (\d+) folders, (\d+) links\. Press l for a list\.$/.exec(said) ?? []
       must(Number(notes) === Object.keys(NOTES).length, said)
       must(Number(links) === LINKED, said)
       const known = new Set(Object.keys(NOTES).map((path) => (path.includes('/') ? path.split('/')[0] : '')))
@@ -489,10 +507,157 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await page.keyboard.type('Boat')
       await page.keyboard.press('Enter')
       await isActive(page, 'Boat')
-      await run(page, 'Show this note in the brain')
+      await run(page, 'Show this note in Neurons')
       await picture(page).waitFor()
       await page.getByText('Boat, Ideas, 0 links.').first().waitFor({ state: 'attached' })
       await page.keyboard.press('Escape')
+    })
+
+    /* ---- moving it ----------------------------------------------------------------- */
+
+    /** A finger or the mouse, held down from one place to another. `then` is done before it is let go. */
+    const drag = async (page, from, to, then = async () => {}) => {
+      const way = Array.from({ length: 12 }, (_, step) => ({ x: from.x + ((to.x - from.x) * (step + 1)) / 12, y: from.y + ((to.y - from.y) * (step + 1)) / 12 }))
+      if (!touch) {
+        await page.mouse.move(from.x, from.y)
+        await page.mouse.down()
+        for (const { x, y } of way) await page.mouse.move(x, y)
+        await then()
+        await page.mouse.up()
+        return page.mouse.move(2, 2)
+      }
+      const hand = await page.context().newCDPSession(page)
+      const finger = (type, ...touchPoints) => hand.send('Input.dispatchTouchEvent', { type, touchPoints })
+      await finger('touchStart', from)
+      // What is small is held for a moment before it comes along.
+      await page.clock.runFor(300)
+      for (const one of way) await finger('touchMove', one)
+      await then()
+      await finger('touchEnd')
+      await hand.detach()
+    }
+    /** The nearest place to this one where there is something to take hold of, as the hand of the mouse says. */
+    const holdNear = async (page, { x, y }) => {
+      const hand = () => picture(page).evaluate((one) => one.style.cursor)
+      for (let far = 0; far <= 60; far += 5) {
+        for (let turn = 0; turn < Math.max(1, far / 2); turn += 1) {
+          const angle = (turn / Math.max(1, far / 2)) * 2 * Math.PI
+          const at = { x: Math.round(x + far * Math.cos(angle)), y: Math.round(y + far * Math.sin(angle)) }
+          await page.mouse.move(at.x, at.y)
+          if ((await hand()) === 'grab') {
+            await page.mouse.move(2, 2)
+            return at
+          }
+        }
+      }
+      return must(false, `there is nothing to take hold of near ${x}, ${y}`)
+    }
+    /** Where the names of the folders stand. */
+    const folderNames = async (page) => Object.fromEntries(await page.locator('.brain-name.is-folder').evaluateAll((all) => all.map((one) => [one.querySelector('bdi').textContent, (({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(one.getBoundingClientRect())])))
+    const apart = (one, two) => Math.hypot(one.x - two.x, one.y - two.y)
+    const movedItem = async (page) => {
+      await press(button(page, 'More choices'))
+      await page.getByRole('menu').waitFor()
+      return page.getByRole('menuitem', { name: 'Put the folders back' })
+    }
+
+    await step(at('a folder that is pulled stays where it was put, also after a reload, and goes back when one wants it to'), async () => {
+      await switchTo(page, 'Hold still', true)
+      await press(button(page, 'All neurons'))
+      await steady(page)
+      must((await (await movedItem(page)).count()) === 0, 'there is something to put back before anything was moved')
+      await page.keyboard.press('Escape')
+      const kept = (await history()).length
+      const asked = []
+      const listen = (request) => asked.push(`${request.method()} ${request.url().slice(origin.length)}`)
+      page.on('request', listen)
+      const before = await folderNames(page)
+      const body = await holdNear(page, { x: before.Ideas.x, y: before.Ideas.y - 24 })
+      // Towards the middle, where there is always room for a hand.
+      const middle = { x: width / 2, y: height / 2 }
+      const by = Math.min(90, apart(body, middle)) / apart(body, middle)
+      const to = { x: body.x + (middle.x - body.x) * by, y: body.y + (middle.y - body.y) * by }
+      await drag(page, body, to)
+      await steady(page)
+      let after = await folderNames(page)
+      must(apart(before.Ideas, after.Ideas) > 30, `it was pulled by ${Math.round(apart(body, to))} pixels and went from ${JSON.stringify(before.Ideas)} to ${JSON.stringify(after.Ideas)}`)
+      page.off('request', listen)
+      must(asked.length === 0 && (await history()).length === kept, `moving it asked for ${asked}`)
+      await shoot(page, 'moved')
+      // From where one sees all of it, as it is opened again.
+      await press(button(page, 'All neurons'))
+      await steady(page)
+      after = await folderNames(page)
+
+      await page.reload()
+      await picture(page).waitFor()
+      await steady(page)
+      const again = await folderNames(page)
+      for (const [name, place] of Object.entries(after)) must(apart(place, again[name]) < 3, `after a reload ${name} is at ${JSON.stringify(again[name])} and not at ${JSON.stringify(place)}`)
+
+      await press(await movedItem(page))
+      await page.getByRole('menu').waitFor({ state: 'detached' })
+      await press(button(page, 'All neurons'))
+      await steady(page)
+      const back = await folderNames(page)
+      for (const [name, place] of Object.entries(before)) must(apart(place, back[name]) < 3, `put back, ${name} is at ${JSON.stringify(back[name])} and not at ${JSON.stringify(place)}`)
+      must((await (await movedItem(page)).count()) === 0, 'they are back, and can still be put back')
+      await page.keyboard.press('Escape')
+    })
+
+    await step(at('with keys a folder goes as often as one wants, and where none is chosen they are those of the app'), async () => {
+      await switchTo(page, 'Hold still', true)
+      // Two notes, so that there is one to which the app goes back with these keys.
+      for (const note of ['Garden', 'Boat']) {
+        await picture(page).focus()
+        await page.keyboard.press('/')
+        await page.keyboard.type(note)
+        await page.keyboard.press('Enter')
+        await isActive(page, note)
+        await openBrain(page)
+      }
+      await picture(page).focus()
+      await page.keyboard.press('n')
+      await page.keyboard.press('f')
+      await page.getByText('Projects, 3 notes. Alt and the arrows move it.').first().waitFor({ state: 'attached' })
+      await steady(page)
+      const whereIs = async () => (await folderNames(page)).Projects
+      const before = await whereIs()
+      let last = before
+      for (let i = 0; i < 3; i += 1) {
+        await page.keyboard.press('Alt+ArrowLeft')
+        await steady(page)
+        const now = await whereIs()
+        must(now.x < last.x - 8, `with key ${i + 1} it went from ${JSON.stringify(last)} to ${JSON.stringify(now)}`)
+        last = now
+      }
+      await isActive(page, 'Neurons')
+      await page.keyboard.press('Alt+0')
+      await steady(page)
+      const back = await whereIs()
+      must(apart(before, back) < 3, `put back, it is at ${JSON.stringify(back)} and not at ${JSON.stringify(before)}`)
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Alt+ArrowLeft')
+      await isActive(page, 'Garden')
+      await openBrain(page)
+      await press(button(page, 'All neurons'))
+      await steady(page)
+    })
+
+    await step(at('a neuron that is pulled comes along, and is where it was as soon as it is let go'), async () => {
+      await bringToFront('Plan')
+      await steady(page)
+      // Without the names: they go where there is room, and need not come back to the same side.
+      const NAMELESS = `${BARE} .brain-names { visibility: hidden !important }`
+      const before = await photo(page, NAMELESS)
+      const note = await holdNear(page, { x: width / 2, y: height / 2 })
+      const away = { x: note.x + 60, y: note.y + 70 }
+      await drag(page, note, away, () => eventually(async () => (await difference(before, await photo(page, NAMELESS))).changed > 400, 'nothing came along'))
+      await eventually(async () => (await photo(page, NAMELESS)) === before, 'it did not go back to where it was', 5_000)
+      await drag(page, { x: width / 2, y: height - 90 }, { x: width / 2 - 100, y: height - 90 })
+      await steady(page)
+      must((await photo(page, NAMELESS)) !== before, 'a hand beside all of them does not turn them')
+      await switchTo(page, 'Hold still', false)
     })
 
     /* ---- what happened today ----------------------------------------------------- */
@@ -559,7 +724,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
 
     await step(at('a change lights one place, and the picture is the same again when the light is out'), async () => {
       // All of it is to be seen, and not only what was looked at last.
-      await press(button(page, 'Whole brain'))
+      await press(button(page, 'All neurons'))
       await switchTo(page, 'Hold still', true)
       const before = await lightsOut(page)
       const bare = await photoOf(page)
@@ -570,24 +735,24 @@ async function walk(browser, { name, width, height, touch, theme }) {
       const share = ((seen.right - seen.left) * (seen.bottom - seen.top)) / (width * height)
       must(share < 0.35, `it lit ${(share * 100).toFixed(0)}% of the picture: ${JSON.stringify(seen)}`)
       const whose = await nameAtLight(page).allInnerTexts()
-      must(whose.length === 1 && /Claude Code\s*Boat/.test(whose[0]), `beside the light it says ${JSON.stringify(whose)}`)
+      must(saysWhose(whose, 'Boat'), `beside the light it says ${JSON.stringify(whose)}`)
       await shoot(page, 'lit')
       let left
+      await noLight(page)
       await eventually(async () => (left = await difference(bare, await photoOf(page))).most === 0, () => `the light stays: ${JSON.stringify(left)}`, 30_000)
-      must((await nameAtLight(page).count()) === 0, 'the name at the light stays')
       await showList(page)
       must(/Claude Code changed "Boat"/.test(await listed(page)), `the list says ${await listed(page)}`)
       await showList(page, false)
     })
 
     await step(at('the glow at rest is far weaker than a light'), async () => {
-      await switchTo(page, 'Turn slowly when at rest', false)
+      await switchTo(page, 'Sway a little when at rest', false)
       await bringToFront('Plan')
       await page.mouse.move(2, 2)
       const held = await photoOf(page)
       await switchTo(page, 'Hold still', false)
       await eventually(async () => (await photoOf(page)) !== held, 'nothing moves at rest: the glow is not there')
-      // The glow comes and goes, and so does the size of the brain, by a little. No colour becomes another one with it.
+      // The glow comes and goes, and all of it sways a little. No colour becomes another one with it.
       const warmth = async () => lab.evaluate(warmthIn, await photoOf(page))
       const rest = []
       for (let count = 0; count < 8; count += 1) rest.push(await warmth())
@@ -601,7 +766,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
     /* ---- who may not see something ------------------------------------------------------ */
 
     await step(at('what happens in a folder somebody may not see changes nothing for them'), async () => {
-      const other = await newDevice({ token: ben })
+      const other = await newDevice({ token: ben, clock: true })
       await openBrain(other)
       const name_ = await picture(other).getAttribute('aria-label')
       must(!/okapi|Private|Diary|Wages/i.test(await other.locator('body').innerText()), 'it tells of the hidden folder')
@@ -627,10 +792,11 @@ async function walk(browser, { name, width, height, touch, theme }) {
       must((await other.evaluate((asked) => window.__drawn.filter((time) => time < asked).length, asked)) === frames, 'it was drawn for something they may not see')
       const seen = await difference(still, lit)
       const whose = await nameAtLight(other).allInnerTexts()
-      must(whose.length === 1 && /Claude Code\s*Garden/.test(whose[0]), `beside the light it says ${JSON.stringify(whose)}`)
+      must(saysWhose(whose, 'Garden'), `beside the light it says ${JSON.stringify(whose)}`)
       must(((seen.right - seen.left) * (seen.bottom - seen.top)) / (width * height) < 0.35, `more than one place is lit: ${JSON.stringify(seen)}`)
       let left
-      await eventually(async () => (left = await difference(bare, await photoOf(other))).most === 0, () => `the brain is another one: ${JSON.stringify(left)}`, 30_000)
+      await noLight(other)
+      await eventually(async () => (left = await difference(bare, await photoOf(other))).most === 0, () => `the picture is another one: ${JSON.stringify(left)}`, 30_000)
       must((await picture(other).getAttribute('aria-label')) === name_, 'the numbers changed')
       await showList(other)
       const after = await happened(other)
@@ -639,7 +805,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await other.context().close()
     })
 
-    await step(at('a folder that is hidden while the brain is open is not named any more'), async () => {
+    await step(at('a folder that is hidden while the neurons are open is not named any more'), async () => {
       const other = await newDevice({ token: ben })
       await openBrain(other)
       await mustChange('Ideas/Kite.md')
@@ -661,7 +827,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
     })
 
     await step(at('what came while the page was in the background is offered, and the keys stay with the picture'), async () => {
-      const other = await newDevice()
+      const other = await newDevice({ clock: true })
       await openBrain(other, { played: true })
       // Today is played first. It goes to its end, or one of its lights could be that of the same note.
       await line(other).waitFor()
@@ -678,7 +844,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
         // In the background nothing is drawn: a light would be seen only now.
         await eventually(async () => (await drawnBy(other)) > drawn + 2, 'it does not go on')
         // One that was played until just now may get its name only here: it is another note.
-        const flashes = (await nameAtLight(other).allInnerTexts()).filter((name) => notes.some((note) => name.endsWith(/([^/]+)\.md$/.exec(note)[1])))
+        const flashes = (await nameAtLight(other).allInnerTexts()).filter((name) => notes.some((note) => name.trim().endsWith(/([^/]+)\.md$/.exec(note)[1])))
         must(flashes.length === 0, `it flashes by instead of being offered: ${JSON.stringify(flashes)}`)
       }
       const offer = (label) => view(other).getByRole('button', { name: label, exact: true })
@@ -700,30 +866,30 @@ async function walk(browser, { name, width, height, touch, theme }) {
 
     /* ---- a suggestion --------------------------------------------------------------------- */
 
-    await step(at('a suggestion has a ring that is still there after a reload, and goes when it is accepted'), async () => {
+    await step(at('a suggestion has a square that is still there after a reload, and goes when it is accepted'), async () => {
       await openBrain(page)
       await bringToFront('Boat')
       let amber
-      const hasRing = async () => (amber = await lab.evaluate(amberIn, await photo(page))) >= 12
-      must(!(await hasRing()), `${amber} pixels are amber before there is a suggestion`)
+      const hasSquare = async () => (amber = await lab.evaluate(amberIn, await photo(page))) >= 12
+      must(!(await hasSquare()), `${amber} pixels are amber before there is a suggestion`)
       const answer = await changes('Ideas/Boat.md', (text) => `${text}\nWith a sail.\n`, { token: asking })
       must(answer.status === 423, `the server answered ${answer.status}`)
-      await eventually(hasRing, () => `there is no ring: ${amber} amber pixels`)
-      // The brain says it, and then nothing says it a second time.
+      await eventually(hasSquare, () => `there is no square: ${amber} amber pixels`)
+      // It is said here, and then nothing says it a second time.
       must((await page.locator('.toast').count()) === 0, `it is said twice: ${await page.locator('.toast').allInnerTexts()}`)
       await page.evaluate(() => (location.hash = '#/open?path=Nowhere.md'))
       const said = page.locator('.toast', { hasText: 'Nowhere' })
       await said.waitFor()
       const [word, tools] = [await said.boundingBox(), await page.locator('.brain-tools').boundingBox()]
       must(word.y + word.height <= tools.y, `what is said lies over the buttons: it ends at ${word.y + word.height}, they start at ${tools.y}`)
-      // Its light goes, and the ring stays.
+      // Its light goes, and the square stays.
       await lightsOut(page)
-      must(await hasRing(), `the ring went by itself: ${amber} amber pixels`)
+      must(await hasSquare(), `the square went by itself: ${amber} amber pixels`)
       await shoot(page, 'suggested')
       await page.reload()
       await picture(page).waitFor()
       await bringToFront('Boat')
-      await eventually(hasRing, () => `there is no ring after a reload: ${amber} amber pixels`)
+      await eventually(hasSquare, () => `there is no square after a reload: ${amber} amber pixels`)
       await showList(page)
       await page.getByRole('heading', { name: 'Waiting for you' }).waitFor()
       must(/Waiting for you.*Boat/.test(await listed(page)), `the list says ${await listed(page)}`)
@@ -734,7 +900,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
         headers: { 'x-spacelink-proposal': proposal.id },
       })
       must(accepted.ok, `it could not be accepted: ${accepted.status} ${await accepted.text()}`)
-      await eventually(async () => !(await hasRing()), () => `the ring stays: ${amber} amber pixels`, 40_000)
+      await eventually(async () => !(await hasSquare()), () => `the square stays: ${amber} amber pixels`, 40_000)
       await showList(page)
       must(!/Waiting for you/.test(await listed(page)), `the list says ${await listed(page)}`)
       await showList(page, false)
@@ -784,16 +950,16 @@ async function walk(browser, { name, width, height, touch, theme }) {
         return { text: [text.slice(0, second), text.slice(second)], hold: (nth) => waits[nth - 3]?.opened }
       })
       await putBeside(join(scratch, 'models.json'), settingsFor(model))
-      const asker = await newDevice()
+      const asker = await newDevice({ clock: true })
       await openBrain(asker)
       await switchTo(asker, 'Hold still', true)
       const kept = (await history()).length
-      const lit = view(asker).getByRole('region', { name: 'Sources, lit in the brain' })
+      const lit = view(asker).getByRole('region', { name: 'Sources, lit in Neurons' })
       const numbered = async () => (await asker.locator('.brain-name.is-source').allInnerTexts()).map((one) => one.replace(/\s+/g, '')).sort()
       const listedThere = () => lit.locator('li button').evaluateAll((all) => all.map((one) => one.getAttribute('aria-label')))
       const shows = async (...wanted) => {
-        await eventually(async () => JSON.stringify(await listedThere()) === JSON.stringify(wanted.map((one, at) => `Source ${at + 1}, ${one}`)), async () => `beside the brain it says ${await listedThere()}`)
-        await eventually(async () => JSON.stringify(await numbered()) === JSON.stringify(wanted.map((one, at) => `${at + 1}${one}`)), async () => `in the brain it says ${await numbered()}`)
+        await eventually(async () => JSON.stringify(await listedThere()) === JSON.stringify(wanted.map((one, at) => `Source ${at + 1}, ${one}`)), async () => `beside the picture it says ${await listedThere()}`)
+        await eventually(async () => JSON.stringify(await numbered()) === JSON.stringify(wanted.map((one, at) => `${at + 1}${one}`)), async () => `in the picture it says ${await numbered()}`)
       }
       const nothingLit = (when) => eventually(async () => (await lit.count()) === 0 && (await numbered()).length === 0, async () => `${when} something is lit: ${await numbered()}`)
       const askHere = async (question) => {
@@ -804,10 +970,10 @@ async function walk(browser, { name, width, height, touch, theme }) {
         if (isWide) must((await field.inputValue()) === '', 'the field still holds the question')
       }
       const said = (what) => asker.locator('.ask-spoken').filter({ hasText: what }).waitFor({ state: 'attached' })
-      /** On a phone the answer is in front of the brain. */
+      /** On a phone the answer is in front of the neurons. */
       const back = async () => {
         if (isWide) return
-        await asker.locator('.ask-turn.is-open').getByRole('button', { name: 'Show in the brain' }).tap()
+        await asker.locator('.ask-turn.is-open').getByRole('button', { name: 'Show in Neurons' }).tap()
         await picture(asker).waitFor()
       }
 
@@ -815,7 +981,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       /** The lights went out slowly, and what comes back is another sum of the same colours: a point here and there is rounded another way. */
       const isDark = async (when) => {
         let left
-        await eventually(async () => (left = await difference(before, await photo(asker))).most <= 2, () => `${when} the brain is another one: ${JSON.stringify(left)}`, 30_000)
+        await eventually(async () => (left = await difference(before, await photo(asker))).most <= 2, () => `${when} the picture is another one: ${JSON.stringify(left)}`, 30_000)
       }
       if (isWide) {
         waits = [gate(), gate()]
@@ -824,7 +990,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
         await model.until('answer')
         await asker.locator('.ask-turn').getByText(/^Claude is reading/).waitFor()
         await nothingLit('before a sentence came')
-        // Only now, as the brain is narrower than it was.
+        // Only now, as the picture is narrower than it was.
         before = await lightsOut(asker)
         first.open()
         await asker.locator('.ask').getByText(ANSWERED[0]).waitFor()
@@ -839,7 +1005,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await shows('Plan', 'Budget')
       await shoot(asker, 'sources')
       const about = (await view(asker).textContent()).replace(/\s+/g, ' ')
-      for (const one of [ASKED, ...ANSWERED]) must(!about.includes(one), `the brain knows ${JSON.stringify(one)}`)
+      for (const one of [ASKED, ...ANSWERED]) must(!about.includes(one), `the picture knows ${JSON.stringify(one)}`)
 
       await press(lit.getByRole('button', { name: 'Put out the lights of the sources' }))
       await lit.waitFor({ state: 'detached' })
@@ -851,7 +1017,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
       if (isWide) {
         await nothingLit('though the notes do not say,')
         await isDark('though the notes do not say,')
-      } else must((await asker.getByRole('button', { name: 'Show in the brain' }).count()) === 0, 'there is something to show in the brain')
+      } else must((await asker.getByRole('button', { name: 'Show in Neurons' }).count()) === 0, 'there is something to show in Neurons')
       // Nobody else hears of it.
       must((await history()).length === kept, 'it is in the history')
       await asker.context().close()
@@ -1015,20 +1181,21 @@ async function walk(browser, { name, width, height, touch, theme }) {
 
     await step(at('drawn by a graphics card a change is a light as well, and the picture comes back when the card was gone for a moment'), async () => {
       // Here the card may be the processor, and what takes too long is drawn in the simpler way: so it has few pictures to draw.
-      const held = await newDevice({ card: true, reducedMotion: 'reduce', viewport: { width: 1000, height: 560 } })
+      const held = await newDevice({ card: true, clock: true, reducedMotion: 'reduce', viewport: { width: 1000, height: 560 } })
       await openBrain(held)
       const kind = () => picture(held).getAttribute('data-picture')
       must((await kind()) === 'card', `it is drawn as ${await kind()}`)
       const before = await lightsOut(held)
       const bare = await photoOf(held)
       await shoot(held, 'card')
-      // One that is there: the brain grows with every note that is made.
+      // One that is there: the network grows with every note that is made.
       await mustChange('Ideas/Garden.md')
       let lit = before
       await eventually(async () => (await difference(before, (lit = await photo(held)))).most > 60, 'nothing lit up')
       const seen = await difference(before, lit)
       await shoot(held, 'card-lit')
       let left
+      await noLight(held)
       await eventually(async () => (left = await difference(bare, await photoOf(held))).most === 0, () => `the light stays: ${JSON.stringify(left)}`, 30_000)
       const kinds = await held.evaluate(() => [...window.__kinds])
       must((await kind()) === 'card' && kinds.includes('WebGL2RenderingContext'), `it became ${await kind()}, drawn with ${kinds}`)
@@ -1106,7 +1273,7 @@ async function walk(browser, { name, width, height, touch, theme }) {
 
 /** Ten thousand notes, and a thousand things that happen to them. */
 async function crowd(browser) {
-  console.log('== 45. living brain — 10,000 notes ==')
+  console.log('== 45. neurons — 10,000 notes ==')
   const scratch = await mkdtemp(join(tmpdir(), 'spacelink-brain-many-e2e-'))
   const folder = join(scratch, 'Notes')
   const pathOf = (index) => `Folder ${index % 40}/Note ${index}.md`
@@ -1135,9 +1302,9 @@ async function crowd(browser) {
     page.on('console', (message) => {
       if (message.type() === 'error' && !/GL Driver Message/.test(message.text())) problems.push(`[many] CONSOLE: ${message.text()}`)
     })
-    const picture = page.getByRole('application', { name: /^Living brain: / })
+    const picture = page.getByRole('application', { name: /^Neurons: / })
 
-    await step('many: the brain of 10,000 notes opens', async () => {
+    await step('many: the network of 10,000 notes opens', async () => {
       await page.goto(origin)
       const first = page.getByRole('dialog', { name: 'Open the notes on this server' })
       await first.getByRole('radio', { name: 'Access token' }).click()
@@ -1146,15 +1313,15 @@ async function crowd(browser) {
       await page.locator('.statusbar', { hasText: /10,?000 notes/ }).waitFor()
       const start = Date.now()
       await page.keyboard.press('Control+Shift+P')
-      await page.locator('.palette [role="combobox"]').fill('Open living brain')
-      await page.getByRole('option', { name: 'Open living brain' }).first().click()
-      await page.getByRole('application', { name: /^Living brain: 10,?000 notes/ }).waitFor()
+      await page.locator('.palette [role="combobox"]').fill('Open neurons')
+      await page.getByRole('option', { name: 'Open neurons' }).first().click()
+      await page.getByRole('application', { name: /^Neurons: 10,?000 notes/ }).waitFor()
       await page.waitForFunction(() => window.__drawn.length > 0)
       const took = Date.now() - start
       await page.locator('.brain').getByRole('button', { name: 'What do the lights mean?' }).press('Enter')
       await page.keyboard.press('Escape')
       if (SHOTS) {
-        // Until its fibres have grown.
+        // Until its arms have grown.
         await page.waitForTimeout(4_000)
         await page.screenshot({ path: join(SHOTS, 'brain-many.png') })
       }
@@ -1215,4 +1382,4 @@ try {
   await browser.close()
 }
 
-process.exitCode = report(problems, 'living brain') > 0 ? 1 : 0
+process.exitCode = report(problems, 'neurons') > 0 ? 1 : 0

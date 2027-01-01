@@ -1,5 +1,5 @@
 /**
- * SpaceLink — the facts for the living brain: which notes there are and how
+ * SpaceLink — the facts for the picture of neurons: which notes there are and how
  * they are linked, what happens to them, what happened today, and what waits
  * for the reader. They come from the store, the history and the suggestions.
  *
@@ -10,8 +10,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 
 import { YOU, happeningsOf, whoOf, whoTook } from '../../core/brain/lights'
 import type { BrainNews, Happening, Who, Word } from '../../core/brain/lights'
-import type { Brain, BrainInput } from '../../core/brain/places'
-import type { Shape } from '../../core/brain/shape'
+import type { Brain, BrainInput, Moved, Point } from '../../core/brain/places'
 import { lastDay, paceOf, played } from '../../core/brain/today'
 import { groupsOf, said, saidEarlier, saidOfMany, saidOfToday } from '../../core/brain/words'
 import { isForPerson, memoryFolder, readTask } from '../../core/tasks'
@@ -26,6 +25,7 @@ import { isYou } from '../changeWords'
 import { whyNotMine } from '../suggestions'
 import { useBoard } from '../useBoard'
 import { useWaiting } from '../waiting'
+import { freeFolders, hearFolders, putFolder, putFolders } from './folders'
 import { startMaker } from './maker'
 import type { Scene } from './scene'
 
@@ -66,6 +66,8 @@ const AWAY_MS = 3_000
 const QUIET_MS = 5_000
 /** How long `Now.` stands after the last of what is played. */
 const NOW_MS = 2_000
+/** While something is in the hand nothing is played: it is looked again after so long. */
+const HELD_MS = 200
 
 const store = () => useAppStore.getState()
 const you: Who = { key: YOU, kind: 'person', name: 'You' }
@@ -101,11 +103,16 @@ export function linesOf(all: readonly Happening[]): Happening[][] {
 
 /* ---- what is told ------------------------------------------------------- */
 
+/** Where the note of a happening is now. */
+export const noteOf = ({ word, note, to }: Happening): NotePath => (word === 'renamed' && to !== undefined ? to : note)
+
 export interface Facts {
   /** Null until it is made for the first time. */
   brain: Brain | null
   /** It cannot be made: the list has to do. */
   broken: boolean
+  /** Some folder is where somebody put it, and not at its own place. */
+  moved: boolean
   /** What happened since the tab was opened, newest first. */
   lately: readonly Happening[]
   /** Lines of it that are left out, as there are too many. */
@@ -114,6 +121,8 @@ export interface Facts {
   earlier: readonly Happening[]
   /** Whether what happened before is known: on its way, here, not to be had, or never kept. */
   past: 'asked' | 'here' | 'failed' | 'none'
+  /** When the last of all that can be played happened, also since the tab was opened. Null: there is nothing. */
+  last: number | null
   /** What is played now, in words, and `Now.` at its end. */
   line: string | null
   playing: boolean
@@ -128,10 +137,12 @@ export interface Facts {
 const NOTHING: Facts = {
   brain: null,
   broken: false,
+  moved: false,
   lately: [],
   left: 0,
   earlier: [],
   past: 'asked',
+  last: null,
   line: null,
   playing: false,
   missed: 0,
@@ -142,7 +153,6 @@ const NOTHING: Facts = {
 export interface Feed {
   subscribe(tell: () => void): () => void
   facts(): Facts
-  shape(): Promise<Shape>
   /** The picture that is lit. Null: only the list. */
   attach(scene: Scene | null): void
   /** All that wait for a decision, and all tasks. */
@@ -155,10 +165,12 @@ export interface Feed {
   stopPlaying(): void
   /** Says once what there is to be played. */
   sayToday(): void
+  /** All folders go back to their own places. */
+  freeFolders(): void
   stop(): void
 }
 
-/** The notes and links of a vault, as the brain is made of them. */
+/** The notes and links of a vault, as the network is made of them. */
 export function inputOf(notes: ReadonlyMap<NotePath, Note>, index: VaultIndex): BrainInput {
   const paths = [...notes.keys()]
   const places = new Map(paths.map((path, place) => [path, place]))
@@ -235,25 +247,39 @@ export function startFeed(adapter: VaultAdapter): Feed {
   const knows = (path: NotePath): boolean => store().notes.has(path) || gone.get(path) === true || litAlready.has(path)
   const isYourName = (name: string): boolean => isForPerson(name, personName(adapter))
 
+  /** What is kept on this device is kept under these names. */
+  const names = store().listsOf
+  let put: readonly Moved[] = putFolders(names)
   let input: BrainInput | null = null
   let restTimer: ReturnType<typeof setTimeout> | undefined
   let restSince = 0
 
   const make = async (): Promise<void> => {
     restSince = 0
-    const next = inputOf(notes, index)
-    // Typing moves nothing: only notes and links that came or went do.
-    if (input && next.memory === input.memory && same(next.paths, input.paths) && same(next.links, input.links)) return
+    const next = { ...inputOf(notes, index), moved: put }
+    // Typing moves nothing: only notes and links that came or went do, and a hand.
+    if (input && next.moved === input.moved && next.memory === input.memory && same(next.paths, input.paths) && same(next.links, input.links)) return
     input = next
     try {
       const brain = await maker.brain(next)
       if (brain === null || over) return
-      show({ brain, broken: false })
+      show({ brain, broken: false, moved: areMoved(brain) })
       scene?.setBrain(brain)
     } catch (error) {
       console.error(error)
       if (facts.brain === null) show({ broken: true })
     }
+  }
+  /** A folder that shares a cell with others just now is still there. */
+  const isThere = (key: string, brain = facts.brain): boolean => (brain?.regions.some((one) => one.key === key) ?? false) || [...notes.keys()].some((path) => path.startsWith(`${key}/`))
+  /** Whether a folder is not at its own place. */
+  const areMoved = (brain = facts.brain): boolean => put.some(({ key }) => isThere(key, brain))
+  /** At once, and not in the next pause: whoever moved it looks at it, and the others make room for it. */
+  const place = (): void => {
+    put = putFolders(names)
+    show({ moved: areMoved() })
+    clearTimeout(restTimer)
+    void make()
   }
   const makeSoon = (): void => {
     const now = clock()
@@ -341,9 +367,21 @@ export function startFeed(adapter: VaultAdapter): Feed {
     if (entry.action === 'remove') ended(entry.path)
     else gone.delete(entry.path)
     if (entry.from !== undefined) ended(entry.from)
-    if (litAlready.delete(entry.path) && who.key === YOU) return
+    const keep = (): void => {
+      entries.push({ ...entry, time: at, undone: false, textKept: false })
+      show({ last: at })
+    }
+    if (litAlready.delete(entry.path) && who.key === YOU) return keep()
     // Of a new note it may be heard before the note itself has been read.
-    wait({ ready: () => knows(entry.path), until: clock() + NOTE_MS, go: (came) => came && tell({ kind: 'entry', at, entry }) })
+    wait({
+      ready: () => knows(entry.path),
+      until: clock() + NOTE_MS,
+      go(came) {
+        if (!came) return
+        keep()
+        tell({ kind: 'entry', at, entry })
+      },
+    })
     settleSoon()
   }
 
@@ -554,8 +592,11 @@ export function startFeed(adapter: VaultAdapter): Feed {
 
   /* -- what happened before -- */
 
+  /** All that is known of it, and what the history has told since. */
   let entries: ChangeEntry[] = []
-  const ofLastDay = (): Happening[] => lastDay(entries, Date.now(), { knows, isYou })
+  /** What was heard of already is with what happened lately. */
+  const ofLastDay = (): Happening[] => lastDay(entries.filter(({ id }) => !seenEntries.has(id)), Date.now(), { knows, isYou })
+  const toPlay = (): Happening[] => played(entries, Date.now(), { knows, isYou })
   let asked = 0
   /** Gone before the history was asked: its answer says whether the reader may still hear of them. */
   let unsure = new Set<NotePath>()
@@ -563,22 +604,24 @@ export function startFeed(adapter: VaultAdapter): Feed {
     if (!history) return forget()
     const mine = ++asked
     unsure = new Set(gone.keys())
+    const known = entries.length
     try {
-      const all: ChangeEntry[] = []
+      const kept: ChangeEntry[] = []
       const dayOf = (time: number): string => new Date(time).toDateString()
       let before: string | null = null
       for (let page = 0; page < PAGES; page += 1) {
         const answer = await history.list({ since: Date.now() - BACK_MS, limit: PAGE, ...(before !== null && { before }) })
-        all.push(...answer.entries)
+        kept.push(...answer.entries)
         before = answer.next
         // Newest first: all of the last day is there once an older one is.
-        if (before === null || (all.length > 0 && dayOf(all.at(-1)!.time) !== dayOf(all[0]!.time))) break
+        if (before === null || (kept.length > 0 && dayOf(kept.at(-1)!.time) !== dayOf(kept[0]!.time))) break
       }
       if (over || mine !== asked) return
-      const named = new Set(all.flatMap(({ path, from }) => [path, from]))
+      const named = new Set(kept.flatMap(({ path, from }) => [path, from]))
       for (const path of unsure) if (gone.has(path)) gone.set(path, named.has(path))
-      entries = all.filter(({ id }) => !seenEntries.has(id))
-      show({ earlier: ofLastDay().reverse(), past: 'here' })
+      // What it told while it was asked may not be in its answer.
+      entries = [...entries.slice(known), ...kept]
+      show({ earlier: ofLastDay().reverse(), past: 'here', last: toPlay().at(-1)?.at ?? null })
     } catch {
       // The server is away, or has said no: what comes from now on is shown all the same.
       if (!over && mine === asked) show({ past: 'failed' })
@@ -634,6 +677,10 @@ export function startFeed(adapter: VaultAdapter): Feed {
     stopPlaying()
     const pace = paceOf(all.length)
     const next = (place: number): void => {
+      if (scene?.isHeld) {
+        step = setTimeout(() => next(place), HELD_MS)
+        return
+      }
       const one = all[place]
       playedNow = one ?? null
       if (one === undefined) {
@@ -696,6 +743,8 @@ export function startFeed(adapter: VaultAdapter): Feed {
   }
   document.addEventListener('visibilitychange', seen)
 
+  const stopFolders = hearFolders(place)
+
   reach()
   void make()
   void askPast()
@@ -706,10 +755,10 @@ export function startFeed(adapter: VaultAdapter): Feed {
       return () => listeners.delete(listener)
     },
     facts: () => facts,
-    shape: () => maker.shape(),
     attach(next) {
       stopPlaying()
       scene = next
+      if (scene) scene.onMoved = (key: string, at: Point | null) => void putFolder(names, key, at, (one) => isThere(one))
       if (scene && facts.brain) scene.setBrain(facts.brain)
       hold()
     },
@@ -734,9 +783,9 @@ export function startFeed(adapter: VaultAdapter): Feed {
       hold()
     },
     play() {
-      const all = played(entries, Date.now(), { knows, isYou })
-      if (all.length > 0) playAll(all)
-      return all.length > 0
+      const today = toPlay()
+      if (today.length > 0) playAll(today)
+      return today.length > 0
     },
     playMissed() {
       const all = missed.map((one) => ({ ...one, earlier: true as const }))
@@ -753,6 +802,10 @@ export function startFeed(adapter: VaultAdapter): Feed {
       const words = saidOfToday(ofLastDay(), Date.now())
       if (words !== '') speak(words)
     },
+    freeFolders() {
+      scene?.freeFolders()
+      freeFolders(names)
+    },
     stop() {
       over = true
       scene = null
@@ -762,6 +815,7 @@ export function startFeed(adapter: VaultAdapter): Feed {
       stopProposals?.()
       stopHistory?.()
       stopReach()
+      stopFolders()
       document.removeEventListener('visibilitychange', seen)
       for (const timer of [restTimer, heldTimer, settleTimer, lookTimer, whyTimer, step, sayTimer, awayTimer]) clearTimeout(timer)
     },
@@ -807,7 +861,7 @@ export function useChoices(): [Choices, (next: Partial<Choices>) => void] {
   if (choices.names !== names) setChoices({ names, now: choicesOf(names) })
   const choose = useCallback(
     (next: Partial<Choices>) => {
-      // Another tab may show the brain as well, and have chosen something meanwhile.
+      // Another tab may show the neurons as well, and have chosen something meanwhile.
       const now = { ...choicesOf(names), ...next }
       saveVaultList('brain', names, [JSON.stringify(now)])
       setChoices((had) => ({ names, now: { ...had.now, ...next } }))

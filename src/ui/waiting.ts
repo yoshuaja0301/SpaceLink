@@ -57,7 +57,7 @@ function recount(): void {
 function tellOf(fresh: readonly Proposal[]): void {
   const mine = fresh.filter((proposal) => whyNotMine(proposal) === undefined)
   if (mine.length === 0 || Date.now() - toldAt < TOLD_MS) return
-  // The list of changes shows them, and the brain lights them and says who it was.
+  // The list of changes shows them, and the neurons light up and say who it was.
   const kind = useAppStore.getState().activeTab()?.kind
   if (kind === 'changes' || kind === 'brain') return
   toldAt = Date.now()

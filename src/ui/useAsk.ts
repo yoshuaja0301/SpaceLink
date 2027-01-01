@@ -1,6 +1,6 @@
 /**
- * SpaceLink — the question that was asked last, and what came of it. The brain
- * reads `cited`, so this holds nothing else than the state: what finds and asks
+ * SpaceLink — the question that was asked last, and what came of it. The neurons
+ * read `cited`, so this holds nothing else than the state: what finds and asks
  * is fetched with the first question.
  *
  * The question stays on this device. It leaves it only with a press: to the
@@ -46,8 +46,8 @@ export interface AskState {
    * after it had begun, and when the notes do not say. Without a model it holds
    * the passages that are shown.
    *
-   * The brain reads this, and nothing else of what is here: neither the
-   * question nor the answer is for it.
+   * The neurons read this, and nothing else of what is here: neither the
+   * question nor the answer is for them.
    */
   cited: readonly CitedNote[]
   /** The last question. Null before the first one, and in a conversation that was opened again until something is asked in it. */

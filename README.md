@@ -22,9 +22,10 @@ Actions, or from source with `npm ci && npm run desktop:build`. The app lives in
 [src-tauri](src-tauri/README.md). What each version brings is in
 [CHANGELOG.md](CHANGELOG.md).
 
-**The living brain** shows your notes as a brain that turns: a note is a neuron, a link is a
-fibre, and what is changed lights up in the colour of whoever changed it, you or one of your
-AIs. [docs/BRAIN.md](docs/BRAIN.md) says what each light means, and what is never shown.
+**Neurons** shows your notes as a network of nerve cells with a small chip in each, which you can
+turn, throw and pull with your hand. What is changed lights up in the colour of whoever changed it,
+you or one of your AIs. [docs/NEURONS.md](docs/NEURONS.md) says what each light means, how to move
+them, and what is never shown.
 
 **Ask your notes** answers a question from them, and behind every sentence stands the line it
 rests on. It asks an AI model you choose, on your own PC or at a company, and none before you
@@ -149,10 +150,11 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - Clicking an unresolved link creates the note
 
 **Seeing the whole vault**
-- **The living brain**: notes as neurons, links as fibres, and a light where something was
-  just changed, in the colour of whoever did it. It plays what happened today when you open
-  it. By mouse, by finger, by keyboard, or as a plain list. Guide, also in Bahasa Indonesia:
-  [docs/BRAIN.md](docs/BRAIN.md)
+- **Neurons**: each folder a large nerve cell, its notes the small ones at the ends of its arms,
+  and a light where something was just changed, in the colour of whoever did it. Take hold of a
+  folder and put it where you like. It plays what happened today when you open it. By mouse, by
+  finger, by keyboard, or as a plain list. Guide, also in Bahasa Indonesia:
+  [docs/NEURONS.md](docs/NEURONS.md)
 - Force-directed graph view — pan, zoom, drag, pin, focus on a local
   neighbourhood at any depth, with unresolved links and tags as optional nodes
 - Outline panel, note info panel (word count, reading time, link counts,
@@ -382,7 +384,7 @@ npm run build    # typecheck (app, server and scripts) + bundle into dist/
 npm run preview  # serve the built bundle
 npm start        # build, then serve it — add -- --vault ~/Notes
 npm run server -- --vault ~/Notes   # serve an existing build
-npm test         # vitest — 11376 unit and component tests
+npm test         # vitest — 11542 unit and component tests
 npm run e2e      # drive the built app in a real browser (needs `npm run build` first)
 ```
 
@@ -508,14 +510,15 @@ that a picture out of a formula asks its website for nothing before it is clicke
 and that sound, film and PDF play where they are embedded while no script in any of
 them runs.
 
-One looks at the **living brain** and holds its pixels against the server's own history:
+One looks at the **neurons** and holds their pixels against the server's own history:
 a change lights one place and then the picture is the same again, to the byte; a suggestion
-keeps its ring over a reload; and a change in a folder somebody may not see alters not one
+keeps its square over a reload; a folder that is pulled stays where it was put, and nothing is sent
+or written for it; and a change in a folder somebody may not see alters not one
 pixel, and not a word of the list, for them. It counts the frames as well: none in a hidden
 tab, and none at rest for somebody who wants no motion.
 
 One reads the built bundle off disk and fails if the editor, KaTeX, the graph,
-the living brain or the demo reappear in the chunk the first screen has to download, or if it grows
+the neurons or the demo reappear in the chunk the first screen has to download, or if it grows
 past its stated budget — one ordinary looking import would otherwise undo the
 code splitting silently. It then opens a note for editing, opens the graph, and
 renders an equation, each of which has to wait for a chunk to arrive.
@@ -606,6 +609,8 @@ src/
     canvas/             reading, changing and joining canvases
     tasks.ts            the tasks shared with AI apps: reading, sorting and changing them
     guardian/           the review: what in the notes is worth a second look
+    ask/                finding the passages for a question, and looking up what an answer quotes
+    brain/              where every neuron stands, its arms, and the lights for what happened
     vault/              memory / IndexedDB / File System Access / sync-server adapters
   ui/                   editor, preview, graph, explorer, panels, palette, shell
   styles/               design tokens and theme, one dark-first system

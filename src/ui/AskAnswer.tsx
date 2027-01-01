@@ -393,7 +393,7 @@ function showInBrain(): void {
   openBeside('brain')
 }
 
-function Actions({ answer, isLast }: { answer: KeptAnswer; /** Whether it can be asked again, and is what the brain shows. */ isLast: boolean }): JSX.Element {
+function Actions({ answer, isLast }: { answer: KeptAnswer; /** Whether it can be asked again, and is what the neurons show. */ isLast: boolean }): JSX.Element {
   const notesIn = useAsk((state) => state.notesIn) ?? ANSWERS
   const hasCited = useAsk((state) => state.cited.length > 0)
   const adapter = useAppStore((state) => state.adapter)
@@ -436,7 +436,7 @@ function Actions({ answer, isLast }: { answer: KeptAnswer; /** Whether it can be
       )}
       {isLast && hasCited && (
         <button type="button" className="btn btn-ghost" onClick={showInBrain}>
-          <Icon name="brain" size={14} /> Show in the brain
+          <Icon name="brain" size={14} /> Show in Neurons
         </button>
       )}
     </div>

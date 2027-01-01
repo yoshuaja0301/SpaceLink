@@ -4,7 +4,8 @@
 
 ## 0.6.1
 
-Ask your notes a question, and get an answer in which every sentence shows where it stands.
+Ask your notes a question, and get an answer in which every sentence shows where it stands. And
+take your notes in the hand: they are a network of neurons now, which you can turn, throw and pull.
 
 ### After updating
 
@@ -13,6 +14,7 @@ Ask your notes a question, and get an answer in which every sentence shows where
 - Nothing is connected and nothing is sent until you connect a model under **Settings**, **AI
   models**.
 - Close your AI apps and open them again, so that they learn to give their sources.
+- *Living brain* is called **Neurons** now. Your tabs, shortcuts and links to it go on working.
 - You can go back to 0.6.0. It leaves the tab *Ask* out and opens the others. Answers you saved are ordinary
   notes.
 
@@ -28,7 +30,30 @@ Ask your notes a question, and get an answer in which every sentence shows where
   you have with the question typed.
 - Ask about one folder, go on asking, and save an answer as a note. Your last conversations stay on this
   device, or become notes by themselves if you want that.
-- In the living brain the notes light up from which an answer comes, while it comes.
+- In *Neurons* the notes light up from which an answer comes, while it comes.
+
+### Neurons instead of a brain
+
+0.6.0 showed your notes as a picture of a human brain. Now they are **a network of neurons with a small
+chip in each**: a large one for each folder, and its notes at the ends of its arms. The guide is
+[docs/NEURONS.md](docs/NEURONS.md).
+
+**You can move it with your hand**, by mouse or by finger:
+
+- **Turn** it all the way round: drag beside the neurons. Let go with a swing, and it turns on for a
+  moment.
+- **Come nearer** with the wheel or two fingers. **Shift** it with the right button, or with two
+  fingers in one direction.
+- **Pull a neuron.** It comes along, its arms stretch, and it swings back when you let go. With a finger,
+  hold it for a moment first.
+- **Pull the large neuron of a folder.** All its notes come along, and it **stays where you put it**. The
+  others make room. *Put the folders back*, in the menu **…**, undoes that.
+- With keys: `f` chooses a folder, and `Alt` and the arrow keys move it.
+
+Moving neurons changes nothing in your notes. Where you put a folder is remembered on this device only.
+
+What a light means is as before: something was changed there, in the colour of whoever did it. Whoever
+changed a note last stands beside it for a while, with a name and what they did.
 
 ### AI models
 
@@ -51,8 +76,11 @@ Ask your notes a question, and get an answer in which every sentence shows where
 - SpaceLink checks that a quote is there, not that the conclusion is right. Read the line when it matters.
 - Small models quote badly, and then many sentences are left out.
 - An answer comes from notes only: not from pictures, PDFs or canvases.
+- A folder that gets another name goes back to a place of its own among the neurons.
 - No real model was asked while this was made. Everything was tried against a made-up one that speaks
   as the companies' own pages say theirs do.
+- The neurons were tried in Chromium without a graphics card of its own. Not yet tried on a real phone, nor
+  with NVDA or VoiceOver.
 
 ## 0.6.0
 
@@ -81,7 +109,7 @@ Your notes as a living brain, in which you see who changes what while it happens
 - Nothing glows that did not happen, and nothing of a folder somebody may not see is in it.
   What you read is told to nobody.
 - By mouse, by finger, by keyboard, held still, or as a plain list. The guide is
-  [docs/BRAIN.md](docs/BRAIN.md).
+  [docs/NEURONS.md](docs/NEURONS.md).
 
 ### Who changed what
 
@@ -182,7 +210,8 @@ changes can be seen, held back until you say yes, and undone.
 
 ### 0.6.1
 
-Ajukan pertanyaan ke catatan Anda, dan setiap kalimat jawabannya menunjukkan dari mana asalnya.
+Ajukan pertanyaan ke catatan Anda, dan setiap kalimat jawabannya menunjukkan dari mana asalnya. Catatan
+Anda sekarang juga bisa dipegang: bentuknya jaringan neuron yang bisa diputar, dilempar, dan ditarik.
 
 **Setelah memperbarui**
 
@@ -191,6 +220,7 @@ Ajukan pertanyaan ke catatan Anda, dan setiap kalimat jawabannya menunjukkan dar
 - Tidak ada yang tersambung dan tidak ada yang dikirim sebelum Anda menyambungkan model di
   **Settings**, **AI models**.
 - Tutup aplikasi AI Anda, lalu buka lagi, supaya bisa menyebutkan sumbernya.
+- *Living brain* sekarang bernama **Neurons**. Tab, pintasan, dan tautan yang lama tetap berfungsi.
 - Anda bisa kembali ke 0.6.0. Hanya tab *Ask* yang tidak dibuka. Jawaban yang Anda simpan adalah
   catatan biasa.
 
@@ -207,7 +237,30 @@ Ajukan pertanyaan ke catatan Anda, dan setiap kalimat jawabannya menunjukkan dar
   ChatGPT** membuka aplikasi Anda dengan pertanyaan yang sudah terketik.
 - Bisa bertanya tentang satu folder, bertanya lanjutan, dan menyimpan jawaban sebagai catatan.
   Percakapan terakhir tersimpan di perangkat ini, atau otomatis menjadi catatan kalau Anda mau.
-- Di otak yang hidup, catatan yang menjadi sumber jawaban menyala selama jawabannya datang.
+- Di *Neurons*, catatan yang menjadi sumber jawaban menyala selama jawabannya datang.
+
+**Neuron, bukan lagi gambar otak**
+
+0.6.0 menampilkan catatan Anda sebagai gambar otak manusia. Sekarang bentuknya **jaringan neuron dengan
+chip kecil di setiap selnya**: satu yang besar untuk setiap folder, dengan catatannya di ujung
+lengan-lengannya. Panduannya: [docs/NEURONS.md](docs/NEURONS.md#panduan-singkat-bahasa-indonesia).
+
+**Bisa digerakkan dengan tangan**, dengan tetikus atau jari:
+
+- **Putar** sampai sekeliling penuh: seret di samping neuron. Lepas sambil mengayun, dan putarannya
+  berlanjut sebentar.
+- **Dekati** dengan roda tetikus atau dua jari. **Geser** dengan tombol kanan, atau dengan dua jari
+  searah.
+- **Tarik sebuah neuron.** Neuronnya ikut, lengannya meregang, dan kembali berayun saat dilepas. Dengan
+  jari, tahan dulu sebentar.
+- **Tarik neuron besar sebuah folder.** Semua catatannya ikut, dan folder itu **tetap di tempat Anda
+  meletakkannya**. Yang lain memberi ruang. *Put the folders back* di menu **…** mengembalikannya.
+- Dengan tombol: `f` memilih folder, `Alt` dan panah memindahkannya.
+
+Catatan Anda tidak berubah karena digerakkan. Letak folder hanya diingat di perangkat ini.
+
+Arti cahayanya sama seperti sebelumnya: di situ ada yang diubah, dengan warna yang mengubahnya. Siapa yang
+terakhir mengubah sebuah catatan tampil sebentar di sampingnya, dengan nama dan apa yang dilakukannya.
 
 **Model AI**
 
@@ -233,8 +286,11 @@ Ajukan pertanyaan ke catatan Anda, dan setiap kalimat jawabannya menunjukkan dar
   barisnya.
 - Model kecil sering salah mengutip, sehingga banyak kalimat tidak ditampilkan.
 - Jawaban hanya diambil dari catatan, bukan dari gambar, PDF, atau canvas.
+- Folder yang diganti namanya kembali ke tempatnya sendiri di antara neuron.
 - Selama dibuat, tidak ada model sungguhan yang ditanya. Semuanya dicoba dengan model buatan yang
   berbicara seperti yang tertulis di halaman resmi perusahaannya.
+- Neuronnya dicoba di Chromium tanpa kartu grafis sendiri, belum di ponsel sungguhan, dan belum dengan
+  NVDA atau VoiceOver.
 
 ### 0.6.0
 
@@ -263,7 +319,7 @@ Catatan Anda sebagai otak yang hidup: terlihat siapa mengubah apa, tepat saat te
 - Tidak ada yang menyala tanpa sebab, dan folder yang tidak boleh dilihat seseorang tidak ada
   di sana. Yang Anda baca tidak diberitahukan kepada siapa pun.
 - Dengan tetikus, jari, papan ketik, tanpa gerakan, atau sebagai daftar biasa. Panduannya:
-  [docs/BRAIN.md](docs/BRAIN.md#panduan-singkat-bahasa-indonesia).
+  [docs/NEURONS.md](docs/NEURONS.md#panduan-singkat-bahasa-indonesia).
 
 **Siapa mengubah apa**
 

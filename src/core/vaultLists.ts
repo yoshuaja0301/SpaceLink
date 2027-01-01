@@ -25,8 +25,10 @@ import { accountKey, connectionOf } from './vault/remoteVault'
  * holds one entry, the folder pages of the web are saved in, and an entry of
  * `websites` is what was chosen for the website of one folder, as JSON. One of
  * `moves` is a folder on its way to another place, as JSON (`ui/files/unfinished.ts`).
- * `brain` holds one entry, how the living brain is to be shown, as JSON; and
- * under no name of a vault whether this device was told what its lights mean.
+ * `brain` holds one entry, how the neurons are to be shown, as JSON; and
+ * under no name of a vault whether this device was told what their lights mean.
+ * An entry of `brainFolders` is a folder that was moved among them by hand, and
+ * where it is now, as JSON (`ui/brain/folders.ts`).
  * An entry of `asked` is a conversation with the notes, as JSON
  * (`core/ask/saved.ts`), and `askChoices` holds one entry, how to ask, as JSON;
  * both are under the names of `ownNamesOf`.
@@ -45,6 +47,7 @@ export type VaultList =
   | 'websites'
   | 'moves'
   | 'brain'
+  | 'brainFolders'
   | 'asked'
   | 'askChoices'
 

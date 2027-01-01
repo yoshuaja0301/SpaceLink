@@ -39,6 +39,8 @@ const CARD = '.hover-card'
 const PANEL = '.base-panel'
 
 const isIn = (target: EventTarget | null, where: string): boolean => target instanceof Element && target.closest(where) !== null
+/** Where links glide by themselves: there one may come under a mouse that lies still, and nobody asked for its card. */
+const GLIDES = '.brain-stage'
 /** Somebody types in the card or is in a menu of it, wherever the mouse was put meanwhile. */
 const isUsed = (): boolean => isIn(document.activeElement, `${CARD} input:not([type="checkbox"]), ${PANEL}`)
 
@@ -88,6 +90,9 @@ export function HoverLinks(): JSX.Element | null {
     /** The link the pointer is on, and where on it. */
     let over: HTMLElement | null = null
     let at = { x: 0, y: 0 }
+    /** That link came to the pointer, and not the pointer to it. */
+    let glided = false
+    const isAt = ({ clientX, clientY }: PointerEvent): boolean => clientX === at.x && clientY === at.y
     /** On its way out: the time runs from when the pointer left, wherever it goes since. */
     let leaving = false
 
@@ -129,18 +134,25 @@ export function HoverLinks(): JSX.Element | null {
         over = null
         return
       }
+      const isStill = isAt(event)
       at = { x: event.clientX, y: event.clientY }
       const link = linkAround(event.target)
       if (link === over && (link || !open)) return
       over = link
+      glided = isStill && isIn(link, GLIDES)
       if (link && link === open?.anchor) stop()
       // Something is dragged, or text is selected.
-      else if (event.buttons !== 0) stop()
+      else if (event.buttons !== 0 || (glided && !open?.at)) stop()
+      else if (glided) leave()
       // One asked for by a key does not go because the mouse is somewhere.
       else if (link || !open || open.at) rest(event)
     }
     const onMove = (event: PointerEvent): void => {
+      if (isAt(event)) return
       at = { x: event.clientX, y: event.clientY }
+      if (!glided || event.buttons !== 0) return
+      glided = false
+      if (over) rest(event)
     }
     const onOut = (event: PointerEvent): void => {
       // Out of the window. Between two things in it, the next one says it is over that.

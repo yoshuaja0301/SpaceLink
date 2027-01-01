@@ -25,7 +25,7 @@ interface Props {
   label?: string
 }
 
-export function BrainMenu({ choices, look = 'brain', label = 'Living brain' }: Props): JSX.Element {
+export function BrainMenu({ choices, look = 'brain', label = 'Neurons' }: Props): JSX.Element {
   const [open, setOpen] = useState(false)
   const holder = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
