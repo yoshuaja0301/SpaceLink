@@ -380,7 +380,8 @@ fn an_app_comments_on_a_text_and_answers_what_is_there() {
         ("so", " ", "`comment` is empty."),
         (" ", "so", "`old_text` is empty."),
         ("nowhere", "so", "Work/Offer.md: `old_text` is not in the note."),
-        ("2026", "so", "Work/Offer.md: `old_text` is there"),
+        // On the comment that was there and on the new one, in whatever year this runs.
+        ("[!comment] ", "so", "Work/Offer.md: `old_text` is there"),
         ("project:", "so", "Work/Offer.md: There is no text there that a comment can be about."),
     ] {
         let told = ai.comment_note("Work/Offer.md", at, said).unwrap_err();

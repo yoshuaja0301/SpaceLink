@@ -581,7 +581,8 @@ async function walk(browser, { name, width, height, touch, theme }) {
 
     /* ---- keeping it ---------------------------------------------------------------- */
 
-    const answers = () => readdir(join(folder, 'Answers')).catch(() => [])
+    // Without the file a save is written into first: with that one there, it is not saved yet.
+    const answers = async () => (await readdir(join(folder, 'Answers')).catch(() => [])).filter((name) => !name.startsWith('.'))
     await step(at('an answer is saved as a note, and that is undone'), async () => {
       await press(page.locator('.ask-head').getByRole('button', { name: 'New' }))
       await ask(RUST)
@@ -634,7 +635,10 @@ async function walk(browser, { name, width, height, touch, theme }) {
       await press(turn.getByRole('button', { name: 'Save as a note…' }))
       await press(dialog.getByRole('button', { name: 'Go on…' }))
       await press(second.getByRole('button', { name: 'Save all the same' }))
-      await eventually(async () => (await answers()).length === 1, 'there is no note')
+      // The folder is taken away once the save has been answered, and not under its hands. By its
+      // name: what was said of the one before may still be on the screen.
+      await page.getByText(`Saved as "${COST.replace('?', '')}" in "Answers".`).waitFor()
+      must((await answers()).length === 1, 'there is no note')
       await rm(join(folder, 'Answers'), { recursive: true })
     })
 
