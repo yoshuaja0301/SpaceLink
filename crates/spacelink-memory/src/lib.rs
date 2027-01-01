@@ -22,6 +22,7 @@ mod local;
 mod meaning;
 mod memory;
 mod prose;
+mod recorded;
 mod remarks;
 mod review;
 mod server;
@@ -32,6 +33,7 @@ pub mod turn;
 mod waiting;
 
 pub use memory::{Memory, Place, Settings, Source};
+pub use recorded::{Kept, Page};
 pub use server::serve;
 pub use table::Asked as TableAsked;
 pub use tasks::NewTask;

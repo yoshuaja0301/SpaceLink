@@ -12,6 +12,7 @@
 //! - [`links`]: the window's address, navigation policy and downloads.
 //! - [`host`]: the server and the share listener, without any window.
 //! - [`import`]: bringing in the notes of another app, and the `import` command.
+//! - [`recorder`]: writing down what AI apps did, and the `record` command.
 //! - [`rules`]: what AI apps, and people and AIs on other PCs, may do.
 //! - [`app`]: the Tauri glue.
 
@@ -23,6 +24,7 @@ pub mod import;
 pub mod leave;
 pub mod links;
 pub mod net;
+pub mod recorder;
 pub mod rules;
 
 pub use app::run;

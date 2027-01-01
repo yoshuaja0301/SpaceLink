@@ -1,0 +1,14 @@
+{"sessionId": "25b94a90-119b-4265-9044-4180d3d0d8f1", "projectHash": "2cc79f785aa7c7f7beed5ea420b558685eae8635f99a3aee872fa8c521d6842b", "startTime": "2027-01-01T13:33:25.417Z", "lastUpdated": "2027-01-01T13:33:25.417Z", "kind": "main"}
+{"id": "d04923d38bb0f6017037e74183378ef4", "timestamp": "2027-01-01T13:33:25.418Z", "type": "user", "content": [{"text": "<session_context>\nThis is the Gemini CLI. We are setting up the context for our chat.\nToday's date is Friday, January 1, 2027 (formatted according to the user's locale).\nMy operating system is: linux\n … d.\n\n/home/me/toko/\n└───.git/...\n\n\n</session_context>"}]}
+{"$set": {"lastUpdated": "2027-01-01T13:33:25.418Z"}}
+{"id": "45688c76-5d06-4d79-918d-18edc826c35b", "timestamp": "2027-01-01T13:33:40.215Z", "type": "user", "content": [{"text": "Perbaiki login toko"}]}
+{"$set": {"lastUpdated": "2027-01-01T13:33:40.215Z"}}
+{"id": "2e708b1e-8ed6-4e5b-a4d5-f210397c703a", "timestamp": "2027-01-01T13:33:40.230Z", "type": "gemini", "content": "Login toko sudah jalan lewat Gemini. Masih terbuka: pembayaran.", "thoughts": [], "tokens": {"input": 5, "output": 5, "cached": 0, "thoughts": 0, "tool": 0, "total": 10}, "model": "gemini-3.1-pro-preview-customtools"}
+{"$set": {"lastUpdated": "2027-01-01T13:33:40.230Z"}}
+{"$set": {"sessionId": "25b94a90-119b-4265-9044-4180d3d0d8f1"}}
+{"$patch": {"updates": [{"id": "2e708b1e-8ed6-4e5b-a4d5-f210397c703a", "content": [{"text": "Login toko sudah jalan lewat Gemini. Masih terbuka: pembayaran."}]}]}}
+{"$set": {"lastUpdated": "2027-01-01T13:43:21.243Z"}}
+{"id": "e186f127-7b29-413f-bc9c-fdf38b2a1713", "timestamp": "2027-01-01T13:43:36.838Z", "type": "user", "content": [{"text": "Cek lagi"}]}
+{"$set": {"lastUpdated": "2027-01-01T13:43:36.839Z"}}
+{"id": "38e5f5ec-fc73-439c-b163-96ceac0dadd2", "timestamp": "2027-01-01T13:43:36.849Z", "type": "gemini", "content": "Login toko sudah jalan lewat Gemini. Masih terbuka: pembayaran.", "thoughts": [], "tokens": {"input": 5, "output": 5, "cached": 0, "thoughts": 0, "tool": 0, "total": 10}, "model": "gemini-3.1-pro-preview-customtools"}
+{"$set": {"lastUpdated": "2027-01-01T13:43:36.849Z"}}

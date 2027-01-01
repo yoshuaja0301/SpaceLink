@@ -145,7 +145,7 @@ fn origin(address: &str) -> Result<String, String> {
 }
 
 /// What one call goes by, read from the settings file at `path`.
-fn settings(path: &Path) -> Result<Settings, String> {
+pub(crate) fn settings(path: &Path) -> Result<Settings, String> {
     let config = config::peek(path)?;
     let Assistant { enabled, access, folder, hidden, address, token } = config.assistant;
     if !enabled {
@@ -226,6 +226,7 @@ fn about(word: &OsString) -> Option<String> {
              spacelink-desktop                  opens the app\n\
              spacelink-desktop memory --help    reads and changes notes, as AI apps do\n\
              spacelink-desktop import --help    brings in the notes of an Obsidian folder\n\
+             spacelink-desktop record           looks once through what your AI apps did, and writes it down\n\
              spacelink-desktop mcp              what an AI app starts to reach your notes"
         )),
         _ => None,

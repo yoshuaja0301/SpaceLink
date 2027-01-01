@@ -5,7 +5,8 @@
 //!   "token": "…", "role": "host", "share": { "enabled": false, "port": 4899 },
 //!   "startAtLogin": false, "history": { "days": 90, "megabytes": 1000 },
 //!   "assistant": { "enabled": false, "access": "read", "folder": "Memory",
-//!     "hidden": [], "address": "", "token": "" } }
+//!     "hidden": [], "address": "", "token": "" },
+//!   "recorder": { "enabled": false, "from": "now", "turnedOn": 0, "skip": [] } }
 //! ```
 //!
 //! - The token is generated once (32 CSPRNG bytes, 43 characters) and kept:
@@ -30,6 +31,7 @@ use serde_json::{Map, Value};
 use spacelink_server::HistoryOptions;
 
 use crate::assistant::Assistant;
+use crate::recorder::Recording;
 
 /// The settings format written by this version.
 pub const CONFIG_VERSION: u32 = 1;
@@ -124,6 +126,8 @@ pub struct Config {
     pub history: History,
     /// What an AI assistant may do with the notes. Files from before it have none.
     pub assistant: Assistant,
+    /// Whether the work of AI apps is written down. Files from before it have none.
+    pub recorder: Recording,
     /// Keys this version does not know, kept so that saving does not drop
     /// what a newer version (or the reader) put there.
     #[serde(flatten)]
@@ -144,6 +148,7 @@ impl Config {
             start_at_login: false,
             history: History::default(),
             assistant: Assistant::default(),
+            recorder: Recording::default(),
             extra: Map::new(),
         }
     }
@@ -209,6 +214,13 @@ impl Config {
             Some(Ok(assistant)) => config.assistant = assistant,
             Some(Err(error)) => {
                 resets.push(Reset::Other(format!("the AI memory settings are not valid ({error}), so it is off")))
+            }
+        }
+        match take("recorder").map(serde_json::from_value::<Recording>) {
+            None => {}
+            Some(Ok(recorder)) => config.recorder = recorder,
+            Some(Err(error)) => {
+                resets.push(Reset::Other(format!("what to record is not valid ({error}), so it is off")))
             }
         }
         config.extra = fields;
@@ -449,7 +461,8 @@ mod tests {
                 "history": { "days": 90, "megabytes": 1000 },
                 "assistant": {
                     "enabled": false, "access": "read", "folder": "Memory", "hidden": [], "address": "", "token": ""
-                }
+                },
+                "recorder": { "enabled": false, "from": "now", "turnedOn": 0, "skip": [] }
             })
         );
     }

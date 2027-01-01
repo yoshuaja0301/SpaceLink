@@ -134,12 +134,16 @@ function render(next) {
   }
   showApp()
   renderRules(role)
+  renderRecorder()
 
   show('startup', !first)
   $('start-at-login').checked = state.startAtLogin
+  const records = state.recorder.enabled && assistant.enabled
   $('tray-help').textContent =
-    role === 'host' && state.tray
-      ? 'While sharing is on, closing the SpaceLink window keeps it running in the tray, so your other PCs stay connected. ' +
+    (role === 'host' || records) && state.tray
+      ? (role === 'host'
+          ? 'While sharing or recording is on, closing the SpaceLink window keeps it running in the tray, so your other PCs stay connected and AI work is recorded. '
+          : 'While recording is on, closing the SpaceLink window keeps it running in the tray. ') +
         `Quit from the tray menu, or with ${state.mac ? 'Cmd' : 'Ctrl'}+Q in the window. ` +
         'If your desktop shows no SpaceLink icon (some hide tray icons), open SpaceLink again to bring the window back.'
       : 'Closing the SpaceLink window quits SpaceLink.'
@@ -147,6 +151,7 @@ function render(next) {
   show('finish', first)
   show('open-main', !first && !state.serverError)
   setBusy(false)
+  renderRecorderStatus()
 }
 
 /** How the chosen AI app is connected. */
@@ -411,4 +416,5 @@ window.addEventListener('focus', refresh)
 
 startRules()
 startImport()
+startRecorder()
 refresh()

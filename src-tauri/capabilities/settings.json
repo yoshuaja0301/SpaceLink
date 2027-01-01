@@ -24,6 +24,9 @@
     "allow-import-step",
     "allow-start-import",
     "allow-stop-import",
-    "allow-open-import-report"
+    "allow-open-import-report",
+    "allow-set-recorder",
+    "allow-recorder-state",
+    "allow-bring-chats"
   ]
 }

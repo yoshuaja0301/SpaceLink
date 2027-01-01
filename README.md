@@ -265,10 +265,12 @@ you and with each other: [docs/TASKS.md](docs/TASKS.md).
 - Give every command the keys you like. Both are kept on this device. The names you can rely on, the way
   back when a look hides the app, and a guide in Bahasa Indonesia: [docs/OWN-LOOK.md](docs/OWN-LOOK.md)
 
-**Recording sound**
+**Recording**
 - **Record sound** puts what the microphone hears into the note you are in, while you go on writing. It is
   kept on this device until the vault has the file, through a reload, a crash and a server that is away.
   With a guide in Bahasa Indonesia: [docs/RECORDING.md](docs/RECORDING.md)
+- **Record the work of your AI apps**: what you ask Claude Code, Codex, Gemini and
+  Antigravity, and what they answer, becomes notes by itself: [docs/AI-RECORDING.md](docs/AI-RECORDING.md)
 
 **Your vault, your files**
 - **Open a folder** — reads and writes real `.md` files on disk through the

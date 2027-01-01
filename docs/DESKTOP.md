@@ -608,8 +608,10 @@ SpaceLink". It writes what was done, what was decided and what is still open to
 you are and the latest work, and `recall` understands "yesterday", "today" and
 "last session".
 
-A conversation that was never saved is not there: an AI app sees the notes, not
-the chats of another app.
+You need not ask each time: **Record AI work** in the settings writes down by itself
+what you ask Claude Code, Codex, Gemini and Antigravity, and what they answer.
+[AI-RECORDING.md](AI-RECORDING.md) says how. Without it, a conversation that was never
+saved is not there: an AI app sees the notes, not the chats of another app.
 
 ### Sharing work between AI apps
 
@@ -1139,7 +1141,8 @@ melanjutkan pekerjaan AI yang lain.
 apa yang sudah kita kerjakan ke SpaceLink". Ia mencatat apa yang selesai, apa yang
 diputuskan, dan apa yang belum, lengkap dengan jam dan nama AI-nya. Di aplikasi AI
 lain, tanyakan "Apa yang sudah dikerjakan?" atau "Apa yang dikerjakan kemarin?".
-Percakapan yang tidak disimpan tidak bisa dibaca AI lain.
+Percakapan yang tidak disimpan tidak bisa dibaca AI lain, kecuali **Record AI work**
+dinyalakan: SpaceLink lalu [mencatatnya sendiri](AI-RECORDING.md#panduan-singkat-bahasa-indonesia).
 
 **Membagi pekerjaan antar-AI.** Pekerjaan yang belum selesai bisa ditaruh di papan
 **Tasks** di SpaceLink. Tulis tugasnya, lalu minta AI mana pun yang tersambung:

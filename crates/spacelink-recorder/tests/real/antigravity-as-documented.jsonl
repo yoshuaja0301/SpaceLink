@@ -1,0 +1,6 @@
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2027-01-01T12:10:00Z","content":"<USER_REQUEST>\nRapikan halaman produk\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2027-01-01T19:10:00+07:00.\n</ADDITIONAL_METADATA>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2027-01-01T12:10:04Z","thinking":"rahasia dapur","tool_calls":[{"name":"replace_file_content","args":{"TargetFile":"\"/home/me/toko/produk.html\"","Description":"\"x\""}}]}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2027-01-01T12:10:05Z","content":"isi berkas yang tidak boleh ikut"}
+{"step_index":3,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2027-01-01T12:10:06Z","content":"{{ CHECKPOINT 1 }}"}
+{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2027-01-01T12:10:07Z","content":"<SYSTEM_MESSAGE>\nA background task ended.\n</SYSTEM_MESSAGE>"}
+{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2027-01-01T12:10:09Z","content":"Halaman produk sudah rapi."}

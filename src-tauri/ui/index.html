@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="settings.css" />
     <script src="rules.js" defer></script>
     <script src="import.js" defer></script>
+    <script src="recorder.js" defer></script>
     <script src="settings.js" defer></script>
   </head>
   <body>
@@ -215,6 +216,46 @@
             </p>
           </div>
         </div>
+      </section>
+
+      <section id="recorder" aria-labelledby="recorder-heading" hidden>
+        <h2 id="recorder-heading">Record AI work</h2>
+        <label class="switch">
+          <input type="checkbox" id="recorder-enabled" role="switch" aria-describedby="recorder-about" />
+          <span>Write down what I ask AI apps on this PC, and what they answer</span>
+        </label>
+        <p id="recorder-about" class="muted">
+          For Claude Code, Codex in the ChatGPT app or a terminal, Gemini CLI and Antigravity. SpaceLink reads the files in
+          which they keep their sessions, and changes nothing in those apps. Each session gets a note in
+          <em>Conversations/Recorded</em> of the memory folder, so the next AI app knows what was done.
+        </p>
+        <p id="recorder-error" class="banner error" role="alert" hidden></p>
+        <p id="recorder-warning" class="banner warning" role="status" hidden></p>
+        <div id="recorder-details" hidden>
+          <p id="recorder-status" class="status-on" role="status"></p>
+          <div class="fields">
+            <label for="recorder-from">How far back</label>
+            <select id="recorder-from">
+              <option value="now">From when I turned it on</option>
+              <option value="month">Also the 30 days before</option>
+              <option value="all">Also everything the apps still have</option>
+            </select>
+            <label for="recorder-skip">Work folders that are not recorded, one on each line</label>
+            <textarea id="recorder-skip" rows="2" spellcheck="false" placeholder="Salaries" aria-describedby="recorder-skip-help"></textarea>
+          </div>
+          <p id="recorder-skip-help" class="muted">A name alone, or a path such as <code>Documents/Salaries</code>.</p>
+        </div>
+        <p class="muted">
+          Passwords and keys that SpaceLink recognizes are left out. It cannot recognize all of them, and all connected AI
+          apps can read these notes.
+        </p>
+        <h3>Chats in a browser or on a phone</h3>
+        <p class="muted">
+          Those are kept by claude.ai, ChatGPT and Gemini and not on this PC. Export your data there, and choose the file
+          here. Choose a newer one later, and only what is new is added.
+        </p>
+        <button type="button" id="bring-chats">Bring in an export…</button>
+        <p id="bring-status" class="muted" role="status"></p>
       </section>
 
       <section id="people" aria-labelledby="people-heading" hidden>
