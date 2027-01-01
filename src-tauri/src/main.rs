@@ -10,5 +10,8 @@ fn main() {
     if let Some(code) = spacelink_desktop::import::run(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
+    if let Some(code) = spacelink_desktop::recorder::run(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
     spacelink_desktop::run()
 }

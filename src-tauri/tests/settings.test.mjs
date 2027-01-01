@@ -36,6 +36,16 @@ async function invoke(command, args) {
     app.assistant.unmatched = app.assistant.hidden.filter((path) => path !== 'Private' && path !== 'Work')
   }
   if (command === 'set_role') app.role = args.role
+  if (command === 'set_recorder') {
+    if (refuse) throw refuse
+    Object.assign(app.recorder, args.recorder, { skip: args.recorder.skip.map((h) => h.trim()).filter(Boolean) })
+  }
+  if (command === 'bring_chats' && refuse) throw refuse
+  if (command === 'bring_chats') app.recorder.bringing = [0, 0]
+  if (command === 'recorder_state' || command === 'bring_chats') {
+    const { enabled: _, from: __, skip: ___, ...status } = app.recorder
+    return structuredClone(status)
+  }
   if (command === 'seen_apps') return [{ id: 'two', name: 'II' }, { id: 'open-bot', name: 'OpenBot' }]
   const { rules } = app
   if (Object.hasOwn(about, command)) {
@@ -121,6 +131,10 @@ async function open(assistant = {}, role = 'host', change = () => {}) {
         { id: 'two', name: 'Two', how: 'Open `two.json`.', text: '{\n}', more: ['First.', 'Then `two` <b>.'] },
       ],
       warning: null, ...assistant,
+    },
+    recorder: {
+      enabled: false, from: 'now', turnedOn: 0, skip: [], turns: 0, last: null, error: null, notUnderstood: [],
+      bringing: null, brought: null,
     },
     rules: { problem: null, folders: ['Memory', 'Private'], apps: [], keys: [] },
     history: { days: 90, megabytes: 1000 },
@@ -735,4 +749,55 @@ it('says why notes could not be brought in, and where they can be', async () => 
   expect(shown('import-choose')).toBe(false)
   await open({}, 'host', (it) => (it.firstRun = true))
   expect(shown('import-heading')).toBe(false)
+})
+
+it('records only when asked to, and says how it goes', async () => {
+  await open()
+  expect($('recorder').hidden).toBe(false)
+  expect($('recorder-details').hidden).toBe(true)
+  $('recorder-enabled').click()
+  await settle()
+  expect(app.recorder.enabled).toBe(true)
+  expect($('recorder-status').textContent).toBe('On. Nothing new yet.')
+  Object.assign(app.recorder, { turns: 3, last: '19:42', notUnderstood: ['Gemini'] })
+  await vi.advanceTimersByTimeAsync(11000)
+  expect($('recorder-status').textContent).toContain('3 written down')
+  expect($('recorder-warning').textContent).toContain('The files of Gemini cannot be read')
+  app.recorder.error = 'The notes folder is not there.'
+  await vi.advanceTimersByTimeAsync(11000)
+  expect($('recorder-error').textContent).toBe('The notes folder is not there.')
+  // Not without the AI memory it writes to.
+  await open({ enabled: false })
+  expect($('recorder').hidden).toBe(true)
+})
+
+it('saves the folders that are not recorded while they are typed', async () => {
+  await open({}, 'host', (app) => (app.recorder.enabled = true))
+  type('recorder-skip', 'Gaji\nKan')
+  await settle()
+  expect(app.recorder.skip).toEqual(['Gaji', 'Kan'])
+  expect($('recorder-skip').value).toBe('Gaji\nKan')
+  $('recorder-from').value = 'month'
+  $('recorder-from').dispatchEvent(new Event('change', { bubbles: true }))
+  await settle()
+  expect(app.recorder).toMatchObject({ enabled: true, from: 'month', skip: ['Gaji', 'Kan'] })
+})
+
+it('brings in the chats of an export, and says how far it is', async () => {
+  await open()
+  $('bring-chats').click()
+  await vi.advanceTimersByTimeAsync(10)
+  expect($('bring-status').textContent).toBe('Looking through the file…')
+  expect($('bring-chats').disabled).toBe(true)
+  app.recorder.bringing = [3, 12]
+  await settle()
+  expect($('bring-status').textContent).toBe('Bringing in: 3 of 12 chats.')
+  Object.assign(app.recorder, { bringing: null, brought: '40 questions with their answers are in your notes now, from 12 chats.' })
+  await settle()
+  expect($('bring-status').textContent).toContain('from 12 chats')
+  expect($('bring-chats').disabled).toBe(false)
+  refuse = 'Turn on AI memory first.'
+  $('bring-chats').click()
+  await settle()
+  expect($('bring-status').textContent).toBe('Turn on AI memory first.')
 })

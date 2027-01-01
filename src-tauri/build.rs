@@ -24,6 +24,9 @@ const COMMANDS: &[&str] = &[
     "start_import",
     "stop_import",
     "open_import_report",
+    "set_recorder",
+    "recorder_state",
+    "bring_chats",
 ];
 
 fn main() {

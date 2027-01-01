@@ -1,0 +1,23 @@
+[package]
+name = "spacelink-recorder"
+description = "Writes down in SpaceLink what was asked of the AI apps on this PC and what they answered, from the files those apps keep of their sessions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The notes, under the same rules as the AI apps have.
+spacelink-memory = { path = "../spacelink-memory" }
+
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# What a password or a key looks like.
+regex = "1.13"
+# The archives that claude.ai, ChatGPT and Google give of somebody's chats.
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+spacelink-server = { path = "../spacelink-server" }

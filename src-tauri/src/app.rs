@@ -29,6 +29,7 @@ use crate::import::{Importing, Step};
 use crate::leave;
 use crate::links;
 use crate::net::{self, ShareAddress};
+use crate::recorder::{self, Recorders, Recording};
 use crate::rules::{self, MadeKey, May, RulesView};
 
 /// The window that shows the web app, from the loopback server.
@@ -37,7 +38,7 @@ const MAIN: &str = "main";
 const FILE_WINDOWS: &str = "file-";
 /// The bundled settings page (src-tauri/ui), the only window with IPC, but for `may_print`.
 const SETTINGS: &str = "settings";
-/// Given by the login item: start in the tray, without a window, when sharing.
+/// Given by the login item: start in the tray, without a window, when sharing or recording.
 const HIDDEN_ARG: &str = "--hidden";
 /// Open the settings window (also forwarded from a second launch).
 const SETTINGS_ARG: &str = "--settings";
@@ -65,6 +66,8 @@ struct AppState {
     server_error: Mutex<Option<String>>,
     /// Something to tell the reader once (a broken settings file).
     notice: Mutex<Option<String>>,
+    /// What writes down the work of AI apps.
+    recording: Arc<Recorders>,
     /// The notes of another app, on their way in.
     importing: Arc<Importing>,
 }
@@ -83,6 +86,7 @@ impl AppState {
             server_error: Mutex::new(None),
             notice: Mutex::new(notice),
             importing: Arc::default(),
+            recording: Arc::default(),
         }
     }
 
@@ -190,6 +194,9 @@ pub fn run() {
             start_import,
             stop_import,
             open_import_report,
+            set_recorder,
+            recorder_state,
+            bring_chats,
         ])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main_or_settings(app),
@@ -255,6 +262,8 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     quit_on_signal(app);
+    let settings = app.clone();
+    state.recording.start(state.config_path.clone(), move || settings.state::<AppState>().config());
 
     let args: Vec<String> = std::env::args().collect();
     let link = links::link_in(&args);
@@ -274,7 +283,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::block_on(start_host(app));
     let running = state.server_error.lock().unwrap().is_none();
     if running {
-        let in_tray = hidden && state.sharing.load(Ordering::SeqCst) && state.tray.load(Ordering::SeqCst);
+        let in_tray = hidden && stays(&state);
         show_main(app, !in_tray);
     }
     if wants_settings || !running || state.notice.lock().unwrap().is_some() {
@@ -414,6 +423,7 @@ fn quit(app: &AppHandle) {
 fn shutdown(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else { return };
     state.importing.stop();
+    state.recording.stop();
     tauri::async_runtime::block_on(async {
         let _turn = turn(&state, EXIT_GRACE / 2).await;
         let _ = tokio::time::timeout(EXIT_GRACE, async {
@@ -742,6 +752,12 @@ fn on_close(is_main: bool, others_shown: bool, in_background: bool) -> Closing {
     }
 }
 
+/// Whether the app goes on in the tray without a window.
+fn stays(state: &AppState) -> bool {
+    let needed = state.sharing.load(Ordering::SeqCst) || recorder::is_on(&state.config());
+    needed && state.tray.load(Ordering::SeqCst)
+}
+
 fn when_closed(app: &AppHandle, window: &WebviewWindow) {
     let app = app.clone();
     let label = window.label().to_string();
@@ -750,7 +766,8 @@ fn when_closed(app: &AppHandle, window: &WebviewWindow) {
         let state = app.state::<AppState>();
         // Other PCs depend on this one while it shares: keep running in the
         // tray, if there is one to come back from.
-        let in_background = state.sharing.load(Ordering::SeqCst) && state.tray.load(Ordering::SeqCst);
+        // And what AI apps do is recorded only while it runs.
+        let in_background = stays(&state);
         let others_shown =
             app_windows(&app).iter().any(|other| other.label() != label && other.is_visible().unwrap_or(false));
         match on_close(label == MAIN, others_shown, in_background) {
@@ -884,6 +901,7 @@ struct SettingsView {
     role: Role,
     share: ShareView,
     assistant: AssistantView,
+    recorder: RecorderView,
     /// Who may do what: on the PC that keeps the notes, where the rules are.
     rules: Option<RulesView>,
     history: History,
@@ -931,6 +949,7 @@ async fn view(app: &AppHandle) -> SettingsView {
             token: if config.role == Role::Host && config.share.enabled { Some(config.token.clone()) } else { None },
         },
         assistant: assistant::view(&config),
+        recorder: RecorderView { settings: config.recorder.clone(), status: state.recording.status() },
         rules,
         history: config.history,
         start_at_login,
@@ -1315,6 +1334,46 @@ fn open_import_report(app: AppHandle) {
     let Some(report) = app.state::<AppState>().importing.report() else { return };
     let path = percent_encoding::utf8_percent_encode(&report, percent_encoding::NON_ALPHANUMERIC);
     open_link(&app, &format!("spacelink://open?path={path}"));
+}
+
+/// The settings of the recorder, and how it goes.
+#[derive(Debug, Serialize)]
+struct RecorderView {
+    #[serde(flatten)]
+    settings: Recording,
+    #[serde(flatten)]
+    status: recorder::Status,
+}
+
+#[tauri::command]
+async fn set_recorder(app: AppHandle, recorder: Recording) -> Result<SettingsView, String> {
+    let state = app.state::<AppState>();
+    state.update(|c| c.recorder = recorder.checked(&c.recorder))?;
+    state.recording.wake();
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+fn recorder_state(app: AppHandle) -> recorder::Status {
+    app.state::<AppState>().recording.status()
+}
+
+/// Asks for the archive that claude.ai, ChatGPT or Google gave of somebody's chats, and
+/// begins to bring them in.
+#[tauri::command]
+async fn bring_chats(app: AppHandle) -> Result<recorder::Status, String> {
+    let state = app.state::<AppState>();
+    if !state.config().assistant.enabled {
+        return Err("Turn on AI memory first.".into());
+    }
+    let mut dialog = app.dialog().file().set_title("Choose the export").add_filter("Exports", &["zip", "json"]);
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        dialog = dialog.set_parent(&window);
+    }
+    if let Some(from) = dialog.blocking_pick_file().and_then(|picked| picked.into_path().ok()) {
+        state.recording.bring(state.config_path.clone(), state.config(), from);
+    }
+    Ok(state.recording.status())
 }
 
 #[cfg(test)]

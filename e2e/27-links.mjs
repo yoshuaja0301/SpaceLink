@@ -43,7 +43,8 @@ async function walk(browser, size) {
 
   try {
     const rina = /\bslk_[\w-]{43}(?![\w-])/.exec(await world.command('--add-person', 'Rina', '--access', 'write', '--access', 'Work=read', '--access', 'Private=none'))[0]
-    const context = await world.newBrowser(browser, { permissions: ['clipboard-read', 'clipboard-write'], expected: /ERR_BLOCKED_BY_RESPONSE|frame|^403 / })
+    // Two windows, and another program, that write in one note at once: that is what 409 is for.
+    const context = await world.newBrowser(browser, { permissions: ['clipboard-read', 'clipboard-write'], expected: /ERR_BLOCKED_BY_RESPONSE|frame|^403 |^409 \/api\/file$/ })
     let page = await context.newPage()
     await signIn(page, app, TOKEN)
     await page.close()

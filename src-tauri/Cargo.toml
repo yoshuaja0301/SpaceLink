@@ -35,6 +35,7 @@ tauri-plugin-opener = "=2.7.3"
 spacelink-server = { path = "../crates/spacelink-server" }
 spacelink-memory = { path = "../crates/spacelink-memory" }
 spacelink-import = { path = "../crates/spacelink-import" }
+spacelink-recorder = { path = "../crates/spacelink-recorder" }
 
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "signal"] }
 tokio-util = "0.7.20"
@@ -46,6 +47,8 @@ url = "2.5.9"
 ureq = { version = "3.6.0", default-features = false }
 # The config folder without Tauri, found as Tauri finds it.
 dirs = "7.0.0"
+# When recording was turned on.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

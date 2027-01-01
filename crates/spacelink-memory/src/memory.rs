@@ -72,7 +72,7 @@ pub const ABOUT: &str = "About me";
 /// Where the app keeps its bookmarks, and with them the searches that were saved.
 const BOOKMARKS: &str = "Bookmarks.md";
 const GENERAL: &str = "General";
-const CONVERSATIONS: &str = "Conversations";
+pub(crate) const CONVERSATIONS: &str = "Conversations";
 
 /// Tokens of an answer, unless asked otherwise, and at most. AI apps cut a long
 /// answer without a word to us, some in its middle: OpenClaw from 16 000
@@ -1816,7 +1816,7 @@ fn about_time(query: &str, today: NaiveDate) -> Option<(Option<NaiveDate>, bool)
 }
 
 /// A summary's headings below that of its part, which is a `##`.
-fn under(summary: &str) -> String {
+pub(crate) fn under(summary: &str) -> String {
     let mut fence = text::Fence::default();
     let mut lines: Vec<(Option<usize>, &str)> = Vec::new();
     for line in summary.lines() {
